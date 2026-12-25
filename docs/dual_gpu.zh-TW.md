@@ -90,7 +90,7 @@ Windows 或 Linux 主機有兩張 NVIDIA 顯示卡時，可以讓每隻眼睛各
 | Premium Bowling | 898580 | 單卡 87 fps、雙卡 67 fps | 只測過一張卡 |
 | Assetto Corsa Competizione | 805550 | 雙卡 17 fps | 比一張卡慢（右眼少陰影的問題 2.1.76 起已修好） |
 | GRIP: Combat Racing | 396900 | 雙卡約 48 fps（只短暫測過） | 能用雙卡跑，但 36～48 fps 比一張卡（70）慢 |
-| Half-Life: Alyx | 546560 | 分不開，改回一張卡，約 25 fps | 沒有用兩張卡測過（以前的版本一律經 SteamVR 用一張卡） |
+| Half-Life: Alyx | 546560 | 分不開，改回一張卡；主選單約 124 fps。啟動後是全黑的，要按一次扳機才會進選單 | 沒有用兩張卡測過（以前的版本一律經 SteamVR 用一張卡） |
 | Rise of the Tomb Raider | 391220 | 未測 | 不經 SteamVR 時遊戲會自己結束，所以主機改經 SteamVR 用一張卡 |
 | HITMAN World of Assassination | 1659040 | 不會自己進 VR；主機會回報「遊戲開了但沒有進入 VR」 | 會先停在主機桌面等你按 Enter 並接受隱私權政策，頭盔上看不到；之後要在遊戲裡切到 VR，這一步還沒測過 |
 | Assetto Corsa | 244210 | 未測 | 要在遊戲裡切到 VR；測試時沒進到 VR |

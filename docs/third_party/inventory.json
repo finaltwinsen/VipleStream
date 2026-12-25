@@ -4026,7 +4026,8 @@
       "name": "xrizer（OpenVR→OpenXR 轉譯層）",
       "kind": "shipped-runtime-binary",
       "paths": [
-        "Sunshine/cmake/compile_definitions/linux.cmake"
+        "Sunshine/cmake/compile_definitions/linux.cmake",
+        "Sunshine/tools/xrizer"
       ],
       "upstream": {
         "url": "https://github.com/Supreeeme/xrizer"
@@ -4034,9 +4035,9 @@
       "version": "v0.6",
       "base_commit": "a1216c7b53fb562a5bc4de473163e97a483042af",
       "match": {
-        "status": "release asset"
+        "status": "patched"
       },
-      "provenance": "GitHub release 下載＋SHA256；.deb 附 GPL 全文與 SOURCE.txt",
+      "provenance": "固定 commit 加 viple-xrizer.patch，由 Sunshine/tools/xrizer/build_viple_xrizer.sh 編（--locked）；沒建時退回 GitHub release 檔＋SHA256；.deb 附 GPL 全文、SOURCE.txt 與 patch",
       "license": "GPL-3.0",
       "runs_on": [
         "server-linux"

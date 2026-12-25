@@ -90,7 +90,7 @@ These results are only for reference: the host does not look at them. With "Auto
 | Premium Bowling | 898580 | 87 fps on one card, 67 on two | Tested on one card only |
 | Assetto Corsa Competizione | 805550 | 17 fps on two cards | Slower than one card (the missing shadows in the right eye are fixed since 2.1.76) |
 | GRIP: Combat Racing | 396900 | About 48 fps on two cards (short test only) | Runs on two cards, but at 36–48 fps it is slower than one card (70) |
-| Half-Life: Alyx | 546560 | Cannot be split, so it goes back to one card, about 25 fps | Not tested on two cards (earlier versions always ran it through SteamVR on one card) |
+| Half-Life: Alyx | 546560 | Cannot be split, so it goes back to one card; about 124 fps in the main menu. The game starts on a black screen: pull a trigger once to get to the menu | Not tested on two cards (earlier versions always ran it through SteamVR on one card) |
 | Rise of the Tomb Raider | 391220 | Not tested | The game closes by itself without SteamVR, so the host runs it through SteamVR on one card |
 | HITMAN World of Assassination | 1659040 | Does not enter VR by itself; the host reports that the game opened but did not enter VR | First waits on the host's desktop for Enter and for you to accept the privacy policy, which the headset does not show; after that it has to be switched to VR inside the game, which we have not tested |
 | Assetto Corsa | 244210 | Not tested | Has to be switched to VR inside the game; the test did not get into VR |

@@ -263,14 +263,23 @@ if(NOT FREEBSD)
         message(WARNING "§VR-PKG: python3 or /usr/share/vulkan/registry/vk.xml not found; the dual-GPU layer is not built (one GPU per eye unavailable)")
     endif()
 
-    # xrizer：上游發佈檔，版本與 sha256 固定（GPL-3.0；授權全文與原始碼位置一起放進 vr/xrizer/）。
+    # xrizer（GPL-3.0；授權全文與原始碼位置一起放進 vr/xrizer/）：優先用 tools/xrizer/build_viple_xrizer.sh 建在
+    # <build>/xrizer 的版本（上游 v0.6 加我們的 patch）；沒有才用上游發佈檔，版本與 sha256 固定。
     # 離線建置時可用 -DVIPLE_XRIZER_ZIP=<已下載的 zip> 指定，同樣核對 sha256。
     set(VIPLE_XRIZER_VERSION "v0.6")
     set(VIPLE_XRIZER_SHA256 "9b2105433e48a20f789e20a14113dbd98650afd116bd232419725a4438dd2149")
     set(VIPLE_XRIZER_URL "https://github.com/Supreeeme/xrizer/releases/download/${VIPLE_XRIZER_VERSION}/xrizer-${VIPLE_XRIZER_VERSION}.zip")
     set(VIPLE_XRIZER_ZIP "" CACHE FILEPATH "Pre-downloaded xrizer release zip (offline builds)")
     set(_viple_xrizer_zip "${CMAKE_BINARY_DIR}/_deps/xrizer-${VIPLE_XRIZER_VERSION}.zip")
-    if(VIPLE_XRIZER_ZIP)
+    set(_viple_xrizer_built "${CMAKE_BINARY_DIR}/xrizer")
+    if(EXISTS "${_viple_xrizer_built}/VERSION" AND EXISTS "${_viple_xrizer_built}/bin/linux64/vrclient.so")
+        set(_viple_xrizer_use_built ON)
+    else()
+        set(_viple_xrizer_use_built OFF)
+    endif()
+    if(_viple_xrizer_use_built)
+        set(_viple_xrizer_zip "")
+    elseif(VIPLE_XRIZER_ZIP)
         set(_viple_xrizer_zip "${VIPLE_XRIZER_ZIP}")
     elseif(NOT EXISTS "${_viple_xrizer_zip}")
         file(DOWNLOAD "${VIPLE_XRIZER_URL}" "${_viple_xrizer_zip}" STATUS _viple_xrizer_dl)
@@ -288,7 +297,22 @@ if(NOT FREEBSD)
             message(WARNING "§VR-PKG: xrizer zip sha256 mismatch (${_viple_xrizer_got}); not packaging xrizer")
         endif()
     endif()
-    if(_viple_xrizer_ok)
+    if(_viple_xrizer_use_built)
+        file(READ "${_viple_xrizer_built}/VERSION" _viple_xrizer_built_version)
+        string(STRIP "${_viple_xrizer_built_version}" _viple_xrizer_built_version)
+        message(STATUS "§VR-PKG: using our xrizer build ${_viple_xrizer_built_version}")
+        file(REMOVE_RECURSE "${VIPLE_VR_PKG_DIR}/xrizer")
+        file(COPY "${_viple_xrizer_built}/bin" "${_viple_xrizer_built}/viple-xrizer.patch" DESTINATION "${VIPLE_VR_PKG_DIR}/xrizer")
+        file(COPY "${CMAKE_SOURCE_DIR}/LICENSE" DESTINATION "${VIPLE_VR_PKG_DIR}/xrizer")
+        file(WRITE "${VIPLE_VR_PKG_DIR}/xrizer/SOURCE.txt"
+                "xrizer ${_viple_xrizer_built_version} - OpenVR to OpenXR translation layer\n"
+                "License: GPL-3.0 (full text in LICENSE)\n"
+                "Upstream project: https://github.com/Supreeeme/xrizer\n"
+                "Modified by VipleStream: the source of ${VIPLE_XRIZER_VERSION} (https://github.com/Supreeeme/xrizer/tree/${VIPLE_XRIZER_VERSION})\n"
+                "with viple-xrizer.patch from this directory applied.\n"
+                "Build script: https://github.com/finaltwinsen/VipleStream/tree/main/Sunshine/tools/xrizer\n"
+                "Third-party Rust crates and the OpenXR loader bundled in vrclient.so: see dependencies.zip in the upstream ${VIPLE_XRIZER_VERSION} release.\n")
+    elseif(_viple_xrizer_ok)
         set(_viple_xrizer_tmp "${CMAKE_BINARY_DIR}/_deps/xrizer-extract")
         file(REMOVE_RECURSE "${_viple_xrizer_tmp}" "${VIPLE_VR_PKG_DIR}/xrizer")
         file(ARCHIVE_EXTRACT INPUT "${_viple_xrizer_zip}" DESTINATION "${_viple_xrizer_tmp}")

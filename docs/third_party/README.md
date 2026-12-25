@@ -105,7 +105,7 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
   GPL 定義的對應原始碼包含「控制編譯與安裝的腳本」。目前 `build_*.cmd`、`build-tools/`、Linux release 容器建置腳本都是本機檔、不在 repo，
   這是一個缺口。
 - **隨產品出貨的 GPL 第三方**：moonlight-common-c（GPL-3.0，三個產品都有）、libdisplaydevice（GPL-3.0，Windows server）、
-  xrizer（GPL-3.0，Linux server .deb；打包時已附 GPL 全文與 `SOURCE.txt`，做法正確）、server 的 FFmpeg（含 x264、x265，GPL-2.0-or-later，
+  xrizer（GPL-3.0，Linux server .deb；上游 v0.6 加我們的 patch，由 `Sunshine/tools/xrizer/` 編，打包時附 GPL 全文、`SOURCE.txt` 與 patch）、server 的 FFmpeg（含 x264、x265，GPL-2.0-or-later，
   靜態連結）。FFmpeg 的對應原始碼要能指到確切的 build-deps release；Windows 版目前指不出來。OpenComposite（GPL-3.0）已隨 Windows server
   的 `vr\opencomposite\` 出貨，附有 GPL 全文與元件授權（`LICENSE.txt` 等）、`SOURCE.txt`（指向永久 release tag `assets-opencomposite-cff07db75c48`），
   建置腳本（`Sunshine/tools/win_vr/opencomposite/Build-OpenComposite.ps1`、`Export-OpenCompositeSource.ps1`）、`atlbase_shim/atlbase.h` 與 patch 皆已入 git；
@@ -329,4 +329,4 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
 | 2 | `win-server-libvpl` | system | 2.16.0-1 @778a66d | S-W | MSYS2 套件 | QSV 編碼的 dispatcher |
 | 2 | `win-server-opus` | system | 1.6.1-1 @22244de | S-W | MSYS2 套件 | 只編碼本機音訊 |
 | 2 | `wlr-protocols` | clone | a741f0a | build | git commit pin | XML 協定定義 |
-| 2 | `xrizer` | runtime | v0.6 @a1216c7 | S-L | GitHub release 下載＋SHA256；… | 載入到 Steam 啟動的遊戲程序內，處理本機 OpenVR 呼叫 |
+| 2 | `xrizer` | runtime | v0.6 @a1216c7＋patch | S-L | 固定 commit 自編；沒建時用 release 檔＋SHA256；… | 載入到 Steam 啟動的遊戲程序內，處理本機 OpenVR 呼叫 |

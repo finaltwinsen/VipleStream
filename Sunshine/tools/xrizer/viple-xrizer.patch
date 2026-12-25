@@ -1,0 +1,281 @@
+diff --git a/src/compositor.rs b/src/compositor.rs
+index 6eaebd6..fd8dbb4 100644
+--- a/src/compositor.rs
++++ b/src/compositor.rs
+@@ -15,7 +15,7 @@ use openxr as xr;
+ use std::mem::offset_of;
+ use std::sync::{
+     Arc, Mutex, Once,
+-    atomic::{AtomicU32, Ordering},
++    atomic::{AtomicBool, AtomicU32, Ordering},
+ };
+ use std::time::Instant;
+ use std::{ffi::c_char, ops::Deref};
+@@ -40,6 +40,8 @@ pub struct Compositor {
+     timing_mode: Mutex<vr::EVRCompositorTimingMode>,
+     frame_state: Mutex<FrameState>,
+     focused: Once,
++    /// What the game last asked for with FadeGrid.
++    grid_shown: AtomicBool,
+ }
+ 
+ #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+@@ -96,6 +98,7 @@ impl Compositor {
+             timing_mode: vr::EVRCompositorTimingMode::Implicit.into(),
+             frame_state: FrameState::Submitted.into(),
+             focused: Once::new(),
++            grid_shown: false.into(),
+         }
+     }
+ 
+@@ -307,17 +310,33 @@ impl vr::IVRCompositor029_Interface for Compositor {
+     fn GetPosesForFrame(
+         &self,
+         _unPosePredictionID: u32,
+-        _pPoseArray: *mut vr::TrackedDevicePose_t,
+-        _unPoseArrayCount: u32,
++        pPoseArray: *mut vr::TrackedDevicePose_t,
++        unPoseArrayCount: u32,
+     ) -> vr::EVRCompositorError {
+-        todo!()
++        // There is no pose history to look the ID up in: the poses of the current frame are the
++        // ones the game was last handed, which is what it asks for with the most recent ID.
++        if pPoseArray.is_null() || unPoseArrayCount == 0 {
++            return vr::EVRCompositorError::RequestFailed;
++        }
++        let poses =
++            unsafe { std::slice::from_raw_parts_mut(pPoseArray, unPoseArrayCount as usize) };
++        self.input
++            .force(|_| Input::new(self.openxr.clone()))
++            .get_poses(poses, None);
++        vr::EVRCompositorError::None
+     }
+     fn GetLastPosePredictionIDs(
+         &self,
+-        _pRenderPosePredictionID: *mut u32,
+-        _pGamePosePredictionID: *mut u32,
++        pRenderPosePredictionID: *mut u32,
++        pGamePosePredictionID: *mut u32,
+     ) -> vr::EVRCompositorError {
+-        crate::warn_unimplemented!("GetLastPosePredictionIDs");
++        // No pose history, so no IDs. Leaving the outputs alone would hand the game whatever was
++        // on its stack; a new ID every frame makes Source 2 fetch the poses once more per frame.
++        for out in [pRenderPosePredictionID, pGamePosePredictionID] {
++            if !out.is_null() {
++                unsafe { out.write(0) };
++            }
++        }
+         vr::EVRCompositorError::None
+     }
+     fn GetCompositorBenchmarkResults(
+@@ -536,7 +555,13 @@ impl vr::IVRCompositor029_Interface for Compositor {
+         }
+     }
+     fn GetCurrentGridAlpha(&self) -> f32 {
+-        0.0
++        // The grid is switched without an animation, so it is always fully in or fully out.
++        // Games wait for 1.0 on their loading screen before they go on.
++        if self.grid_shown.load(Ordering::Relaxed) {
++            1.0
++        } else {
++            0.0
++        }
+     }
+     fn FadeGrid(&self, _fSeconds: f32, bFadeGridIn: bool) {
+         #[macros::any_graphics(DynFrameController)]
+@@ -547,6 +572,7 @@ impl vr::IVRCompositor029_Interface for Compositor {
+             ctrl.app_fade_grid = app_fade_grid;
+         }
+ 
++        self.grid_shown.store(bFadeGridIn, Ordering::Relaxed);
+         self.openxr
+             .session_data
+             .get()
+diff --git a/src/input.rs b/src/input.rs
+index 77ab6ed..4e41b81 100644
+--- a/src/input.rs
++++ b/src/input.rs
+@@ -454,21 +454,30 @@ impl<C: openxr_data::Compositor> vr::IVRInput011_Interface for Input<C> {
+     fn GetOriginLocalizedName(
+         &self,
+         _: vr::VRInputValueHandle_t,
+-        _: *mut c_char,
+-        _: u32,
++        name: *mut c_char,
++        name_size: u32,
+         _: i32,
+     ) -> vr::EVRInputError {
+         crate::warn_unimplemented!("GetOriginLocalizedName");
++        // Callers use the buffer as a string afterwards.
++        if !name.is_null() && name_size > 0 {
++            unsafe { name.write(0) };
++        }
+         vr::EVRInputError::None
+     }
+     fn GetActionOrigins(
+         &self,
+         _: vr::VRActionSetHandle_t,
+         _: vr::VRActionHandle_t,
+-        _: *mut vr::VRInputValueHandle_t,
+-        _: u32,
++        origins: *mut vr::VRInputValueHandle_t,
++        origin_count: u32,
+     ) -> vr::EVRInputError {
+         crate::warn_unimplemented!("GetActionOrigins");
++        // Unused entries must read as "no origin", not as whatever was in the caller's array.
++        if !origins.is_null() {
++            unsafe { std::slice::from_raw_parts_mut(origins, origin_count as usize) }
++                .fill(vr::k_ulInvalidInputValueHandle);
++        }
+         vr::EVRInputError::None
+     }
+     fn TriggerHapticVibrationAction(
+diff --git a/src/overlay.rs b/src/overlay.rs
+index 5c72a06..effbbfa 100644
+--- a/src/overlay.rs
++++ b/src/overlay.rs
+@@ -32,6 +32,13 @@ pub struct OverlayMan {
+     skybox: RwLock<Vec<OverlayKey>>,
+ }
+ 
++const FULL_BOUNDS: vr::VRTextureBounds_t = vr::VRTextureBounds_t {
++    uMin: 0.0,
++    vMin: 0.0,
++    uMax: 1.0,
++    vMax: 1.0,
++};
++
+ #[derive(derive_more::Deref)]
+ struct RealSessionData<'a>(std::sync::RwLockReadGuard<'a, std::mem::ManuallyDrop<SessionData>>);
+ 
+@@ -78,6 +85,12 @@ impl OverlayMan {
+ 
+         self.clear_skybox();
+ 
++        // Take the session before the overlay locks, like the frame thread does for get_layers.
++        // Getting it may restart the session, and that waits for the frame thread to let go.
++        let session_data = self
++            .get_real_session_data(textures.first().unwrap(), FULL_BOUNDS)
++            .map_err(|_| vr::EVRCompositorError::InvalidTexture)?;
++
+         let mut overlays = self.overlays.write().unwrap();
+         let mut skybox = self.skybox.write().unwrap();
+ 
+@@ -89,8 +102,8 @@ impl OverlayMan {
+                 let key = overlays.insert(Overlay::new(name.clone(), name));
+                 let overlay = overlays.get_mut(key).unwrap();
+ 
+-                self.get_real_session_data(texture, overlay.bounds)
+-                    .and_then(|data| overlay.set_texture(key, data, *texture))
++                overlay
++                    .set_texture(key, &session_data, *texture)
+                     .map_err(|_| vr::EVRCompositorError::InvalidTexture)?;
+                 overlay.visible = true;
+                 overlay.width = SKYBOX_SIZE; // for equirect this becomes radius
+@@ -104,8 +117,8 @@ impl OverlayMan {
+                     let name = CString::new(format!("__xrizer_skybox_{idx}")).unwrap();
+                     let key = overlays.insert(Overlay::new(name.clone(), name));
+                     let overlay = overlays.get_mut(key).unwrap();
+-                    self.get_real_session_data(texture, overlay.bounds)
+-                        .and_then(|data| overlay.set_texture(key, data, *texture))
++                    overlay
++                        .set_texture(key, &session_data, *texture)
+                         .map_err(|_| vr::EVRCompositorError::InvalidTexture)?;
+                     overlay.visible = true;
+                     overlay.width = SKYBOX_SIZE * 2.0;
+@@ -490,12 +503,7 @@ impl Overlay {
+             visible: false,
+             kind: OverlayKind::Quad,
+             z_order: 0,
+-            bounds: vr::VRTextureBounds_t {
+-                uMin: 0.0,
+-                vMin: 0.0,
+-                uMax: 1.0,
+-                vMax: 1.0,
+-            },
++            bounds: FULL_BOUNDS,
+             transform: None,
+             compositor: None,
+             rect: None,
+@@ -505,7 +513,7 @@ impl Overlay {
+     fn set_texture(
+         &mut self,
+         key: OverlayKey,
+-        session_data: RealSessionData<'_>,
++        session_data: &RealSessionData<'_>,
+         texture: vr::Texture_t,
+     ) -> Result<(), vr::EVROverlayError> {
+         let backend = match &self.compositor {
+@@ -595,7 +603,7 @@ impl Overlay {
+ 
+         let backend = self.compositor.as_mut().unwrap();
+         let extent = backend.with_any_graphics_mut::<set_swapchain_texture>((
+-            &session_data,
++            session_data,
+             self.bounds,
+             swapchains,
+             key,
+@@ -742,34 +750,36 @@ impl vr::IVROverlay028_Interface for OverlayMan {
+         handle: vr::VROverlayHandle_t,
+         texture: *const vr::Texture_t,
+     ) -> vr::EVROverlayError {
+-        get_overlay!(self, handle, mut overlay);
++        let bounds = {
++            get_overlay!(self, handle, overlay);
++            overlay.bounds
++        };
+         if texture.is_null() {
+-            vr::EVROverlayError::InvalidParameter
+-        } else {
+-            let texture = unsafe { texture.read() };
+-            let key = OverlayKey::from(KeyData::from_ffi(handle));
+-
+-            match self.get_real_session_data(&texture, overlay.bounds) {
+-                Err(e) => {
+-                    debug!(
+-                        "failed to get real session data for overlay texture {:?}: {e:?}",
+-                        overlay.name
+-                    );
+-                    e
+-                }
+-                Ok(data) => match overlay.set_texture(key, data, texture) {
+-                    Err(e) => {
+-                        debug!(
+-                            "failed to set overlay texture for {:?}: {e:?}",
+-                            overlay.name
+-                        );
+-                        e
+-                    }
+-                    Ok(_) => {
+-                        debug!("set overlay texture for {:?}", overlay.name);
+-                        vr::EVROverlayError::None
+-                    }
+-                },
++            return vr::EVROverlayError::InvalidParameter;
++        }
++        let texture = unsafe { texture.read() };
++        let key = OverlayKey::from(KeyData::from_ffi(handle));
++
++        // Same lock order as in set_skybox: the session first, then the overlays.
++        let session_data = match self.get_real_session_data(&texture, bounds) {
++            Ok(data) => data,
++            Err(e) => {
++                debug!("failed to get real session data for overlay texture {handle}: {e:?}");
++                return e;
++            }
++        };
++        get_overlay!(self, handle, mut overlay);
++        match overlay.set_texture(key, &session_data, texture) {
++            Err(e) => {
++                debug!(
++                    "failed to set overlay texture for {:?}: {e:?}",
++                    overlay.name
++                );
++                e
++            }
++            Ok(_) => {
++                debug!("set overlay texture for {:?}", overlay.name);
++                vr::EVROverlayError::None
+             }
+         }
+     }
