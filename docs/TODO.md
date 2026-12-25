@@ -13,7 +13,7 @@
 
 ## A. 進行中
 
-- **雙顯卡：第二張卡畫一張的時間接近一格就不穩（§VR-ARRIVAL-JITTER）** — 超過 72% 已會自動降算圖比例。差：偶發主機整段停 40～60 ms，看 `[VIPLE-HOST-STALL]` 停在哪一步。
+- **雙顯卡：第二張卡畫一張的時間接近一格就不穩（§VR-ARRIVAL-JITTER）** — 超過 72% 已會自動降算圖比例。差：偶發主機整段停 40～60 ms，看 `[VIPLE-HOST-STALL]` 停在哪一步；12 分鐘長場出現過一次 670 ms 停在遊戲拿到畫布到交回之間，修掉 layer 洗版後五場各 100 秒沒再出現，原因未定，再看到先查 `[VIPLE-XR-RT] hitch`。
 - **頭盔的 AV1 解碼器偶爾卡約 205 ms（§VR-AV1）** — 差：用 `--dump-bitstream` 錄到一次，再用 `decode-bench --fps 144` 重播；會卡就縮小到哪種畫面結構，不會卡就回報 Valve。
 - **頭盔 SteamVR 合成器偶爾被看門狗中止** — 已回報 https://github.com/ValveSoftware/SteamVR-for-Linux/issues/1141，等回覆。2.1.205 改了收尾順序；再發生時拿 `[VIPLE-XR-EXIT]` 跟正常場次比。
 - **Quest 版改成移植 Frame 版** — 差：配戴看注視點位置與接縫、影片庫雷射操作；區網影片庫；影像零複製。
