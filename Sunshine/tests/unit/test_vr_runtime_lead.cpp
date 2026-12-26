@@ -576,8 +576,15 @@ TEST(VrRuntimeLeadHead, GapDuplicateAndBackwardSamples) {
   float v51[3] {5.1f, 0.0f, 0.0f};
   a.on_sample(v51, after_gap + k_step_576_ns);
   EXPECT_GT(a.lin[0], 0.0f);
-  // 時刻倒退：同樣歸零重來
-  a.on_sample(v, after_gap + k_step_576_ns - 1'000'000);
+  // 小幅倒退（時鐘對映往下修正）：估計留著，只換基準——下一筆同速度的樣本算出來是減速中，不是從舊基準暴衝
+  const float kept = a.lin[0];
+  a.on_sample(v51, after_gap + k_step_576_ns - 5'000'000);
+  EXPECT_EQ(a.lin[0], kept);
+  a.on_sample(v51, after_gap + 2 * k_step_576_ns - 5'000'000);
+  EXPECT_LT(a.lin[0], kept);
+  EXPECT_GT(a.lin[0], 0.9f * kept);
+  // 倒退超過 30 ms：換了時鐘，歸零重來
+  a.on_sample(v, after_gap - 40'000'000);
   EXPECT_EQ(a.lin[0], 0.0f);
   // 30 ms 正好不算空窗（> 30 才重來）
   const int64_t base = after_gap + 10'000'000;

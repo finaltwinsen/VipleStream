@@ -390,7 +390,7 @@ namespace vr::runtime_lead {
   public:
     static constexpr double k_acc_tau_s = 0.030;  ///< 一階平滑的時間常數 τ_a
     static constexpr double k_dt_min_s = 0.0003;  ///< 小於這個值（含同一筆重複）不更新，保留上一筆當基準
-    static constexpr double k_dt_max_s = 0.030;   ///< 大於這個值（空窗）或時刻倒退：歸零、以這一筆重新開始
+    static constexpr double k_dt_max_s = 0.030;   ///< 大於這個值（空窗），或倒退超過這個值：歸零、以這一筆重新開始
     static constexpr uint64_t k_dt_min_ns = 300000;
     static constexpr uint64_t k_dt_max_ns = 30000000;
     static constexpr double k_acc_max = 20.0;  ///< 長度上限（m/s²）；超過時等比縮放，不逐軸夾
@@ -425,7 +425,16 @@ namespace vr::runtime_lead {
         return;
       }
       if (pose_time_ns < prev_time_ns_) {
-        restart(lin_vel, pose_time_ns);  // 時刻倒退：舊狀態不可信
+        if (static_cast<uint64_t>(prev_time_ns_) - static_cast<uint64_t>(pose_time_ns) <= k_dt_max_ns) {
+          // 小幅倒退是時鐘對映往下修正造成的（樣本本身照順序）：只換基準、留著估計。歸零的話要約 30 ms 才估得回來，
+          // 外地線路上修正又多，加速度會一直斷掉
+          prev_time_ns_ = pose_time_ns;
+          for (int i = 0; i < 3; ++i) {
+            prev_v_[i] = static_cast<double>(lin_vel[i]);
+          }
+          return;
+        }
+        restart(lin_vel, pose_time_ns);  // 倒退很多：換了時鐘，舊狀態不可信
         return;
       }
       const uint64_t dt_ns = static_cast<uint64_t>(pose_time_ns) - static_cast<uint64_t>(prev_time_ns_);
