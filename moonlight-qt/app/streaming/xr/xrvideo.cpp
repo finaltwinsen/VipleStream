@@ -7586,12 +7586,12 @@ static void fillTileSrc(TileSrc* s, const pl_frame* f, int e, int n, int tw, int
 }
 
 // --vr-sharpen（dev，§SHARPEN-COST）：0＝開（能 gather 就用 gather，預設）、1＝開但固定用原本的 textureOffset（A/B 用）、
-// 2＝關（真的不取鄰點、不跑 CAS；補幀那張也關）。命令列寫進 StreamingPreferences（不存設定），這裡第一次用到時讀一次
+// 2＝關（真的不取鄰點、不跑 CAS；補幀那張也關）、3＝開但補的那張不補雙線性吃掉的細節（§VR-SYNTH-DEBLUR 的 A/B）。命令列寫進 StreamingPreferences（不存設定），這裡第一次用到時讀一次
 static int readSharpenMode()
 {
     const StreamingPreferences* prefs = StreamingPreferences::get();
     const int m = prefs != nullptr ? prefs->vrSharpenMode : 0;
-    return m >= 0 && m <= 2 ? m : 0;
+    return m >= 0 && m <= 3 ? m : 0;
 }
 
 // 下排注視點那兩塊的邊緣漸層，照 Steam 自己的 OpenXR 客戶端（Quest 版 Steam Link，libvrlink_scene.so 內嵌的 GLSL）：
@@ -8034,7 +8034,7 @@ color = vec4(vec3(acc / 16.0), 1.0);
 // 中心點是雙線性取樣，四個鄰點是同一個座標各偏一個像素。位移是 0 時（靜止畫面）取到的五點和真幀完全相同。
 // 鄰點最多跨到隔壁那一塊一個像素，和真幀一樣（sp 已經夾在自己那一塊內）。
 // §SHARPEN-COST：這一支維持 5 次 textureOffset（中心是小數座標的雙線性，五點合起來是 4×4 去掉四角，gather 要 4 次還要自己
-// 算雙線性，不划算），只套推薦二（黑白位準與權重改成編譯期常數）。[0]＝銳化、[1]＝--vr-sharpen off（只取中心點）
+// 算雙線性，不划算），只套推薦二（黑白位準與權重改成編譯期常數）。
 static const std::string kTilesSynthHead = std::string(R"GLSL(
 vec2 fc = gl_FragCoord.xy - vec2(0.0, vs_stop);
 bool gaze = fc.y >= vs_stile.y;
@@ -8055,9 +8055,29 @@ vec2 sp = clamp(tp + dpx, vec2(0.5), vs_stile - 0.5);
 vec2 lp = vs_crop.xy + vec2(right ? vs_stile.x : 0.0, gaze ? vs_stile.y : 0.0) + sp;
 vec2 yuv_pos = lp / vs_ysz;
 )GLSL";
-static const std::string kTilesSynthBody[2] = {
-    kTilesSynthHead + kTilesLumaOffset + "float yk = gaze ? vs_cwg : vs_cww;\n" + kTilesCasCore + kTilesTail,
-    kTilesSynthHead + kTilesLumaPlain + kTilesTail};
+// §VR-SYNTH-DEBLUR（2026-12-27）：補的那一張在小數座標取樣，雙線性會吃掉細節（位移剛好半個像素時最多，整數時沒有），
+// 真的與補的交替顯示就是一張清楚、一張糊。照小數位置把少掉的加回去再做銳化，用的是銳化本來就取好的那五點，不多取樣。
+// 實際串流畫面離線比（標準答案＝理想的小數位移再做同一段銳化）：清晰度 79% → 95%，誤差少三分之一；9 次取樣的 Catmull-Rom
+// 誤差只再少一成。0.15 是兩種銳化強度下誤差最小的一帶（0.22 起過頭）。位移是整數像素時 ph＝0，結果不變。
+// 只靠加強銳化權重做不到：權重跟著對比走，強到夠用時高對比邊緣會過衝。
+static const char* const kTilesSynthDeblur = R"GLSL(
+{
+    vec2 pf = fract(yuv_pos * vec2(textureSize(vs_y, 0)) - 0.5);
+    float ph = 2.0 * dot(pf, 1.0 - pf);
+    yy = clamp(yy + 0.15 * ph * (4.0 * yy - ya - yb - yd - ye), 0.0, 1.0);
+}
+)GLSL";
+// [0]＝銳化、[1]＝--vr-sharpen off（只取中心點）、[2]＝--vr-sharpen blurry-synth（A/B 用：不補雙線性吃掉的細節）
+static std::string tilesSynthBodyWith(const std::string& head, int variant)
+{
+    if (variant == 1) {
+        return head + kTilesLumaPlain + kTilesTail;
+    }
+    return head + kTilesLumaOffset + (variant == 0 ? kTilesSynthDeblur : "") + "float yk = gaze ? vs_cwg : vs_cww;\n" + kTilesCasCore +
+           kTilesTail;
+}
+static const std::string kTilesSynthBody[3] = {tilesSynthBodyWith(kTilesSynthHead, 0), tilesSynthBodyWith(kTilesSynthHead, 1),
+                                               tilesSynthBodyWith(kTilesSynthHead, 2)};
 
 // §VR-FRUC-SRV：tiles 模式均勻 RG16F 無深度輕量 4-tap 前景選格（對齊離線 warp_server_snap_bgra，靜止區跳過分支）
 static const std::string kTilesSynthFastHead = R"GLSL(
@@ -8098,9 +8118,8 @@ vec2 sp = clamp(tp + dpx, vec2(0.5), vs_stile - 0.5);
 vec2 lp = vs_crop.xy + vec2(right ? vs_stile.x : 0.0, gaze ? vs_stile.y : 0.0) + sp;
 vec2 yuv_pos = lp / vs_ysz;
 )GLSL";
-static const std::string kTilesSynthFastBody[2] = {
-    kTilesSynthFastHead + kTilesLumaOffset + "float yk = gaze ? vs_cwg : vs_cww;\n" + kTilesCasCore + kTilesTail,
-    kTilesSynthFastHead + kTilesLumaPlain + kTilesTail};
+static const std::string kTilesSynthFastBody[3] = {tilesSynthBodyWith(kTilesSynthFastHead, 0), tilesSynthBodyWith(kTilesSynthFastHead, 1),
+                                                   tilesSynthBodyWith(kTilesSynthFastHead, 2)};
 
 // §VR-SYNTH-SHARED：合成那一張寫在自己的普通高度 swapchain（排法和真的同一張：上排全視野、下排注視點）。
 // 真的那一張已經由 caller 畫在另一條，這裡不再先畫一次真的。傳回 false＝這一條需要 caller 退回畫真的（合成關掉）。
@@ -8313,7 +8332,7 @@ bool XrVideo::renderTilesSynth(pl_frame* mapped, const pl_frame* targetProto, pl
         }
         pl_custom_shader cs = {};
         cs.description = "viple vr synth combine";
-        cs.body = (fastSrvMv ? kTilesSynthFastBody : kTilesSynthBody)[sharpen ? 0 : 1].c_str();
+        cs.body = (fastSrvMv ? kTilesSynthFastBody : kTilesSynthBody)[m_SharpenMode == 2 ? 1 : m_SharpenMode == 3 ? 2 : 0].c_str();
         cs.input = PL_SHADER_SIG_NONE;
         cs.output = PL_SHADER_SIG_COLOR;
         cs.descriptors = dd;

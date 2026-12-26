@@ -816,8 +816,9 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
     parser.addChoiceOption("vr-sharpen", "(dev) PCVR with gaze tiles: headset-side luma sharpening (not saved): "
                            "on = sharpen, luma fetched with 2 textureGather when the format allows it (default); "
                            "offset = sharpen with the 5-sample textureOffset fetch (A/B against on); "
-                           "off = no sharpening at all, the neighbour fetch is skipped (real and synthesized frames)",
-                           QStringList() << "on" << "offset" << "off");
+                           "off = no sharpening at all, the neighbour fetch is skipped (real and synthesized frames); "
+                           "blurry-synth = sharpen, but do not restore the detail synthesized frames lose to resampling (A/B against on)",
+                           QStringList() << "on" << "offset" << "off" << "blurry-synth");
     parser.addChoiceOption("vr-yuv-direct", "(dev) PCVR without foveation: how the decoded picture is drawn (not saved): "
                            "on = one pass per eye straight from the YUV planes, real and synthesized frames (default); "
                            "off = the older libplacebo conversion through an RGB image; "
@@ -1332,7 +1333,7 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
     if (parser.isSet("vr-sharpen")) {
         // §SHARPEN-COST（dev）：頭盔端亮度銳化的 A/B（off 真的跳過鄰點取樣，量銳化本身的 GPU 與功耗）
         const QString v = parser.getChoiceOptionValue("vr-sharpen").toLower();
-        preferences->vrSharpenMode = v == "off" ? 2 : v == "offset" ? 1 : 0;
+        preferences->vrSharpenMode = v == "blurry-synth" ? 3 : v == "off" ? 2 : v == "offset" ? 1 : 0;
     }
     if (parser.isSet("vr-yuv-direct")) {
         const QString v = parser.getChoiceOptionValue("vr-yuv-direct").toLower();
