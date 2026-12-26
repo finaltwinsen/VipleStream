@@ -489,6 +489,20 @@ private:
     bool tilesFor(int fw, int fh, int* tw, int* th, int* rw, int* rh) const;
     // §VR-FOVEA-TILES：整張 1:1 轉進 swapchain（同樣的排法），注視點那兩塊的邊緣做 alpha 漸層（預乘、線性光）。
     // §VR-DUAL-TILES-YUV：m_DualRight 有值時每隻眼一趟
+    // 直接讀解碼平面期間借用畫面（Vulkan 解碼的要 acquire／release），說明在 xrvideo.cpp
+    class PlaneUse {
+    public:
+        PlaneUse(XrVideo* v, pl_frame* mapped);
+        ~PlaneUse();
+        PlaneUse(const PlaneUse&) = delete;
+        PlaneUse& operator=(const PlaneUse&) = delete;
+
+    private:
+        XrVideo* m_V;
+        pl_frame* m_Eyes[2];
+        bool m_Held[2] = {false, false};
+    };
+    int m_PlaneUseDepth = 0;  // 只有影像 render thread 用
     bool renderTiles(pl_frame* mapped, const pl_frame* targetProto, pl_tex swTex, int tw, int th, const char** why);
     // §VR-SYNTH＋§VR-FOVEA-TILES（2026-11-11）：分塊畫面的補幀（swapchain 兩倍高，下半是合成的那一張，同樣的排法）
     bool renderTilesSynth(pl_frame* mapped, const pl_frame* targetProto, pl_tex swTex, int tw, int th, int rw, int rh,

@@ -5336,6 +5336,16 @@ if (!bottom && !(vs_k0 > 0.0)) {
     s.x = clamp(s.x, xmin, xmin + 0.5 - 1.0 / tsz.x);
     s.y = clamp(s.y, 0.5 / tsz.y, 1.0 - 0.5 / tsz.y);
     color = texture(vs_full, s);
+#ifdef VS_DEBLUR
+    // §VR-SYNTH-DEBLUR：同 kTilesSynthDeblur，這條讀的是轉好的 RGB。沒有定義 VS_DEBLUR＝--vr-sharpen blurry-synth（與測試比對舊路）
+    {
+        vec2 pf = fract(s * tsz - 0.5);
+        float ph = 2.0 * dot(pf, 1.0 - pf);
+        vec3 ns = textureOffset(vs_full, s, ivec2(0, -1)).rgb + textureOffset(vs_full, s, ivec2(-1, 0)).rgb +
+                  textureOffset(vs_full, s, ivec2(1, 0)).rgb + textureOffset(vs_full, s, ivec2(0, 1)).rgb;
+        color.rgb = clamp(color.rgb + 0.15 * ph * (4.0 * color.rgb - ns), 0.0, 1.0);
+    }
+#endif
 }
 )GLSL";
 
@@ -5390,6 +5400,16 @@ if (!bottom && !(vs_k0 > 0.0)) {
     s.x = clamp(s.x, xmin, xmin + 0.5 - 1.0 / tsz.x);
     s.y = clamp(s.y, 0.5 / tsz.y, 1.0 - 0.5 / tsz.y);
     color = texture(vs_full, s);
+#ifdef VS_DEBLUR
+    // §VR-SYNTH-DEBLUR：同 kTilesSynthDeblur，這條讀的是轉好的 RGB。沒有定義 VS_DEBLUR＝--vr-sharpen blurry-synth（與測試比對舊路）
+    {
+        vec2 pf = fract(s * tsz - 0.5);
+        float ph = 2.0 * dot(pf, 1.0 - pf);
+        vec3 ns = textureOffset(vs_full, s, ivec2(0, -1)).rgb + textureOffset(vs_full, s, ivec2(-1, 0)).rgb +
+                  textureOffset(vs_full, s, ivec2(1, 0)).rgb + textureOffset(vs_full, s, ivec2(0, 1)).rgb;
+        color.rgb = clamp(color.rgb + 0.15 * ph * (4.0 * color.rgb - ns), 0.0, 1.0);
+    }
+#endif
 }
 )GLSL";
 
@@ -5720,6 +5740,31 @@ pl_shader_desc sampledTex(const char* name, pl_tex tex)
 }  // namespace
 
 static int readSharpenMode();  // --vr-sharpen（dev），定義在 §VR-SHARPEN 那一段
+
+// 自己讀解碼平面（不經過 pl_render_image）的函式一進來就建一個。Vulkan 解碼的畫面要先 acquire 才能讀、讀完要 release 還給解碼器，
+// pl_render_image 會自己做；少了這一步 libplacebo 會 assert（!tex_vk->held）中止整個程式。其他來源（DRM_PRIME、D3D11、
+// AHardwareBuffer）沒有這兩個 callback，什麼都不做。acquire 會鎖住那張畫面、不能重入：同一條執行緒巢狀使用時只有最外層做；
+// 存在期間不可以對同一張畫面呼叫 pl_render_image
+XrVideo::PlaneUse::PlaneUse(XrVideo* v, pl_frame* mapped)
+    : m_V(v), m_Eyes{mapped, const_cast<pl_frame*>(v->m_DualRight)}
+{
+    if (m_V->m_PlaneUseDepth++ > 0) {
+        return;
+    }
+    for (int e = 0; e < 2; e++) {
+        m_Held[e] = m_Eyes[e] != nullptr && m_Eyes[e]->acquire != nullptr && m_Eyes[e]->acquire(m_V->m_Vulkan->gpu, m_Eyes[e]);
+    }
+}
+
+XrVideo::PlaneUse::~PlaneUse()
+{
+    m_V->m_PlaneUseDepth--;
+    for (int e = 1; e >= 0; e--) {
+        if (m_Held[e] && m_Eyes[e]->release != nullptr) {
+            m_Eyes[e]->release(m_V->m_Vulkan->gpu, m_Eyes[e]);
+        }
+    }
+}
 
 bool XrVideo::serverMvOnly() const
 {
@@ -6853,8 +6898,9 @@ bool XrVideo::renderSynth(pl_frame* mapped, const pl_frame* targetProto, pl_tex 
         kv[7].dynamic = true;
         pl_custom_shader cs = {};
         cs.description = "viple vr synth combine";
-        static const std::string s_CombineHeader = std::string(kFovHeader) + kFovSlopeHeader;  // §SYNTH-FOV-FOLD 要斜率
-        cs.header = s_CombineHeader.c_str();
+        static const std::string s_CombineHeader[2] = {std::string(kFovHeader) + kFovSlopeHeader,  // §SYNTH-FOV-FOLD 要斜率
+                                                       std::string("#define VS_DEBLUR 1\n") + kFovHeader + kFovSlopeHeader};
+        cs.header = s_CombineHeader[readSharpenMode() != 3 ? 1 : 0].c_str();
         cs.body = fastSrvMv ? kCombineFastBody.c_str() : kCombineBody.c_str();
         cs.input = PL_SHADER_SIG_NONE;
         cs.output = PL_SHADER_SIG_COLOR;
@@ -7182,6 +7228,7 @@ bool XrVideo::renderUnwarpYuv(pl_frame* mapped, const pl_frame* targetProto, pl_
         *why = "planes are not linearly sampleable";
         return false;
     }
+    PlaneUse planes(this, mapped);
     const float yw = static_cast<float>(ty->params.w);
     const float yh = static_cast<float>(ty->params.h);
     const float cw = static_cast<float>(tc->params.w);
@@ -7643,6 +7690,7 @@ bool XrVideo::renderInsets(pl_frame* mapped, pl_tex swTex, int top, int iw, int 
     if (mapped->num_planes != 2 || mapped->planes[0].texture == nullptr || mapped->planes[1].texture == nullptr) {
         return false;
     }
+    PlaneUse planes(this, mapped);
     const pl_plane& pc = mapped->planes[1];
     const pl_tex ty = mapped->planes[0].texture;
     const pl_tex tc = pc.texture;
@@ -7787,6 +7835,7 @@ bool XrVideo::renderTiles(pl_frame* mapped, const pl_frame* targetProto, pl_tex 
             return false;
         }
     }
+    PlaneUse planes(this, mapped);
     float tile[2] = {static_cast<float>(tw), static_cast<float>(th)};
     float enc = m_Mode == TargetMode::SrgbMutable ? 1.0f : 0.0f;
     float gzy = tile[1];          // 注視點那一排從這一列開始（這一趟從 swapchain 的 (0,0) 畫起）
@@ -8188,6 +8237,7 @@ bool XrVideo::renderTilesSynth(pl_frame* mapped, const pl_frame* targetProto, pl
     }
 
     // renderTiles 已經檢查過平面的排法；這裡直接取用
+    PlaneUse planes(this, mapped);
     const pl_frame* const eyes[2] = {mapped, m_DualRight};
     TileSrc src[2];
     for (int e = 0; e < n; e++) {
