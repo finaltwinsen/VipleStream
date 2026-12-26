@@ -16,6 +16,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <vector>
 
 namespace {
@@ -457,4 +458,275 @@ TEST(VrRuntimeLead, RetuneFollowsTheDisplayPeriod) {
     t.on_pose_lag(-300, 100, 60);
   }
   EXPECT_EQ(t.current_us(), start + (11111 - k_144_us) - rl::k_session_drift_us);
+}
+
+// ── §VR-HEAD-SMOOTH（2026-12-26）：頭部線加速度估計與 HeadAcc 發布 ──────────────────────────────────────
+namespace {
+  constexpr double k_pi = 3.14159265358979323846;
+  constexpr int64_t k_step_576_ns = 1736111;  // 約 576 Hz 的姿態間隔
+}
+
+TEST(VrRuntimeLeadHead, SineTracksAnalyticWithThirtyMsLag) {
+  rl::head_acc_t a;
+  constexpr double A = 0.05;  // 5 cm 擺幅
+  const double w = 2.0 * k_pi * 1.0;  // 1 Hz
+  const double dt = 1.0 / 576.0;
+  std::vector<double> ts, vals;
+  for (int i = 0; i < 3 * 576; ++i) {
+    const int64_t t_ns = std::llround((double) i * dt * 1e9);
+    const double t = (double) t_ns * 1e-9;
+    const float v[3] {static_cast<float>(A * w * std::cos(w * t)), 0.0f, 0.0f};
+    a.on_sample(v, t_ns);
+    if (t >= 1.5) {
+      ts.push_back(t);
+      vals.push_back(a.lin[0]);
+    }
+  }
+  ASSERT_GT(ts.size(), 500u);
+  // 以 o = C·sin(wt) + D·cos(wt) 擬合，相位落後＝(π − φ)/w；解析加速度是 −A·w²·sin(wt)
+  double Sss = 0, Scc = 0, Ssc = 0, Sso = 0, Sco = 0;
+  for (size_t i = 0; i < ts.size(); ++i) {
+    const double s = std::sin(w * ts[i]);
+    const double c = std::cos(w * ts[i]);
+    Sss += s * s;
+    Scc += c * c;
+    Ssc += s * c;
+    Sso += s * vals[i];
+    Sco += c * vals[i];
+  }
+  const double det = Sss * Scc - Ssc * Ssc;
+  ASSERT_GT(det, 0.0);
+  const double C = (Sso * Scc - Sco * Ssc) / det;
+  const double D = (Sco * Sss - Sso * Ssc) / det;
+  const double amp = std::hypot(C, D);
+  const double phi = std::atan2(D, C);
+  const double lag_s = (k_pi - phi) / w;
+  EXPECT_NEAR(lag_s, rl::head_acc_t::k_acc_tau_s, 0.005) << "一階平滑 τ＝30 ms 的相位延遲約 30 ms";
+  EXPECT_NEAR(amp, A * w * w, 0.1 * A * w * w);
+  double max_err = 0.0;
+  for (size_t i = 0; i < ts.size(); ++i) {
+    const double analytic = -A * w * w * std::sin(w * (ts[i] - rl::head_acc_t::k_acc_tau_s));
+    max_err = std::max(max_err, std::abs(vals[i] - analytic));
+  }
+  EXPECT_LT(max_err, 0.1) << "與解析加速度（延遲 30 ms）的最大誤差 " << max_err << " m/s²";
+}
+
+TEST(VrRuntimeLeadHead, SampleRate576And144AgreeWithinTenPercent) {
+  const double w = 2.0 * k_pi * 1.0;
+  constexpr double A = 0.05;
+  auto run = [&](int rate) {
+    rl::head_acc_t a;
+    std::vector<double> out;
+    const int stride = rate / 144;
+    for (int i = 0; i <= rate * 2; ++i) {
+      const int64_t t_ns = std::llround((double) i / rate * 1e9);
+      const double t = (double) t_ns * 1e-9;
+      const float v[3] {static_cast<float>(A * w * std::cos(w * t)), 0.0f, 0.0f};
+      a.on_sample(v, t_ns);
+      if (i % stride == 0 && t >= 1.0) {
+        out.push_back(a.lin[0]);
+      }
+    }
+    return out;
+  };
+  const auto hi = run(576);
+  const auto lo = run(144);
+  ASSERT_EQ(hi.size(), lo.size());
+  ASSERT_GT(hi.size(), 100u);
+  double max_v = 0.0, max_d = 0.0;
+  for (size_t i = 0; i < hi.size(); ++i) {
+    max_v = std::max(max_v, std::abs(hi[i]));
+    max_d = std::max(max_d, std::abs(hi[i] - lo[i]));
+  }
+  EXPECT_GT(max_v, 1.0);
+  EXPECT_LT(max_d, 0.10 * max_v) << "576 Hz 與 144 Hz 最大差 " << max_d << " / " << max_v;
+}
+
+TEST(VrRuntimeLeadHead, GapDuplicateAndBackwardSamples) {
+  rl::head_acc_t a;
+  const int64_t t0 = 1'000'000'000;
+  float v[3] {0.0f, 0.0f, 0.0f};
+  a.on_sample(v, t0);
+  EXPECT_EQ(a.lin[0], 0.0f);
+  // 速度以約 10 m/s² 上升：第一個非零樣本
+  float v1[3] {0.01736111f, 0.0f, 0.0f};
+  a.on_sample(v1, t0 + k_step_576_ns);
+  const float steady = a.lin[0];
+  ASSERT_GT(steady, 0.1f);
+  // 同一筆重複：不更新、輸出逐位不變
+  a.on_sample(v1, t0 + k_step_576_ns);
+  EXPECT_EQ(a.lin[0], steady);
+  // dt < 0.3 ms 的樣本（即使速度差很多）也不更新，並保留原本的基準
+  float huge[3] {1000.0f, 0.0f, 0.0f};
+  a.on_sample(huge, t0 + k_step_576_ns + 200'000);
+  EXPECT_EQ(a.lin[0], steady);
+  // 下一筆正常樣本要從原本的基準算（速度延續 10 m/s²，不是從 1000 算）
+  float v2[3] {0.03472222f, 0.0f, 0.0f};
+  a.on_sample(v2, t0 + 2 * k_step_576_ns);
+  EXPECT_GT(a.lin[0], steady);
+  EXPECT_LT(a.lin[0], 2.0f);
+  // 空窗 > 30 ms：加速度歸零，以這一筆重新開始
+  float v5[3] {5.0f, 0.0f, 0.0f};
+  const int64_t after_gap = t0 + 2 * k_step_576_ns + 31'000'000;
+  a.on_sample(v5, after_gap);
+  EXPECT_EQ(a.lin[0], 0.0f);
+  EXPECT_EQ(a.lin[1], 0.0f);
+  EXPECT_EQ(a.lin[2], 0.0f);
+  // 回來的下一筆照常更新（基準是空窗後那一筆）
+  float v51[3] {5.1f, 0.0f, 0.0f};
+  a.on_sample(v51, after_gap + k_step_576_ns);
+  EXPECT_GT(a.lin[0], 0.0f);
+  // 時刻倒退：同樣歸零重來
+  a.on_sample(v, after_gap + k_step_576_ns - 1'000'000);
+  EXPECT_EQ(a.lin[0], 0.0f);
+  // 30 ms 正好不算空窗（> 30 才重來）
+  const int64_t base = after_gap + 10'000'000;
+  a.on_sample(v, base);
+  float v30[3] {0.5f, 0.0f, 0.0f};
+  a.on_sample(v30, base + 30'000'000);
+  EXPECT_GT(a.lin[0], 0.0f);
+}
+
+TEST(VrRuntimeLeadHead, LengthCappedByScalingNotPerAxis) {
+  rl::head_acc_t a;
+  const int64_t t0 = 2'000'000'000;
+  float v[3] {0.0f, 0.0f, 0.0f};
+  a.on_sample(v, t0);
+  for (int i = 1; i <= 600; ++i) {
+    const int64_t t_ns = t0 + (int64_t) i * k_step_576_ns;
+    const double t = (double) t_ns * 1e-9;
+    const float vi[3] {static_cast<float>(30.0 * t), static_cast<float>(40.0 * t), 0.0f};  // 加速度 (30, 40, 0) → 50 m/s²
+    a.on_sample(vi, t_ns);
+    EXPECT_LE(a.length(), 20.0001);
+  }
+  EXPECT_NEAR(a.length(), 20.0, 1e-3);
+  EXPECT_NEAR(a.lin[0], 12.0, 0.02);
+  EXPECT_NEAR(a.lin[1], 16.0, 0.02);
+  EXPECT_NEAR(a.lin[2], 0.0, 1e-6);
+}
+
+TEST(VrRuntimeLeadHead, NonFiniteInputRestarts) {
+  rl::head_acc_t a;
+  const int64_t t0 = 3'000'000'000;
+  float v[3] {0.0f, 0.0f, 0.0f};
+  a.on_sample(v, t0);
+  float v1[3] {0.02f, 0.0f, 0.0f};
+  a.on_sample(v1, t0 + k_step_576_ns);
+  ASSERT_GT(a.lin[0], 0.1f);
+  float nan_v[3] {std::numeric_limits<float>::quiet_NaN(), 0.0f, 0.0f};
+  a.on_sample(nan_v, t0 + 2 * k_step_576_ns);
+  EXPECT_EQ(a.lin[0], 0.0f);
+  EXPECT_EQ(a.lin[1], 0.0f);
+  EXPECT_EQ(a.lin[2], 0.0f);
+  // 非有限樣本不當基準：下一個有限樣本重新開始（還是 0）
+  float v10[3] {10.0f, 0.0f, 0.0f};
+  a.on_sample(v10, t0 + 3 * k_step_576_ns);
+  EXPECT_EQ(a.lin[0], 0.0f);
+  float v105[3] {10.5f, 0.0f, 0.0f};
+  a.on_sample(v105, t0 + 4 * k_step_576_ns);
+  EXPECT_TRUE(std::isfinite(a.lin[0]) && std::isfinite(a.lin[1]) && std::isfinite(a.lin[2]));
+  EXPECT_GT(a.lin[0], 0.0f);
+  EXPECT_LE(a.length(), 20.0001);
+  // Inf 也當作重來
+  float inf_v[3] {0.0f, std::numeric_limits<float>::infinity(), 0.0f};
+  a.on_sample(inf_v, t0 + 5 * k_step_576_ns);
+  for (int i = 0; i < 3; ++i) {
+    EXPECT_TRUE(std::isfinite(a.lin[i]));
+    EXPECT_EQ(a.lin[i], 0.0f);
+  }
+}
+
+TEST(VrRuntimeLeadHead, PublisherResetsOnTrackingLossEpochChangeAndLeadZero) {
+  rl::publisher_t pub;
+  const uint8_t hm = viple_xr::kTrkHmd;
+  auto feed = [&](int64_t now_ns, float vx, uint8_t flags, uint16_t epoch, uint32_t lead_us) {
+    viple_xr::TrackPose pose[3] {};
+    for (auto &p : pose) {
+      p.rot[3] = 1.0f;
+    }
+    pose[0].lin_vel[0] = vx;
+    viple_xr::TrackInput in[2] {};
+    return pub.process(pose, in, flags, now_ns, now_ns, lead_us, k_144_ns, epoch);
+  };
+  const int64_t t0 = 5'000'000'000;
+  feed(t0, 0.0f, hm, 3, 40000);
+  feed(t0 + k_step_576_ns, 0.02f, hm, 3, 40000);
+  const float acc = pub.head_acc().lin[0];
+  ASSERT_GT(acc, 0.1f);
+  const auto st = pub.take_stats();
+  EXPECT_GT(st.head_acc_max, 0.1);
+  // 頭沒有在追蹤：歸零
+  feed(t0 + 2 * k_step_576_ns, 0.04f, 0, 3, 40000);
+  EXPECT_EQ(pub.head_acc().lin[0], 0.0f);
+  EXPECT_EQ(pub.head_acc().lin[1], 0.0f);
+  EXPECT_EQ(pub.head_acc().lin[2], 0.0f);
+  // 恢復追蹤：第一筆重新建立基準（輸出 0），第二筆才更新
+  feed(t0 + 3 * k_step_576_ns, 0.06f, hm, 3, 40000);
+  EXPECT_EQ(pub.head_acc().lin[0], 0.0f);
+  feed(t0 + 4 * k_step_576_ns, 0.08f, hm, 3, 40000);
+  EXPECT_GT(pub.head_acc().lin[0], 0.0f);
+  // space_epoch 改變：歸零重來
+  feed(t0 + 5 * k_step_576_ns, 0.10f, hm, 4, 40000);
+  EXPECT_EQ(pub.head_acc().lin[0], 0.0f);
+  feed(t0 + 6 * k_step_576_ns, 0.12f, hm, 4, 40000);
+  EXPECT_GT(pub.head_acc().lin[0], 0.0f);
+  // lead＝0 的提早回傳：不可留下殘值
+  feed(t0 + 7 * k_step_576_ns, 0.14f, hm, 4, 0);
+  EXPECT_EQ(pub.head_acc().lin[0], 0.0f);
+  feed(t0 + 8 * k_step_576_ns, 0.16f, hm, 4, 40000);
+  EXPECT_EQ(pub.head_acc().lin[0], 0.0f);
+  feed(t0 + 9 * k_step_576_ns, 0.18f, hm, 4, 40000);
+  EXPECT_GT(pub.head_acc().lin[0], 0.0f);
+}
+
+TEST(VrRuntimeLead, LeadZeroLeavesAllPosesAndTimeUntouched) {
+  rl::publisher_t pub;
+  const uint8_t flags = viple_xr::kTrkHmd | viple_xr::kTrkLeft | viple_xr::kTrkRight;
+  for (int i = 0; i < 8; ++i) {
+    viple_xr::TrackPose pose[3] {pose_at(0.1 * i, 2.0), pose_at(0.2 + 0.1 * i, -1.5), pose_at(-0.3 - 0.1 * i, 0.8)};
+    viple_xr::TrackInput in[2] {};
+    in[0].trigger = (i & 1) ? 0xFFFF : 0;
+    in[1].buttons = (i & 2) ? viple_xr::kBtnTrigger : 0u;
+    const viple_xr::TrackPose before[3] {pose[0], pose[1], pose[2]};
+    const viple_xr::TrackInput in_before[2] {in[0], in[1]};
+    const int64_t pt = 6'000'000'000ll + (int64_t) i * k_step_576_ns;
+    const int64_t got = pub.process(pose, in, flags, pt, pt - 1'000'000, 0, k_144_ns, 1);
+    ASSERT_EQ(got, pt);
+    ASSERT_EQ(0, std::memcmp(pose, before, sizeof(pose)));
+    ASSERT_EQ(0, std::memcmp(in, in_before, sizeof(in)));
+    ASSERT_EQ(pub.head_acc().lin[0], 0.0f);
+  }
+}
+
+TEST(VrRuntimeLead, HandsOutputBitwiseSameAsCtrlPredictor) {
+  rl::publisher_t pub;
+  vrdrv::ctrl_predictor_t ref[2];
+  viple_xr::TrackInput in[2] {};
+  const uint8_t flags = viple_xr::kTrkHmd | viple_xr::kTrkLeft | viple_xr::kTrkRight;
+  const uint32_t lead_us = 40000;
+  for (int i = 0; i < 400; ++i) {
+    const int64_t arrival = 10'000'000'000ll + (int64_t) i * 1'736'111;
+    const int64_t pose_time = arrival + 23'000'000ll;
+    const double ts = static_cast<double>(pose_time) * 1e-9;
+    viple_xr::TrackPose pose[3] {
+      pose_at(0.03 * std::sin(6.0 * ts), 0.18 * std::cos(6.0 * ts)),
+      pose_at(0.2 + 0.4 * std::sin(3.0 * ts), 1.2 * std::cos(3.0 * ts)),
+      pose_at(-0.2 + 0.35 * std::cos(2.5 * ts), -0.9 * std::sin(2.5 * ts)),
+    };
+    in[0].trigger = (i % 200 >= 50 && i % 200 < 150) ? 0xFFFF : 0;
+    in[1].buttons = (i % 120 < 30) ? viple_xr::kBtnTrigger : 0u;
+    viple_xr::TrackPose ref_pose[3] {pose[0], pose[1], pose[2]};
+    const viple_xr::TrackInput ref_in[2] {in[0], in[1]};
+    const int64_t got = pub.process(pose, in, flags, pose_time, arrival, lead_us, k_144_ns, 7);
+    ASSERT_EQ(got, pose_time - (int64_t) lead_us * 1000);
+    const double e = rl::ctrl_extrap_s(lead_us, k_144_ns, pose_time, arrival);
+    for (int h = 0; h < 2; ++h) {
+      const bool held = ref_in[h].trigger >= 0x2000 || (ref_in[h].buttons & viple_xr::kBtnTrigger) != 0;
+      viple_xr::TrackPose &p = ref_pose[1 + h];
+      ref[h].on_fresh(p.pos, p.rot, p.lin_vel, p.ang_vel, pose_time, e, held, arrival, 1000000000ll);
+      ref[h].apply(p.pos, p.rot, p.lin_vel, p.ang_vel);
+    }
+    ASSERT_EQ(0, std::memcmp(pose, ref_pose, sizeof(pose))) << "第 " << i << " 筆姿態要與 ctrl_predictor_t 逐位相同";
+    ASSERT_EQ(0, std::memcmp(in, ref_in, sizeof(in))) << "第 " << i << " 筆輸入不可被改動";
+  }
 }

@@ -355,6 +355,17 @@ namespace config {
     /// 才會動作。
     /// 開著時 WELCOME 會帶 dev 旗標（driver 才接受那個節拍模式）。只有 Windows 的 PCVR 會用到。
     bool direct_kick = false;
+    /// §VR-HEAD-SMOOTH（2026-12-26）：vr_head_smooth（enabled 預設）。走我們自己 OpenXR runtime 的場次（雙卡／Linux 全部／
+    /// Windows runtime 路徑）裡，遊戲拿到的頭部位置＝最新樣本＋速度×外插長度 E（純等速、上限 100 ms）。區網 E 約 20 ms；
+    /// 外地線路約 89 ms 而且每張在 77～100 ms 之間變，漏掉的 ½·a·E² 跟著跳（位置抖動中位數 3.6 mm）；上行停頓 50～120 ms
+    /// 時 E 撞到 100 ms 上限、位置凍住，樣本補到後一次跳回（p95 24.5 mm）。轉動有頭盔端重投影校正，位置沒有。
+    /// enabled＝server 從未扣 lead 的姿態時刻估計頭部線加速度（相鄰樣本速度差分，一階平滑 30 ms、長度上限 20 m/s²），
+    /// 寫進共享追蹤區的 HeadAcc 並帶 kHeadSmooth；runtime 用二次項修正頭部位置。disabled＝flags＝0、gain＝0，runtime
+    /// 照舊等速外插。判斷與估計在 src/vr/vr_runtime_lead.h（head_acc_t）。只在場次開始時讀，SteamVR 場次不受影響。
+    bool head_smooth = true;
+    /// §VR-HEAD-SMOOTH：vr_head_accel_gain（0–100 的整數百分比，預設 70）。寫進 HeadAcc::gain＝百分比/100，是 runtime
+    /// 二次項的比例（0＝不用加速度、100＝完全照估計值修正）。只有 vr_head_smooth 開著時有作用；改值下一場才生效。
+    int head_accel_gain = 70;
     /// §VR-A-KICK 的實驗（dev，2026-10-10）：vr_dev_kick_every_s（0 預設＝關，5–600）。每隔這麼多秒讓 driver 的 PostPresent
     /// 立刻返回 vr_dev_kick_ms 毫秒（1–200，預設 20），用來確認 host 直通的時序能不能由「多一格」推回「等遊戲這一格」
     /// （docs/steam_frame_client.md「host 直通時的兩種時序」）。開著時 WELCOME 會帶 dev 旗標（driver 才接受這個節拍模式）。

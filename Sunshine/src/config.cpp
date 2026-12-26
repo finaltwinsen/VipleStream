@@ -1845,6 +1845,9 @@ namespace config {
     vr_opt::int_strict_f(vars, "vr_render_target_max", vr.render_target_max, 1000, 8192, false);
     // §VR-DIRECT-KICK：兩個平台都認得這個 key（Linux 沒有 PCVR，設了沒有作用，但不會被當成不認得的選項）
     vr_opt::bool_strict_f(vars, "vr_direct_kick", vr.direct_kick);
+    // §VR-HEAD-SMOOTH（2026-12-26）：走我們 OpenXR runtime 的場次，頭部位置外插的加速度修正開關與比例（0–100%）
+    vr_opt::bool_strict_f(vars, "vr_head_smooth", vr.head_smooth);
+    vr_opt::int_strict_f(vars, "vr_head_accel_gain", vr.head_accel_gain, 0, 100, false);
     vr_opt::int_strict_f(vars, "vr_dev_kick_every_s", vr.dev_kick_every_s, 5, 600, true);
     vr_opt::int_strict_f(vars, "vr_dev_kick_ms", vr.dev_kick_ms, 1, 200, false);
     vr_opt::int_strict_f(vars, "vr_dev_haptic_every_ms", vr.dev_haptic_every_ms, 20, 60000, true);

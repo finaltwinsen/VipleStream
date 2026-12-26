@@ -378,6 +378,122 @@ namespace vr::runtime_lead {
     return std::clamp(e, 0.0, 0.1);
   }
 
+  /// §VR-HEAD-SMOOTH（2026-12-26）：頭部位置外插的加速度估計（STAGE 座標軸，m/s²）。
+  /// 遊戲拿到的頭部位置＝最新樣本＋速度×外插長度 E（純等速、上限 100 ms）；外地線路 E 約 89 ms 且每張在 77～100 ms
+  /// 之間變，漏掉的 ½·a·E² 就跟著跳（位置抖動中位數 3.6 mm），上行停頓撞到 100 ms 上限時位置凍住、樣本補到又一次跳回。
+  /// runtime 那端拿這裡的估計做二次項修正；這裡只估加速度，開關與 gain 由發布端填進 TrackShm::head_acc。
+  ///
+  /// 為什麼一階平滑用固定的 30 ms 時間常數、且用 1−exp(−dt/τ)：樣本率 576 Hz 與 144 Hz 差四倍，固定每樣本係數會讓
+  /// 平滑程度跟著取樣率變；用 dt 算係數才讓兩種更新率估出來的加速度相近。速度差分用未扣 lead 的姿態時刻，停頓後成批
+  /// 補到的樣本時刻彼此仍相隔約 1.7 ms，所以不會被當成重複樣本。
+  class head_acc_t {
+  public:
+    static constexpr double k_acc_tau_s = 0.030;  ///< 一階平滑的時間常數 τ_a
+    static constexpr double k_dt_min_s = 0.0003;  ///< 小於這個值（含同一筆重複）不更新，保留上一筆當基準
+    static constexpr double k_dt_max_s = 0.030;   ///< 大於這個值（空窗）或時刻倒退：歸零、以這一筆重新開始
+    static constexpr uint64_t k_dt_min_ns = 300000;
+    static constexpr uint64_t k_dt_max_ns = 30000000;
+    static constexpr double k_acc_max = 20.0;  ///< 長度上限（m/s²）；超過時等比縮放，不逐軸夾
+
+    float lin[3] {};  ///< 平滑並限幅後的加速度；估不出來時是 0
+
+    /// 清掉狀態與輸出（場次關閉、頭不在追蹤、space_epoch 改變或 lead＝0 時呼叫）
+    void reset() {
+      have_prev_ = false;
+      prev_time_ns_ = 0;
+      for (int i = 0; i < 3; ++i) {
+        prev_v_[i] = 0.0;
+        acc_[i] = 0.0;
+        lin[i] = 0.0f;
+      }
+    }
+
+    /// 每筆新樣本呼叫一次。pose_time_ns 是**未扣 lead** 的姿態時刻；lin_vel 是 STAGE 座標軸的線速度（m/s）。
+    void on_sample(const float lin_vel[3], int64_t pose_time_ns) {
+      if (lin_vel == nullptr) {
+        reset();
+        return;
+      }
+      for (int i = 0; i < 3; ++i) {
+        if (!std::isfinite(lin_vel[i])) {
+          reset();  // 非有限輸入不能當基準；下一次有限樣本重新開始
+          return;
+        }
+      }
+      if (!have_prev_) {
+        restart(lin_vel, pose_time_ns);
+        return;
+      }
+      if (pose_time_ns < prev_time_ns_) {
+        restart(lin_vel, pose_time_ns);  // 時刻倒退：舊狀態不可信
+        return;
+      }
+      const uint64_t dt_ns = static_cast<uint64_t>(pose_time_ns) - static_cast<uint64_t>(prev_time_ns_);
+      if (dt_ns > k_dt_max_ns) {
+        restart(lin_vel, pose_time_ns);  // 空窗太久：加速度歸零，以這一筆重新開始
+        return;
+      }
+      if (dt_ns < k_dt_min_ns) {
+        return;  // 重複或太近：不更新，也保留上一筆當基準
+      }
+      const double dt_s = static_cast<double>(dt_ns) * 1e-9;
+      const double g = 1.0 - std::exp(-dt_s / k_acc_tau_s);
+      double next[3];
+      for (int i = 0; i < 3; ++i) {
+        const double deriv = (static_cast<double>(lin_vel[i]) - prev_v_[i]) / dt_s;
+        next[i] = acc_[i] + (deriv - acc_[i]) * g;
+      }
+      const double len = std::sqrt(next[0] * next[0] + next[1] * next[1] + next[2] * next[2]);
+      if (len > k_acc_max && len > 0.0) {
+        const double scale = k_acc_max / len;
+        for (int i = 0; i < 3; ++i) {
+          next[i] *= scale;
+        }
+      }
+      for (int i = 0; i < 3; ++i) {
+        acc_[i] = next[i];
+        lin[i] = static_cast<float>(next[i]);
+      }
+      // float 捨入可能讓長度比上限多一兩個 ulp；再等比收回一次，確保送出去的值不超過上限
+      const float flen = std::sqrt(lin[0] * lin[0] + lin[1] * lin[1] + lin[2] * lin[2]);
+      if (flen > static_cast<float>(k_acc_max) && flen > 0.0f) {
+        const float fscale = static_cast<float>(k_acc_max) / flen;
+        for (int i = 0; i < 3; ++i) {
+          lin[i] *= fscale;
+          acc_[i] = static_cast<double>(lin[i]);
+        }
+      }
+      prev_time_ns_ = pose_time_ns;
+      for (int i = 0; i < 3; ++i) {
+        prev_v_[i] = static_cast<double>(lin_vel[i]);
+      }
+    }
+
+    const float *accel() const {
+      return lin;
+    }
+
+    double length() const {
+      return std::sqrt(static_cast<double>(lin[0]) * lin[0] + static_cast<double>(lin[1]) * lin[1] + static_cast<double>(lin[2]) * lin[2]);
+    }
+
+  private:
+    void restart(const float lin_vel[3], int64_t pose_time_ns) {
+      have_prev_ = true;
+      prev_time_ns_ = pose_time_ns;
+      for (int i = 0; i < 3; ++i) {
+        prev_v_[i] = static_cast<double>(lin_vel[i]);
+        acc_[i] = 0.0;
+        lin[i] = 0.0f;
+      }
+    }
+
+    bool have_prev_ = false;
+    int64_t prev_time_ns_ = 0;
+    double prev_v_[3] {};
+    double acc_[3] {};
+  };
+
   /// 每一筆發布到 runtime 的追蹤做的事（持有呼叫端的鎖；一個發布者一份）
   class publisher_t {
   public:
@@ -387,25 +503,45 @@ namespace vr::runtime_lead {
       double ctrl_lag_max_s = 0.0;  ///< 手比顯示時刻晚多久（扳機按著時＞0）
       double acc_max = 0.0;
       uint64_t held = 0;  ///< 有一手扳機按著的筆數
+      double head_acc_max = 0.0;  ///< 這一視窗頭部加速度估計的最大長度（m/s²）
     };
 
     void reset() {
       pred_[0].reset();
       pred_[1].reset();
+      head_acc_.reset();
+      have_epoch_ = false;
+      epoch_ = 0;
       stats_ = {};
     }
 
     /**
      * @brief lead_us＝0：完全不動（舊行為）。否則姿態時刻往前挪 lead、有追蹤的手過 ctrl_predictor_t。
      * @param now_ns 這一筆到達 server 的時刻（同 arrival 的時鐘；給 predictor 判斷停頓與扳機放開的時間）
+     * @param space_epoch client 的空間 epoch；變了頭部加速度歸零重來（身體與頭的座標系換了）
      * @return 寫進共享區的姿態時刻
      */
     int64_t process(viple_xr::TrackPose pose[3], const viple_xr::TrackInput input[2], uint8_t flags, int64_t pose_time_ns, int64_t arrival_ns,
-                    uint32_t lead_us, int64_t period_ns) {
+                    uint32_t lead_us, int64_t period_ns, uint16_t space_epoch = 0) {
       if (lead_us == 0 || pose_time_ns == 0) {
+        head_acc_.reset();  // 提早回傳也不可以留上一場／上一筆的加速度
+        have_epoch_ = false;
         return pose_time_ns;
       }
       const double e = ctrl_extrap_s(lead_us, period_ns, pose_time_ns, arrival_ns);
+      // §VR-HEAD-SMOOTH：頭部加速度用未扣 lead 的姿態時刻；頭不在追蹤或空間 epoch 換了都歸零重來
+      if (!(flags & viple_xr::kTrkHmd)) {
+        head_acc_.reset();
+        have_epoch_ = false;
+      } else {
+        if (!have_epoch_ || space_epoch != epoch_) {
+          head_acc_.reset();
+          epoch_ = space_epoch;
+          have_epoch_ = true;
+        }
+        head_acc_.on_sample(pose[0].lin_vel, pose_time_ns);
+      }
+      stats_.head_acc_max = std::max(stats_.head_acc_max, head_acc_.length());
       ++stats_.samples;
       stats_.e_sum_s += e;
       bool any_held = false;
@@ -428,6 +564,10 @@ namespace vr::runtime_lead {
       return pose_time_ns - static_cast<int64_t>(lead_us) * 1000;
     }
 
+    const head_acc_t &head_acc() const {
+      return head_acc_;
+    }
+
     stats_t take_stats() {
       const stats_t s = stats_;
       stats_ = {};
@@ -436,6 +576,9 @@ namespace vr::runtime_lead {
 
   private:
     vrdrv::ctrl_predictor_t pred_[2];
+    head_acc_t head_acc_;
+    bool have_epoch_ = false;
+    uint16_t epoch_ = 0;
     stats_t stats_;
   };
 

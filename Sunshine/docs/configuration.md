@@ -3136,8 +3136,80 @@ editing the `conf` file in a text editor. Use the examples as reference.
 
 @note{The on/off VR options ([vr_direct_kick](#vr_direct_kick) and [vr_latch_acquire](#vr_latch_acquire) above and
 `vr_ctrl_pose_offset`, `vr_angvel_local`, `vr_abr_fast`, `vr_hotspot_autoconnect`, `vr_haptic_redundancy`, `vr_multilink_hotadd`, `vr_multilink_ctrl`, `vr_multilink_repair`, `vr_multilink_repair_rtt`,
-`vr_capture_late` below) accept `enabled`/`disabled` (also `true`/`false`, `yes`/`no`, `on`/`off`, `1`/`0`; case does
+`vr_capture_late` below, and `vr_head_smooth`) accept `enabled`/`disabled` (also `true`/`false`, `yes`/`no`, `on`/`off`, `1`/`0`; case does
 not matter). Any other value is reported in the log as an invalid value and the option keeps its default.}
+
+### vr_head_smooth
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            VipleStream 2.0 (VipleStream's own OpenXR runtime): correct the head position for acceleration when
+            the runtime extrapolates it. In these sessions the game receives the newest tracking sample plus its
+            linear velocity times the extrapolation length E (constant velocity, at most 100 ms). On a local
+            network E is about 20 ms; over a remote path it is about 89 ms and varies from frame to frame between
+            77 and 100 ms, so the missing half a E squared term makes the head position jitter (median 3.6 mm).
+            When the uplink stalls for 50 to 120 ms E hits the 100 ms limit and the position freezes, then jumps
+            back once the samples arrive (95th percentile 24.5 mm). Rotation is covered by the headset's
+            reprojection, position is not. With this option enabled the host estimates the head's linear
+            acceleration from consecutive samples (using their own timestamps, before the lead is applied),
+            smooths it with a 30 ms time constant and caps its length at 20 m/s², and sends it to the runtime
+            together with [vr_head_accel_gain](#vr_head_accel_gain) in the tracking shared memory. When disabled
+            the acceleration fields are sent as off (flags and gain 0), so the runtime extrapolates at constant
+            velocity as before. The setting is read when a VR session starts; changes take effect on the next
+            session. It has no effect on sessions that use SteamVR.
+            @note{Applies to VR sessions that use VipleStream's own OpenXR runtime instead of SteamVR. Accepts
+            `enabled`/`disabled` like the on/off options below.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            enabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            vr_head_smooth = disabled
+            @endcode</td>
+    </tr>
+</table>
+
+### vr_head_accel_gain
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            VipleStream 2.0 (VipleStream's own OpenXR runtime): the fraction, as an integer percentage from 0 to
+            100, of the estimated head acceleration that the runtime uses in the quadratic position correction
+            when [vr_head_smooth](#vr_head_smooth) is enabled. 0 sends a gain of 0 (the acceleration is not used),
+            100 sends the full estimate. Values outside 0 to 100 are invalid and are ignored with a warning in the
+            log, keeping the default. The setting is read when a VR session starts; changes take effect on the
+            next session.
+            @note{Only has an effect with `vr_head_smooth = enabled` in sessions that use VipleStream's own
+            OpenXR runtime.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            70
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Range</td>
+        <td colspan="2">0-100</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            vr_head_accel_gain = 50
+            @endcode</td>
+    </tr>
+</table>
 
 ### vr_ctrl_pose_offset
 

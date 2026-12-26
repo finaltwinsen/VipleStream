@@ -69,6 +69,9 @@ namespace platf::linux_vr {
     std::mutex g_track_mu;  // 追蹤樣本（control 執行緒）與協商結果、開關（編排執行緒）都寫同一個 seqlock
     std::atomic<bool> g_cfg_wanted {false};
     uint32_t g_cfg_gen = 0;
+    // §VR-HEAD-SMOOTH：場次開始時讀一次設定（持有 g_track_mu 讀寫；每筆樣本的熱路徑不看 config）
+    bool g_head_smooth = true;
+    int g_head_accel_gain = 70;
 
     // 擷取 socket 所在的目錄：vr_linux_capture_socket 有設就用它的目錄，否則 $XDG_RUNTIME_DIR/viple-vr。
     // runtime 用自己環境的 $XDG_RUNTIME_DIR/viple-vr 找同一個目錄（跟它找 capture.sock 的規則一樣）。
@@ -526,10 +529,15 @@ namespace platf::linux_vr {
       if (open) {
         g_lead_pub.reset();  // 新的一場：加速度、扳機狀態不沿用
         g_lead_log_ns = 0;
+        // §VR-HEAD-SMOOTH：場次開始讀一次；場次中途改設定要到下一場才生效
+        g_head_smooth = config::vr.head_smooth;
+        g_head_accel_gain = std::clamp(config::vr.head_accel_gain, 0, 100);
         viple_xr::pace_open(g_pace, static_cast<uint64_t>(runtime_now_ns()));  // §VR-RT-PACE：上一場的更新率與修正不沿用
       }
       track_write_all([open](viple_xr::TrackShm &s) {
         s.session_open = open ? 1u : 0u;
+        // §VR-HEAD-SMOOTH：關閉／換場時跟其他欄位一樣清乾淨，不把上一場的加速度留給 runtime
+        s.head_acc = viple_xr::HeadAcc {};
         if (open) {
           // 新的一場：上一場的姿態與按鍵不沿用（runtime 另外看 arrival_ns 是否過期）
           s.arrival_ns = 0;
@@ -570,13 +578,13 @@ namespace platf::linux_vr {
     // ctrl_predictor_t（加速度修正、扳機按著的手不預測），和 SteamVR 路徑的 §VR-CTRL-PREDICT 一致。lead＝0（SteamVR 場次）不動
     const uint32_t lead_us = ::vr::runtime_lead::lead_us();
     const int64_t period_ns = ::vr::runtime_lead::period_ns();
-    const int64_t pose_time_ns = g_lead_pub.process(pose, input, sample.flags, sample.pose_time_ns, sample.arrival_ns, lead_us, period_ns);
+    const int64_t pose_time_ns = g_lead_pub.process(pose, input, sample.flags, sample.pose_time_ns, sample.arrival_ns, lead_us, period_ns, sample.space_epoch);
     if (lead_us != 0 && sample.arrival_ns - g_lead_log_ns >= 10'000'000'000ll) {
       if (g_lead_log_ns != 0) {
         const auto st = g_lead_pub.take_stats();
         BOOST_LOG(info) << "[VIPLE-VR-RT-LEAD] 10s: leadUs=" << lead_us << " extrapMs avg=" << (st.samples ? st.e_sum_s / (double) st.samples * 1e3 : 0.0)
                         << " ctrlLagMaxMs=" << st.ctrl_lag_max_s * 1e3 << " accMax=" << st.acc_max << " heldSamples=" << st.held << "/" << st.samples
-                        << " (§DUAL-CTRL-LAG-1214)";
+                        << " headAccMax=" << st.head_acc_max << " (§DUAL-CTRL-LAG-1214)";
       } else {
         (void) g_lead_pub.take_stats();
       }
@@ -584,6 +592,17 @@ namespace platf::linux_vr {
     }
     const bool wrote = track_write_all([&](viple_xr::TrackShm &s) {
       s.writes++;
+      // §VR-HEAD-SMOOTH：加速度寫進 runtime 讀的尾端欄位。其他寫 TrackShm 的路徑（協商結果、pace 指令、開關場次）
+      // 不會動 s.writes，所以 head_acc.writes 只在這裡跟著 s.writes 更新就會對得上；場次開關清成 0 時與舊 writes
+      // 對不上，runtime 不採用殘值。
+      const auto &hacc = g_lead_pub.head_acc();
+      for (int i = 0; i < 3; ++i) {
+        s.head_acc.lin[i] = hacc.lin[i];
+      }
+      s.head_acc.gain = g_head_smooth ? static_cast<float>(g_head_accel_gain) / 100.0f : 0.0f;
+      s.head_acc.flags = g_head_smooth ? viple_xr::kHeadSmooth : 0u;
+      s.head_acc.pad = 0;
+      s.head_acc.writes = s.writes;
       s.pose_time_ns = pose_time_ns;
       s.arrival_ns = sample.arrival_ns;
       s.sample_id = sample.sample_id;

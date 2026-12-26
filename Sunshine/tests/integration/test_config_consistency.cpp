@@ -424,6 +424,10 @@ protected:
     "vr_edge_hold_ms",
     "vr_haptic_redundancy",
 
+    // §VR-HEAD-SMOOTH：走我們 OpenXR runtime 的場次，頭部位置外插的加速度修正開關與比例（主機調校值）
+    "vr_head_accel_gain",
+    "vr_head_smooth",
+
     // vr_fovea_*、vr_gaze_fovea、vr_render_target_max：注視點編碼與算圖解析度的上限與調校
     // （vr_render_scale_pct 與 vr_render_scale_auto 在設定頁的 VR 分頁）
     "vr_fovea_gaze_slew_dps",
