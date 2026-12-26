@@ -533,7 +533,7 @@ public:
             d = static_cast<uint32_t>(std::fabs(g - 6.0) * m_WanSigmaUs);
             if (m_WanStallUs != 0) {
                 while (nowUs + d >= m_WanEndUs) {
-                    const uint64_t from = (std::max)(m_WanEndUs, nowUs > 1000000ull ? nowUs - 1000000ull : 0ull);
+                    const uint64_t from = (std::max<uint64_t>)(m_WanEndUs, nowUs > 1000000ull ? nowUs - 1000000ull : 0ull);
                     m_WanFromUs = from + expoUs(m_WanEveryUs);
                     m_WanEndUs = m_WanFromUs + expoUs(m_WanStallUs) + 1u;
                 }
