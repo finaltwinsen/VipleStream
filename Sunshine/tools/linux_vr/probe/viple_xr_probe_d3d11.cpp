@@ -571,6 +571,7 @@ namespace {
     empty.magic = viple_xr::kTrackMagic;
     empty.version = viple_xr::kTrackVersion;
     vr_head_probe::publish_track(trk, empty);
+    static vr_head_probe::CloseAtExit closer {trk};
 
     XrGraphicsBindingD3D11KHR gb {XR_TYPE_GRAPHICS_BINDING_D3D11_KHR};
     gb.device = dev;
@@ -601,7 +602,7 @@ namespace {
     vr_head_probe::Accum acc;
     vr_head_probe::Check chk;
     uint64_t writes = 0;
-    size_t row_idx = 0;
+    vr_head_probe::Schedule sched {rows, nrows};
     const int64_t started = qpc_ns();
     while (qpc_ns() - started < vr_head_probe::kReplayNs) {
       if (!pump(s)) return false;
@@ -609,12 +610,11 @@ namespace {
       CHK(p_xrWaitFrame(s, nullptr, &fs));
       CHK(p_xrBeginFrame(s, nullptr));
       if (acc.ref_ns == 0) acc.ref_ns = fs.predictedDisplayTime;
-      const vr_head_replay::row_t &row = rows[row_idx % nrows];
-      row_idx++;
-      writes++;
-      const int64_t sample_ns = fs.predictedDisplayTime - (int64_t) row.extrap_us * 1000ll;
-      const viple_xr::TrackShm sm = vr_head_probe::make_sample(fs.predictedDisplayTime, sample_ns, acc.ref_ns, writes, (uint32_t) writes, on, 0.7f, qpc_ns());
-      vr_head_probe::publish_track(trk, sm);
+      int64_t sample_ns = 0;
+      if (sched.next(fs.predictedDisplayTime, acc.ref_ns, &sample_ns)) {
+        writes++;
+        vr_head_probe::publish_track(trk, vr_head_probe::make_sample(fs.predictedDisplayTime, sample_ns, acc.ref_ns, writes, (uint32_t) writes, on, 0.7f, qpc_ns()));
+      }
 
       XrViewLocateInfo li {XR_TYPE_VIEW_LOCATE_INFO};
       li.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;

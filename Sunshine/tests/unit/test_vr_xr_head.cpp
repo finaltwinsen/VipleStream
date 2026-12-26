@@ -194,7 +194,6 @@ namespace {
   ReplayResult replay(const rh::row_t *rows, size_t nrows, const SineMotion &motion, bool on, int cycles, float gain = 0.7f,
                       const NoiseBank *noise = nullptr) {
     const int64_t period_us = (int64_t) rows[nrows - 1].t_us + 13889;  // 約一個 72 Hz 週期，接回第一列時樣本時刻仍往前走
-    const int64_t total_us = period_us * cycles;
     px::head_smoother_t sm;
     std::vector<std::array<double, 2>> out;
     std::vector<double> truth_norm;
@@ -428,7 +427,7 @@ TEST(VrXrHead, SameTimeRepeatsAreBitIdenticalAndPeekDoesNotMutate) {
     const px::TrackShm changed = make_track(o);
     const px::HeadVec3 got = sm.advance(changed, t1);
     ASSERT_TRUE(same_bits(got, cached));
-    ASSERT_EQ(sm.used_sample().sample_id, 1u);  // 位置與編號都是快取那一筆
+    ASSERT_EQ(sm.used_sample().sample_id, (uint32_t) (100 + i));  // 轉動、速度、編號用當下的樣本
   }
   // 下一幀之前穿插 peek（不同樣本、不同時刻）：不得改變下一幀的結果
   px::TrackShm s2 = constant_velocity_sample(t2 - dt_e, 2, v, 0.2, 1.6, 0, true);
@@ -450,6 +449,41 @@ TEST(VrXrHead, SameTimeRepeatsAreBitIdenticalAndPeekDoesNotMutate) {
   const px::HeadVec3 got2 = sm.advance(s2, t2);
   const px::HeadVec3 want2 = ctrl.advance(s2, t2);
   ASSERT_TRUE(same_bits(got2, want2));
+}
+
+TEST(VrXrHead, LanRepeatUsesNewestSampleAndStallDoesNotLeaveSmoothing) {
+  const double v[3] {1.0, 0, 0};
+  px::head_smoother_t sm;
+  const int64_t dt = 6944444ll;
+  uint64_t w = 0;
+  int64_t t = kBaseNs + 100000000ll;
+  for (int i = 0; i < 200; i++, t += dt) (void) sm.advance(constant_velocity_sample(t - 30000000ll, ++w, v, 0, 1.6, 0, true), t);
+  // 區網同一幀再問：位置與編號都用剛到的樣本，跟沒有平滑時一樣
+  t -= dt;
+  px::TrackShm fresh = constant_velocity_sample(t - 20000000ll, ++w, v, 0, 1.6, 0, true);
+  fresh.pose[0].pos[0] += 0.01f;
+  ASSERT_TRUE(same_bits(sm.advance(fresh, t), px::head_pos_at(fresh, t)));
+  ASSERT_EQ(sm.used_sample().writes, w);
+  // 追蹤停 3 秒、照常出幀，恢復後不可以留著接軌
+  const px::TrackShm held = constant_velocity_sample(t - 20000000ll, ++w, v, 0, 1.6, 0, true);
+  for (int i = 0; i < 432; i++) (void) sm.advance(held, t += dt);
+  (void) sm.advance(constant_velocity_sample(t + dt - 20000000ll, ++w, v, 0, 1.6, 0, true), t + dt);
+  EXPECT_LT(sm.tau_s(), 0.001);
+}
+
+TEST(VrXrHead, PeekAfterNewSampleMatchesNextAdvance) {
+  // 外地停頓後補到新樣本：同一幀用別的時刻問，不可以先跳到新樣本、下一幀再跳回來
+  const double v[3] {1.0, 0, 0};
+  px::head_smoother_t sm;
+  const int64_t dt = 13888889ll;
+  uint64_t w = 0;
+  int64_t t = kBaseNs + 200000000ll;
+  for (int i = 0; i < 100; i++, t += dt) (void) sm.advance(constant_velocity_sample(t - 90000000ll, ++w, v, 0, 1.6, 0, true), t);
+  px::TrackShm fresh = constant_velocity_sample(t - 90000000ll, ++w, v, 0, 1.6, 0, true);
+  fresh.pose[0].pos[0] += 0.05f;
+  const px::HeadVec3 peeked = sm.peek(fresh, t);
+  const px::HeadVec3 next = sm.advance(fresh, t);
+  EXPECT_NEAR(peeked.x, next.x, 1e-5);
 }
 
 TEST(VrXrHead, TimestampJumpIsSmoothedToUnderThirtyPercent) {

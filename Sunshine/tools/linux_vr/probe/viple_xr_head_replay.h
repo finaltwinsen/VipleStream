@@ -102,6 +102,37 @@ namespace vr_head_probe {
     __atomic_fetch_add(&dst->seq, 1u, __ATOMIC_RELEASE);
   }
 
+  /// 結束時（正常返回或 exit()）把場次標成關閉。不收的話，之後沒有 server 時跑的程式會一直拿到最後一筆樣本。
+  /// 要宣告成 static：exit() 只會解構靜態物件。
+  struct CloseAtExit {
+    viple_xr::TrackShm *trk;
+    ~CloseAtExit() {
+      viple_xr::TrackShm empty {};
+      publish_track(trk, empty);
+    }
+  };
+
+  /// 照序列的時間找這一幀該用的樣本時刻（不是一幀吃一列：runtime 的更新率不一定是量測時的 72 Hz）。不倒退。
+  struct Schedule {
+    const vr_head_replay::row_t *rows;
+    size_t n;
+    int64_t last_ns = INT64_MIN;
+
+    /// 有新樣本時回 true
+    bool next(int64_t display_ns, int64_t ref_ns, int64_t *sample_ns) {
+      const int64_t span_us = (int64_t) rows[n - 1].t_us - (int64_t) rows[0].t_us;
+      const int64_t total_us = span_us + span_us / (int64_t) (n - 1);
+      const int64_t rel_us = (display_ns - ref_ns) / 1000 + 500;  // 半毫秒餘裕，免得週期的捨入落到前一列
+      const int64_t cycle = rel_us / total_us, in_us = rel_us % total_us;
+      size_t i = 0;
+      while (i + 1 < n && (int64_t) rows[i + 1].t_us - (int64_t) rows[0].t_us <= in_us) i++;
+      const int64_t want = ref_ns + (cycle * total_us + (int64_t) rows[i].t_us - (int64_t) rows[0].t_us - (int64_t) rows[i].extrap_us) * 1000;
+      if (last_ns != INT64_MIN && want <= last_ns + 100000) return false;  // 停頓：序列裡差不到 0.1 ms 就是同一筆
+      *sample_ns = last_ns = want;
+      return true;
+    }
+  };
+
   inline bool read_stamp(const viple_xr::StampShm *src, viple_xr::StampShm &out) {
     if (!src) return false;
     for (int n = 0; n < 6; n++) {

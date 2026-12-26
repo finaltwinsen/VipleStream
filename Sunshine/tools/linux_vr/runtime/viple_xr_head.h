@@ -298,12 +298,13 @@ namespace viple_xr {
       return detail::head_pos_old_fields(cur.pos, cur.lin_vel, cur.pose_time_ns, t_ns);
     }
 
-    // 同一個幀時刻再問：回快取裡同一份（連樣本快照也是，期間換了新樣本也一樣）。
+    // 同一個幀時刻再問：位置回快取那一個（同一幀裡不可以跳），轉動、速度、編號一律用當下的樣本——算圖前再問一次
+    // 就是為了拿較新的轉動，兩手也是當下的樣本。區網（不接軌）位置也直接用當下的樣本，跟沒有平滑時一樣。
     // 換了 space_epoch 就不算同一幀（recenter／換場要直接到位）
     if (const CacheEntry *c = find_cache_(t_ns); c && c->sample.space_epoch == cur.space_epoch) {
       stat_reask_++;
-      used_ = c->sample;
-      return c->pos;
+      used_ = cur;
+      return tau_ < kHeadMinTau ? head_pos_at(cur, t_ns) : c->pos;
     }
 
     const bool repeat = seen_recent_(t_ns);
@@ -331,11 +332,13 @@ namespace viple_xr {
     }
 
     const double e_s = cur.pose_time_ns > 0 ? ((double) t_ns - (double) cur.pose_time_ns) * 1e-9 : 0.0;
+    // 只在換了樣本時更新，而且夾在外插上限內：追蹤停住時 e_s 會一直長，算進去的話區網恢復後好幾秒都還在接軌
+    const double e_c = std::isfinite(e_s) ? std::clamp(e_s, 0.0, (double) kHeadExtrapCap) : 0.0;
     if (!have_frame_) {
-      e_avg_ = std::isfinite(e_s) ? e_s : 0.0;  // 第一筆直接採用
-    } else {
+      e_avg_ = e_c;  // 第一筆直接採用
+    } else if (cur.writes != prev_sample_.writes) {
       const double alpha = 1.0 - std::exp(-dt_s / kHeadAvgTau);
-      e_avg_ += (e_s - e_avg_) * alpha;
+      e_avg_ += (e_c - e_avg_) * alpha;
     }
     tau_ = kHeadTauMax * detail::head_clamp_unit((e_avg_ - kHeadTauMinAvg) / (kHeadTauFullAvg - kHeadTauMinAvg));
     if (!std::isfinite(tau_)) tau_ = 0.0;
@@ -385,12 +388,19 @@ namespace viple_xr {
     if (!cur.smooth) return detail::head_pos_old_fields(cur.pos, cur.lin_vel, cur.pose_time_ns, t_ns);
     const HeadVec3 base = head_pos_at(cur, t_ns);
     if (!have_frame_ || tau_ < kHeadMinTau || cur.space_epoch != prev_sample_.space_epoch) return base;
-    if (off_.x == 0.0f && off_.y == 0.0f && off_.z == 0.0f) return base;
+    // 上一幀之後換了樣本：下一次 advance 會把這段落差接起來，這裡也要一樣算，不然會先跳到新樣本、下一幀再跳回來
+    HeadVec3 pre = off_;
+    if (cur.writes != prev_sample_.writes) {
+      const HeadVec3 prev_pos = head_pos_at(prev_sample_, t_ns);
+      pre = {off_.x + prev_pos.x - base.x, off_.y + prev_pos.y - base.y, off_.z + prev_pos.z - base.z};
+    }
+    const double pre_len = std::sqrt((double) pre.x * pre.x + (double) pre.y * pre.y + (double) pre.z * pre.z);
+    if (!std::isfinite(pre_len) || pre_len > kHeadMaxOff || pre_len == 0.0) return base;
     const double dt_s = std::fabs((double) t_ns - (double) last_frame_t_ns_) * 1e-9;
     if (!std::isfinite(dt_s)) return base;
     // 用與 advance 同一個 τ 衰減；用絕對距離，早於上一幀時只會不變或變小、不放大
     const double decay = std::exp(-dt_s / tau_);
-    const HeadVec3 out {base.x + (float) (off_.x * decay), base.y + (float) (off_.y * decay), base.z + (float) (off_.z * decay)};
+    const HeadVec3 out {base.x + (float) (pre.x * decay), base.y + (float) (pre.y * decay), base.z + (float) (pre.z * decay)};
     return out;
   }
 

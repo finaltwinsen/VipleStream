@@ -257,11 +257,11 @@ private:
         int64_t run = rawR[0];
         base[0] = run;
         for (size_t i = 1; i < count; i++) {
-            run = std::max(run, rawR[i]);
+            run = (std::max)(run, rawR[i]);
             base[i] = run;
         }
         const int64_t endR = base.back();
-        const int64_t steadyStart = std::max(rawR[0], endR - m_PeriodUs);
+        const int64_t steadyStart = (std::max)(rawR[0], endR - m_PeriodUs);
         m_Start0 = rawR[0];
 
         m_Times.clear();
@@ -274,14 +274,14 @@ private:
         for (size_t i = 0; i < count; i++) {
             m_Times.push_back(times[i]);
             m_R.push_back(base[i]);
-            run = std::max(run, rawR[i]);
+            run = (std::max)(run, rawR[i]);
             m_RSteady.push_back(run);
         }
         // 接縫：從最後一列到下一個循環的第一列。下一步的 R 至少是 endR，不能倒退。
         m_Times.push_back(m_PeriodUs);
         const int64_t seamR = m_PeriodUs + steadyStart;
-        m_R.push_back(std::max(endR, seamR));
-        m_RSteady.push_back(std::max(endR, seamR));
+        m_R.push_back((std::max)(endR, seamR));
+        m_RSteady.push_back((std::max)(endR, seamR));
     }
 
     size_t m_RowCount = 0;
