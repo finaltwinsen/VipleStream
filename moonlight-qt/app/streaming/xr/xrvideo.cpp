@@ -2337,6 +2337,20 @@ bool XrVideo::mapFrame(const AVFrame* frame, pl_frame* out, pl_tex* texSet, bool
     const AVFrame* src = frame;
     AVFrame* split = nullptr;
     bool ok = false;
+#ifndef Q_OS_ANDROID
+    // 別的 VkDevice 上的影像不能用（送進 GPU 會讓裝置遺失）。PyroWave 零拷貝的那種就在我們的裝置上，照常往下走
+    if (frame->format == AV_PIX_FMT_VULKAN && frame->hw_frames_ctx != nullptr) {
+        const auto* hwfc = reinterpret_cast<const AVHWFramesContext*>(frame->hw_frames_ctx->data);
+        const auto* vk = static_cast<const AVVulkanDeviceContext*>(hwfc->device_ctx->hwctx);
+        if (vk->act_dev != m_Ctx->vkDevice()) {
+            if (!m_LoggedForeignVk) {
+                m_LoggedForeignVk = true;
+                SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR] decoded picture is on another Vulkan device - not drawn");
+            }
+            return false;
+        }
+    }
+#endif
 #ifdef HAVE_DRM
     if (frame->format == AV_PIX_FMT_DRM_PRIME) {
         const char* outcome = nullptr;

@@ -3047,6 +3047,20 @@ bool FFmpegVideoDecoder::tryInitializeRenderer(const AVCodec* decoder,
                 hwConfig ? "yes" : "no",
                 hwConfig ? (int)hwConfig->device_type : -1);
 
+#if defined(HAVE_XR_VIDEO) && LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(56, 39, 100)
+    // 交給 XR 顯示時不用 Vulkan 解碼：解碼後端自己開一個 VkDevice，XR 用的是 runtime 指定的另一個，解出來的影像不能跨裝置用
+    //（送出失敗，十幾秒後裝置遺失）。改試下一種解碼方式
+    if (hwConfig != nullptr && hwConfig->device_type == AV_HWDEVICE_TYPE_VULKAN &&
+            params->xr != nullptr && XrRenderer::available(params->xr)) {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-XR] Vulkan video decoding skipped: its pictures live on a different Vulkan device than the headset's");
+        if (failureReason != nullptr) {
+            *failureReason = IFFmpegRenderer::InitFailureReason::Unknown;
+        }
+        return false;
+    }
+#endif
+
     DECODER_PARAMETERS testFrameDecoderParams = *params;
     bool separateTestDecoder = isSeparateTestDecoderRequired(decoder);
     // §VR M3a X2（C20）：只解測試幀的實例不可把幀送進 XR mailbox

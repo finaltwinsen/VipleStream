@@ -747,6 +747,7 @@ private:
     // 會每一張都重新匯入，所以分開
     PlvkCommon::DrmTexCache m_DrmCacheR{"[VIPLE-XR-R]"};
     bool m_LoggedCacheFallback = false;
+    bool m_LoggedForeignVk = false;  // 收到別的 VkDevice 解碼的影像，只印一次
 #endif
 #ifdef Q_OS_ANDROID
     struct AhbImporter;

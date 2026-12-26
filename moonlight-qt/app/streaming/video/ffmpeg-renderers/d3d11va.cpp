@@ -1144,13 +1144,15 @@ bool D3D11VARenderer::prepareDecoderContextInGetFormat(AVCodecContext *context, 
     // §REVIEW-1119：av_hwframe_ctx_init 才會真的配置貼圖陣列。寬高或 pool 在那之後才擋，惡意 SPS 已經把 VRAM 吃掉。
     // 256 是編碼區塊對齊的寬容（HEVC CTU、AV1 superblock），不是另一組解析度。pool 上限留白給參考幀，正常串流遠低於它。
     const int pool = framesContext->initial_pool_size;
+    // 下限用 1280x720：開場試解的測試幀固定是這個大小。串流比它小時（寬不到 1024、或高不到 464；例如直式畫面、一卡一眼
+    // 每隻眼 960），原本測試幀會被自己的檢查擋掉，整場不用 D3D11VA 硬解
     int maxW = 16384;
     int maxH = 16384;
     if (m_DecoderParams.width > 0 && m_DecoderParams.width < 16384 - 256) {
-        maxW = m_DecoderParams.width + 256;
+        maxW = qMax(m_DecoderParams.width, 1280) + 256;
     }
     if (m_DecoderParams.height > 0 && m_DecoderParams.height < 16384 - 256) {
-        maxH = m_DecoderParams.height + 256;
+        maxH = qMax(m_DecoderParams.height, 720) + 256;
     }
     if (framesContext->width <= 0 || framesContext->height <= 0 ||
             framesContext->width > maxW || framesContext->height > maxH ||
