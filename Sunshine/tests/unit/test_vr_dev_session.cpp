@@ -65,5 +65,5 @@ TEST(VrDevSession, DescribeNamesTheFlags) {
   EXPECT_EQ(ds::describe(ds::k_emulate | ds::k_test_jitter), "vr-emulate,vr-test-jitter");
   EXPECT_EQ(ds::describe(ds::k_uplink_replay), "vr-synthetic-uplink-replay");
   EXPECT_EQ(ds::describe(ds::k_unparsed), "unparsed");
-  EXPECT_EQ(ds::describe(ds::k_puppet | 0x300u), "vr-puppet,unknown=0x300");
+  EXPECT_EQ(ds::describe(ds::k_puppet | 0x600u), "vr-puppet,unknown=0x600");
 }
