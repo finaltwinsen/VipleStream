@@ -459,6 +459,7 @@ static void testSynth(const Case& c, int w, int h, bool quad)
         const std::string sel = glsl("kSynthMvSelect");
         static const std::string s_Sel = sel;
         y.mvSelect = s_Sel.c_str();
+        y.deblur = false;  // 這裡比的是和舊路（純雙線性）的差；補細節另外在 testDeblur 驗
         ok = flow && oldFlowU(flow, fu) && xryuv::drawFlowFlags(pf, flow) == nullptr && oldCombine(full, fu, fast, k, k0, 1.0f, 0.0f, oldA) &&
              oldCombine(full, fu, fast, k, k0, 1.0f, 1.0f, oldB) &&
              (hold || newReal(eyes, newT, w, h, 0, quad) == nullptr);
@@ -617,7 +618,7 @@ static void bench(int w, int h)
     xryuv::Pass p;
     p.dp = g_Dp;
     p.dst = pl_color_space_srgb;
-    const auto newSynth = [&](bool quad) {
+    const auto newSynth = [&](bool quad, bool deblur = true) {
         p.quad = quad;
         p.target = small;
         xryuv::drawSmall(p, src[0], 0, 2);
@@ -631,6 +632,7 @@ static void bench(int w, int h)
         y.k = 0.5f;
         y.zedge = 1.0f;
         y.mvSelect = sel.c_str();
+        y.deblur = deblur;
         xryuv::drawSynth(p, src[0], 0, 2, h, y);
         xryuv::drawSynth(p, src[1], 1, 2, h, y);
     };
@@ -645,9 +647,83 @@ static void bench(int w, int h)
     });
     measure("synth batch new (no flow search)", [&] { newSynth(true); });
     measure("synth batch new, 9 taps", [&] { newSynth(false); });
+    measure("synth batch new, 9 taps, detail not restored", [&] { newSynth(false, false); });
     pl_dispatch_callback(g_Dp, nullptr, nullptr);
     g_Params.info_callback = nullptr;
     for (pl_tex* t : {&full, &small, &ref, &out, &fu, &fg, &flow}) {
+        pl_tex_destroy(g_Gpu, t);
+    }
+    for (Frame* f : own) {
+        delete f;
+    }
+}
+
+// §VR-SYNTH-DEBLUR：整張平移半個像素時，補的那張要比純雙線性更接近真的那張的清晰度、又不能過頭；平移整數像素時開關結果相同
+static void testDeblur(const Case& c, int w, int h, bool fast)
+{
+    std::vector<Frame*> own;
+    const std::vector<Frame*> eyes = makeEyes(c, w, h, 2002, &own);
+    const int n = static_cast<int>(eyes.size()), W = w * n, sw = W / 8, sh = h / 8;
+    pl_tex real = makeTarget(W, h), out = makeTarget(W, h), fg = makeTarget(sw, sh, PL_FMT_FLOAT, 16);
+    bool ok = newReal(eyes, real, w, h, 0, false) == nullptr;
+    const auto energy = [&](const std::vector<uint8_t>& p) {  // 相鄰像素差的均方根（綠色）；躲開兩眼交界與外框
+        double sum = 0.0;
+        size_t cnt = 0;
+        for (int y = 16; y < h - 17; y++) {
+            for (int x = 16; x < w - 17; x++) {
+                const size_t i = (static_cast<size_t>(y) * W + x) * 4 + 1;
+                const double a = p[i + 4] - static_cast<double>(p[i]), b = p[i + static_cast<size_t>(W) * 4] - static_cast<double>(p[i]);
+                sum += a * a + b * b;
+                cnt++;
+            }
+        }
+        return std::sqrt(sum / static_cast<double>(cnt));
+    };
+    static const std::string s_Sel = glsl("kSynthMvSelect");
+    const double e0 = ok ? energy(read(real)) : 0.0;
+    for (int half = 0; half < 2 && ok; half++) {
+        std::vector<float> fl(static_cast<size_t>(sw) * sh * 4);
+        for (size_t i = 0; i < fl.size(); i += 4) {  // k＝0.5：位移場 1 像素＝平移半個、2 像素＝平移一個
+            fl[i] = (half ? 1.0f : 2.0f) / static_cast<float>(W);
+            fl[i + 1] = (half ? 1.0f : 2.0f) / static_cast<float>(h);
+            fl[i + 3] = 2.0f;
+        }
+        pl_tex flow = upload(sw, sh, 4, fl.data(), PL_FMT_FLOAT, 32);
+        xryuv::Pass p;
+        p.dp = g_Dp;
+        p.dst = pl_color_space_srgb;
+        p.target = fg;
+        ok = flow && (fast ? oldFlowU(flow, fg) : xryuv::drawFlowFlags(p, flow) == nullptr);
+        p.target = out;
+        std::vector<uint8_t> px[2];
+        for (int on = 0; on < 2 && ok; on++) {
+            xryuv::Synth y;
+            y.flow = fg;
+            y.fast = fast;
+            y.k = 0.5f;
+            y.mvSelect = s_Sel.c_str();
+            y.deblur = on != 0;
+            for (int e = 0; e < n && ok; e++) {
+                ok = xryuv::drawSynth(p, xryuv::makeSrc(&eyes[e]->f, w, h), e, n, 0, y) == nullptr;
+            }
+            px[on] = read(out);
+        }
+        const std::string tag = std::string("deblur ") + (fast ? "host " : "block ") + (half ? "half pixel " : "whole pixel ") + c.name;
+        check(ok, tag + ": passes ran");
+        if (ok && half) {
+            const double off = energy(px[0]) / e0, on = energy(px[1]) / e0;
+            char t[96];
+            std::snprintf(t, sizeof(t), ": sharpness vs real, plain %.3f restored %.3f", off, on);
+            check(on > off && std::fabs(on - 1.0) < std::fabs(off - 1.0) && on < 1.1, tag + t);
+        }
+        else if (ok) {
+            Diff d = compare(px[0], px[1]);
+            const std::string t = d.str();
+            check(d.max <= 1, tag + ": no change: " + t);
+        }
+        pl_tex_destroy(g_Gpu, &flow);
+    }
+    for (pl_tex* t : {&real, &out, &fg}) {
         pl_tex_destroy(g_Gpu, t);
     }
     for (Frame* f : own) {
@@ -712,6 +788,10 @@ int main(int argc, char** argv)
         for (bool quad : {false, true}) {
             testSynth(c, 720, 720, quad);
         }
+    }
+    for (bool fast : {false, true}) {
+        testDeblur(cases[0], 720, 720, fast);
+        testDeblur(cases[7], 720, 720, fast);
     }
     if (wantBench) {
         bench(2160, 2160);

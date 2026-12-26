@@ -5294,6 +5294,8 @@ if (zext && zmax > 0.0) {
 // 上面的 63＝(1 << vrgamemv::kDepthBits) − 1（深度量化成 round(sqrt(逆深度)·63)）
 static_assert(vrgamemv::kDepthBits == 6, "kSynthMvSelect hard-codes the 6-bit depth quantization");
 
+static int readSharpenMode();  // --vr-sharpen（dev），定義在 §VR-SHARPEN 那一段
+
 // 合成＋複製：上半原樣複製這一張（§VR-GAMEMV-HOLD 續推時 vs_k0 > 0，上半也走同一條外插路徑）；
 // 下半把這一張沿（平滑過的）剩餘位移往前推 vs_k 個串流週期——內容從 uv＋mv 移到 uv，
 // 再過 k 個週期會到 uv − k·mv，所以反向取樣 uv ＋ k·mv。取樣不跨過左右眼的分界。
@@ -6877,6 +6879,7 @@ bool XrVideo::renderSynth(pl_frame* mapped, const pl_frame* targetProto, pl_tex 
         y.flow = fastSrvMv ? m_SrvMvTex : m_FlowU;
         y.zedge = m_Config.gameMvDepth ? 1.0f : 0.0f;
         y.mvSelect = kSynthMvSelect;
+        y.deblur = readSharpenMode() != 3;
         const char* why = nullptr;
         if (flowOk && !fastSrvMv) {
             yp.target = m_FlowU;
@@ -8058,7 +8061,7 @@ vec2 yuv_pos = lp / vs_ysz;
 // §VR-SYNTH-DEBLUR（2026-12-27）：補的那一張在小數座標取樣，雙線性會吃掉細節（位移剛好半個像素時最多，整數時沒有），
 // 真的與補的交替顯示就是一張清楚、一張糊。照小數位置把少掉的加回去再做銳化，用的是銳化本來就取好的那五點，不多取樣。
 // 實際串流畫面離線比（標準答案＝理想的小數位移再做同一段銳化）：清晰度 79% → 95%，誤差少三分之一；9 次取樣的 Catmull-Rom
-// 誤差只再少一成。0.15 是兩種銳化強度下誤差最小的一帶（0.22 起過頭）。位移是整數像素時 ph＝0，結果不變。
+// 誤差只再少一成。不分塊直接畫的那條在 xryuvdirect.h 的 kSynthTail，係數相同。0.15 是兩種銳化強度下誤差最小的一帶（0.22 起過頭）。位移是整數像素時 ph＝0，結果不變。
 // 只靠加強銳化權重做不到：權重跟著對比走，強到夠用時高對比邊緣會過衝。
 static const char* const kTilesSynthDeblur = R"GLSL(
 {

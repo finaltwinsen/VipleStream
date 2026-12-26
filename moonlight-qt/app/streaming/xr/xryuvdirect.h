@@ -8,7 +8,7 @@
  * 補幀那一批要先這樣畫一次 m_Full（RGBA8、整張），縮圖與合成再各讀一次。這裡改成：
  *   - 真幀（drawReal）：一趟，亮度取所在的那一格、色度 Catmull-Rom、libplacebo 自己的 decode_color＋color_map。
  *   - 縮圖（drawSmall）：亮度與色度在同樣的 16 個位置取平均再轉色，存的仍是 RGB（位移估計的門檻是照 RGB 亮度調的，不能換單位）。
- *   - 合成（drawSynth）：只畫補出來的那一半，在位移後的位置取亮度（雙線性）與色度（同一個 Catmull-Rom）。
+ *   - 合成（drawSynth）：只畫補出來的那一半，在位移後的位置取亮度（雙線性，再補回被它吃掉的細節，見 kSynthDeblur）與色度（同一個 Catmull-Rom）。
  *     周圍都沒有位移的像素和真幀走同一支色度取樣——兩種畫面每隔一格交替，色度的濾波不一樣就會閃。緊貼著會動的區塊、自己選到 0 位移的
  *     那幾格在 quad 模式下也要改用每像素 9 次（權重相同，硬體內插精度讓硬邊最多差 3/255）。
  *
@@ -325,6 +325,19 @@ if (smv == vec2(0.0)) {
     float ex = px.x < 0.5 * vs_psz.x ? 0.0 : 0.5 * vs_psz.x;
     lp = clamp(px + dsp, vec2(ex + 0.5, 0.5), vec2(ex + 0.5 * vs_psz.x - 0.5, vs_psz.y - 0.5)) + vs_off;
     yy = textureLod(vs_y, lp / vs_ysz, 0.0).r;
+#if VS_DEBLUR
+    // §VR-SYNTH-DEBLUR（2026-12-27）：小數座標的雙線性會吃掉細節（位移剛好半個像素時最多，整數時沒有），真的與補的交替顯示就是
+    // 一張清楚、一張糊。照小數位置把少掉的加回去，只在會動的像素多取四個鄰點。實際串流畫面離線比（標準答案＝理想的小數位移）：
+    // 清晰度 81% → 93%、誤差少一半；9 次取樣的 Catmull-Rom 誤差只再少一成。分塊那條是 xrvideo.cpp 的 kTilesSynthDeblur，係數相同
+    {
+        vec2 yp = lp / vs_ysz;
+        vec2 pf = fract(lp - 0.5);
+        float ph = 2.0 * dot(pf, 1.0 - pf);
+        float ys = textureLodOffset(vs_y, yp, 0.0, ivec2(0, -1)).r + textureLodOffset(vs_y, yp, 0.0, ivec2(-1, 0)).r +
+                   textureLodOffset(vs_y, yp, 0.0, ivec2(1, 0)).r + textureLodOffset(vs_y, yp, 0.0, ivec2(0, 1)).r;
+        yy = clamp(yy + 0.15 * ph * (4.0 * yy - ys), 0.0, 1.0);
+    }
+#endif
     cs = vs_chroma(lp, vs_gate);
 }
 color = vec4(yy, cs, 1.0);
@@ -477,6 +490,7 @@ struct Synth {
     float k = 0.0f;                 // 往前推幾個串流週期
     float zedge = 0.0f;             // 1＝物體邊緣看深度（§VR-GAME-MV M-MV3）
     const char* mvSelect = nullptr;  // xrvideo.cpp 的 kSynthMvSelect
+    bool deblur = true;             // §VR-SYNTH-DEBLUR；false 只給 A/B（--vr-sharpen blurry-synth）與測試
 };
 
 // 在目標的第 top 列起畫補出來的那一張（e／n 同 drawSmall）
@@ -494,7 +508,7 @@ inline const char* drawSynth(const Pass& p, const Src& s, int e, int n, int top,
     v.add(pl_var_float("vs_k"), &y.k);
     v.add(pl_var_float("vs_zedge"), &y.zedge);
     v.add(pl_var_float("vs_gate"), &kCornerGate);
-    const std::string body = std::string(kSynthHead) +
+    const std::string body = std::string(y.deblur ? "#define VS_DEBLUR 1\n" : "#define VS_DEBLUR 0\n") + kSynthHead +
                              (y.fast ? std::string(kSynthFastSelect) : std::string(kSynthSelectHead) + y.mvSelect + kSynthSelectTail) + kSynthTail;
     pl_custom_shader cs = {};
     cs.description = "viple vr synth combine yuv";
