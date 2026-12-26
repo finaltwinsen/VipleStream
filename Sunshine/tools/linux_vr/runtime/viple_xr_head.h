@@ -1,10 +1,11 @@
-// §VR-HEAD-SMOOTH（2026-12-26）：頭部位置的外插與接軌（規則見 docs/specs/linux_vr_backend.md §3.2／viple_xr_track.h）。
+// §VR-HEAD-SMOOTH（2026-12-26；第二輪 2026-12-27 加轉動角加速度）：頭部位置的外插與接軌（規則見 docs/specs/linux_vr_backend.md §3.2／viple_xr_track.h）。
 // 只依賴共享區版面與標準標頭：server、runtime、單元測試與探測程式都能各自 include，不拉進 OpenXR／平台層。
 //
 // 為什麼要有這份：舊的 runtime 對頭部位置只有等速外插，上限夾在 100 ms。外地線路的外插長度常在 77～100 ms
 // 之間變，二次項（½·a·E²）跟著跳；上行停頓時 E 撞到 100 ms 上限，樣本補到以後位置一次跳回。這裡的公式把
 // 上限放寬到 150 ms（120 ms 之後平滑收斂），有可信的加速度時補上二次項，並把相鄰兩幀因樣本替換造成的
-// 位置落差用依外插長度調整的時間常數消掉。頭盔端重投影會校正轉動，位置沒有，所以只動位置。
+// 位置落差用依外插長度調整的時間常數消掉。第一輪只動位置（頭盔端重投影能蓋掉部分轉動）；第二輪轉動也補
+// 角加速度二次項（世界座標，α 不可用時照舊等角速度外插）。
 #pragma once
 
 #include "viple_xr_track.h"
@@ -32,8 +33,10 @@ namespace viple_xr {
     float lin_vel[3] {0, 0, 0};
     float ang_vel[3] {0, 0, 0};
     float acc[3] {0, 0, 0};
+    float ang_acc[3] {0, 0, 0};
     float gain = 0;
     bool smooth = false;
+    bool ang_ok = false;  // §VR-HEAD-SMOOTH 第二輪：角加速度可用（writes／flags 對得上且有限）
 
     static head_sample_t from_track(const TrackShm &s) {
       head_sample_t h;
@@ -46,12 +49,17 @@ namespace viple_xr {
         h.lin_vel[i] = s.pose[0].lin_vel[i];
         h.ang_vel[i] = s.pose[0].ang_vel[i];
         h.acc[i] = s.head_acc.lin[i];
+        h.ang_acc[i] = s.head_ang_acc.ang[i];
       }
       for (int i = 0; i < 4; i++) {
         h.rot[i] = s.pose[0].rot[i];
       }
       h.gain = s.head_acc.gain;
       h.smooth = head_smooth_on(s);
+      h.ang_ok = h.smooth && s.head_ang_acc.writes == s.writes && (s.head_ang_acc.flags & kHeadSmooth) != 0;
+      for (int i = 0; i < 3 && h.ang_ok; i++) {
+        if (!std::isfinite(h.ang_acc[i])) h.ang_ok = false;
+      }
       return h;
     }
   };

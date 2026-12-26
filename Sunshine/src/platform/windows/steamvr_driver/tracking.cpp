@@ -179,6 +179,7 @@ namespace vrdrv {
     // §VR-HEAD-PREDICT：HMD 30s 統計（tracking 30s head 那一行）
     pct_buf_t hmd_extrap_us, hmd_off_um, hmd_preshift_us;
     double hmd_acc_max = 0.0;
+    double hmd_ang_acc_max = 0.0;
     uint64_t ctrl_acc_ramped = 0;  // §VR-RECOVER-SMOOTH：停頓恢復期間 a·K 打了折的控制器樣本數
     const int64_t f = ctx_.qpf;
     uint32_t unusable_polls = 0;  // §REVIEW-1127 vr #4：連續幾次輪詢都沒有可用 generation
@@ -442,6 +443,7 @@ namespace vrdrv {
                                      last.space_epoch, now, f);
             if (hmd_pred.valid()) {
               hmd_acc_max = (std::max)(hmd_acc_max, hmd_pred.acc_len());
+              hmd_ang_acc_max = (std::max)(hmd_ang_acc_max, hmd_pred.ang_acc_len());
               hmd_off_um.add((int64_t) std::llround(hmd_pred.smooth_offset_m() * 1e6));
               hmd_preshift_us.add((int64_t) std::llround(hmd_pred.pre_shift_s() * 1e6));
             } else {
@@ -505,6 +507,7 @@ namespace vrdrv {
           // hold 與 blend 重送也記進 pose_history：SteamVR 這段時間 render 的姿態是從重送的速度（角速度已衰減）外插出來的
           ph_sample_t hs;
           hs.sample_id = last.sample_id;
+          // §VR-HEAD-SMOOTH 第二輪：q 與 hres.ang_vel 就是 hmd_predictor_t 交出的同一組 q'／ω'（世界座標）
           hs.pose.rot = q;
           hs.pose.pos = {p.vecPosition[0], p.vecPosition[1], p.vecPosition[2]};
           hs.lin_vel = {p.vecVelocity[0], p.vecVelocity[1], p.vecVelocity[2]};
@@ -559,13 +562,14 @@ namespace vrdrv {
                        (int) (ctrl_back_last_s * 1e6), ctrl_keep_last_s < 0.0 ? -1 : (int) (ctrl_keep_last_s * 1e6),
                        (cfg.pose_flags & VRIPC_POSE_F_CTRL_PREDICT) != 0 ? 1 : 0, ctrl_acc_max, (unsigned long long) ctrl_acc_ramped);
         // 另外一行（§VR-HEAD-PREDICT，2026-12-27）：放在 ctrl 行之後，避免主行超過 driver log 單行長度
-        VRDRV_LOG_INFO("tracking 30s head: predict=%d extrapMs p50/p95=%.1f/%.1f accMax=%.0f offMm p95=%.2f preShiftMs p95=%.1f",
+        VRDRV_LOG_INFO("tracking 30s head: predict=%d extrapMs p50/p95=%.1f/%.1f accMax=%.0f offMm p95=%.2f preShiftMs p95=%.1f angAccMax=%.0f",
                        (cfg.pose_flags & VRIPC_POSE_F_HEAD_PREDICT) != 0 ? 1 : 0, (double) hmd_extrap_us.pct(0.50) / 1000.0,
                        (double) hmd_extrap_us.pct(0.95) / 1000.0, hmd_acc_max, (double) hmd_off_um.pct(0.95) / 1000.0,
-                       (double) hmd_preshift_us.pct(0.95) / 1000.0);
+                       (double) hmd_preshift_us.pct(0.95) / 1000.0, hmd_ang_acc_max);
         ctrl_acc_max = 0.0;
         ctrl_acc_ramped = 0;
         hmd_acc_max = 0.0;
+        hmd_ang_acc_max = 0.0;
         hmd_extrap_us.v.clear();
         hmd_off_um.v.clear();
         hmd_preshift_us.v.clear();

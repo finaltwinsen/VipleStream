@@ -737,3 +737,71 @@ TEST(VrRuntimeLead, HandsOutputBitwiseSameAsCtrlPredictor) {
     ASSERT_EQ(0, std::memcmp(in, ref_in, sizeof(in))) << "第 " << i << " 筆輸入不可被改動";
   }
 }
+
+// §VR-HEAD-SMOOTH 第二輪（2026-12-27）：角加速度用同一個 head_acc_t，長度上限 80 rad/s²
+TEST(VrRuntimeLeadHead, AngularAccelerationUsesSameEstimatorCappedAtEighty) {
+  rl::head_acc_t a(rl::head_acc_t::k_ang_acc_max);
+  EXPECT_DOUBLE_EQ(a.max_len(), 80.0);
+  rl::head_acc_t lin;
+  EXPECT_DOUBLE_EQ(lin.max_len(), 20.0);
+  const int64_t t0 = 2'000'000'000;
+  float w0[3] {0.0f, 0.0f, 0.0f};
+  a.on_sample(w0, t0);
+  for (int i = 1; i <= 600; ++i) {
+    const int64_t t_ns = t0 + (int64_t) i * k_step_576_ns;
+    const double t = (double) t_ns * 1e-9;
+    const float wi[3] {static_cast<float>(120.0 * t), static_cast<float>(160.0 * t), 0.0f};  // 角加速度 (120,160,0) → 200 rad/s²
+    a.on_sample(wi, t_ns);
+    EXPECT_LE(a.length(), 80.0001);
+  }
+  EXPECT_NEAR(a.length(), 80.0, 1e-3);
+  EXPECT_NEAR(a.lin[0], 48.0, 0.05);
+  EXPECT_NEAR(a.lin[1], 64.0, 0.05);
+  EXPECT_NEAR(a.lin[2], 0.0, 1e-6);
+}
+
+TEST(VrRuntimeLeadHead, PublisherAngularAccelerationResetsWithLinear) {
+  rl::publisher_t pub;
+  const uint8_t hm = viple_xr::kTrkHmd;
+  auto feed = [&](int64_t now_ns, float wx, uint8_t flags, uint16_t epoch, uint32_t lead_us) {
+    viple_xr::TrackPose pose[3] {};
+    for (auto &p : pose) {
+      p.rot[3] = 1.0f;
+    }
+    pose[0].ang_vel[0] = wx;
+    viple_xr::TrackInput in[2] {};
+    return pub.process(pose, in, flags, now_ns, now_ns, lead_us, k_144_ns, epoch);
+  };
+  const int64_t t0 = 5'000'000'000;
+  feed(t0, 0.0f, hm, 3, 40000);
+  feed(t0 + k_step_576_ns, 0.02f, hm, 3, 40000);
+  const float ang_acc = pub.head_ang_acc().lin[0];
+  ASSERT_GT(ang_acc, 0.1f);
+  const auto st = pub.take_stats();
+  EXPECT_GT(st.head_ang_acc_max, 0.1);
+  // 頭沒有在追蹤：線加速度與角加速度一起歸零
+  feed(t0 + 2 * k_step_576_ns, 0.04f, 0, 3, 40000);
+  EXPECT_EQ(pub.head_acc().lin[0], 0.0f);
+  EXPECT_EQ(pub.head_ang_acc().lin[0], 0.0f);
+  // 恢復追蹤：第一筆重新建立基準，第二筆才更新
+  feed(t0 + 3 * k_step_576_ns, 0.06f, hm, 3, 40000);
+  EXPECT_EQ(pub.head_ang_acc().lin[0], 0.0f);
+  feed(t0 + 4 * k_step_576_ns, 0.08f, hm, 3, 40000);
+  EXPECT_GT(pub.head_ang_acc().lin[0], 0.0f);
+  // space_epoch 改變：一起歸零重來
+  feed(t0 + 5 * k_step_576_ns, 0.10f, hm, 4, 40000);
+  EXPECT_EQ(pub.head_ang_acc().lin[0], 0.0f);
+  feed(t0 + 6 * k_step_576_ns, 0.12f, hm, 4, 40000);
+  EXPECT_GT(pub.head_ang_acc().lin[0], 0.0f);
+  // lead＝0 的提早回傳：不留殘值
+  feed(t0 + 7 * k_step_576_ns, 0.14f, hm, 4, 0);
+  EXPECT_EQ(pub.head_ang_acc().lin[0], 0.0f);
+  feed(t0 + 8 * k_step_576_ns, 0.16f, hm, 4, 40000);
+  EXPECT_EQ(pub.head_ang_acc().lin[0], 0.0f);
+  feed(t0 + 9 * k_step_576_ns, 0.18f, hm, 4, 40000);
+  EXPECT_GT(pub.head_ang_acc().lin[0], 0.0f);
+  pub.reset();
+  EXPECT_EQ(pub.head_ang_acc().lin[0], 0.0f);
+  EXPECT_EQ(pub.head_ang_acc().lin[1], 0.0f);
+  EXPECT_EQ(pub.head_ang_acc().lin[2], 0.0f);
+}

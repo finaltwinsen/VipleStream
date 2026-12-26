@@ -1413,13 +1413,14 @@ driver viplestream implements interfaces … IVRDriverDirectModeComponent_009 �
                                                                                        ctrlKeepNowUs＝最近一筆保留的預測長度（平常＝SteamVR 會外插的整段，例 50000；
                                                                                        扳機按著的手降到 0），ctrlBackUs＝那隻手比顯示時刻晚多久（平常 0；扳機按著時＝整段），
                                                                                        accMax＝這 10 秒估到的最大加速度（m/s²）。predict=0 時 ctrlKeepNowUs＝設定的上限（−1＝不限制）
-[VIPLE-VR-DRV] tracking 30s head: predict=<0|1> extrapMs p50/p95=<a>/<b> accMax=N offMm p95=<x> preShiftMs p95=<y>
+[VIPLE-VR-DRV] tracking 30s head: predict=<0|1> extrapMs p50/p95=<a>/<b> accMax=N offMm p95=<x> preShiftMs p95=<y> angAccMax=N
                                                                                        ← §VR-HEAD-PREDICT（2026-12-27，vr_head_smooth；旗標 VRIPC_POSE_F_HEAD_PREDICT 0x40）：
                                                                                        predict=1＝HMD 走 hmd_predictor_t；extrapMs p50/p95＝新鮮樣本的
                                                                                        SteamVR 外插長度 E＝pred−offset（夾值前，毫秒）的直方圖分位數；
-                                                                                       accMax＝這 30 秒估到的最大頭部加速度（m/s²，乘上比例之前）；
+                                                                                       accMax＝這 30 秒估到的最大頭部線加速度（m/s²，乘上比例之前）；
                                                                                        offMm p95＝樣本替換接軌平滑位移長度的 p95（毫米）；
-                                                                                       preShiftMs p95＝E>90 ms 時先把姿態往前推 s 秒的 s p95（毫秒）。
+                                                                                       preShiftMs p95＝E>90 ms 時先把姿態往前推 s 秒的 s p95（毫秒）；
+                                                                                       angAccMax＝這 30 秒估到的最大頭部角加速度長度（rad/s²，乘上比例之前）。
                                                                                        這一行獨立成行（與 ctrl 行同理由：主行接近單行長度上限）。
 [VIPLE-VR-DRV] [VIPLE-VR-STALE] <hmd|ctrl left|ctrl right> enter age=…ms off0=…ms v=…m/s       ← 進入 stale（每秒最多 5 行，三個裝置共用）
 [VIPLE-VR-DRV] [VIPLE-VR-STALE] <hmd|ctrl left|ctrl right> recover gap=…ms jumpMm=… blend=<0|1>  ← 恢復；jumpMm＝恢復那一刻的落差。blend 是「重送的姿態」到新樣本的距離；
@@ -4984,10 +4985,11 @@ Android（`Game.java`、`MediaCodecDecoderRenderer.java`，文字在 `utils/Code
 [VIPLE-VR-RT-HEAD] 10s: on=<0|1> frames=<n> extrapMs p50/p95/max=<a>/<b>/<c> over100=<n> sameSampleMax=<n> offMm p95/max=<a>/<b> tauMs=<a> reask=<n>
 ```
 
-- `on=1`＝這一窗最後一幀有 `head_acc.writes == writes` 且 `flags & kHeadSmooth`（走新公式與平滑）；`0`＝照舊的等速外插（仍記外插與樣本統計）。`frames`＝這一窗推進過的新幀數；`reask`＝同一幀時刻被重複詢問（位置沿用同一個結果、轉動用當下的樣本，例如 `xrLocateViews`、`xrLocateSpace(VIEW)`、蓋章各問一次）的次數。
+- `on=1`＝這一窗最後一幀有 `head_acc.writes == writes` 且 `flags & kHeadSmooth`（走新公式與平滑）；`0`＝照舊的等速外插（仍記外插與樣本統計）。轉動另外要有 `head_ang_acc.writes == writes`、`flags & kHeadSmooth` 且三個分量有限，否則那一幀轉動照舊等角速度外插。`frames`＝這一窗推進過的新幀數；`reask`＝同一幀時刻被重複詢問（位置沿用同一個結果、轉動用當下的樣本，例如 `xrLocateViews`、`xrLocateSpace(VIEW)`、蓋章各問一次）的次數。
 - `extrapMs p50/p95/max`＝每幀外插長度 `t − pose_time_ns`（夾值前，毫秒）的直方圖分位數與最大值；`over100`＝其中 >100 ms 的幀數（舊公式會被上限凍住的那些）。直方圖固定大小，不配置記憶體。
 - `sameSampleMax`＝這一窗連續同一筆樣本（`writes` 相同）的最長幀數；server 停頓時會變大。
-- `offMm p95/max`＝接軌落差 `off` 長度的分位數與最大值（毫米；關閉時為 0）；`tauMs`＝目前平滑時間常數（0～50 ms；區網短外插時為 0、不做接軌）。
+- `offMm p95/max`＝接軌落差 `off` 長度的分位數與最大值（毫米；關閉時為 0）；`tauMs`＝目前平滑時間常數（0～20 ms；區網短外插時為 0、不做接軌）。
+- server 那邊的 `[VIPLE-VR-RT-LEAD] 10s: … headAccMax=<a> headAngAccMax=<b>` 印同一窗頭部線加速度（m/s²）與角加速度（rad/s²）估計的最大長度。
 
 ### `[VIPLE-VR-ENCCFG]` —— 使用者的 NVENC 設定在 CUDA 編碼器（§VR-CUDA-TUNE，2026-12-20）
 

@@ -11,10 +11,14 @@
 
 #include "vr_head_replay_data.h"
 
+#include <src/vr/head_acc.h>
+
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <limits>
 #include <random>
@@ -58,9 +62,12 @@ namespace {
     float vel[3] {0, 0, 0};
     float ang[3] {0, 0, 0};
     float acc[3] {0, 0, 0};
+    float ang_acc[3] {0, 0, 0};
     float gain = 0.7f;
     bool smooth = true;
     bool acc_writes_match = true;
+    bool ang_smooth = false;
+    bool ang_writes_match = true;
   };
 
   px::TrackShm make_track(const SampleOpts &o) {
@@ -78,11 +85,14 @@ namespace {
       s.pose[0].lin_vel[i] = o.vel[i];
       s.pose[0].ang_vel[i] = o.ang[i];
       s.head_acc.lin[i] = o.acc[i];
+      s.head_ang_acc.ang[i] = o.ang_acc[i];
     }
     for (int i = 0; i < 4; i++) s.pose[0].rot[i] = o.rot[i];
     s.head_acc.gain = o.gain;
     s.head_acc.flags = o.smooth ? px::kHeadSmooth : 0u;
     s.head_acc.writes = o.acc_writes_match ? o.writes : o.writes + 1;
+    s.head_ang_acc.flags = o.ang_smooth ? px::kHeadSmooth : 0u;
+    s.head_ang_acc.writes = o.ang_writes_match ? o.writes : o.writes + 1;
     return s;
   }
 
@@ -303,8 +313,10 @@ TEST(VrXrHead, WanFastMotionThresholds) {
   const double off_err = percentile(off.err, 0.50), on_err = percentile(on.err, 0.50);
   EXPECT_GT(off_p50, 2.5) << "關閉時抖動中位數=" << off_p50;
   EXPECT_GT(off_p95, 12.0) << "關閉時抖動 p95=" << off_p95;
-  EXPECT_LT(on_p50, 0.6) << "開啟時抖動中位數=" << on_p50;
-  EXPECT_LT(on_p95, 4.0) << "開啟時抖動 p95=" << on_p95;
+  // τ 上限由 50 改 20 ms（§VR-HEAD-SMOOTH 第二輪）：衰減較快、樣本替換的跳動比較早露出，同一段重播量到
+  // 開啟時 p50≈0.70 mm、p95≈4.26 mm（τ＝50 ms 時是 0.31／2.73 mm）；仍遠低於關閉的 3.03／17.45 mm。
+  EXPECT_LT(on_p50, 0.9) << "開啟時抖動中位數=" << on_p50;
+  EXPECT_LT(on_p95, 5.5) << "開啟時抖動 p95=" << on_p95;
   EXPECT_LE(on_err, 1.1 * off_err) << "開啟絕對誤差中位數=" << on_err << " 關閉=" << off_err;
 }
 
@@ -528,7 +540,11 @@ TEST(VrXrHead, TimestampJumpIsSmoothedToUnderThirtyPercent) {
       have_prev = true;
     }
     const double jump_disp = std::sqrt(v[0] * v[0] + v[1] * v[1]) * jump_ms * 1e-3;
-    EXPECT_LE(extra_jump_m, 0.30 * jump_disp) << "jump " << jump_ms << " ms: extra=" << extra_jump_m << " jump=" << jump_disp;
+    // τ 上限 20 ms（原 50 ms）：一幀後還留在 off 的比例是 exp(−dt/τ)，所以相對真值的額外跳動＝
+    // (1−exp(−dt/τ))×jump_disp；τ＝50 ms 時是 24%，τ＝20 ms 時是 50.1%。這裡照新 τ 重算，不是放寬舊的 30%。
+    const double expected_frac = 1.0 - std::exp(-dt_frame / px::kHeadTauMax);
+    EXPECT_LE(extra_jump_m, 1.02 * expected_frac * jump_disp) << "jump " << jump_ms << " ms: extra=" << extra_jump_m << " jump=" << jump_disp;
+    EXPECT_GE(extra_jump_m, 0.95 * expected_frac * jump_disp) << "jump " << jump_ms << " ms: extra=" << extra_jump_m << " jump=" << jump_disp;
   }
 }
 
@@ -787,4 +803,257 @@ TEST(VrXrHead, StatsHistogramAndCounters) {
   EXPECT_EQ(st2.reask, 0u);
   EXPECT_DOUBLE_EQ(st2.extrap_p50_ms, 0.0);
   EXPECT_GT(st2.tau_ms, 0.0);
+}
+
+// ── §VR-HEAD-SMOOTH 第二輪（2026-12-27）：轉動角加速度外插 ──────────────────────────────────────────────
+namespace {
+  struct Q4 {
+    double x = 0, y = 0, z = 0, w = 1;
+  };
+
+  Q4 qmul4(const Q4 &a, const Q4 &b) {
+    return {a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+            a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z};
+  }
+
+  Q4 qnorm4(const Q4 &q) {
+    const double n = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+    if (!(n > 1e-12)) return {0, 0, 0, 1};
+    return {q.x / n, q.y / n, q.z / n, q.w / n};
+  }
+
+  Q4 qexp4(double x, double y, double z) {
+    const double a = std::sqrt(x * x + y * y + z * z);
+    if (a < 1e-9) return {0, 0, 0, 1};
+    const double k = std::sin(a * 0.5) / a;
+    return {x * k, y * k, z * k, std::cos(a * 0.5)};
+  }
+
+  double qangle_deg4(const Q4 &a0, const Q4 &b0) {
+    const Q4 a = qnorm4(a0), b = qnorm4(b0);
+    double d = std::fabs(a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w);
+    if (d > 1.0) d = 1.0;
+    return 2.0 * std::acos(d) * 180.0 / kPi;
+  }
+
+  /// yaw 30° @ 1.2 Hz、pitch 15° @ 1.7 Hz；q＝qYaw·qPitch，世界角速度＝dYaw·Y＋R_y(yaw)·(dPitch·X)
+  struct YawPitchMotion {
+    double ay = 30.0 * kPi / 180.0;
+    double ap = 15.0 * kPi / 180.0;
+    double fy = 1.2;
+    double fp = 1.7;
+    struct state_t {
+      Q4 q;
+      double w[3];
+    };
+    state_t eval(double t) const {
+      const double wy = 2.0 * kPi * fy, wp = 2.0 * kPi * fp;
+      const double yaw = ay * std::sin(wy * t), pitch = ap * std::sin(wp * t);
+      const double dyaw = ay * wy * std::cos(wy * t), dpitch = ap * wp * std::cos(wp * t);
+      const Q4 qy {0.0, std::sin(yaw * 0.5), 0.0, std::cos(yaw * 0.5)};
+      const Q4 qp {std::sin(pitch * 0.5), 0.0, 0.0, std::cos(pitch * 0.5)};
+      state_t st;
+      st.q = qmul4(qy, qp);
+      // R_y(yaw)·X ＝ (cos yaw, 0, −sin yaw)
+      st.w[0] = dpitch * std::cos(yaw);
+      st.w[1] = dyaw;
+      st.w[2] = -dpitch * std::sin(yaw);
+      return st;
+    }
+  };
+
+  struct rot_errors_t {
+    double old50 = 0, old95 = 0, new50 = 0, new95 = 0;
+    size_t frames = 0;
+  };
+
+  /// runtime 路徑：576 Hz 樣本、72 Hz 顯示，E 在 70～95 ms 獨立抖動。α 用 server 的 head_acc_t（上限 80）
+  /// 從世界座標角速度估，寫進 TrackShm::head_ang_acc，再由 head_sample_t＋head_extrap 純函式算轉動。
+  rot_errors_t rotation_runtime_sim() {
+    constexpr double kDur = 5.0;
+    constexpr double kSampleHz = 576.0;
+    constexpr double kFrame = 1.0 / 72.0;
+    const int64_t base_ns = kBaseNs;
+    const YawPitchMotion motion;
+    struct sample_t {
+      int64_t t_ns;
+      Q4 q;
+      float w[3];
+      float alpha[3];
+    };
+    vr::runtime_lead::head_acc_t ang_acc(vr::runtime_lead::head_acc_t::k_ang_acc_max);
+    std::vector<sample_t> samples;
+    const int n = (int) (kDur * kSampleHz) + 2;
+    samples.reserve((size_t) n);
+    for (int i = 0; i < n; i++) {
+      const double t = (double) i / kSampleHz;
+      const auto m = motion.eval(t);
+      sample_t s;
+      s.t_ns = base_ns + (int64_t) std::llround(t * 1e9);
+      s.q = m.q;
+      for (int j = 0; j < 3; j++) s.w[j] = (float) m.w[j];
+      ang_acc.on_sample(s.w, s.t_ns);
+      for (int j = 0; j < 3; j++) s.alpha[j] = ang_acc.lin[j];
+      samples.push_back(s);
+    }
+    std::mt19937 rng(0x5A17C0DEu);
+    std::uniform_real_distribution<double> e_dist(0.070, 0.095);
+    std::vector<double> old_errs, new_errs;
+    bool all_ang_ok = true;
+    const int nf = (int) (kDur / kFrame);
+    for (int k = 0; k < nf; k++) {
+      const double tf = (double) k * kFrame;
+      if (tf < 1.0) continue;  // 加速度濾波暖機
+      const double e = e_dist(rng);
+      const double target = tf - e;
+      if (target < 0.0) continue;
+      const size_t idx = std::min(samples.size() - 1, (size_t) std::floor(target * kSampleHz));
+      const sample_t &ss = samples[idx];
+      const uint64_t writes = (uint64_t) idx + 1;
+      px::TrackShm tr {};
+      tr.magic = px::kTrackMagic;
+      tr.version = px::kTrackVersion;
+      tr.session_open = 1;
+      tr.writes = writes;
+      tr.pose_time_ns = ss.t_ns;
+      tr.sample_id = (uint32_t) writes;
+      tr.space_epoch = 1;
+      tr.flags = px::kTrkHmd;
+      tr.pose[0].rot[0] = (float) ss.q.x;
+      tr.pose[0].rot[1] = (float) ss.q.y;
+      tr.pose[0].rot[2] = (float) ss.q.z;
+      tr.pose[0].rot[3] = (float) ss.q.w;
+      for (int j = 0; j < 3; j++) {
+        tr.pose[0].ang_vel[j] = ss.w[j];
+        tr.head_ang_acc.ang[j] = ss.alpha[j];
+      }
+      tr.head_acc.gain = 0.7f;
+      tr.head_acc.flags = px::kHeadSmooth;
+      tr.head_acc.writes = writes;
+      tr.head_ang_acc.flags = px::kHeadSmooth;
+      tr.head_ang_acc.writes = writes;
+      const px::head_sample_t h = px::head_sample_t::from_track(tr);
+      if (!h.ang_ok) all_ang_ok = false;
+      const int64_t t_ns = base_ns + (int64_t) std::llround(tf * 1e9);
+      const double sample_t = (double) (ss.t_ns - base_ns) * 1e-9;
+      const double dt_old = std::clamp(tf - sample_t, -0.05, 0.1);
+      const Q4 q_in = qnorm4({h.rot[0], h.rot[1], h.rot[2], h.rot[3]});
+      const Q4 q_old = qnorm4(qmul4(qexp4(h.ang_vel[0] * dt_old, h.ang_vel[1] * dt_old, h.ang_vel[2] * dt_old), q_in));
+      const px::HeadRot rr = px::head_rot_at(h.ang_vel, h.ang_acc, h.gain, h.pose_time_ns, t_ns);
+      const Q4 q_new = qnorm4(qmul4(qexp4(rr.rot.x, rr.rot.y, rr.rot.z), q_in));
+      const Q4 q_true = motion.eval(tf).q;
+      old_errs.push_back(qangle_deg4(q_old, q_true));
+      new_errs.push_back(qangle_deg4(q_new, q_true));
+    }
+    rot_errors_t r;
+    r.frames = old_errs.size();
+    if (!all_ang_ok || old_errs.empty()) return r;
+    r.old50 = percentile(old_errs, 0.50);
+    r.old95 = percentile(old_errs, 0.95);
+    r.new50 = percentile(new_errs, 0.50);
+    r.new95 = percentile(new_errs, 0.95);
+    return r;
+  }
+}  // namespace
+
+TEST(VrXrHead, RotationAccelerationImprovesYawPitchJitter) {
+  const rot_errors_t r = rotation_runtime_sim();
+  ASSERT_GT(r.frames, 200u);
+  ASSERT_GT(r.old50, 1.0);
+  std::printf("runtime rotation yaw30@1.2+pitch15@1.7: old p50=%.2f p95=%.2f deg | new p50=%.2f p95=%.2f deg | reduce p50=%.1f%% p95=%.1f%%\n",
+              r.old50, r.old95, r.new50, r.new95, (1.0 - r.new50 / r.old50) * 100.0, (1.0 - r.new95 / r.old95) * 100.0);
+  EXPECT_LE(r.new50, 0.70 * r.old50) << "p50 要少至少 30%";
+  EXPECT_LE(r.new95, 0.70 * r.old95) << "p95 要少至少 30%";
+}
+
+TEST(VrXrHead, ConstantOmegaNewMatchesOld) {
+  const float w[3] {0.8f, -0.3f, 1.5f};
+  const float zero[3] {0.0f, 0.0f, 0.0f};
+  const Q4 q0 = qnorm4({0.1, 0.2, -0.3, 0.9});
+  for (double e : {-0.05, -0.02, 0.0, 0.02, 0.05, 0.085, 0.1}) {
+    const px::HeadRot rr = px::head_rot_fields(w, zero, 0.7, e);
+    const Q4 q_old = qnorm4(qmul4(qexp4(w[0] * e, w[1] * e, w[2] * e), q0));
+    const Q4 q_new = qnorm4(qmul4(qexp4(rr.rot.x, rr.rot.y, rr.rot.z), q0));
+    EXPECT_LT(qangle_deg4(q_old, q_new), 0.01) << "E=" << e;
+    EXPECT_FLOAT_EQ(rr.slope.x, w[0]);
+    EXPECT_FLOAT_EQ(rr.slope.y, w[1]);
+    EXPECT_FLOAT_EQ(rr.slope.z, w[2]);
+  }
+}
+
+TEST(VrXrHead, NonFiniteAngularAccelerationTreatedAsZero) {
+  const float w[3] {0.5f, -1.0f, 2.0f};
+  const float zero[3] {0.0f, 0.0f, 0.0f};
+  const float bad[3] {std::numeric_limits<float>::quiet_NaN(), 1.0f, -2.0f};
+  const float inf[3] {0.0f, std::numeric_limits<float>::infinity(), 0.0f};
+  const px::HeadRot r0 = px::head_rot_fields(w, zero, 0.7, 0.08);
+  for (const float *a : {bad, inf}) {
+    const px::HeadRot r1 = px::head_rot_fields(w, a, 0.7, 0.08);
+    EXPECT_EQ(std::memcmp(&r0.rot.x, &r1.rot.x, sizeof(float)), 0);
+    EXPECT_EQ(std::memcmp(&r0.rot.y, &r1.rot.y, sizeof(float)), 0);
+    EXPECT_EQ(std::memcmp(&r0.rot.z, &r1.rot.z, sizeof(float)), 0);
+    EXPECT_EQ(std::memcmp(&r0.slope.x, &r1.slope.x, sizeof(float)), 0);
+    EXPECT_EQ(std::memcmp(&r0.slope.y, &r1.slope.y, sizeof(float)), 0);
+    EXPECT_EQ(std::memcmp(&r0.slope.z, &r1.slope.z, sizeof(float)), 0);
+  }
+  // NaN 的 gain 也當用不到加速度；NaN 的 E 不外插
+  const px::HeadRot rn = px::head_rot_fields(w, zero, std::numeric_limits<float>::quiet_NaN(), 0.08);
+  EXPECT_EQ(std::memcmp(&r0.rot.x, &rn.rot.x, sizeof(float)), 0);
+  EXPECT_EQ(std::memcmp(&r0.slope.x, &rn.slope.x, sizeof(float)), 0);
+  const px::HeadRot re = px::head_rot_fields(w, zero, 0.7, std::numeric_limits<double>::quiet_NaN());
+  EXPECT_EQ(re.rot.x, 0.0f);
+  EXPECT_FLOAT_EQ(re.slope.x, w[0]);
+}
+
+TEST(VrXrHead, AngularAccelerationUnavailableKeepsOldPath) {
+  SampleOpts o;
+  o.pose_time_ns = kBaseNs + 100000000ll;
+  o.writes = 9;
+  o.sample_id = 9;
+  o.ang[0] = 0.5f;
+  o.ang[1] = -0.2f;
+  o.ang[2] = 0.1f;
+  o.ang_acc[0] = 1.5f;
+  o.ang_acc[1] = -0.5f;
+  o.ang_acc[2] = 0.2f;
+  o.gain = 0.7f;
+  o.smooth = true;
+  o.ang_smooth = true;
+  o.ang_writes_match = true;
+  EXPECT_TRUE(px::head_sample_t::from_track(make_track(o)).ang_ok);
+
+  // writes 對不上（舊 server 殘值）
+  SampleOpts w_mismatch = o;
+  w_mismatch.ang_writes_match = false;
+  EXPECT_FALSE(px::head_sample_t::from_track(make_track(w_mismatch)).ang_ok);
+  // 旗標沒設
+  SampleOpts flag_off = o;
+  flag_off.ang_smooth = false;
+  EXPECT_FALSE(px::head_sample_t::from_track(make_track(flag_off)).ang_ok);
+  // 非有限
+  for (float bad : {std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity()}) {
+    SampleOpts nf = o;
+    nf.ang_acc[1] = bad;
+    EXPECT_FALSE(px::head_sample_t::from_track(make_track(nf)).ang_ok);
+  }
+  // 整體開關關著或 HeadAcc 的 writes 對不上
+  SampleOpts smooth_off = o;
+  smooth_off.smooth = false;
+  EXPECT_FALSE(px::head_sample_t::from_track(make_track(smooth_off)).ang_ok);
+  SampleOpts acc_mismatch = o;
+  acc_mismatch.acc_writes_match = false;
+  EXPECT_FALSE(px::head_sample_t::from_track(make_track(acc_mismatch)).ang_ok);
+  // 沒有這一段的 TrackShm（HeadAngAcc 全 0）：位置仍可走新公式，轉動照舊
+  px::TrackShm old_shm = make_track(o);
+  old_shm.head_ang_acc = px::HeadAngAcc {};
+  EXPECT_FALSE(px::head_sample_t::from_track(old_shm).ang_ok);
+}
+
+TEST(VrXrHead, TrackShmOffsetsBeforeAngularAccelerationUnchanged) {
+  EXPECT_EQ(sizeof(px::HeadAcc), 32u);
+  EXPECT_EQ(sizeof(px::HeadAngAcc), 24u);
+  EXPECT_EQ(offsetof(px::TrackShm, pace), 320u);
+  EXPECT_EQ(offsetof(px::TrackShm, head_acc), 360u);
+  EXPECT_EQ(offsetof(px::TrackShm, head_ang_acc), 392u);
+  EXPECT_EQ(offsetof(px::StampShm, pace), 448u);
 }

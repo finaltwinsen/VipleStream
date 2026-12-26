@@ -26,7 +26,13 @@ namespace vr::runtime_lead {
     static constexpr double k_dt_max_s = 0.030;   ///< 大於這個值（空窗），或倒退超過這個值：歸零、以這一筆重新開始
     static constexpr uint64_t k_dt_min_ns = 300000;
     static constexpr uint64_t k_dt_max_ns = 30000000;
-    static constexpr double k_acc_max = 20.0;  ///< 長度上限（m/s²）；超過時等比縮放，不逐軸夾
+    static constexpr double k_acc_max = 20.0;  ///< 線加速度的預設長度上限（m/s²）；超過時等比縮放，不逐軸夾
+    static constexpr double k_ang_acc_max = 80.0;  ///< 角加速度的長度上限（rad/s²）；同一個類別、同一個規則
+
+    /// 長度上限由建構參數決定（預設 20.0 m/s²，既有呼叫端行為不變）；角加速度用 80 rad/s²
+    explicit head_acc_t(double max_len = k_acc_max) : max_len_(max_len) {
+      reset();
+    }
 
     float lin[3] {};  ///< 平滑並限幅後的加速度；估不出來時是 0
 
@@ -86,8 +92,8 @@ namespace vr::runtime_lead {
         next[i] = acc_[i] + (deriv - acc_[i]) * g;
       }
       const double len = std::sqrt(next[0] * next[0] + next[1] * next[1] + next[2] * next[2]);
-      if (len > k_acc_max && len > 0.0) {
-        const double scale = k_acc_max / len;
+      if (len > max_len_ && len > 0.0) {
+        const double scale = max_len_ / len;
         for (int i = 0; i < 3; ++i) {
           next[i] *= scale;
         }
@@ -98,8 +104,8 @@ namespace vr::runtime_lead {
       }
       // float 捨入可能讓長度比上限多一兩個 ulp；再等比收回一次，確保送出去的值不超過上限
       const float flen = std::sqrt(lin[0] * lin[0] + lin[1] * lin[1] + lin[2] * lin[2]);
-      if (flen > static_cast<float>(k_acc_max) && flen > 0.0f) {
-        const float fscale = static_cast<float>(k_acc_max) / flen;
+      if (flen > static_cast<float>(max_len_) && flen > 0.0f) {
+        const float fscale = static_cast<float>(max_len_) / flen;
         for (int i = 0; i < 3; ++i) {
           lin[i] *= fscale;
           acc_[i] = static_cast<double>(lin[i]);
@@ -119,6 +125,10 @@ namespace vr::runtime_lead {
       return std::sqrt(static_cast<double>(lin[0]) * lin[0] + static_cast<double>(lin[1]) * lin[1] + static_cast<double>(lin[2]) * lin[2]);
     }
 
+    double max_len() const {
+      return max_len_;
+    }
+
   private:
     void restart(const float lin_vel[3], int64_t pose_time_ns) {
       have_prev_ = true;
@@ -130,6 +140,7 @@ namespace vr::runtime_lead {
       }
     }
 
+    double max_len_ = k_acc_max;
     bool have_prev_ = false;
     int64_t prev_time_ns_ = 0;
     double prev_v_[3] {};

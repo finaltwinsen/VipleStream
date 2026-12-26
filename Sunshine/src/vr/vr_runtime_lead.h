@@ -389,12 +389,14 @@ namespace vr::runtime_lead {
       double acc_max = 0.0;
       uint64_t held = 0;  ///< 有一手扳機按著的筆數
       double head_acc_max = 0.0;  ///< 這一視窗頭部加速度估計的最大長度（m/s²）
+      double head_ang_acc_max = 0.0;  ///< 這一視窗頭部角加速度估計的最大長度（rad/s²）
     };
 
     void reset() {
       pred_[0].reset();
       pred_[1].reset();
       head_acc_.reset();
+      head_ang_acc_.reset();
       have_epoch_ = false;
       epoch_ = 0;
       stats_ = {};
@@ -410,6 +412,7 @@ namespace vr::runtime_lead {
                     uint32_t lead_us, int64_t period_ns, uint16_t space_epoch = 0) {
       if (lead_us == 0 || pose_time_ns == 0) {
         head_acc_.reset();  // 提早回傳也不可以留上一場／上一筆的加速度
+        head_ang_acc_.reset();
         have_epoch_ = false;
         return pose_time_ns;
       }
@@ -417,16 +420,21 @@ namespace vr::runtime_lead {
       // §VR-HEAD-SMOOTH：頭部加速度用未扣 lead 的姿態時刻；頭不在追蹤或空間 epoch 換了都歸零重來
       if (!(flags & viple_xr::kTrkHmd)) {
         head_acc_.reset();
+        head_ang_acc_.reset();
         have_epoch_ = false;
       } else {
         if (!have_epoch_ || space_epoch != epoch_) {
           head_acc_.reset();
+          head_ang_acc_.reset();
           epoch_ = space_epoch;
           have_epoch_ = true;
         }
         head_acc_.on_sample(pose[0].lin_vel, pose_time_ns);
+        // §VR-HEAD-SMOOTH 第二輪：同一時機用同一個估計器（上限 80 rad/s²）估世界座標角加速度
+        head_ang_acc_.on_sample(pose[0].ang_vel, pose_time_ns);
       }
       stats_.head_acc_max = std::max(stats_.head_acc_max, head_acc_.length());
+      stats_.head_ang_acc_max = std::max(stats_.head_ang_acc_max, head_ang_acc_.length());
       ++stats_.samples;
       stats_.e_sum_s += e;
       bool any_held = false;
@@ -453,6 +461,10 @@ namespace vr::runtime_lead {
       return head_acc_;
     }
 
+    const head_acc_t &head_ang_acc() const {
+      return head_ang_acc_;
+    }
+
     stats_t take_stats() {
       const stats_t s = stats_;
       stats_ = {};
@@ -462,6 +474,7 @@ namespace vr::runtime_lead {
   private:
     vrdrv::ctrl_predictor_t pred_[2];
     head_acc_t head_acc_;
+    head_acc_t head_ang_acc_ {head_acc_t::k_ang_acc_max};
     bool have_epoch_ = false;
     uint16_t epoch_ = 0;
     stats_t stats_;

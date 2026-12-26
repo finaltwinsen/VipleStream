@@ -1047,7 +1047,8 @@ namespace {
     return false;
   }
 
-  // 平滑後的位置 + 同一筆樣本的轉動、線速度、角速度（轉動照舊 predict_pose 的算式與夾值）
+  // 平滑後的位置 + 同一筆樣本的轉動、線速度、角速度。§VR-HEAD-SMOOTH 第二輪：有角加速度時轉動用共用純函式
+  // （ω·ec＋二次項，同位置的上限規則）；沒有就用舊的等角速度算式，逐位照舊。回報的角速度維持樣本的 ω。
   Located head_sample_located(const viple_xr::head_sample_t &h, const viple_xr::HeadVec3 &pos, XrTime t) {
     Located l;
     l.pose.position = {pos.x, pos.y, pos.z};
@@ -1055,8 +1056,13 @@ namespace {
     l.lin = {h.lin_vel[0], h.lin_vel[1], h.lin_vel[2]};
     l.ang = {h.ang_vel[0], h.ang_vel[1], h.ang_vel[2]};
     if (t > 0 && h.pose_time_ns > 0) {
-      const float dt = std::clamp((float) ((double) (t - h.pose_time_ns) * 1e-9), -0.05f, 0.1f);
-      l.pose.orientation = qnorm(qmul(qexp({l.ang.x * dt, l.ang.y * dt, l.ang.z * dt}), l.pose.orientation));
+      if (h.ang_ok) {
+        const viple_xr::HeadRot rr = viple_xr::head_rot_at(h.ang_vel, h.ang_acc, h.gain, h.pose_time_ns, t);
+        l.pose.orientation = qnorm(qmul(qexp({rr.rot.x, rr.rot.y, rr.rot.z}), l.pose.orientation));
+      } else {
+        const float dt = std::clamp((float) ((double) (t - h.pose_time_ns) * 1e-9), -0.05f, 0.1f);
+        l.pose.orientation = qnorm(qmul(qexp({l.ang.x * dt, l.ang.y * dt, l.ang.z * dt}), l.pose.orientation));
+      }
     }
     return l;
   }

@@ -538,6 +538,7 @@ namespace platf::linux_vr {
         s.session_open = open ? 1u : 0u;
         // §VR-HEAD-SMOOTH：關閉／換場時跟其他欄位一樣清乾淨，不把上一場的加速度留給 runtime
         s.head_acc = viple_xr::HeadAcc {};
+        s.head_ang_acc = viple_xr::HeadAngAcc {};
         if (open) {
           // 新的一場：上一場的姿態與按鍵不沿用（runtime 另外看 arrival_ns 是否過期）
           s.arrival_ns = 0;
@@ -584,7 +585,7 @@ namespace platf::linux_vr {
         const auto st = g_lead_pub.take_stats();
         BOOST_LOG(info) << "[VIPLE-VR-RT-LEAD] 10s: leadUs=" << lead_us << " extrapMs avg=" << (st.samples ? st.e_sum_s / (double) st.samples * 1e3 : 0.0)
                         << " ctrlLagMaxMs=" << st.ctrl_lag_max_s * 1e3 << " accMax=" << st.acc_max << " heldSamples=" << st.held << "/" << st.samples
-                        << " headAccMax=" << st.head_acc_max << " (§DUAL-CTRL-LAG-1214)";
+                        << " headAccMax=" << st.head_acc_max << " headAngAccMax=" << st.head_ang_acc_max << " (§DUAL-CTRL-LAG-1214)";
       } else {
         (void) g_lead_pub.take_stats();
       }
@@ -603,6 +604,12 @@ namespace platf::linux_vr {
       s.head_acc.flags = g_head_smooth ? viple_xr::kHeadSmooth : 0u;
       s.head_acc.pad = 0;
       s.head_acc.writes = s.writes;
+      const auto &hang = g_lead_pub.head_ang_acc();
+      for (int i = 0; i < 3; ++i) {
+        s.head_ang_acc.ang[i] = hang.lin[i];
+      }
+      s.head_ang_acc.flags = g_head_smooth ? viple_xr::kHeadSmooth : 0u;
+      s.head_ang_acc.writes = s.writes;
       s.pose_time_ns = pose_time_ns;
       s.arrival_ns = sample.arrival_ns;
       s.sample_id = sample.sample_id;

@@ -746,7 +746,7 @@ TEST(HmdPredictSmooth, RotationPreShiftMatchesOneShotExtrapolation) {
 }
 
 TEST(HmdPredictSmooth, SampleReplacementSmoothingAndResetRules) {
-  // 先暖機到遠端 τ≈50 ms（E≈80 ms），再換一筆位置跳 5 cm 的樣本：平滑位移要出現並衰減
+  // 先暖機到遠端 τ 上限（§VR-HEAD-SMOOTH 第二輪起 20 ms，原本 50 ms；E≈80 ms），再換一筆位置跳 5 cm 的樣本：平滑位移要出現並衰減
   auto warm_feed = [](vrdrv::hmd_predictor_t &pr, int64_t &q, float pos[3], float vel[3], float rot[4], float ang[3], uint16_t epoch,
                       double off = -0.02, double pred_s = 0.06) {
     for (int i = 0; i < 160; ++i) {
@@ -763,7 +763,8 @@ TEST(HmdPredictSmooth, SampleReplacementSmoothingAndResetRules) {
   int64_t q = 1000000;
   vrdrv::hmd_predictor_t pr;
   warm_feed(pr, q, pos, vel, rot, ang, 1);
-  EXPECT_NEAR(pr.tau_s(), 0.05, 1e-3);
+  // τ 上限 50→20 ms（2026-12-27 第二輪）：舊期望 0.05 是舊常數，這裡照新 τ 改成 0.02
+  EXPECT_NEAR(pr.tau_s(), 0.02, 1e-3);
   // 位置跳 5 cm（同一 epoch、時間連續）
   pos[0] += 0.05f;
   ASSERT_TRUE(pr.on_fresh(pos, rot, vel, ang, q, -0.02, 0.06, 0.7, 1, q, hmd_test::kQpf));
@@ -789,7 +790,7 @@ TEST(HmdPredictSmooth, SampleReplacementSmoothingAndResetRules) {
   pe[0] += 0.05f;
   ASSERT_TRUE(ep.on_fresh(pe, rot, vel, ang, qe, -0.02, 0.06, 0.7, 2, qe, hmd_test::kQpf));
   EXPECT_DOUBLE_EQ(ep.smooth_offset_m(), 0.0);
-  EXPECT_NEAR(ep.tau_s(), 0.05, 1e-3);  // 新 epoch 重新暖機會恢復 τ（但這一筆已直接到位）
+  EXPECT_NEAR(ep.tau_s(), 0.02, 1e-3);  // 新 epoch 重新暖機會恢復 τ 上限（2026-12-27 起 20 ms；但這一筆已直接到位）
 
   // 跳 >0.30 m：直接到位
   vrdrv::hmd_predictor_t big;
@@ -823,4 +824,173 @@ TEST(HmdPredictSmooth, SampleReplacementSmoothingAndResetRules) {
   pg[0] += 0.05f;
   ASSERT_TRUE(gap.on_fresh(pg, rot, vel, ang, qg, -0.02, 0.06, 0.7, 1, qg, hmd_test::kQpf));
   EXPECT_DOUBLE_EQ(gap.smooth_offset_m(), 0.0);
+}
+
+// ── §VR-HEAD-SMOOTH 第二輪（2026-12-27）：SteamVR 路徑的轉動角加速度外插 ──────────────────────────────────
+namespace hmd_rot_test {
+  using namespace vrdrv::math;
+
+  constexpr double kPi = 3.14159265358979323846;
+  constexpr double kQpf = 10'000'000.0;
+
+  /// yaw 30° @ 1.2 Hz、pitch 15° @ 1.7 Hz；q＝qYaw·qPitch，世界角速度＝dYaw·Y＋R_y(yaw)·(dPitch·X)
+  struct yaw_pitch_t {
+    double ay = 30.0 * kPi / 180.0;
+    double ap = 15.0 * kPi / 180.0;
+    double fy = 1.2;
+    double fp = 1.7;
+    struct state_t {
+      quat_t q;
+      vec3_t w;
+    };
+    state_t eval(double t) const {
+      const double wy = 2.0 * kPi * fy, wp = 2.0 * kPi * fp;
+      const double yaw = ay * std::sin(wy * t), pitch = ap * std::sin(wp * t);
+      const double dyaw = ay * wy * std::cos(wy * t), dpitch = ap * wp * std::cos(wp * t);
+      const quat_t qy {0.0, std::sin(yaw * 0.5), 0.0, std::cos(yaw * 0.5)};
+      const quat_t qp {std::sin(pitch * 0.5), 0.0, 0.0, std::cos(pitch * 0.5)};
+      state_t st;
+      st.q = mul(qy, qp);
+      st.w = vec3_t {dpitch * std::cos(yaw), dyaw, -dpitch * std::sin(yaw)};
+      return st;
+    }
+  };
+
+  struct result_t {
+    double old50 = 0, old95 = 0, new50 = 0, new95 = 0;
+    size_t frames = 0;
+  };
+
+  /// SteamVR 模型：回報 q'／ω'，SteamVR 用等角速度外插 clamp(E,0,0.1)；樣本 576 Hz、延遲 0～24 ms
+  /// （pred_s＝70 ms，所以 E_raw＝70～94 ms 抖動），顯示 72 Hz。
+  result_t simulate(double dur, uint32_t seed, double delay_max, double pred_s) {
+    yaw_pitch_t motion;
+    std::mt19937 rng(seed);
+    std::uniform_real_distribution<double> delay_dist(0.0, delay_max);
+    struct ev_t {
+      double arr = 0, ts = 0;
+    };
+    std::vector<ev_t> events;
+    const int ns = (int) (dur * 576.0) + 4;
+    for (int i = 0; i < ns; i++) {
+      const double ts = (double) i / 576.0;
+      const double arr = ts + delay_dist(rng);
+      if (arr > dur) break;
+      events.push_back(ev_t {arr, ts});
+    }
+    std::sort(events.begin(), events.end(), [](const ev_t &a, const ev_t &b) {
+      if (a.arr != b.arr) return a.arr < b.arr;
+      return a.ts < b.ts;
+    });
+    vrdrv::hmd_predictor_t pred;
+    struct rep_t {
+      bool have = false;
+      double ts = 0, s = 0;
+      quat_t q_in;
+      vec3_t w_in;
+      quat_t q_out;
+      vec3_t w_out;
+    } rep;
+    size_t ei = 0;
+    std::vector<double> old_errs, new_errs;
+    const double fdt = 1.0 / 72.0;
+    const int nf = (int) (dur / fdt);
+    for (int k = 0; k < nf; k++) {
+      const double tf = (double) k * fdt;
+      while (ei < events.size() && events[ei].arr <= tf) {
+        const ev_t &ev = events[ei++];
+        const auto st = motion.eval(ev.ts);
+        const double off = std::clamp(ev.ts - ev.arr, -0.05, 0.05);
+        const int64_t sq = (int64_t) std::llround(ev.ts * kQpf);
+        const int64_t nq = (int64_t) std::llround(ev.arr * kQpf);
+        float p[3] {0.0f, 0.0f, 0.0f};
+        float rot[4] {(float) st.q.x, (float) st.q.y, (float) st.q.z, (float) st.q.w};
+        float lin[3] {0.0f, 0.0f, 0.0f};
+        float ang[3] {(float) st.w.x, (float) st.w.y, (float) st.w.z};
+        if (!pred.on_fresh(p, rot, lin, ang, sq, off, pred_s, 0.7, 1, nq, (int64_t) kQpf)) {
+          continue;
+        }
+        pred.apply(p, rot, lin, ang);
+        rep.have = true;
+        rep.ts = ev.ts;
+        rep.s = pred.pre_shift_s();
+        rep.q_in = st.q;
+        rep.w_in = st.w;
+        rep.q_out = normalize(quat_t {rot[0], rot[1], rot[2], rot[3]});
+        rep.w_out = vec3_t {ang[0], ang[1], ang[2]};
+      }
+      if (!rep.have || tf < 1.0) continue;
+      const auto truth = motion.eval(tf + pred_s);
+      const double e_old = std::clamp(tf + pred_s - rep.ts, 0.0, 0.1);
+      const quat_t q_old = normalize(mul(quat_from_angvel(rep.w_in, e_old), rep.q_in));
+      const double e_new = std::clamp(tf + pred_s - (rep.ts + rep.s), 0.0, 0.1);
+      const quat_t q_new = normalize(mul(quat_from_angvel(rep.w_out, e_new), rep.q_out));
+      old_errs.push_back(angle_deg(q_old, truth.q));
+      new_errs.push_back(angle_deg(q_new, truth.q));
+    }
+    result_t r;
+    r.frames = old_errs.size();
+    if (old_errs.empty()) return r;
+    r.old50 = hmd_test::percentile(old_errs, 0.50);
+    r.old95 = hmd_test::percentile(old_errs, 0.95);
+    r.new50 = hmd_test::percentile(new_errs, 0.50);
+    r.new95 = hmd_test::percentile(new_errs, 0.95);
+    return r;
+  }
+}  // namespace hmd_rot_test
+
+TEST(HmdPredictSmooth, RotationAccelerationImprovesYawPitchJitter) {
+  const auto r = hmd_rot_test::simulate(8.0, 12345u, 0.024, 0.070);
+  ASSERT_GT(r.frames, 300u);
+  ASSERT_GT(r.old50, 1.0);
+  std::printf("SteamVR rotation yaw30@1.2+pitch15@1.7: old p50=%.2f p95=%.2f deg | new p50=%.2f p95=%.2f deg | reduce p50=%.1f%% p95=%.1f%%\n",
+              r.old50, r.old95, r.new50, r.new95, (1.0 - r.new50 / r.old50) * 100.0, (1.0 - r.new95 / r.old95) * 100.0);
+  EXPECT_LE(r.new50, 0.70 * r.old50) << "p50 要少至少 30%";
+  EXPECT_LE(r.new95, 0.70 * r.old95) << "p95 要少至少 30%";
+}
+
+TEST(HmdPredictSmooth, RotationConstantOmegaMatchesAndPreshiftIsContinuous) {
+  using namespace vrdrv::math;
+  const quat_t q0 = normalize(quat_t {0.1, 0.2, -0.3, 0.9});
+  const vec3_t w {0.5, -1.2, 2.0};
+  const double pred_s = 0.1;
+  const int64_t ts_qpc = 1'000'000;  // 0.1 s
+  auto run = [&](double E, quat_t &q_disp, quat_t &q_old, double &s_out) -> bool {
+    vrdrv::hmd_predictor_t pred;
+    float p[3] {0.2f, 1.6f, -0.1f};
+    float rot[4] {(float) q0.x, (float) q0.y, (float) q0.z, (float) q0.w};
+    float lin[3] {0.0f, 0.0f, 0.0f};
+    float ang[3] {(float) w.x, (float) w.y, (float) w.z};
+    const double off = pred_s - E;
+    const double now_t = (double) ts_qpc / hmd_rot_test::kQpf - off;
+    const int64_t now_qpc = (int64_t) std::llround(now_t * hmd_rot_test::kQpf);
+    if (!pred.on_fresh(p, rot, lin, ang, ts_qpc, off, pred_s, 0.7, 1, now_qpc, (int64_t) hmd_rot_test::kQpf)) {
+      return false;
+    }
+    pred.apply(p, rot, lin, ang);
+    s_out = pred.pre_shift_s();
+    const quat_t q_out = normalize(quat_t {rot[0], rot[1], rot[2], rot[3]});
+    const vec3_t w_out {ang[0], ang[1], ang[2]};
+    // 顯示時刻＝現在＋pred_s＝樣本時刻＋E；SteamVR 從回報姿態（時刻樣本＋s）等速外插剩下的 E−s，夾在 0～100 ms
+    const double e_rem = std::clamp(E - s_out, 0.0, 0.1);
+    q_disp = normalize(mul(quat_from_angvel(w_out, e_rem), q_out));
+    q_old = normalize(mul(quat_from_angvel(w, std::clamp(E, 0.0, 0.1)), q0));
+    return true;
+  };
+  for (double E : {0.02, 0.05, 0.08, 0.089, 0.09, 0.091, 0.095, 0.1}) {
+    quat_t q_disp, q_old;
+    double s = 0.0;
+    ASSERT_TRUE(run(E, q_disp, q_old, s)) << "E=" << E;
+    EXPECT_LT(angle_deg(q_disp, q_old), 0.01) << "等角速度新舊差 E=" << E;
+    const quat_t q_true = normalize(mul(quat_from_angvel(w, E), q0));
+    EXPECT_LT(angle_deg(q_disp, q_true), 0.01) << "等角速度對真值 E=" << E;
+  }
+  // E 跨過 90 ms 預推門檻：s 從 0 變成 E−60 ms，但顯示姿態必須連續（差 <0.05 度）
+  quat_t qa, qb, qo;
+  double sa = 0.0, sb = 0.0;
+  ASSERT_TRUE(run(0.0899, qa, qo, sa));
+  ASSERT_TRUE(run(0.0901, qb, qo, sb));
+  EXPECT_DOUBLE_EQ(sa, 0.0);
+  EXPECT_NEAR(sb, 0.0901 - 0.06, 1e-9);
+  EXPECT_LT(angle_deg(qa, qb), 0.05) << "跨 90 ms 門檻的旋轉跳動";
 }

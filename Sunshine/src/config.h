@@ -355,22 +355,26 @@ namespace config {
     /// 才會動作。
     /// 開著時 WELCOME 會帶 dev 旗標（driver 才接受那個節拍模式）。只有 Windows 的 PCVR 會用到。
     bool direct_kick = false;
-    /// §VR-HEAD-SMOOTH（2026-12-26）：vr_head_smooth（enabled 預設）。兩條頭盔路徑都套用頭部位置的加速度修正：
+    /// §VR-HEAD-SMOOTH（2026-12-26；第二輪 2026-12-27）：vr_head_smooth（enabled 預設）。兩條頭盔路徑都套用頭部
+    /// 位置與轉動的加速度修正（轉動也吃 vr_head_smooth，關掉時兩者都照舊）：
     ///   - 走我們自己 OpenXR runtime 的場次（雙卡／Linux 全部／Windows runtime 路徑）：server 從未扣 lead 的姿態時刻
-    ///     估計頭部線加速度（相鄰樣本速度差分，一階平滑 30 ms、長度上限 20 m/s²），寫進共享追蹤區的 HeadAcc 並帶
-    ///     kHeadSmooth；runtime 用二次項修正頭部位置。
+    ///     估計頭部線加速度（相鄰樣本速度差分，一階平滑 30 ms、長度上限 20 m/s²）與世界座標角加速度（同一個
+    ///     head_acc_t，上限 80 rad/s²），寫進共享追蹤區的 HeadAcc／HeadAngAcc 並帶 kHeadSmooth；runtime 用二次項
+    ///     修正頭部位置，有角加速度時轉動用 qexp(ω·ec＋g·α·二次項)·q（回報給遊戲的角速度維持樣本的 ω）。
     ///   - Windows SteamVR 場次（§VR-HEAD-PREDICT，2026-12-27）：server 的 session config 設
-    ///     VRIPC_POSE_F_HEAD_PREDICT（pose_flags bit6），driver 的 hmd_predictor_t 用同一份 head_acc_t 估計加速度，
-    ///     把回報速度與位置改成 P(E)＝x＋v·E＋g·½·a·E² 的斜率／截距；E>90 ms 時預推 s 秒並把 poseTimeOffset 加 s，
-    ///     讓 SteamVR 剩下的外插 ≤60 ms；樣本替換落差用 τ＝0～50 ms 接軌。disabled＝flags／旗標不設、gain＝0，
-    ///     兩條路徑都照舊等速外插（SteamVR 場次輸出逐位相同）。
+    ///     VRIPC_POSE_F_HEAD_PREDICT（pose_flags bit6），driver 的 hmd_predictor_t 用同一份 head_acc_t 估線加速度與
+    ///     角加速度，把回報速度與位置改成 P(E)＝x＋v·E＋g·½·a·E² 的斜率／截距、轉動回報 Q(E)＝exp(ω·ec＋g·α·二次項)·q
+    ///     的 q'＝exp(−ω'·(E_s−s))·Q(E_s) 與斜率 ω'；E>90 ms 時預推 s 秒並把 poseTimeOffset 加 s，讓 SteamVR 剩下的
+    ///     外插 ≤60 ms；樣本替換落差用 τ＝0～20 ms 接軌。disabled＝flags／旗標不設、gain＝0，兩條路徑都照舊等速外插
+    ///     （SteamVR 場次輸出逐位相同）。
     /// 為什麼要開：SteamVR／runtime 都只照速度等速外插，區網 E 約 20 ms；外地線路約 89 ms 而且每張在 77～100 ms
     /// 之間變，漏掉的 ½·a·E² 跟著跳（位置抖動中位數 3.6 mm）；上行停頓 50～120 ms 時 E 撞到 100 ms 上限、位置凍住，
-    /// 樣本補到後一次跳回（p95 24.5 mm）。轉動有頭盔端重投影校正，位置沒有。估計在 src/vr/head_acc.h（head_acc_t，
-    /// runtime 與 driver 共用）。設定在場次開始時讀，改值下一場生效（與 vr_ctrl_extrap_ms 等 pose_flags 一樣）。
+    /// 樣本補到後一次跳回（p95 24.5 mm）。轉動只補等角速度漏掉 ½·α·E²（快速轉頭角度誤差 7.6→4.2 度）。估計在
+    /// src/vr/head_acc.h（head_acc_t，runtime 與 driver 共用）。設定在場次開始時讀，改值下一場生效（與
+    /// vr_ctrl_extrap_ms 等 pose_flags 一樣）。
     bool head_smooth = true;
-    /// §VR-HEAD-SMOOTH：vr_head_accel_gain（0–100 的整數百分比，預設 70）。是加速度二次項的比例
-    /// （0＝不用加速度、100＝完全照估計值修正）：runtime 寫進 HeadAcc::gain＝百分比/100；SteamVR 場次寫進 session
+    /// §VR-HEAD-SMOOTH：vr_head_accel_gain（0–100 的整數百分比，預設 70）。是加速度二次項的比例（線加速度與角加速度
+    /// 共用；0＝不用加速度、100＝完全照估計值修正）：runtime 寫進 HeadAcc::gain＝百分比/100；SteamVR 場次寫進 session
     /// config 的 head_accel_gain_pct 位元組（0＝driver 用預設 70、1–100＝百分比、255＝明確的 0%）。只有 vr_head_smooth
     /// 開著時有作用；改值下一場才生效。
     int head_accel_gain = 70;

@@ -473,14 +473,16 @@ namespace vrdrv {
   /// 為什麼要預推（>90 ms）：SteamVR 自己把外插夾在 100 ms，接近上限時一點 jitter 就撞上限、位置凍住。E_raw 超過
   /// 90 ms 時把姿態沿著 P/v' 往前推 s＝E_raw−60 ms，poseTimeOffset 同時加 s（姿態時刻往前、剩餘外插變 60 ms）；
   /// 位置 x_rep＝P(E_s)−v'·(E_s−s)，SteamVR 剩下的外插 R＝E_raw−s 算完仍是 P(E_s)＋v'·(E_raw−E_s)，
-  /// 與有無預推無關，所以跨過門檻時單純是座標約定改變、顯示位置連續；轉動用世界座標角速度先轉 exp(w·s)·q，
-  /// 方向慣例同 pose_history（q(t)＝exp(ω t)·q）與 stale_blender。
+  /// 與有無預推無關，所以跨過門檻時單純是座標約定改變、顯示位置連續。
+  /// §VR-HEAD-SMOOTH 第二輪（2026-12-27）：轉動也補角加速度二次項（世界座標，方向慣例同 pose_history 的
+  /// q(t)＝exp(ω t)·q 與 stale_blender）：Q(E)＝exp(ω·ec＋g·α·(½q²＋q·(ec−q)))·q、ω'＝ω＋g·α·q_lim，
+  /// 回報 q'＝exp(−ω'·(E_s−s))·Q(E_s)、角速度 ω'；s 是預推秒數，α＝0 時與舊版只轉 exp(ω·s) 相同。
   ///
   /// 接軌：樣本替換時把舊樣本以二次式外推到新樣本時刻，與新樣本位置的落差 delta 記進平滑位移，
-  /// 每次新樣本乘上 exp(−dt/τ)（與 head_smoother_t 相同：τ＝0～50 ms 由平均外插長度決定，區網 <35 ms ⇒ τ＝0，
-  /// >70 ms ⇒ 50 ms；落差 >0.30 m 或換 space_epoch、取樣時刻倒退／空窗 >250 ms 直接到位）。
+  /// 每次新樣本乘上 exp(−dt/τ)（與 head_smoother_t 相同：τ＝0～20 ms 由平均外插長度決定，區網 <35 ms ⇒ τ＝0，
+  /// >70 ms ⇒ 20 ms；落差 >0.30 m 或換 space_epoch、取樣時刻倒退／空窗 >250 ms 直接到位）。
   /// 為什麼用樣本時刻而不是顯示時刻比：平滑是為了消除樣本替換造成的不連續；在顯示時刻比較會把 Taylor 截斷誤差
-  /// （jerk·E²·dt／2）也當成落差，τ＝50 ms 時會積成約 10 mm 的穩態偏移；在樣本時刻比只剩 O(jerk·dt³) 的殘差。
+  /// （jerk·E²·dt／2）也當成落差，τ＝20 ms 時會積成約 4 mm 的穩態偏移（τ 50 ms 時約 10 mm）；在樣本時刻比只剩 O(jerk·dt³) 的殘差。
   ///
   /// 安全退回：pred_s＝0（還沒有畫面）、任何非有限輸入、追蹤中斷、重新置中（reset 或 space_epoch 改變）都
   /// 讓 out_valid_＝false、完全不改輸入（等於舊規則）。stale／coast／recover 仍全交給 stale_blender_t。
@@ -493,6 +495,7 @@ namespace vrdrv {
 
     void reset() {
       acc_.reset();
+      ang_acc_.reset();
       have_epoch_ = false;
       epoch_ = 0;
       have_sample_base_ = false;
@@ -518,6 +521,7 @@ namespace vrdrv {
       out_extrap_s_ = 0.0;
       out_smooth_len_ = 0.0;
       out_acc_len_ = 0.0;
+      out_ang_acc_len_ = 0.0;
     }
 
     /**
@@ -580,8 +584,11 @@ namespace vrdrv {
       }
 
       acc_.on_sample(lin_vel, sample_ns);
+      // §VR-HEAD-SMOOTH 第二輪：角加速度用同一個估計器（上限 80 rad/s²），世界座標角速度差分、重置時機同線加速度
+      ang_acc_.on_sample(ang_vel, sample_ns);
       math::vec3_t acc_now {acc_.lin[0], acc_.lin[1], acc_.lin[2]};
-      if (!finite3v(acc_now)) {
+      math::vec3_t ang_acc_now {ang_acc_.lin[0], ang_acc_.lin[1], ang_acc_.lin[2]};
+      if (!finite3v(acc_now) || !finite3v(ang_acc_now)) {
         reset();
         return false;
       }
@@ -633,6 +640,11 @@ namespace vrdrv {
         reset();
         return false;
       }
+      const math::vec3_t ang_acc_use = clamp_len(ang_acc_now, ang_acc_.max_len());
+      if (!finite3v(ang_acc_use)) {
+        reset();
+        return false;
+      }
 
       // P(E) 與斜率：用共用 head_extrap 的 120 ms 收斂／150 ms 上限規則
       const double e_arg = e_s_;
@@ -642,7 +654,6 @@ namespace vrdrv {
       const double extra = viple_xr::detail::head_quad_extra(ec, q_lim);
       const math::vec3_t x {pos[0], pos[1], pos[2]};
       const math::vec3_t v {lin_vel[0], lin_vel[1], lin_vel[2]};
-      const math::vec3_t w {ang_vel[0], ang_vel[1], ang_vel[2]};
       math::vec3_t p;
       math::vec3_t vp;
       math::vec3_t xbase;
@@ -661,9 +672,21 @@ namespace vrdrv {
         return false;
       }
 
-      // 旋轉：世界座標角速度的慣例 q(t)＝exp(w·t)·q（同 pose_history 與 stale_blender）
+      // 旋轉（§VR-HEAD-SMOOTH 第二輪）：世界座標角速度的慣例 q(t)＝exp(ω·t)·q（同 pose_history 與 stale_blender）。
+      // Q(E)＝exp(ω·ec＋g·α·二次項)·q、ω'＝ω＋g·α·q_lim（E 處的斜率）；回報 q'＝exp(−ω'·(E_s−s))·Q(E_s)，
+      // SteamVR 用它剩下的外插 exp(ω'·R) 算完就回到 Q(E_s)。s＝0 時同樣成立。
+      float alpha_f[3] {(float) ang_acc_use.x, (float) ang_acc_use.y, (float) ang_acc_use.z};
+      const viple_xr::HeadRot rot_f = viple_xr::head_rot_fields(ang_vel, alpha_f, g, e_arg);
+      if (!std::isfinite(rot_f.rot.x) || !std::isfinite(rot_f.rot.y) || !std::isfinite(rot_f.rot.z) ||
+          !std::isfinite(rot_f.slope.x) || !std::isfinite(rot_f.slope.y) || !std::isfinite(rot_f.slope.z)) {
+        reset();
+        return false;
+      }
       const math::quat_t q_in = math::normalize(math::quat_t {rot[0], rot[1], rot[2], rot[3]});
-      const math::quat_t q_base = s > 0.0 ? math::normalize(math::mul(math::quat_from_angvel(w, s), q_in)) : q_in;
+      const math::vec3_t q_rotvec {rot_f.rot.x, rot_f.rot.y, rot_f.rot.z};
+      const math::quat_t q_at_e = math::normalize(math::mul(math::quat_from_angvel(q_rotvec, 1.0), q_in));
+      const math::vec3_t w_slope {rot_f.slope.x, rot_f.slope.y, rot_f.slope.z};
+      const math::quat_t q_base = math::normalize(math::mul(quat_exp_neg(w_slope, sub_s), q_at_e));
 
       // 樣本替換的落差（在新樣本的樣本時刻比較，避免 Taylor 截斷誤差累積成穩態偏移）
       math::vec3_t delta {};
@@ -702,11 +725,12 @@ namespace vrdrv {
       out_pos_ = math::vec3_t {xbase.x + smooth_off_.x, xbase.y + smooth_off_.y, xbase.z + smooth_off_.z};
       out_rot_ = q_base;
       out_lin_vel_ = vp;
-      out_ang_vel_ = w;
+      out_ang_vel_ = w_slope;
       out_pre_shift_s_ = s;
       out_extrap_s_ = e_raw;
       out_smooth_len_ = std::sqrt(smooth_off_.x * smooth_off_.x + smooth_off_.y * smooth_off_.y + smooth_off_.z * smooth_off_.z);
       out_acc_len_ = std::sqrt(acc_use.x * acc_use.x + acc_use.y * acc_use.y + acc_use.z * acc_use.z);
+      out_ang_acc_len_ = std::sqrt(ang_acc_use.x * ang_acc_use.x + ang_acc_use.y * ang_acc_use.y + ang_acc_use.z * ang_acc_use.z);
 
       prev_sample_qpc_ = sample_qpc;
       prev_sample_valid_ = true;
@@ -756,6 +780,10 @@ namespace vrdrv {
     double acc_len() const {
       return out_valid_ ? out_acc_len_ : 0.0;
     }
+    /// 這一筆採用的角加速度長度（rad/s²；log 的 angAccMax 用）
+    double ang_acc_len() const {
+      return out_valid_ ? out_ang_acc_len_ : 0.0;
+    }
     /// 接軌時間常數（秒；測試用）
     double tau_s() const {
       return tau_;
@@ -780,8 +808,16 @@ namespace vrdrv {
       const double sc = max_len / n;
       return math::vec3_t {v.x * sc, v.y * sc, v.z * sc};
     }
+    /// quat_from_angvel 對負的 dt 會回單位四元數；這裡把 exp(−w·dt) 的符號分開處理
+    static math::quat_t quat_exp_neg(const math::vec3_t &w, double dt) {
+      if (dt < 0.0) {
+        return math::quat_from_angvel(w, -dt);
+      }
+      return math::quat_from_angvel(math::vec3_t {-w.x, -w.y, -w.z}, dt);
+    }
 
     vr::runtime_lead::head_acc_t acc_;
+    vr::runtime_lead::head_acc_t ang_acc_ {vr::runtime_lead::head_acc_t::k_ang_acc_max};
     bool have_epoch_ = false;
     uint16_t epoch_ = 0;
     bool have_sample_base_ = false;
@@ -807,6 +843,7 @@ namespace vrdrv {
     double out_extrap_s_ = 0.0;
     double out_smooth_len_ = 0.0;
     double out_acc_len_ = 0.0;
+    double out_ang_acc_len_ = 0.0;
   };
 
   /// 輸出 log 的頻率限制器（以 QPC 計時，每秒最多 allow 次）

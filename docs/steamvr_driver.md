@@ -149,11 +149,14 @@ kill server 之後約 33 ms pose 就失效（V4 實測，門檻 1 s）；新 ser
 - **bit6 §VR-HEAD-PREDICT（2026-12-27，`vr_head_smooth = enabled` 預設；`hmd_predictor_t`）**：HMD 也照 §VR-CTRL-PREDICT 的思路
   補加速度二次項：E＝pred−offset（約 2 秒低通），回報速度 v'＝v＋g·a·E、位置 x'＝P(E)−v'·E（P(E)＝x＋v·E＋g·½·a·E²，
   E 超過 120 ms 後用與 runtime 相同的收斂上限）；E>90 ms 時先推 s＝E−60 ms 秒並把 poseTimeOffset 加 s，讓 SteamVR
-  剩下的外插 ≤60 ms（靜止不再撞 100 ms 封頂）；轉動用世界座標角速度先轉 exp(ω·s)·q。樣本替換的落差以 τ＝0～50 ms
-  （由平均外插長度決定；區網為 0；>0.30 m 或換 space_epoch 直接到位）接軌。加速度估計與 runtime 共用 `src/vr/head_acc.h`
-  的 `head_acc_t`，直接乘上比例使用。旗標關著或 pred_s=0／非有限輸入
+  剩下的外插 ≤60 ms（靜止不再撞 100 ms 封頂）。轉動同樣補角加速度二次項：世界座標的 Q(E)＝exp(ω·ec＋g·α·二次項)·q、
+  ω'＝ω＋g·α·q_lim，回報 q'＝exp(−ω'·(E_s−s))·Q(E_s) 與角速度 ω'（s＝0 也成立；α＝0 時與舊版只轉 exp(ω·s)·q 相同）；
+  `tracking.cpp` 之後用回報的 q' 把 ω' 轉成機體座標，pose_history 記的也是同一組 q'／ω'。樣本替換的落差以 τ＝0～20 ms
+  （由平均外插長度決定；區網為 0；>0.30 m 或換 space_epoch 直接到位）接軌；τ 上限由 50 降到 20 ms 是因為在顯示時刻比較
+  會把正常的外插誤差累加進接軌（離線對照誤差 44.5→36.3 mm、快動作 20.3→13.6 mm）。線加速度與角加速度估計與 runtime
+  共用 `src/vr/head_acc.h` 的 `head_acc_t`（角加速度上限 80 rad/s²），直接乘上比例使用。旗標關著或 pred_s=0／非有限輸入
   ／追蹤中斷時完全不改輸入。session config 的 `head_accel_gain_pct`（原 reserved）放 `vr_head_accel_gain`（0＝70、255＝0%）。
-  `tracking 30s head:` 行印 `predict/extrapMs p50,p95/accMax/offMm p95/preShiftMs p95`。
+  `tracking 30s head:` 行印 `predict/extrapMs p50,p95/accMax/offMm p95/preShiftMs p95/angAccMax`（angAccMax 單位 rad/s²）。
 - **bit2 §VR-ANGVEL-LOCAL**（`vr_angvel_local = enabled`）：HMD 與控制器的角速度轉成機體座標（`ω_local = q⁻¹ ω q`）
   再交給 SteamVR。`vr_probe --mode predict`（client `--vr-emulate --vr-synthetic-motion tilt30yaw`：頭與右手先傾 30°、
   再繞世界 Y 轉 30°/s）實測 SteamVR 以 `q·exp(ω t)` 外插——**把 `vecAngularVelocity` 當本地座標**；client（OpenXR
