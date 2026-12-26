@@ -87,6 +87,7 @@
 #include "viple_xr_ipc_client.h"
 #include "viple_xr_pace.h"
 #include "viple_xr_track.h"
+#include "viple_xr_head.h"
 #if defined(_WIN32)
   #include "viple_xr_dxvk_interop.h"
 #endif
@@ -689,6 +690,9 @@ namespace {
     uint64_t stamp_mismatch = 0;  // 提早蓋章用的顯示時間和 xrEndFrame 交出來的不同（該是 0；不是 0 代表幀對錯了）
     int64_t last_stat_ns = 0;
     uint64_t last_stat_frames = 0;
+    // §VR-HEAD-SMOOTH：頭部位置平滑器與每 10 秒外插統計的上一行時刻（呼叫端持有 inst->m）
+    viple_xr::head_smoother_t head_smoother;
+    int64_t head_stat_ns = 0;
     // 停頓診斷：一幀裡各個呼叫的時刻（單調時鐘）。兩次 xrEndFrame 相隔超過 1.6 個週期就印一行，看得出時間花在哪一段。
     int64_t ft_wait_in = 0, ft_wait_out = 0, ft_begin = 0, ft_acq_first = 0, ft_rel_last = 0;
     int64_t ft_prev_end_in = 0, ft_prev_end_out = 0;
@@ -1033,13 +1037,59 @@ namespace {
     __atomic_store_n(&ring->head, n + 1, __ATOMIC_RELEASE);
   }
 
+  // 這個時刻是不是幀時刻（§VR-HEAD-SMOOTH：在 waited_times 裡或等於 begun_display_time）。呼叫端持有 inst->m
+  bool head_frame_time(const Session *s, XrTime t) {
+    if (t == 0) return false;
+    if (t == s->begun_display_time) return true;
+    for (XrTime w : s->waited_times) {
+      if (w == t) return true;
+    }
+    return false;
+  }
+
+  // 平滑後的位置 + 同一筆樣本的轉動、線速度、角速度（轉動照舊 predict_pose 的算式與夾值）
+  Located head_sample_located(const viple_xr::head_sample_t &h, const viple_xr::HeadVec3 &pos, XrTime t) {
+    Located l;
+    l.pose.position = {pos.x, pos.y, pos.z};
+    l.pose.orientation = qnorm({h.rot[0], h.rot[1], h.rot[2], h.rot[3]});
+    l.lin = {h.lin_vel[0], h.lin_vel[1], h.lin_vel[2]};
+    l.ang = {h.ang_vel[0], h.ang_vel[1], h.ang_vel[2]};
+    if (t > 0 && h.pose_time_ns > 0) {
+      const float dt = std::clamp((float) ((double) (t - h.pose_time_ns) * 1e-9), -0.05f, 0.1f);
+      l.pose.orientation = qnorm(qmul(qexp({l.ang.x * dt, l.ang.y * dt, l.ang.z * dt}), l.pose.orientation));
+    }
+    return l;
+  }
+
   // 頭部在世界座標的姿態與速度。世界＝STAGE（地板在 y=0）。
   // 有 client 回送的姿態就用它（外插到 t）；沒有才用 yaw_deg 的測試擺動。
+  // 全部呼叫點（xrLocateSpace、xrLocateViews、xrEndFrame）都持有 inst->m，平滑器狀態不需要另外上鎖。
   Located head_located(Session *s, XrTime t, const Track &trk, uint32_t *sample_out = nullptr) {
     if (trk.ok) {
+      const bool frame_t = head_frame_time(s, t);
+      if (viple_xr::head_smooth_on(trk.s)) {
+        if (frame_t && s->head_smoother.can_advance(t)) {
+          const viple_xr::HeadVec3 pos = s->head_smoother.advance(trk.s, t);
+          const viple_xr::head_sample_t &used = s->head_smoother.used_sample();
+          if (sample_out) *sample_out = used.sample_id;
+          return head_sample_located(used, pos, t);
+        }
+        const viple_xr::HeadVec3 pos = s->head_smoother.peek(trk.s, t);
+        const viple_xr::head_sample_t used = viple_xr::head_sample_t::from_track(trk.s);
+        if (sample_out) *sample_out = used.sample_id;
+        return head_sample_located(used, pos, t);
+      }
+      // 開關關閉或舊 server：整段照舊每次重讀；仍讓平滑器記外插統計，並在下次由關變開時直接到位
+      if (frame_t && s->head_smoother.can_advance(t)) {
+        (void) s->head_smoother.advance(trk.s, t);
+      } else {
+        s->head_smoother.note_off();
+      }
       if (sample_out) *sample_out = trk.s.sample_id;
       return predict_pose(trk.s, 0, t);
     }
+    // 沒有頭部追蹤（或場次關了）：下一次有資料時直接到位，不接續中斷前的落差
+    s->head_smoother.note_off();
     Located l;
     l.pose.position = {0, kHeadHeight, 0};
     const double amp = s->inst->cfg.yaw_deg * M_PI / 180.0;
@@ -2679,6 +2729,15 @@ namespace {
 #endif
 
     const int64_t now = mono_ns();
+    if (s->head_stat_ns == 0) {
+      s->head_stat_ns = now;
+    } else if (now - s->head_stat_ns >= 10000000000ll) {
+      const viple_xr::head_stats_t hs = s->head_smoother.take_stats();
+      logf("[VIPLE-VR-RT-HEAD] 10s: on=%d frames=%llu extrapMs p50/p95/max=%.1f/%.1f/%.1f over100=%llu sameSampleMax=%u offMm p95/max=%.2f/%.2f tauMs=%.1f reask=%llu",
+        hs.on ? 1 : 0, (unsigned long long) hs.frames, hs.extrap_p50_ms, hs.extrap_p95_ms, hs.extrap_max_ms, (unsigned long long) hs.over100,
+        (unsigned) hs.same_sample_max, hs.off_p95_mm, hs.off_max_mm, hs.tau_ms, (unsigned long long) hs.reask);
+      s->head_stat_ns = now;
+    }
     // 停頓診斷：這一幀比上一幀晚了多少，以及晚在哪一段（都以上一次 xrEndFrame 返回為零點，單位 ms；負值＝在那之前就呼叫了）。
     //   wait_in＝遊戲回來呼叫 xrWaitFrame（之前是遊戲自己的邏輯）、wait_out＝節拍放行、begin＝xrBeginFrame、
     //   acq＝這一幀第一次要 swapchain 影像（開始畫）、rel＝最後一次交回影像（畫完並送出）、end_in＝進 xrEndFrame、end＝xrEndFrame 自己花的

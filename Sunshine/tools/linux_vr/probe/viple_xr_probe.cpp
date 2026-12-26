@@ -29,6 +29,7 @@
 #include <unistd.h>
 
 #include "../runtime/viple_xr_track.h"
+#include "viple_xr_head_replay.h"
 
 namespace {
   int64_t mono_ns() {
@@ -857,12 +858,118 @@ namespace {
     printf("DONE frames=%llu\n", (unsigned long long) frames);
     return 0;
   }
+
+  // §VR-HEAD-SMOOTH：--head-replay <a|b|lan> [on|off]
+  // 自己扮 server，照 vr_head_replay_data.h 的外插長度在幀時刻寫樣本；正常幀迴圈讀回 VIEW 的位置。
+  int head_replay(const char *mode, bool on) {
+    const vr_head_replay::row_t *rows = nullptr;
+    size_t nrows = 0;
+    if (!vr_head_probe::pick_rows(mode, rows, nrows)) return 2;
+    const std::string dir = viple_xr::plat::runtime_dir();
+    viple_xr::plat::ensure_dir(dir);
+    auto *trk = (viple_xr::TrackShm *) viple_xr::plat::map_shared_file(viple_xr::plat::runtime_path("tracking"), viple_xr::kTrackMapBytes, true);
+    if (!trk) {
+      fprintf(stderr, "head-replay：tracking 共享檔開不了\n");
+      return 2;
+    }
+    viple_xr::TrackShm empty {};
+    empty.magic = viple_xr::kTrackMagic;
+    empty.version = viple_xr::kTrackVersion;
+    vr_head_probe::publish_track(trk, empty);
+
+    init_xr_vk();
+    for (int i = 0; i < 100; i++) {
+      pump_events();
+      msleep(2);
+    }
+    XrReferenceSpaceCreateInfo rci {XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
+    rci.poseInReferenceSpace.orientation.w = 1;
+    rci.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_STAGE;
+    XrSpace sp_stage_local = XR_NULL_HANDLE, sp_view_local = XR_NULL_HANDLE;
+    CHK(xrCreateReferenceSpace(session, &rci, &sp_stage_local));
+    rci.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_VIEW;
+    CHK(xrCreateReferenceSpace(session, &rci, &sp_view_local));
+
+    const viple_xr::StampShm *stamp = (const viple_xr::StampShm *) viple_xr::plat::map_shared_file(viple_xr::plat::runtime_path("stamp"),
+                                                                                                  viple_xr::kTrackMapBytes, false);
+    vr_head_probe::Accum acc;
+    vr_head_probe::Check chk;
+    uint64_t writes = 0;
+    size_t row_idx = 0;
+    const int64_t started = mono_ns();
+    while (mono_ns() - started < vr_head_probe::kReplayNs) {
+      pump_events();
+      XrFrameState fs {XR_TYPE_FRAME_STATE};
+      CHK(xrWaitFrame(session, nullptr, &fs));
+      CHK(xrBeginFrame(session, nullptr));
+      if (acc.ref_ns == 0) acc.ref_ns = fs.predictedDisplayTime;
+      const vr_head_replay::row_t &row = rows[row_idx % nrows];
+      row_idx++;
+      writes++;
+      const int64_t sample_ns = fs.predictedDisplayTime - (int64_t) row.extrap_us * 1000ll;
+      const viple_xr::TrackShm sm = vr_head_probe::make_sample(fs.predictedDisplayTime, sample_ns, acc.ref_ns, writes, (uint32_t) writes, on, 0.7f, mono_ns());
+      vr_head_probe::publish_track(trk, sm);
+
+      XrViewLocateInfo li {XR_TYPE_VIEW_LOCATE_INFO};
+      li.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+      li.displayTime = fs.predictedDisplayTime;
+      li.space = sp_stage_local;
+      XrViewState vs {XR_TYPE_VIEW_STATE};
+      XrView views[2] {{XR_TYPE_VIEW}, {XR_TYPE_VIEW}};
+      uint32_t nv = 0;
+      CHK(xrLocateViews(session, &li, &vs, 2, &nv, views));
+      XrSpaceLocation loc {XR_TYPE_SPACE_LOCATION};
+      CHK(xrLocateSpace(sp_view_local, sp_stage_local, fs.predictedDisplayTime, &loc));
+      const float mx = (views[0].pose.position.x + views[1].pose.position.x) * 0.5f;
+      const float my = (views[0].pose.position.y + views[1].pose.position.y) * 0.5f;
+      const float mz = (views[0].pose.position.z + views[1].pose.position.z) * 0.5f;
+      if (!(loc.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) || !vr_head_probe::near3(loc.pose.position.x, loc.pose.position.y, loc.pose.position.z, mx, my, mz, 1e-5))
+        chk.bad_space++;
+
+      XrFrameEndInfo fe {XR_TYPE_FRAME_END_INFO};
+      fe.displayTime = fs.predictedDisplayTime;
+      fe.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+      CHK(xrEndFrame(session, &fe));
+
+      if (!stamp)
+        stamp = (const viple_xr::StampShm *) viple_xr::plat::map_shared_file(viple_xr::plat::runtime_path("stamp"), viple_xr::kTrackMapBytes, false);
+      viple_xr::StampShm st {};
+      if (!stamp || !vr_head_probe::read_stamp(stamp, st)) {
+        chk.stamp_missing++;
+      } else {
+        if (!vr_head_probe::near3(st.pos[0], st.pos[1], st.pos[2], loc.pose.position.x, loc.pose.position.y, loc.pose.position.z, 1e-6)) chk.bad_stamp++;
+        if (st.tick != chk.frames + 1 || st.sample_id != (uint32_t) writes) chk.bad_tick++;
+      }
+      acc.add(fs.predictedDisplayTime, loc.pose.position.x, loc.pose.position.y);
+      chk.frames++;
+    }
+    if (acc.ref_ns == 0) return 2;
+    acc.print(mode, on);
+    const int rc = vr_head_probe::finish_checks(chk);
+    CHK(xrDestroySpace(sp_view_local));
+    CHK(xrDestroySpace(sp_stage_local));
+    xrEndSession(session);
+    CHK(xrDestroySession(session));
+    CHK(xrDestroyInstance(inst));
+    return rc;
+  }
 }  // namespace
 
 int main(int argc, char **argv) {
   setvbuf(stdout, nullptr, _IOLBF, 0);
   if (argc >= 2 && !strcmp(argv[1], "--selftest")) return selftest();
   if (argc >= 3 && !strcmp(argv[1], "--stream")) return stream(atoi(argv[2]));
-  fprintf(stderr, "用法：viple_xr_probe --selftest | --stream <秒數>\n");
+  if (argc >= 3 && !strcmp(argv[1], "--head-replay")) {
+    bool on = true;
+    if (argc >= 4) {
+      if (!strcmp(argv[3], "off")) on = false;
+      else if (strcmp(argv[3], "on") != 0) {
+        fprintf(stderr, "用法：viple_xr_probe --head-replay <a|b|lan> [on|off]\n");
+        return 64;
+      }
+    }
+    return head_replay(argv[2], on);
+  }
+  fprintf(stderr, "用法：viple_xr_probe --selftest | --stream <秒數> | --head-replay <a|b|lan> [on|off]\n");
   return 64;
 }
