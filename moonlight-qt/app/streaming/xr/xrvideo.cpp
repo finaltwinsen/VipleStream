@@ -3651,9 +3651,9 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
         burstCheckFlag(m_Config.synth && !tiles);
         if (r2) {
             shotSaveIfPending(tex, frameH);  // 必須在 finishGpu／release 之前
-            slotCapture(tex, frameH, frame->pts, 0, meta);
+            slotCapture(tex, tiles ? tileH : frameH, frame->pts, 0, meta);
             if (synthOk) {
-                slotCapture(tex2, frameH, frame->pts, 1, synthMeta);
+                slotCapture(tex2, tiles ? tileH : frameH, frame->pts, 1, synthMeta);
             }
         }
         if (r2 && synthOk && m_BurstLeft > 0) {
