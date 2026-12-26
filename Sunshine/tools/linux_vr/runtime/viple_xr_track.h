@@ -65,6 +65,17 @@ namespace viple_xr {
     uint64_t writes;  // 寫這一筆時的 TrackShm::writes。對不上＝之後是不認得這一段的舊 server 在寫，這裡是殘值
   };
 
+  // §VR-HEAD-SMOOTH（2026-12-26）：頭部位置外插用的加速度與開關（規則在 viple_xr_head.h）。接在 TrackShm 最後面、版號不變：
+  // 舊的 runtime 不讀它；舊的 server 不寫它（writes 對不上），runtime 就照原本的等速外插
+  struct HeadAcc {
+    float lin[3];  // 頭部的線加速度（STAGE 座標軸，m/s²），已經平滑並限幅；估不出來時是 0
+    float gain;  // 二次項的比例（0–1）；0＝不用加速度
+    uint32_t flags;  // kHeadSmooth
+    uint32_t pad;
+    uint64_t writes;  // 寫這一筆時的 TrackShm::writes。對不上＝殘值，整段不採用
+  };
+  inline constexpr uint32_t kHeadSmooth = 1u;  // 頭部位置放寬上限並接軌平滑；沒有這個位元＝照舊
+
   // runtime 的回報（接在 StampShm 最後面：Windows 的 tracking 區對 runtime 是唯讀的）。自己的 seqlock，不和戳記共用
   struct PaceAck {
     uint32_t seq;
@@ -103,6 +114,7 @@ namespace viple_xr {
     // 0＝client 沒給。原本是補齊用的空欄位（一直寫 0），大小與位置不變，舊的 runtime 不讀它
     uint32_t play_area_cm;
     PaceCmd pace;  // §VR-RT-PACE（2026-12-20）
+    HeadAcc head_acc;  // §VR-HEAD-SMOOTH（2026-12-26）
   };
 
   inline constexpr uint32_t kStampHist = 8;
@@ -149,5 +161,6 @@ namespace viple_xr {
   static_assert(sizeof(TrackShm) <= kTrackMapBytes && sizeof(HapticShm) <= kTrackMapBytes && sizeof(StampShm) <= kTrackMapBytes, "一頁放得下");
   // 尾端加的欄位不可以動到前面：舊的 runtime 與 server 照這兩個位移之前的版面讀寫
   static_assert(offsetof(TrackShm, pace) == 320 && offsetof(StampShm, pace) == 448, "舊版面不變");
+  static_assert(sizeof(HeadAcc) == 32 && offsetof(TrackShm, head_acc) == 360, "接在 PaceCmd 之後，前面的位移不變");
 
 }  // namespace viple_xr
