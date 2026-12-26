@@ -4973,7 +4973,7 @@ Android（`Game.java`、`MediaCodecDecoderRenderer.java`，文字在 `utils/Code
 [VIPLE-VR-RT-HEAD] 10s: on=<0|1> frames=<n> extrapMs p50/p95/max=<a>/<b>/<c> over100=<n> sameSampleMax=<n> offMm p95/max=<a>/<b> tauMs=<a> reask=<n>
 ```
 
-- `on=1`＝這一窗最後一幀有 `head_acc.writes == writes` 且 `flags & kHeadSmooth`（走新公式與平滑）；`0`＝照舊的等速外插（仍記外插與樣本統計）。`frames`＝這一窗推進過的新幀數；`reask`＝同一幀時刻被重複詢問（快取命中，例如 `xrLocateViews`、`xrLocateSpace(VIEW)`、蓋章各問一次）的次數。
+- `on=1`＝這一窗最後一幀有 `head_acc.writes == writes` 且 `flags & kHeadSmooth`（走新公式與平滑）；`0`＝照舊的等速外插（仍記外插與樣本統計）。`frames`＝這一窗推進過的新幀數；`reask`＝同一幀時刻被重複詢問（位置沿用同一個結果、轉動用當下的樣本，例如 `xrLocateViews`、`xrLocateSpace(VIEW)`、蓋章各問一次）的次數。
 - `extrapMs p50/p95/max`＝每幀外插長度 `t − pose_time_ns`（夾值前，毫秒）的直方圖分位數與最大值；`over100`＝其中 >100 ms 的幀數（舊公式會被上限凍住的那些）。直方圖固定大小，不配置記憶體。
 - `sameSampleMax`＝這一窗連續同一筆樣本（`writes` 相同）的最長幀數；server 停頓時會變大。
 - `offMm p95/max`＝接軌落差 `off` 長度的分位數與最大值（毫米；關閉時為 0）；`tauMs`＝目前平滑時間常數（0～50 ms；區網短外插時為 0、不做接軌）。
