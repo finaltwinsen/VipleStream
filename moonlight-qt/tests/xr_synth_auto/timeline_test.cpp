@@ -1,6 +1,8 @@
 // §VR-SYNTH-TIMELINE：xrtimeline.h 的單元測試，加一份整條流程的模擬（到達抖動＋停頓、畫圖時間、四條 swapchain 輪流覆寫）
 #include "streaming/xr/xrtimeline.h"
+#include "timeline_replay_data.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <random>
@@ -14,7 +16,9 @@ using namespace xrtl;
 struct Out { double even, stuck, jump, back, lateMs, jitMs, shownReal; int64_t d; };
 
 // slot＝顯示格 ms；到達＝規則時刻＋|N(0,sig)|＋偶爾停住再一口氣送出（平均每 lam ms 一次、長度平均 dur ms）
-static Out simulate(bool timeline, double sig, double lam, double dur, unsigned seed, double secs = 120)
+// arrivalMs 非空時改用它算到達時刻（ms；t＝這一張的規則時刻＋1.7 ms、i＝第幾張）
+static Out simulate(bool timeline, double sig, double lam, double dur, unsigned seed, double secs = 120,
+                    double (*arrivalMs)(double t, int i) = nullptr)
 {
     const double S = 1000.0 / 144, T = 2 * S, realMs = 1.3, synthMs = 1.8;
     std::mt19937 rng(seed);
@@ -24,10 +28,16 @@ static Out simulate(bool timeline, double sig, double lam, double dur, unsigned 
     std::vector<double> arr(n);
     double g0 = gapE(rng), g1 = g0 + durE(rng), prev = 0;
     for (int i = 0; i < n; i++) {
-        double a = i * T + 1.7 + (sig > 0 ? std::fabs(nd(rng)) : 0);
-        if (lam > 0) {
-            while (a >= g1) { g0 = g1 + gapE(rng); g1 = g0 + durE(rng); }
-            if (a >= g0) a = g1;
+        double a;
+        if (arrivalMs) {
+            a = arrivalMs(i * T + 1.7, i);
+        }
+        else {
+            a = i * T + 1.7 + (sig > 0 ? std::fabs(nd(rng)) : 0);
+            if (lam > 0) {
+                while (a >= g1) { g0 = g1 + gapE(rng); g1 = g0 + durE(rng); }
+                if (a >= g0) a = g1;
+            }
         }
         arr[i] = prev = std::max(prev, a);
     }
@@ -109,6 +119,100 @@ static Out simulate(bool timeline, double sig, double lam, double dur, unsigned 
     return o;
 }
 
+// 每 10 秒一次的三角形排隊：1.2 秒由基準 1.7 ms 升到 peakMs、停 0.3 秒、1.2 秒降回
+static double triQueue(double t, double peakMs)
+{
+    const double phase = std::fmod(t, 10000.0), base = 1.7;
+    double q = 0;
+    if (phase < 1200) q = phase / 1200;
+    else if (phase < 1500) q = 1;
+    else if (phase < 2700) q = 1 - (phase - 1500) / 1200;
+    return t + (peakMs - base) * q;
+}
+
+// 每 10 秒停 190 ms，停的期間到的都一起在結束時到
+static double stop190(double t, int)
+{
+    const double phase = std::fmod(t, 10000.0);
+    return phase < 190 ? t + (190 - phase) : t;
+}
+
+// 重播錄到的到達情形（timeline_replay_data.h）。以顯示格為單位模擬四條 ring 與補幀：真的那一張畫進 ring 約 0.19 格、
+// 補一張約 0.26 格（都不到一格）；補幀照 Latch 要的時刻排。只統計 [from, to] 的顯示格。
+static Out replayQueue(const int16_t (*q)[3], size_t nrows, int from, int to)
+{
+    const double realSlots = 1.3 * 144.0 / 1000.0, synthSlots = 1.8 * 144.0 / 1000.0;
+    const int n = static_cast<int>(nrows);
+    std::vector<double> arr(n);
+    std::vector<int64_t> content(n);
+    std::vector<int> skipPref(n + 1, 0);
+    for (int i = 0; i < n; i++) {
+        arr[i] = q[i][0]; content[i] = q[i][1]; skipPref[i + 1] = skipPref[i] + q[i][2];
+    }
+    struct Ev { double t; int slot; Image im; int seq; };
+    Image ring[4]; std::vector<Ev> evs; size_t ei = 0;
+    Clock ck; Latch latch; Cadence cad;
+    double busy = 0; int next = 0, ringPos = 0, curSeq = -1, done = 0; int64_t curC = 0; bool have = false;
+    int newest = -1; int64_t newestC = kNone; int lastSeen = -1; int64_t last = kNone;
+    auto render = [&](double until) {
+        for (;;) {
+            const double t = busy;
+            int pend = next - 1;
+            while (pend + 1 < n && arr[pend + 1] <= t) pend++;
+            if (pend >= next) {
+                if (t >= until) return;
+                curC = content[pend]; next = pend + 1; curSeq = pend; done = 0; have = true;
+                busy = t + realSlots;
+                evs.push_back({busy, ringPos++ % 4, {curC, 0}, curSeq});
+                continue;
+            }
+            const double arrive = next < n ? arr[next] : 1e18;
+            double start = 1e18; int step = 0;
+            if (have && done < kMaxStep) {
+                step = nextStep(curC, done, latch.wantAfter(static_cast<uint64_t>((t + synthSlots) * 1e6)));
+                start = t;
+                if (step > 1 && latch.valid()) {
+                    const uint64_t w = latch.whenUs(curC + step);
+                    if (w != 0) start = std::max(t, w / 1e6 - synthSlots - 0.1);
+                }
+            }
+            if (start < arrive) {
+                if (start >= until) return;
+                done = step; busy = start + synthSlots;
+                evs.push_back({busy, ringPos++ % 4, {curC + step, step}, curSeq});
+                continue;
+            }
+            if (arrive >= until) return;
+            busy = std::max(busy, arrive);
+        }
+    };
+    int reals = 0, total = 0;
+    for (int s = 0; s <= to + 30; s++) {
+        render(s);
+        for (; ei < evs.size() && evs[ei].t <= s; ei++) {
+            ring[evs[ei].slot] = evs[ei].im;
+            if (evs[ei].im.step == 0) { newest = evs[ei].seq; newestC = evs[ei].im.at; }
+        }
+        ck.onSlot(static_cast<int64_t>(s) * 1000000, 1000000);
+        if (newest < 0) continue;
+        if (newest != lastSeen) {
+            int skipped = 0;
+            if (lastSeen >= 0) skipped = (newest - lastSeen - 1) + (skipPref[newest + 1] - skipPref[lastSeen + 1]);
+            ck.onArrival(newestC, skipped, 2);
+            lastSeen = newest;
+        }
+        const int at = pick(ring, 4, ck.want(), last);
+        latch.us = static_cast<uint64_t>(s) * 1000000ull; latch.periodUs = 1000000; latch.want = ck.want();
+        if (at < 0) continue;
+        last = ring[at].at;
+        if (s >= from && s <= to) { cad.onShown(last, ring[at].step, s); reals += ring[at].step == 0; total++; }
+    }
+    Out o{};
+    o.even = 100.0 * cad.even / cad.total; o.stuck = 100.0 * cad.stuck / cad.total; o.jump = 100.0 * cad.jump / cad.total;
+    o.back = 100.0 * cad.back / cad.total; o.lateMs = 0; o.jitMs = 0; o.shownReal = 100.0 * reals / total; o.d = ck.delay();
+    return o;
+}
+
 int main()
 {
     {   // 每張影像不是整數格：不可以越差越遠；時刻抖一點點時每張仍是兩格
@@ -180,7 +284,7 @@ int main()
             if (i % 2 == 0) d.onArrival(content += i % 4 == 0 ? 3 : 2, 0, 2);
             worst = std::max<int>(worst, static_cast<int>(std::llabs(d.want() - content)));
         }
-        CHECK(worst <= 20);  // 每 14 張調一次，中間最多差 14 格左右
+        CHECK(worst <= 20);  // 連續 2 張同側就調，中間最多差幾格
     }
     struct Case { const char* name; double sig, lam, dur; } cases[] = {
         {"steady", 0, 0, 0}, {"light 1 ms", 1, 0, 0}, {"A", 5, 150, 14}, {"B (12-26)", 7, 200, 18}, {"C", 5, 90, 14}, {"D worse", 7, 120, 25}};
@@ -194,6 +298,32 @@ int main()
         CHECK(b.lateMs <= a.lateMs + 1000.0 / 144);
         if (k.sig > 1) CHECK(b.even > a.even + 20.0);
         if (k.sig == 0) { CHECK(b.even > 99.9); CHECK(b.shownReal > 49.0); }
+    }
+    {   // 三角形排隊：每 10 秒升到 85 ms／140 ms，不均（100−even）要跟得上
+        const Out a = simulate(true, 0, 0, 0, 7, 120, [](double t, int) { return triQueue(t, 85.0); });
+        const Out b = simulate(true, 0, 0, 0, 7, 120, [](double t, int) { return triQueue(t, 140.0); });
+        std::printf("tri 85 ms      timeline even=%5.1f%% uneven=%5.1f%% stuck=%4.1f jump=%4.1f back=%4.1f D=%lld\n",
+                    a.even, 100.0 - a.even, a.stuck, a.jump, a.back, static_cast<long long>(a.d));
+        std::printf("tri 140 ms     timeline even=%5.1f%% uneven=%5.1f%% stuck=%4.1f jump=%4.1f back=%4.1f D=%lld\n",
+                    b.even, 100.0 - b.even, b.stuck, b.jump, b.back, static_cast<long long>(b.d));
+        CHECK(100.0 - a.even <= 8.0);
+        CHECK(100.0 - b.even <= 10.0);
+    }
+    {   // 每 10 秒停 190 ms 再一次到齊（防退步）
+        const Out a = simulate(true, 0, 0, 0, 7, 120, stop190);
+        std::printf("stop 190 ms    timeline even=%5.1f%% uneven=%5.1f%% stuck=%4.1f jump=%4.1f back=%4.1f D=%lld\n",
+                    a.even, 100.0 - a.even, a.stuck, a.jump, a.back, static_cast<long long>(a.d));
+        CHECK(100.0 - a.even <= 3.0);
+    }
+    {   // 重播兩段錄到的排隊（只統計 From～To）
+        const Out a = replayQueue(kQueue1, sizeof(kQueue1) / sizeof(kQueue1[0]), kQueue1From, kQueue1To);
+        const Out b = replayQueue(kQueue2, sizeof(kQueue2) / sizeof(kQueue2[0]), kQueue2From, kQueue2To);
+        std::printf("replay Q1      timeline even=%5.1f%% uneven=%5.1f%% stuck=%4.1f jump=%4.1f back=%4.1f D=%lld\n",
+                    a.even, 100.0 - a.even, a.stuck, a.jump, a.back, static_cast<long long>(a.d));
+        std::printf("replay Q2      timeline even=%5.1f%% uneven=%5.1f%% stuck=%4.1f jump=%4.1f back=%4.1f D=%lld\n",
+                    b.even, 100.0 - b.even, b.stuck, b.jump, b.back, static_cast<long long>(b.d));
+        CHECK(100.0 - a.even <= 27.0);
+        CHECK(100.0 - b.even <= 27.0);
     }
     std::printf(g_Fail ? "timeline_test: %d FAILED\n" : "timeline_test: all passed\n", g_Fail);
     return g_Fail ? 1 : 0;

@@ -8,7 +8,9 @@
 // Present 時戳算），補出來的影像是 c＋1、c＋2、c＋3（往前推 0.5、1、1.5 個串流週期）。每格從手上的影像挑內容時刻最接近的：
 //   - 晚到：先用上一張多推一格、兩格，不重複同一張；晚到的那一張來了以後直接接在時間軸該在的位置，不從頭顯示。
 //   - 早到：先把上一張補出來的那一格顯示完。
-// D 由最近的到達情形決定（一次一格），所以平常的延遲和原本差不多。
+// D 由最近的到達情形決定：慢規則每 36 張看一次、一次一格；連續 2 張往同一邊走就走快速規則，延遲慢慢漲落時才跟得上。
+// 原本快速規則要連續 14 張才動，一次 85 ms 的漲落理論上只該付約 25 格不均，實際卻付了 160～180 格：調得比漲落慢，
+// 中間就一直落後。兩個方向都要快——只快一邊，停頓後降回來時還是會留下第二輪的停與跳。
 //
 // 純邏輯：不依賴 OpenXR／Qt／libplacebo，沒有鎖；tests/xr_synth_auto/timeline_test.cpp 直接測（含整條流程的模擬）。
 #pragma once
@@ -101,21 +103,25 @@ public:
 private:
     static constexpr int kWin = 144;       // 約 2 秒（72 fps）
     static constexpr int kEvery = 36;      // 約半秒看一次
-    static constexpr int kRun = 14;        // 約 0.2 秒
+    static constexpr int kRun = 2;         // 連續 2 張往同一邊走就調（原本要 14 張，追不上延遲慢慢漲落）
+    static constexpr int kReach = 2;       // 晚到 2 格以內補幀接得住，不必動 D；超過才往上
     static constexpr double kLate = 0.30;  // 晚到的超過這個比例 → D 加一格
     static constexpr double kEasy = 0.12;  // D 少一格也只有這麼少會晚到 → 減一格（兩個門檻隔開才不會來回）
 
     void push(int64_t need)
     {
         m_Need[static_cast<size_t>(m_N++ % kWin)] = need;
-        // 連著 kRun 張都早到兩格以上（手上的四條放不下，要的那一格已經被蓋掉），或都晚到：不等兩秒的視窗，馬上調
-        const int side = need <= m_D - 2 ? -1 : need > m_D ? 1 : 0;
+        // 一次 85 ms 的延遲漲落，理論上只該付約 25 格不均，舊規則（連續 14 張才調）實際付了 160～180 格：調得比漲落慢
+        // 就一直落後。兩個方向都要快，只快一邊會留下停頓後的第二輪停與跳。晚到 2 格以內補幀接得住，不必動 D，超過
+        // kReach 才算晚到；早到 2 格以上（手上的四條放不下，要的那一格已經被蓋掉）才算早到。連續 kRun 張同側就調：
+        // 往上取該批最小的 need 減一（那張只晚 1 格，補幀接得住），往下取該批最大的 need 加一（只早 1 格），之後照舊清視窗。
+        const int side = need > m_D + kReach ? 1 : need <= m_D - 2 ? -1 : 0;
         m_RunWorst = side == 0 || side != m_RunSide ? need : side < 0 ? std::max(m_RunWorst, need) : std::min(m_RunWorst, need);
         m_Run = side == 0 ? 0 : side == m_RunSide ? m_Run + 1 : 1;
         m_RunSide = side;
         if (m_Run >= kRun) {
             (side > 0 ? m_Ups : m_Downs)++;
-            m_D = m_RunWorst;
+            m_D = m_RunWorst + (side > 0 ? -1 : 1);
             m_Run = m_RunSide = 0;
             m_Since = 0;
             m_N = 0;  // 之前的到達情形不再適用
