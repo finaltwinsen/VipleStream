@@ -187,6 +187,10 @@ static inline void vripc_seq_write_begin(uint64_t *p, uint64_t v) {
 #define VRIPC_POSE_F_CTRL_PREDICT 0x20u /* §VR-CTRL-PREDICT（2026-11-15，vr_ctrl_extrap_ms = auto）：控制器預測到顯示時刻，速度與位置用加速度修正
                                            （pose_policy.h 的 ctrl_predictor_t）、扳機按著的手不預測；ctrl_keep_ms_p1 不看。
                                            舊 driver 不認得＝固定用 ctrl_keep_ms_p1（server 這時給 20 ms） */
+#define VRIPC_POSE_F_HEAD_PREDICT 0x40u /* §VR-HEAD-PREDICT（2026-12-27，vr_head_smooth）：HMD 也補上加速度二次項與接軌
+                                           （pose_policy.h 的 hmd_predictor_t）：E＝pred−offset，回報 v'＝v＋g·a·E、
+                                           x'＝P(E)−v'·E；E>90 ms 先推 s 並把 poseTimeOffset 加 s；樣本替換落差接軌。
+                                           舊 driver 不認得＝照舊等速外插。與 pose_flags 同一個 config 區塊，版號不變 */
 
 /* frame descriptor flags：低 8 bit 與 0x81 vrFlags 同值；server 轉送時只取 & 0x2F */
 #define VRIPC_FRM_POSE_VALID 0x01u
@@ -404,7 +408,10 @@ typedef struct vripc_session_config_t { /* 寫入方：server，WELCOME 前寫�
   uint16_t tile_render_h;
   uint8_t ctrl_keep_ms_p1; /* §VR-CTRL-EXTRAP（2026-11-13，vr_ctrl_extrap_ms）：0＝不限制（舊行為）；n＋1＝SteamVR 對控制器最多外插 n 毫秒
                               （n＝0～50），超過的部分由 driver 把姿態往回推。原 reserved 的第 11 位元組 */
-  uint8_t reserved[13]; /* 補齊至 64 位元組倍數（512 B） */
+  uint8_t head_accel_gain_pct; /* §VR-HEAD-PREDICT（2026-12-27，vr_head_accel_gain）：HMD 加速度比例（%）。0＝用預設
+                                  70（舊 server／保留區為 0）；1–100＝該百分比；255＝0%（vr_head_accel_gain＝0，舊 driver
+                                  只看到 255 也不會用，因為 HEAD_PREDICT 旗標開著才讀）。原 reserved 的第 12 位元組 */
+  uint8_t reserved[12]; /* 補齊至 64 位元組倍數（512 B） */
 } vripc_session_config_t;
 
 typedef struct vripc_pacing_t { /* 寫入方：server；單格 seqlock（seq 偶數 = 完成）；idle generation 也必須寫有效週期。

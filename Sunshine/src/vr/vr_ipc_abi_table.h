@@ -41,7 +41,7 @@ namespace vripc_abi_table {
 #define VRIPC_ABI_ROW_OFF(s, f) row_t {"off." #s "." #f, static_cast<unsigned long long>(offsetof(s, f))}
 
   // §VRDUAL-4A：scripts/gen_vr_ipc_abi_table.py 由 vr_ipc_abi.h 產生。26 個 struct。不要手改 k_rows；
-  // §VRDUAL-4A：scripts/gen_vr_ipc_abi_table.py 由 vr_ipc_abi.h 產生。26 個 struct、430 列。不要手改；加欄位或整數巨集後執行 --write，建置的 --check 會擋下漏列。
+  // §VRDUAL-4A：scripts/gen_vr_ipc_abi_table.py 由 vr_ipc_abi.h 產生。26 個 struct、432 列。不要手改；加欄位或整數巨集後執行 --write，建置的 --check 會擋下漏列。
   inline constexpr row_t k_rows[] = {
       VRIPC_ABI_ROW_CONST(VRIPC_ABI_VERSION),
       VRIPC_ABI_ROW_CONST(VRIPC_MAGIC_PIPE),
@@ -127,6 +127,7 @@ namespace vripc_abi_table {
       VRIPC_ABI_ROW_CONST(VRIPC_POSE_F_ANGVEL_LOCAL),
       VRIPC_ABI_ROW_CONST(VRIPC_POSE_F_STALE_COAST),
       VRIPC_ABI_ROW_CONST(VRIPC_POSE_F_CTRL_PREDICT),
+      VRIPC_ABI_ROW_CONST(VRIPC_POSE_F_HEAD_PREDICT),
       VRIPC_ABI_ROW_CONST(VRIPC_FRM_POSE_VALID),
       VRIPC_ABI_ROW_CONST(VRIPC_FRM_ECHO_MATCHED),
       VRIPC_ABI_ROW_CONST(VRIPC_FRM_POSE_FALLBACK),
@@ -324,6 +325,7 @@ namespace vripc_abi_table {
       VRIPC_ABI_ROW_OFF(vripc_session_config_t, tile_render_w),
       VRIPC_ABI_ROW_OFF(vripc_session_config_t, tile_render_h),
       VRIPC_ABI_ROW_OFF(vripc_session_config_t, ctrl_keep_ms_p1),
+      VRIPC_ABI_ROW_OFF(vripc_session_config_t, head_accel_gain_pct),
       VRIPC_ABI_ROW_OFF(vripc_session_config_t, reserved),
       VRIPC_ABI_ROW_SIZE(vripc_pacing_t),
       VRIPC_ABI_ROW_ALIGN(vripc_pacing_t),

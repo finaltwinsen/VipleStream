@@ -1399,7 +1399,8 @@ driver viplestream implements interfaces … IVRDriverDirectModeComponent_009 �
                                                                                     ← 2026-10-05 起尾端加：HMD offset 中位數、控制器 offset（§VR-CTRL-OFFSET 開才有值）、
                                                                                        driver 收到新樣本的最大間隔與 > 2T 次數、§VR-STALE-HOLD 次數與超過 100 ms 的次數、
                                                                                        pose_flags（bit0 控制器 offset、bit1 stale hold、bit2 角速度轉機體座標、
-                                                                                       bit3 stale blend、bit4 stale coast——coast 時 bit3 也會設，例 0x1d）；
+                                                                                       bit3 stale blend、bit4 stale coast——coast 時 bit3 也會設，例 0x1d；
+                                                                                       bit5 ctrlPredict（§VR-CTRL-PREDICT）、bit6 headPredict（§VR-HEAD-PREDICT，vr_head_smooth））；
                                                                                        blendRecoveries＝stale 之後恢復、而且把落差平順消掉的次數（blend／coast）。
                                                                                        coast 時 staleSends 會多很多：stale 期間每 5 ms 重送一次（其餘政策每 25 ms）；
                                                                                        predUs＝SteamVR 最近幾幀的姿態預測時間（scene 層提交時給的值，1/8 平滑；0＝還沒有畫面）。
@@ -1412,6 +1413,14 @@ driver viplestream implements interfaces … IVRDriverDirectModeComponent_009 �
                                                                                        ctrlKeepNowUs＝最近一筆保留的預測長度（平常＝SteamVR 會外插的整段，例 50000；
                                                                                        扳機按著的手降到 0），ctrlBackUs＝那隻手比顯示時刻晚多久（平常 0；扳機按著時＝整段），
                                                                                        accMax＝這 10 秒估到的最大加速度（m/s²）。predict=0 時 ctrlKeepNowUs＝設定的上限（−1＝不限制）
+[VIPLE-VR-DRV] tracking 30s head: predict=<0|1> extrapMs p50/p95=<a>/<b> accMax=N offMm p95=<x> preShiftMs p95=<y>
+                                                                                       ← §VR-HEAD-PREDICT（2026-12-27，vr_head_smooth；旗標 VRIPC_POSE_F_HEAD_PREDICT 0x40）：
+                                                                                       predict=1＝HMD 走 hmd_predictor_t；extrapMs p50/p95＝新鮮樣本的
+                                                                                       SteamVR 外插長度 E＝pred−offset（夾值前，毫秒）的直方圖分位數；
+                                                                                       accMax＝這 30 秒估到的最大頭部加速度（m/s²，乘上比例之前）；
+                                                                                       offMm p95＝樣本替換接軌平滑位移長度的 p95（毫米）；
+                                                                                       preShiftMs p95＝E>90 ms 時先把姿態往前推 s 秒的 s p95（毫秒）。
+                                                                                       這一行獨立成行（與 ctrl 行同理由：主行接近單行長度上限）。
 [VIPLE-VR-DRV] [VIPLE-VR-STALE] <hmd|ctrl left|ctrl right> enter age=…ms off0=…ms v=…m/s       ← 進入 stale（每秒最多 5 行，三個裝置共用）
 [VIPLE-VR-DRV] [VIPLE-VR-STALE] <hmd|ctrl left|ctrl right> recover gap=…ms jumpMm=… blend=<0|1>  ← 恢復；jumpMm＝恢復那一刻的落差。blend 是「重送的姿態」到新樣本的距離；
                                                                                        coast 是「SteamVR 顯示出來的位置」的落差（含它照速度外插的那一段），等速運動時接近 0。

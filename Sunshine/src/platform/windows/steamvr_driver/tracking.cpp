@@ -165,6 +165,7 @@ namespace vrdrv {
     uint64_t n_arrival_gt2t = 0, n_hold = 0, n_hold_expired = 0;
     bool in_hold = false;
     stale_blender_t hmd_blender;
+    hmd_predictor_t hmd_pred;  // §VR-HEAD-PREDICT：HMD 預測器（只在旗標開著時碰輸入；關著時路徑與舊版逐位相同）
     stale_blender_t ctrl_blender[2];
     rate_limiter_t limiter_enter;
     rate_limiter_t limiter_recover;
@@ -175,6 +176,9 @@ namespace vrdrv {
     ctrl_predictor_t ctrl_pred[2];
     double ctrl_keep_last_s = -1.0;
     double ctrl_acc_max = 0.0;
+    // §VR-HEAD-PREDICT：HMD 30s 統計（tracking 30s head 那一行）
+    pct_buf_t hmd_extrap_us, hmd_off_um, hmd_preshift_us;
+    double hmd_acc_max = 0.0;
     uint64_t ctrl_acc_ramped = 0;  // §VR-RECOVER-SMOOTH：停頓恢復期間 a·K 打了折的控制器樣本數
     const int64_t f = ctx_.qpf;
     uint32_t unusable_polls = 0;  // §REVIEW-1127 vr #4：連續幾次輪詢都沒有可用 generation
@@ -202,6 +206,7 @@ namespace vrdrv {
           ++n_invalid;
           ctx_.presence.store(false);
           hmd_blender.reset();
+          hmd_pred.reset();
           ctrl_blender[0].reset();
           ctrl_blender[1].reset();
           push_timing(ctx_, VRIPC_TE_STALE, 0, 3, 0);
@@ -224,6 +229,7 @@ namespace vrdrv {
         have = false;
         stale = oor = false;
         hmd_blender.reset();
+        hmd_pred.reset();
         ctrl_blender[0].reset();
         ctrl_blender[1].reset();
         ctrl_back_last_s = 0.0;
@@ -267,6 +273,7 @@ namespace vrdrv {
           }
           ctx_.presence.store(false);
           hmd_blender.reset();
+          hmd_pred.reset();
           ctrl_blender[0].reset();
           ctrl_blender[1].reset();
           return;
@@ -418,9 +425,36 @@ namespace vrdrv {
             }
           }
         }
-        const vripc_pose_t &hp = last.pose[0];
-        const auto hres = hmd_blender.process(fresh, hp.pos, hp.rot, hp.lin_vel, hp.ang_vel, pol, off, now, f, pred_s, -1.0, pin.raw_off_s,
-                                              (double) ctrl_oor_us / 1e6);
+        vripc_pose_t hp = last.pose[0];
+        double hmd_off = off;
+        const bool head_predict = (cfg.pose_flags & VRIPC_POSE_F_HEAD_PREDICT) != 0;
+        // §VR-HEAD-PREDICT：比例放在 config.head_accel_gain_pct（0＝舊 server／預設 70；255＝明確的 0%）
+        const double head_gain = cfg.head_accel_gain_pct == 0 ? 0.70 :
+                                 cfg.head_accel_gain_pct <= 100 ? (double) cfg.head_accel_gain_pct / 100.0 :
+                                                                  0.0;
+        if (fresh && pred_s > 0.0 && std::isfinite(pred_s)) {
+          const int64_t extrap_us = (int64_t) std::llround((pred_s - off) * 1e6);
+          hmd_extrap_us.add(extrap_us);
+        }
+        if (head_predict) {
+          if (fresh) {
+            (void) hmd_pred.on_fresh(hp.pos, hp.rot, hp.lin_vel, hp.ang_vel, last.target_server_qpc, hmd_off, pred_s, head_gain,
+                                     last.space_epoch, now, f);
+            if (hmd_pred.valid()) {
+              hmd_acc_max = (std::max)(hmd_acc_max, hmd_pred.acc_len());
+              hmd_off_um.add((int64_t) std::llround(hmd_pred.smooth_offset_m() * 1e6));
+              hmd_preshift_us.add((int64_t) std::llround(hmd_pred.pre_shift_s() * 1e6));
+            } else {
+              hmd_off_um.add(0);
+              hmd_preshift_us.add(0);
+            }
+          }
+          // stale 重送沿用上一筆算好的（修正後）樣本；這和 ctrl_predictor_t 一樣，不會動到 stale 的政策
+          hmd_pred.apply(hp.pos, hp.rot, hp.lin_vel, hp.ang_vel);
+          hmd_off += hmd_pred.pre_shift_s();
+        }
+        const auto hres = hmd_blender.process(fresh, hp.pos, hp.rot, hp.lin_vel, hp.ang_vel, pol, hmd_off, now, f, pred_s, -1.0,
+                                              pin.raw_off_s, (double) ctrl_oor_us / 1e6);
 
         if (hres.log_enter && limiter_enter.allow(now, f, 5)) {
           VRDRV_LOG_INFO("[VIPLE-VR-STALE] hmd enter age=%.1fms off0=%+.1fms v=%.2fm/s",
@@ -524,8 +558,17 @@ namespace vrdrv {
                        (int) ctx_.pred_us_recent.load(std::memory_order_relaxed), cfg.ctrl_keep_ms_p1 != 0 ? (int) cfg.ctrl_keep_ms_p1 - 1 : -1,
                        (int) (ctrl_back_last_s * 1e6), ctrl_keep_last_s < 0.0 ? -1 : (int) (ctrl_keep_last_s * 1e6),
                        (cfg.pose_flags & VRIPC_POSE_F_CTRL_PREDICT) != 0 ? 1 : 0, ctrl_acc_max, (unsigned long long) ctrl_acc_ramped);
+        // 另外一行（§VR-HEAD-PREDICT，2026-12-27）：放在 ctrl 行之後，避免主行超過 driver log 單行長度
+        VRDRV_LOG_INFO("tracking 30s head: predict=%d extrapMs p50/p95=%.1f/%.1f accMax=%.0f offMm p95=%.2f preShiftMs p95=%.1f",
+                       (cfg.pose_flags & VRIPC_POSE_F_HEAD_PREDICT) != 0 ? 1 : 0, (double) hmd_extrap_us.pct(0.50) / 1000.0,
+                       (double) hmd_extrap_us.pct(0.95) / 1000.0, hmd_acc_max, (double) hmd_off_um.pct(0.95) / 1000.0,
+                       (double) hmd_preshift_us.pct(0.95) / 1000.0);
         ctrl_acc_max = 0.0;
         ctrl_acc_ramped = 0;
+        hmd_acc_max = 0.0;
+        hmd_extrap_us.v.clear();
+        hmd_off_um.v.clear();
+        hmd_preshift_us.v.clear();
         t0 = now;
         n_new = n_stale_sends = n_stale = n_oor = n_invalid = n_torn = 0;
         n_blend_recoveries = 0;

@@ -3145,21 +3145,26 @@ not matter). Any other value is reported in the log as an invalid value and the 
     <tr>
         <td>Description</td>
         <td colspan="2">
-            VipleStream 2.0 (VipleStream's own OpenXR runtime): correct the head position for acceleration when
-            the runtime extrapolates it. In these sessions the game receives the newest tracking sample plus its
-            linear velocity times the extrapolation length E (constant velocity, at most 100 ms). On a local
-            network E is about 20 ms; over a remote path it is about 89 ms and varies from frame to frame between
-            77 and 100 ms, so the missing half a E squared term makes the head position jitter (median 3.6 mm).
-            When the uplink stalls for 50 to 120 ms E hits the 100 ms limit and the position freezes, then jumps
-            back once the samples arrive (95th percentile 24.5 mm). Rotation is covered by the headset's
-            reprojection, position is not. With this option enabled the host estimates the head's linear
-            acceleration from consecutive samples (using their own timestamps, before the lead is applied),
-            smooths it with a 30 ms time constant and caps its length at 20 m/s², and sends it to the runtime
-            together with [vr_head_accel_gain](#vr_head_accel_gain) in the tracking shared memory. When disabled
-            the acceleration fields are sent as off (flags and gain 0), so the runtime extrapolates at constant
-            velocity as before. The setting is read when a VR session starts; changes take effect on the next
-            session. It has no effect on sessions that use SteamVR.
-            @note{Applies to VR sessions that use VipleStream's own OpenXR runtime instead of SteamVR. Accepts
+            Correct the head position for acceleration in VR sessions, both on VipleStream's own OpenXR runtime
+            and on Windows SteamVR sessions. Without this, the game or SteamVR receives the newest tracking
+            sample plus its linear velocity times the extrapolation length E (constant velocity, at most 100 ms).
+            On a local network E is about 20 ms; over a remote path it is about 89 ms and varies from frame to
+            frame between 77 and 100 ms, so the missing half a E squared term makes the head position jitter
+            (median 3.6 mm). When the uplink stalls for 50 to 120 ms E hits the 100 ms limit and the position
+            freezes, then jumps back once the samples arrive (95th percentile 24.5 mm). Rotation is covered by
+            the headset's reprojection, position is not. With this option enabled the host estimates the head's
+            linear acceleration from consecutive samples (using their own timestamps, before the lead is
+            applied), smooths it with a 30 ms time constant and caps its length at 20 m/s², and uses it together
+            with [vr_head_accel_gain](#vr_head_accel_gain). On the VipleStream OpenXR runtime it is sent in the
+            tracking shared memory. On SteamVR sessions the server sets the `VRIPC_POSE_F_HEAD_PREDICT` pose flag
+            (0x40): the driver reports velocity v' and position x' for P(E) = x + v E + g a E^2 / 2 and slope
+            v + g a E, pre-shifts the pose by s seconds and adds s to poseTimeOffset when E is above 90 ms so
+            SteamVR's remaining extrapolation stays within about 60 ms, and blends sample-replacement jumps with
+            a 0 to 50 ms time constant (zero on a local network; jumps over 0.30 m or a new space epoch go
+            straight to the new sample). When disabled the acceleration fields and pose flag are off, so both
+            paths extrapolate at constant velocity as before (SteamVR output is bit-for-bit unchanged). The
+            setting is read when a VR session starts; changes take effect on the next session.
+            @note{Applies to both VR paths: VipleStream's own OpenXR runtime and Windows SteamVR sessions. Accepts
             `enabled`/`disabled` like the on/off options below.}
         </td>
     </tr>
@@ -3183,14 +3188,13 @@ not matter). Any other value is reported in the log as an invalid value and the 
     <tr>
         <td>Description</td>
         <td colspan="2">
-            VipleStream 2.0 (VipleStream's own OpenXR runtime): the fraction, as an integer percentage from 0 to
-            100, of the estimated head acceleration that the runtime uses in the quadratic position correction
-            when [vr_head_smooth](#vr_head_smooth) is enabled. 0 sends a gain of 0 (the acceleration is not used),
-            100 sends the full estimate. Values outside 0 to 100 are invalid and are ignored with a warning in the
-            log, keeping the default. The setting is read when a VR session starts; changes take effect on the
-            next session.
-            @note{Only has an effect with `vr_head_smooth = enabled` in sessions that use VipleStream's own
-            OpenXR runtime.}
+            The fraction, as an integer percentage from 0 to 100, of the estimated head acceleration used in
+            the quadratic position correction when [vr_head_smooth](#vr_head_smooth) is enabled, on both
+            VipleStream's own OpenXR runtime and Windows SteamVR sessions. 0 uses no acceleration, 100 uses the
+            full estimate. Values outside 0 to 100 are invalid and are ignored with a warning in the log, keeping
+            the default. The setting is read when a VR session starts; changes take effect on the next session.
+            @note{Only has an effect with `vr_head_smooth = enabled`, on both VipleStream's own OpenXR runtime
+            and Windows SteamVR sessions.}
         </td>
     </tr>
     <tr>

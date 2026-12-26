@@ -23,6 +23,11 @@
 //          加在之後的新樣本上（等速運動時落差是 0，完全沒有副作用）；速度直接用新樣本的。
 //       3. stale 期間每 5 ms 重送一次（原本每 25 ms：衰減曲線只被取樣一兩次，中間是鋸齒）。
 //     空窗裡的加速度沒有資料，誤差修不掉（½·a·t²）；這裡只保證我們自己不再製造跳動。
+//   - §VR-HEAD-PREDICT（2026-12-27，pose_flags bit6）：HMD 的位置外插也補上加速度二次項與接軌。
+//     理由和 §VR-HEAD-SMOOTH 的 runtime 相同：SteamVR 只照回報的速度等速外插，外地線路的外插長度 E＝pred−offset
+//     每筆在 77～100 ms 之間跳，漏掉的 ½·a·E² 跟著跳；>100 ms 時 SteamVR 又把它夾住。hmd_predictor_t 在交進
+//     stale_blender 前把樣本改成「在顯示時刻斜率為 v＋g·a·E、位置為 P(E)」的那一份，E 太大再先推 s 秒並把
+//     poseTimeOffset 加 s，讓 SteamVR 剩下的外插有餘裕；關掉旗標時 tracking 完全不碰輸入（逐位相同）。
 #pragma once
 
 #include <algorithm>
@@ -31,6 +36,8 @@
 #include <limits>
 
 #include "vr_math.h"
+#include "../../../vr/head_acc.h"
+#include "../../../vr/head_extrap.h"
 
 namespace vrdrv {
 
@@ -447,6 +454,359 @@ namespace vrdrv {
     math::quat_t out_rot_ {};
     math::vec3_t out_lin_vel_ {};
     math::vec3_t out_ang_vel_ {};
+  };
+
+  /// §VR-HEAD-PREDICT（2026-12-27，pose_flags 的 VRIPC_POSE_F_HEAD_PREDICT）：SteamVR 場次的 HMD 加速度外插與接軌。
+  ///
+  /// SteamVR 的模型是「回報姿態（時刻＝回報現在＋poseTimeOffset），照回報速度等速外插到顯示時刻」，
+  /// 外插長度 E＝pred_s−offset（夾在 0～100 ms）。目標是讓顯示位置等於
+  ///   P(E)＝x＋v·E＋g·½·a·E²，斜率＝v＋g·a·E。
+  /// 所以回報速度 v'＝v＋g·a·E、位置 x'＝P(E)−v'·E；SteamVR 算完 x'＋v'·E 就回到 P(E)，回給遊戲的速度也是
+  /// 顯示時刻的斜率。E 超過 120 ms 之後的收斂與上限直接沿用 viple_xr_head.h 的 head_pos_at 規則（head_extrap.h）。
+  /// E 用約 2 秒的一階低通：offset 每筆都在抖，pred_s 只需慢慢跟；平滑過的 E 套進 v' 與 x' 後，實際 SteamVR
+  /// 外插長度 E_actual 與平滑值不同造成的殘差只有 ½·g·a·(E_actual−E_s)²。
+  ///
+  /// 加速度就是 head_acc_t 的輸出乘上 g，不另外補它 30 ms 平滑的延遲、也不收縮小加速度（2026-12-27 模擬對照）：補延遲
+  /// 在單一正弦上最好，但一般動作（多個頻率疊加）的抖動 p95 反而比完全不修還大（7.2 對 6.3 mm），速度有 0.004 m/s 的雜訊
+  /// 時 p50 也輸；頭盔靜置時實際的速度雜訊約 0.0005 m/s，收縮小加速度沒有可壓的東西。
+  ///
+  /// 為什麼要預推（>90 ms）：SteamVR 自己把外插夾在 100 ms，接近上限時一點 jitter 就撞上限、位置凍住。E_raw 超過
+  /// 90 ms 時把姿態沿著 P/v' 往前推 s＝E_raw−60 ms，poseTimeOffset 同時加 s（姿態時刻往前、剩餘外插變 60 ms）；
+  /// 位置 x_rep＝P(E_s)−v'·(E_s−s)，SteamVR 剩下的外插 R＝E_raw−s 算完仍是 P(E_s)＋v'·(E_raw−E_s)，
+  /// 與有無預推無關，所以跨過門檻時單純是座標約定改變、顯示位置連續；轉動用世界座標角速度先轉 exp(w·s)·q，
+  /// 方向慣例同 pose_history（q(t)＝exp(ω t)·q）與 stale_blender。
+  ///
+  /// 接軌：樣本替換時把舊樣本以二次式外推到新樣本時刻，與新樣本位置的落差 delta 記進平滑位移，
+  /// 每次新樣本乘上 exp(−dt/τ)（與 head_smoother_t 相同：τ＝0～50 ms 由平均外插長度決定，區網 <35 ms ⇒ τ＝0，
+  /// >70 ms ⇒ 50 ms；落差 >0.30 m 或換 space_epoch、取樣時刻倒退／空窗 >250 ms 直接到位）。
+  /// 為什麼用樣本時刻而不是顯示時刻比：平滑是為了消除樣本替換造成的不連續；在顯示時刻比較會把 Taylor 截斷誤差
+  /// （jerk·E²·dt／2）也當成落差，τ＝50 ms 時會積成約 10 mm 的穩態偏移；在樣本時刻比只剩 O(jerk·dt³) 的殘差。
+  ///
+  /// 安全退回：pred_s＝0（還沒有畫面）、任何非有限輸入、追蹤中斷、重新置中（reset 或 space_epoch 改變）都
+  /// 讓 out_valid_＝false、完全不改輸入（等於舊規則）。stale／coast／recover 仍全交給 stale_blender_t。
+  struct hmd_predictor_t {
+    static constexpr double k_e_tau_s = 2.0;  ///< E 的低通時間常數（約 2 秒）
+    static constexpr double k_preshift_on_s = 0.090;  ///< E_raw 超過這個值才預推（SteamVR 封頂 100 ms，留 10 ms）
+    static constexpr double k_preshift_rem_s = 0.060;  ///< 預推後 SteamVR 剩下的外插上限（約 60 ms）
+    /// 單元測試對照用：false＝不做樣本替換接軌（其他公式照常）
+    bool trajectory_smooth = true;
+
+    void reset() {
+      acc_.reset();
+      have_epoch_ = false;
+      epoch_ = 0;
+      have_sample_base_ = false;
+      sample_base_qpc_ = 0;
+      prev_sample_valid_ = false;
+      prev_sample_qpc_ = 0;
+      prev_raw_pos_ = math::vec3_t {};
+      prev_raw_vel_ = math::vec3_t {};
+      prev_raw_acc_ = math::vec3_t {};
+      e_valid_ = false;
+      e_s_ = 0.0;
+      e_avg_valid_ = false;
+      e_avg_ = 0.0;
+      tau_ = 0.0;
+      have_frame_ = false;
+      smooth_off_ = math::vec3_t {};
+      out_valid_ = false;
+      out_pos_ = math::vec3_t {};
+      out_rot_ = math::quat_t {};
+      out_lin_vel_ = math::vec3_t {};
+      out_ang_vel_ = math::vec3_t {};
+      out_pre_shift_s_ = 0.0;
+      out_extrap_s_ = 0.0;
+      out_smooth_len_ = 0.0;
+      out_acc_len_ = 0.0;
+    }
+
+    /**
+     * @brief 每一筆新 HMD 樣本呼叫一次（旗標開著才呼叫）。
+     * @param sample_qpc 這一筆姿態的時刻（server tick；用樣本自己的時刻估加速度與 E 平滑）
+     * @param off_s 這一筆的 nominal poseTimeOffset（pose_policy 夾過，秒）
+     * @param pred_s SteamVR 最近幾幀的姿態預測時間（0＝還不知道）
+     * @param gain 0～1 的加速度比例（vr_head_accel_gain/100）
+     * @param space_epoch 樣本的空間 epoch（變了／重新置中直接到位）
+     * @param now_qpc 這一筆回報進來的時刻（stale_blender 用同一個 now）
+     * @param qpf QPC 頻率
+     * @return true＝有產生輸出（apply 可用）；false＝安全退回，輸入維持舊值
+     */
+    bool on_fresh(const float pos[3], const float rot[4], const float lin_vel[3], const float ang_vel[3], int64_t sample_qpc, double off_s,
+                  double pred_s, double gain, uint16_t space_epoch, int64_t now_qpc, int64_t qpf) {
+      (void) now_qpc;
+      out_valid_ = false;
+      const double qf = qpf > 0 ? (double) qpf : 1.0;
+      if (!finite3(pos) || !finite3(lin_vel) || !finite3(ang_vel) || !std::isfinite(rot[0]) || !std::isfinite(rot[1]) ||
+          !std::isfinite(rot[2]) || !std::isfinite(rot[3]) || !std::isfinite(off_s) || !std::isfinite(pred_s) || !std::isfinite(gain)) {
+        reset();
+        return false;
+      }
+      if (!(pred_s > 0.0)) {
+        reset();  // 還不知道 SteamVR 的預測時間：完全照舊值，狀態也不跨過未知區段
+        return false;
+      }
+
+      if (!have_epoch_ || space_epoch != epoch_) {
+        const uint16_t keep_epoch = space_epoch;
+        reset();
+        have_epoch_ = true;
+        epoch_ = keep_epoch;
+      }
+
+      if (!have_sample_base_) {
+        sample_base_qpc_ = sample_qpc;
+        have_sample_base_ = true;
+      }
+      const int64_t sample_ns = (int64_t) std::llround((double) (sample_qpc - sample_base_qpc_) * 1e9 / qf);
+
+      // 先算樣本時刻間隔；倒退或空窗 >250 ms 和 head_smoother 一樣整段重新到位
+      bool reset_gap = false;
+      double dt_s = 0.0;
+      if (prev_sample_valid_) {
+        dt_s = (double) (sample_qpc - prev_sample_qpc_) / qf;
+        if (!(dt_s > 0.0) || dt_s > viple_xr::kHeadMaxStepGap) {
+          reset_gap = true;
+        }
+      }
+      if (reset_gap) {
+        // 只清接軌與 E；head_acc_t 自己處理小幅倒退（保留估計）與 >30 ms 空窗（重啟），
+        // 不能在這裡把它 reset，否則到達順序偶爾倒過來時加速度每次都被歸零。
+        e_valid_ = false;
+        e_avg_valid_ = false;
+        have_frame_ = false;
+        smooth_off_ = math::vec3_t {};
+        tau_ = 0.0;
+        prev_sample_valid_ = false;
+      }
+
+      acc_.on_sample(lin_vel, sample_ns);
+      math::vec3_t acc_now {acc_.lin[0], acc_.lin[1], acc_.lin[2]};
+      if (!finite3v(acc_now)) {
+        reset();
+        return false;
+      }
+
+      const double e_raw = pred_s - off_s;
+      if (!std::isfinite(e_raw)) {
+        reset();
+        return false;
+      }
+      // E 約 2 秒低通：offset 的抖動不進 v'；第一筆直接採用，批次內照樣本自己的 dt 積分
+      if (!e_valid_) {
+        e_s_ = e_raw;
+        e_valid_ = true;
+      } else if (dt_s > 0.0) {
+        const double alpha = 1.0 - std::exp(-dt_s / k_e_tau_s);
+        e_s_ += (e_raw - e_s_) * alpha;
+      }
+      if (!std::isfinite(e_s_)) {
+        reset();
+        return false;
+      }
+
+      // 平均外插長度與 τ：和 head_smoother_t 同一條規則（第一筆直接採用，之後只在新樣本更新）
+      const double e_c = std::clamp(e_raw, 0.0, (double) viple_xr::kHeadExtrapCap);
+      if (!e_avg_valid_ || prev_sample_qpc_ == sample_qpc) {
+        e_avg_ = e_c;
+        e_avg_valid_ = true;
+      } else if (dt_s > 0.0) {
+        const double alpha = 1.0 - std::exp(-dt_s / viple_xr::kHeadAvgTau);
+        e_avg_ += (e_c - e_avg_) * alpha;
+      }
+      tau_ = viple_xr::detail::head_tau_for_avg(e_avg_);
+      if (!std::isfinite(tau_) || !(tau_ > 0.0)) {
+        tau_ = 0.0;
+      }
+
+      // 預推：E 接近 SteamVR 的 100 ms 封頂就先把姿態時刻往前推 s，剩餘外插固定 ≤60 ms
+      double s = 0.0;
+      if (e_raw > k_preshift_on_s) {
+        s = e_raw - k_preshift_rem_s;
+      }
+      if (!(s > 0.0) || !std::isfinite(s)) {
+        s = 0.0;
+      }
+
+      const double g = std::clamp(gain, 0.0, 1.0);
+      const math::vec3_t acc_use = clamp_len(acc_now, vr::runtime_lead::head_acc_t::k_acc_max);
+      if (!finite3v(acc_use)) {
+        reset();
+        return false;
+      }
+
+      // P(E) 與斜率：用共用 head_extrap 的 120 ms 收斂／150 ms 上限規則
+      const double e_arg = e_s_;
+      const double e_eff = std::max(e_arg, viple_xr::kHeadExtrapMin);
+      double q_lim = 0.0;
+      const double ec = viple_xr::detail::head_extrap_len(e_eff, q_lim);
+      const double extra = viple_xr::detail::head_quad_extra(ec, q_lim);
+      const math::vec3_t x {pos[0], pos[1], pos[2]};
+      const math::vec3_t v {lin_vel[0], lin_vel[1], lin_vel[2]};
+      const math::vec3_t w {ang_vel[0], ang_vel[1], ang_vel[2]};
+      math::vec3_t p;
+      math::vec3_t vp;
+      math::vec3_t xbase;
+      const double sub_s = e_arg - s;
+      p.x = x.x + v.x * ec + g * acc_use.x * extra;
+      p.y = x.y + v.y * ec + g * acc_use.y * extra;
+      p.z = x.z + v.z * ec + g * acc_use.z * extra;
+      vp.x = v.x + g * acc_use.x * q_lim;
+      vp.y = v.y + g * acc_use.y * q_lim;
+      vp.z = v.z + g * acc_use.z * q_lim;
+      xbase.x = p.x - vp.x * sub_s;
+      xbase.y = p.y - vp.y * sub_s;
+      xbase.z = p.z - vp.z * sub_s;
+      if (!finite3v(xbase) || !finite3v(vp)) {
+        reset();
+        return false;
+      }
+
+      // 旋轉：世界座標角速度的慣例 q(t)＝exp(w·t)·q（同 pose_history 與 stale_blender）
+      const math::quat_t q_in = math::normalize(math::quat_t {rot[0], rot[1], rot[2], rot[3]});
+      const math::quat_t q_base = s > 0.0 ? math::normalize(math::mul(math::quat_from_angvel(w, s), q_in)) : q_in;
+
+      // 樣本替換的落差（在新樣本的樣本時刻比較，避免 Taylor 截斷誤差累積成穩態偏移）
+      math::vec3_t delta {};
+      if (!reset_gap && prev_sample_valid_) {
+        const double dts = (double) (sample_qpc - prev_sample_qpc_) / qf;
+        const double half_dt2 = 0.5 * dts * dts;
+        math::vec3_t old_pred {
+          prev_raw_pos_.x + prev_raw_vel_.x * dts + prev_raw_acc_.x * half_dt2,
+          prev_raw_pos_.y + prev_raw_vel_.y * dts + prev_raw_acc_.y * half_dt2,
+          prev_raw_pos_.z + prev_raw_vel_.z * dts + prev_raw_acc_.z * half_dt2,
+        };
+        delta = math::vec3_t {old_pred.x - x.x, old_pred.y - x.y, old_pred.z - x.z};
+      }
+      if (!finite3v(delta)) {
+        delta = math::vec3_t {};
+      }
+
+      if (!have_frame_ || reset_gap || !trajectory_smooth) {
+        smooth_off_ = math::vec3_t {};
+        have_frame_ = true;
+      } else if (tau_ < viple_xr::kHeadMinTau) {
+        smooth_off_ = math::vec3_t {};  // 區網（外插短）：不接軌
+      } else {
+        const math::vec3_t pre {smooth_off_.x + delta.x, smooth_off_.y + delta.y, smooth_off_.z + delta.z};
+        const double pre_len = std::sqrt(pre.x * pre.x + pre.y * pre.y + pre.z * pre.z);
+        if (!std::isfinite(pre_len) || pre_len > viple_xr::kHeadMaxOff) {
+          smooth_off_ = math::vec3_t {};  // 真的大幅移動：直接到位，不留拖尾
+        } else if (dt_s > 0.0) {
+          const double decay = std::exp(-dt_s / tau_);
+          smooth_off_ = math::vec3_t {pre.x * decay, pre.y * decay, pre.z * decay};
+        } else {
+          smooth_off_ = pre;
+        }
+      }
+
+      out_pos_ = math::vec3_t {xbase.x + smooth_off_.x, xbase.y + smooth_off_.y, xbase.z + smooth_off_.z};
+      out_rot_ = q_base;
+      out_lin_vel_ = vp;
+      out_ang_vel_ = w;
+      out_pre_shift_s_ = s;
+      out_extrap_s_ = e_raw;
+      out_smooth_len_ = std::sqrt(smooth_off_.x * smooth_off_.x + smooth_off_.y * smooth_off_.y + smooth_off_.z * smooth_off_.z);
+      out_acc_len_ = std::sqrt(acc_use.x * acc_use.x + acc_use.y * acc_use.y + acc_use.z * acc_use.z);
+
+      prev_sample_qpc_ = sample_qpc;
+      prev_sample_valid_ = true;
+      prev_raw_pos_ = x;
+      prev_raw_vel_ = v;
+      prev_raw_acc_ = acc_use;
+      out_valid_ = true;
+      return true;
+    }
+
+    /// 把最近一筆的結果寫回去（沒有任何輸出就不動，維持舊值）
+    void apply(float pos[3], float rot[4], float lin_vel[3], float ang_vel[3]) const {
+      if (!out_valid_) {
+        return;
+      }
+      pos[0] = (float) out_pos_.x;
+      pos[1] = (float) out_pos_.y;
+      pos[2] = (float) out_pos_.z;
+      rot[0] = (float) out_rot_.x;
+      rot[1] = (float) out_rot_.y;
+      rot[2] = (float) out_rot_.z;
+      rot[3] = (float) out_rot_.w;
+      lin_vel[0] = (float) out_lin_vel_.x;
+      lin_vel[1] = (float) out_lin_vel_.y;
+      lin_vel[2] = (float) out_lin_vel_.z;
+      ang_vel[0] = (float) out_ang_vel_.x;
+      ang_vel[1] = (float) out_ang_vel_.y;
+      ang_vel[2] = (float) out_ang_vel_.z;
+    }
+
+    bool valid() const {
+      return out_valid_;
+    }
+    /// 預推的 s（秒）；tracking 把它加進傳給 stale_blender 的 nominal offset，讓姿態時刻一起往前
+    double pre_shift_s() const {
+      return out_valid_ ? out_pre_shift_s_ : 0.0;
+    }
+    /// 這一筆的原始 SteamVR 外插長度 E_raw＝pred_s−offset（還沒夾 100 ms；log 用）
+    double extrap_s() const {
+      return out_valid_ ? out_extrap_s_ : 0.0;
+    }
+    /// 接軌平滑位移的長度（公尺；log 的 offMm 用）
+    double smooth_offset_m() const {
+      return out_valid_ ? out_smooth_len_ : 0.0;
+    }
+    /// 這一筆採用的加速度長度（m/s²；log 的 accMax 用）
+    double acc_len() const {
+      return out_valid_ ? out_acc_len_ : 0.0;
+    }
+    /// 接軌時間常數（秒；測試用）
+    double tau_s() const {
+      return tau_;
+    }
+    /// 最近一筆平滑過的 E（秒；測試用）
+    double smoothed_extrap_s() const {
+      return e_s_;
+    }
+
+  private:
+    static bool finite3(const float v[3]) {
+      return std::isfinite(v[0]) && std::isfinite(v[1]) && std::isfinite(v[2]);
+    }
+    static bool finite3v(const math::vec3_t &v) {
+      return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+    }
+    static math::vec3_t clamp_len(const math::vec3_t &v, double max_len) {
+      const double n = std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+      if (!(n > max_len) || !(n > 0.0)) {
+        return v;
+      }
+      const double sc = max_len / n;
+      return math::vec3_t {v.x * sc, v.y * sc, v.z * sc};
+    }
+
+    vr::runtime_lead::head_acc_t acc_;
+    bool have_epoch_ = false;
+    uint16_t epoch_ = 0;
+    bool have_sample_base_ = false;
+    int64_t sample_base_qpc_ = 0;
+    bool prev_sample_valid_ = false;
+    int64_t prev_sample_qpc_ = 0;
+    math::vec3_t prev_raw_pos_ {};
+    math::vec3_t prev_raw_vel_ {};
+    math::vec3_t prev_raw_acc_ {};
+    bool e_valid_ = false;
+    double e_s_ = 0.0;
+    bool e_avg_valid_ = false;
+    double e_avg_ = 0.0;
+    double tau_ = 0.0;
+    bool have_frame_ = false;
+    math::vec3_t smooth_off_ {};
+    bool out_valid_ = false;
+    math::vec3_t out_pos_ {};
+    math::quat_t out_rot_ {};
+    math::vec3_t out_lin_vel_ {};
+    math::vec3_t out_ang_vel_ {};
+    double out_pre_shift_s_ = 0.0;
+    double out_extrap_s_ = 0.0;
+    double out_smooth_len_ = 0.0;
+    double out_acc_len_ = 0.0;
   };
 
   /// 輸出 log 的頻率限制器（以 QPC 計時，每秒最多 allow 次）

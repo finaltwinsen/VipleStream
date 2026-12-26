@@ -1697,7 +1697,12 @@ namespace vr::orchestrator {
                      (config::vr.stale_policy == config::vr_t::stale_e::coast ? (VRIPC_POSE_F_STALE_BLEND | VRIPC_POSE_F_STALE_COAST) : 0u) |
                      (config::vr.angvel_local ? VRIPC_POSE_F_ANGVEL_LOCAL : 0u) |
                      // §VR-CTRL-PREDICT：auto＝控制器預測到顯示時刻（driver 的 ctrl_predictor_t）；ctrl_keep_ms_p1 只給不認得這個旗標的舊 driver 用
-                     (config::vr.ctrl_extrap_ms == -2 ? VRIPC_POSE_F_CTRL_PREDICT : 0u);
+                     (config::vr.ctrl_extrap_ms == -2 ? VRIPC_POSE_F_CTRL_PREDICT : 0u) |
+                     // §VR-HEAD-PREDICT（2026-12-27）：vr_head_smooth 開著時 SteamVR 場次的 HMD 也走 hmd_predictor_t
+                     // （與 runtime 路徑同一個開關；改值下一場生效，行為與 ctrl_extrap_ms 的旗標一樣只看開場的設定）
+                     (config::vr.head_smooth ? VRIPC_POSE_F_HEAD_PREDICT : 0u);
+      // §VR-HEAD-PREDICT：加速度比例放在原本 reserved 的第 12 位元組（0＝driver 用預設 70；255＝0%）
+      c.head_accel_gain_pct = config::vr.head_accel_gain == 0 ? 255u : (uint8_t) std::clamp(config::vr.head_accel_gain, 0, 100);
       BOOST_LOG(info) << "[VIPLE-VR-ORCH] pose flags ctrlOffset=" << (config::vr.ctrl_pose_offset ? 1 : 0)
                       << " stalePolicy=" << (config::vr.stale_policy == config::vr_t::stale_e::blend ? "blend" : config::vr.stale_policy == config::vr_t::stale_e::hold ? "hold" : config::vr.stale_policy == config::vr_t::stale_e::coast ? "coast" : "legacy")
                       << " angvelLocal=" << (config::vr.angvel_local ? 1 : 0)

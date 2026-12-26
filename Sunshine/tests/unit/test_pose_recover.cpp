@@ -15,10 +15,16 @@
 #include <src/platform/windows/steamvr_driver/pose_policy.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
+#include <limits>
+#include <random>
 #include <vector>
+
+#include <src/vr/vr_ipc_abi.h>
 
 namespace {
   namespace vm = vrdrv::math;
@@ -350,4 +356,471 @@ TEST(PoseRecoverSmooth, LargeJumpCatchUpIsSlower) {
   EXPECT_LT(pn.diff_peak, po.diff_peak);
   EXPECT_LE(nw.recover_ms, 100.0 + 1e-9);
   EXPECT_LT(dev_new, 3.0);
+}
+
+// ── §VR-HEAD-PREDICT（2026-12-27）：SteamVR 場次的 HMD 加速度外插、預推與接軌 ────────────────────────────
+namespace hmd_test {
+  constexpr double kPi = 3.14159265358979323846;
+  constexpr int64_t kQpf = 10'000'000;
+
+  double motion_x(double t) {
+    return 0.25 * std::sin(2.0 * kPi * 0.8 * t) + 0.015 * std::sin(2.0 * kPi * 2.0 * t);
+  }
+  double motion_v(double t) {
+    return 0.25 * 2.0 * kPi * 0.8 * std::cos(2.0 * kPi * 0.8 * t) + 0.015 * 2.0 * kPi * 2.0 * std::cos(2.0 * kPi * 2.0 * t);
+  }
+
+  struct sim_cfg_t {
+    bool predict = true;
+    bool trajectory_smooth = true;
+    double noise_sigma = 0.0;
+    bool lowpass_noise = false;
+    double pred_s = 0.05;
+    double T = 8.0;
+    uint32_t seed = 2;
+    bool pauses = true;
+    double delay = 0.025;
+    bool static_head = false;
+  };
+
+  struct sim_result_t {
+    std::vector<double> disp;
+    std::vector<double> t_true;
+    double p50_mm = 0.0;
+    double p95_mm = 0.0;
+    double rms_mm = 0.0;
+  };
+
+  double percentile(std::vector<double> v, double p) {
+    if (v.empty()) {
+      return 0.0;
+    }
+    std::sort(v.begin(), v.end());
+    const size_t i = (size_t) (p * (double) (v.size() - 1));
+    return v[i];
+  }
+
+  sim_result_t simulate(const sim_cfg_t &c) {
+    const int n = (int) (c.T * 144.0) + 10;
+    std::vector<std::array<double, 2>> noise((size_t) n, {0.0, 0.0});
+    if (c.noise_sigma > 0.0) {
+      std::mt19937 nrng(c.seed * 7919u + 99u);
+      std::normal_distribution<double> nd(0.0, 1.0);
+      if (c.lowpass_noise) {
+        std::vector<double> y((size_t) n);
+        const double a = 1.0 - std::exp(-2.0 * kPi * 20.0 / 144.0);
+        double st = 0.0;
+        for (int i = 0; i < n; ++i) {
+          st += (nd(nrng) - st) * a;
+          y[(size_t) i] = st;
+        }
+        double m = 0.0;
+        for (double v : y) {
+          m += v;
+        }
+        m /= (double) n;
+        double var = 0.0;
+        for (double v : y) {
+          var += (v - m) * (v - m);
+        }
+        const double sd = std::sqrt(var / (double) n);
+        for (int i = 0; i < n; ++i) {
+          noise[(size_t) i][0] = (y[(size_t) i] - m) / (sd > 0.0 ? sd : 1.0) * c.noise_sigma;
+        }
+      } else {
+        for (int i = 0; i < n; ++i) {
+          noise[(size_t) i][0] = nd(nrng) * c.noise_sigma;
+        }
+      }
+    }
+
+    struct ev_t {
+      double arr = 0.0;
+      double ts = 0.0;
+      int idx = 0;
+    };
+    std::vector<ev_t> events;
+    std::mt19937 rng(c.seed);
+    std::uniform_real_distribution<double> ur(0.0, 0.015);
+    for (int i = 0; i < n; ++i) {
+      const double ts = (double) i / 144.0;
+      double arr = ts + c.delay + ur(rng);
+      if (c.pauses) {
+        for (double pa = 0.5; pa < c.T; pa += 1.5) {
+          if (ts >= pa && ts < pa + 0.06) {
+            arr = pa + 0.06 + c.delay + ur(rng);
+            break;
+          }
+        }
+      }
+      events.push_back(ev_t {arr, ts, i});
+    }
+    std::sort(events.begin(), events.end(), [](const ev_t &a, const ev_t &b) {
+      if (a.arr != b.arr) {
+        return a.arr < b.arr;
+      }
+      return a.ts < b.ts;
+    });
+
+    vrdrv::hmd_predictor_t pred;
+    pred.trajectory_smooth = c.trajectory_smooth;
+    const float rot[4] {0.0f, 0.0f, 0.0f, 1.0f};
+    const float ang[3] {0.0f, 0.0f, 0.0f};
+    struct rep_t {
+      bool have = false;
+      double arr = 0.0;
+      double pos = 0.0;
+      double vel = 0.0;
+      double off = 0.0;
+    } rep;
+    size_t ev_i = 0;
+    const int nframes = (int) (c.T * 72.0);
+    sim_result_t out;
+    for (int k = 0; k < nframes; ++k) {
+      const double tf = (double) k / 72.0;
+      while (ev_i < events.size() && events[ev_i].arr <= tf) {
+        const ev_t &e = events[ev_i++];
+        const double pos = c.static_head ? 0.0 : motion_x(e.ts);
+        const double vel = (c.static_head ? 0.0 : motion_v(e.ts)) + noise[(size_t) e.idx][0];
+        const double off = std::clamp(e.ts - e.arr, -0.05, 0.05);
+        float p[3] {(float) pos, 0.0f, 0.0f};
+        float v[3] {(float) vel, 0.0f, 0.0f};
+        double off_out = off;
+        if (c.predict) {
+          float rr[4] {0.0f, 0.0f, 0.0f, 1.0f};
+          float aa[3] {0.0f, 0.0f, 0.0f};
+          const int64_t sample_qpc = (int64_t) std::llround(e.ts * (double) kQpf);
+          const int64_t now_qpc = (int64_t) std::llround(e.arr * (double) kQpf);
+          if (pred.on_fresh(p, rr, v, aa, sample_qpc, off, c.pred_s, 0.7, 1, now_qpc, kQpf)) {
+            pred.apply(p, rr, v, aa);
+            off_out = off + pred.pre_shift_s();
+          }
+        }
+        rep.have = true;
+        rep.arr = e.arr;
+        rep.pos = p[0];
+        rep.vel = v[0];
+        rep.off = off_out;
+      }
+      if (!rep.have) {
+        continue;
+      }
+      const double E = tf + c.pred_s - (rep.arr + rep.off);
+      const double disp = rep.pos + rep.vel * std::clamp(E, 0.0, 0.1);
+      out.disp.push_back(disp);
+      out.t_true.push_back(tf + c.pred_s);
+    }
+    if (c.static_head) {
+      double m = 0.0;
+      for (double d : out.disp) {
+        m += d;
+      }
+      m /= (double) (out.disp.size() > 0 ? out.disp.size() : 1);
+      double ss = 0.0;
+      std::vector<double> a;
+      for (double d : out.disp) {
+        ss += (d - m) * (d - m);
+        a.push_back(std::abs(d - m));
+      }
+      out.rms_mm = std::sqrt(ss / (double) (out.disp.size() > 0 ? out.disp.size() : 1)) * 1000.0;
+      out.p50_mm = percentile(a, 0.50) * 1000.0;
+      out.p95_mm = percentile(a, 0.95) * 1000.0;
+    } else {
+      std::vector<double> errs;
+      for (size_t i = 0; i < out.disp.size(); ++i) {
+        errs.push_back(out.disp[i] - motion_x(out.t_true[i]));
+      }
+      double m = 0.0;
+      for (double e : errs) {
+        m += e;
+      }
+      m /= (double) (errs.size() > 0 ? errs.size() : 1);
+      std::vector<double> a;
+      for (double e : errs) {
+        a.push_back(std::abs(e - m));
+      }
+      out.p50_mm = percentile(a, 0.50) * 1000.0;
+      out.p95_mm = percentile(a, 0.95) * 1000.0;
+    }
+    return out;
+  }
+
+  bool same_bits(const float a[3], const float b[3]) {
+    return std::memcmp(a, b, sizeof(float) * 3) == 0;
+  }
+}  // namespace hmd_test
+
+TEST(HmdPredictSmooth, ReducesCurveDeviationAtOneHundredFortyFourHz) {
+  hmd_test::sim_cfg_t base;
+  base.T = 8.0;
+  base.seed = 2;
+  base.predict = false;
+  const auto old = hmd_test::simulate(base);
+  base.predict = true;
+  const auto nw = hmd_test::simulate(base);
+  std::printf("HMD predict curve: old p50=%.2f p95=%.2f mm | new p50=%.2f p95=%.2f mm | reduce p50=%.1f%% p95=%.1f%%\n",
+              old.p50_mm, old.p95_mm, nw.p50_mm, nw.p95_mm, (1.0 - nw.p50_mm / old.p50_mm) * 100.0,
+              (1.0 - nw.p95_mm / old.p95_mm) * 100.0);
+  ASSERT_GT(old.p50_mm, 1.0);
+  // 拿掉加速度／預推規則（舊路徑）會超過這裡的門檻；新規則 p50、p95 都要少至少四成
+  EXPECT_LE(nw.p50_mm, 0.60 * old.p50_mm);
+  EXPECT_LE(nw.p95_mm, 0.60 * old.p95_mm);
+
+  // 速度雜訊 0.03 m/s（20 Hz 低通滑鼠雜訊，與 runtime head 對照相同量級）：新規則不可比舊規則差
+  hmd_test::sim_cfg_t noisy = base;
+  noisy.noise_sigma = 0.03;
+  noisy.lowpass_noise = true;
+  noisy.predict = false;
+  const auto old_n = hmd_test::simulate(noisy);
+  noisy.predict = true;
+  const auto new_n = hmd_test::simulate(noisy);
+  std::printf("HMD predict noise 0.03: old p50=%.2f p95=%.2f | new p50=%.2f p95=%.2f mm\n", old_n.p50_mm, old_n.p95_mm,
+              new_n.p50_mm, new_n.p95_mm);
+  EXPECT_LE(new_n.p50_mm, old_n.p50_mm * 1.02);
+  EXPECT_LE(new_n.p95_mm, old_n.p95_mm * 1.02);
+}
+
+TEST(HmdPredictSmooth, ConstantVelocityMatchesAndStaticNoiseDoesNotGrow) {
+  // 等速運動：E 在 −50～+100 ms（含跨過 >90 ms 的預推門檻）時，新舊顯示位置相同（<0.01 mm）
+  float v[3] {0.45f, -0.25f, 0.1f};
+  const double t0 = 1.0;
+  for (double e_raw : {0.02, 0.05, 0.08, 0.095}) {
+    vrdrv::hmd_predictor_t pred;
+    float p[3] {(float) (0.1 + v[0] * t0), (float) (1.6 + v[1] * t0), (float) (-0.2 + v[2] * t0)};
+    float r[4] {0, 0, 0, 1};
+    float a[3] {0, 0, 0};
+    const double off = -0.01;
+    const double pred_s = e_raw + off;  // E = pred_s - off = e_raw
+    const int64_t sample_qpc = (int64_t) std::llround(t0 * hmd_test::kQpf);
+    ASSERT_TRUE(pred.on_fresh(p, r, v, a, sample_qpc, off, pred_s, 0.7, 1, sample_qpc, hmd_test::kQpf));
+    pred.apply(p, r, v, a);
+    const double off_out = off + pred.pre_shift_s();
+    const double rem = std::clamp(pred_s - off_out, 0.0, 0.1);
+    const double disp_new = (double) p[0] + (double) v[0] * rem;
+    const double disp_old = (0.1 + 0.45 * t0) + 0.45 * std::clamp(e_raw, 0.0, 0.1);
+    EXPECT_NEAR(disp_new, disp_old, 1e-5) << "E=" << e_raw;  // 0.01 mm
+  }
+
+  // 靜止＋速度雜訊：頭盔靜置實測約 0.0005 m/s（2026-12-27），這裡取四倍、外插 75 ms。加速度項會把雜訊放大（比值約 1.8），
+  // 所以驗的是絕對量：多出來的抖動要在 0.15 mm 以內（看不到）
+  hmd_test::sim_cfg_t st;
+  st.static_head = true;
+  st.noise_sigma = 0.002;
+  st.lowpass_noise = true;
+  st.pred_s = 0.075;
+  st.delay = 0.0;
+  st.pauses = false;
+  st.T = 8.0;
+  st.seed = 3;
+  st.predict = false;
+  const auto old_st = hmd_test::simulate(st);
+  st.predict = true;
+  const auto new_st = hmd_test::simulate(st);
+  std::printf("HMD static noise 0.002 (E=75ms): old rms=%.3f mm new rms=%.3f mm ratio=%.3f\n", old_st.rms_mm, new_st.rms_mm,
+              new_st.rms_mm / old_st.rms_mm);
+  EXPECT_LE(new_st.rms_mm, old_st.rms_mm + 0.15);
+  // 拿掉加速度修正（舊路徑）時等速當然相同、靜止雜訊也一樣；至少確認兩條路徑不是同一個輸出（有修正）
+  EXPECT_GT(std::fabs(new_st.rms_mm - old_st.rms_mm), 1e-6);
+}
+
+TEST(HmdPredictSmooth, FlagOffAndSafeFallbacksLeaveInputBitIdentical) {
+  // 旗標常數（vr_ipc_abi.h pose_flags bit6；版面與 ABI 版號不變）
+  EXPECT_EQ(VRIPC_POSE_F_HEAD_PREDICT, 0x40u);
+  EXPECT_EQ(VRIPC_POSE_F_CTRL_PREDICT | VRIPC_POSE_F_HEAD_PREDICT, 0x60u);
+
+  // 旗標關時 tracking 不呼叫 predictor；pred_s=0、NaN 輸入、reset 之後 apply 都完全不動輸入（逐位相同）
+  vrdrv::hmd_predictor_t pred;
+  const float pin[3] {0.25f, 1.6f, -0.1f};
+  const float rin[4] {0.0f, 0.0f, 0.0f, 1.0f};
+  const float vin[3] {0.5f, -0.2f, 0.1f};
+  const float ain[3] {0.0f, 0.0f, 0.0f};
+  float p[3] {pin[0], pin[1], pin[2]};
+  float r[4] {0, 0, 0, 1};
+  float v[3] {vin[0], vin[1], vin[2]};
+  float a[3] {0, 0, 0};
+  const int64_t qpf = hmd_test::kQpf;
+  EXPECT_FALSE(pred.on_fresh(p, r, v, a, 1'000'000, 0.01, 0.0, 0.7, 1, 1'000'000, qpf));  // pred_s=0
+  EXPECT_FALSE(pred.valid());
+  pred.apply(p, r, v, a);
+  EXPECT_TRUE(hmd_test::same_bits(p, pin));
+  EXPECT_TRUE(hmd_test::same_bits(v, vin));
+  EXPECT_EQ(std::memcmp(r, rin, sizeof(r)), 0);
+  EXPECT_EQ(std::memcmp(a, ain, sizeof(a)), 0);
+
+  // 非有限加速度（velocity/pose 任一軸 NaN）也安全退回
+  float pn[3] {pin[0], pin[1], pin[2]};
+  float rn[4] {0, 0, 0, 1};
+  float vn[3] {std::numeric_limits<float>::quiet_NaN(), -0.2f, 0.1f};
+  float an[3] {0, 0, 0};
+  EXPECT_FALSE(pred.on_fresh(pn, rn, vn, an, 2'000'000, 0.01, 0.06, 0.7, 1, 2'000'000, qpf));
+  pred.apply(pn, rn, vn, an);
+  EXPECT_TRUE(hmd_test::same_bits(pn, pin));
+
+  // 先有效、再 pred_s=0：不可沿用上一筆的修正
+  float p2[3] {pin[0], pin[1], pin[2]};
+  float r2[4] {0, 0, 0, 1};
+  float v2[3] {vin[0], vin[1], vin[2]};
+  float a2[3] {0, 0, 0};
+  ASSERT_TRUE(pred.on_fresh(p2, r2, v2, a2, 3'000'000, -0.05, 0.07, 0.7, 1, 3'000'000, qpf));
+  EXPECT_TRUE(pred.valid());
+  pred.apply(p2, r2, v2, a2);
+  EXPECT_NE(p2[0], pin[0]);
+  float p2b[3] {pin[0], pin[1], pin[2]};
+  float r2b[4] {0, 0, 0, 1};
+  float v2b[3] {vin[0], vin[1], vin[2]};
+  float a2b[3] {0, 0, 0};
+  EXPECT_FALSE(pred.on_fresh(p2b, r2b, v2b, a2b, 3'069'444, 0.01, 0.0, 0.7, 1, 3'069'444, qpf));
+  pred.apply(p2b, r2b, v2b, a2b);
+  EXPECT_TRUE(hmd_test::same_bits(p2b, pin));
+
+  // tracking 中斷／重新置中呼叫 reset 之後也完全照舊
+  pred.reset();
+  EXPECT_FALSE(pred.valid());
+  pred.apply(p2b, r2b, v2b, a2b);
+  EXPECT_TRUE(hmd_test::same_bits(p2b, pin));
+}
+
+TEST(HmdPredictSmooth, ExtrapolationOverOneHundredMsIsNotFrozen) {
+  // E > 100 ms：舊路徑被 SteamVR clamp 在 0.1 s 不動；新路徑先推 s 讓剩餘外插 ≤60 ms，顯示位置繼續前進
+  vrdrv::hmd_predictor_t pred_a, pred_b;
+  const double vx = 0.5;
+  auto display_at = [&](vrdrv::hmd_predictor_t &pr, double E, bool use_predict) {
+    float p[3] {0.0f, 0.0f, 0.0f};
+    float r[4] {0, 0, 0, 1};
+    float v[3] {(float) vx, 0.0f, 0.0f};
+    float a[3] {0, 0, 0};
+    const double off = -0.05;
+    const double pred_s = E + off;
+    const double t = 2.0;
+    const int64_t sq = (int64_t) std::llround(t * hmd_test::kQpf);
+    if (use_predict && pr.on_fresh(p, r, v, a, sq, off, pred_s, 0.7, 1, sq, hmd_test::kQpf)) {
+      pr.apply(p, r, v, a);
+      const double off_out = off + pr.pre_shift_s();
+      return (double) p[0] + (double) v[0] * std::clamp(pred_s - off_out, 0.0, 0.1);
+    }
+    return (double) p[0] + (double) v[0] * std::clamp(E, 0.0, 0.1);
+  };
+  const double old_a = display_at(pred_a, 0.11, false);
+  const double old_b = display_at(pred_a, 0.12, false);
+  vrdrv::hmd_predictor_t pa, pb;
+  const double new_a = display_at(pa, 0.11, true);
+  const double new_b = display_at(pb, 0.12, true);
+  EXPECT_NEAR(old_b - old_a, 0.0, 1e-9);  // 舊規則：夾在 100 ms，凍住
+  EXPECT_GT(new_b - new_a, 0.0045);  // 新規則：0.12−0.11 = 10 ms × 0.5 m/s = 5 mm
+  EXPECT_NEAR(new_a, vx * 0.11, 1e-5);
+  EXPECT_NEAR(new_b, vx * 0.12, 1e-5);
+  EXPECT_GT(pa.pre_shift_s(), 0.0);
+  // 拿掉預推（舊）時上面的 new delta 檢查會失敗
+}
+
+TEST(HmdPredictSmooth, RotationPreShiftMatchesOneShotExtrapolation) {
+  vrdrv::hmd_predictor_t pred;
+  const float q0[4] {0.1f, 0.2f, -0.3f, 0.9f};
+  const float w[3] {0.5f, -1.2f, 2.0f};
+  const float p[3] {0.2f, 1.6f, -0.1f};
+  const float v[3] {0.3f, -0.1f, 0.2f};
+  float pp[3] {p[0], p[1], p[2]};
+  float rr[4] {q0[0], q0[1], q0[2], q0[3]};
+  float vv[3] {v[0], v[1], v[2]};
+  float aa[3] {w[0], w[1], w[2]};
+  const double off = -0.05;
+  const double pred_s = 0.07;  // E = 0.12 > 0.09 → 預推 s = 0.06
+  const int64_t sq = (int64_t) std::llround(3.0 * hmd_test::kQpf);
+  ASSERT_TRUE(pred.on_fresh(pp, rr, vv, aa, sq, off, pred_s, 0.7, 1, sq, hmd_test::kQpf));
+  pred.apply(pp, rr, vv, aa);
+  const double s = pred.pre_shift_s();
+  ASSERT_NEAR(s, 0.06, 1e-9);
+  const double off_out = off + s;
+  const double rem = std::clamp(pred_s - off_out, 0.0, 0.1);
+  // 世界座標角速度：q(t) = exp(w·t)·q（同 pose_history／stale_blender）
+  const vrdrv::math::vec3_t wv {w[0], w[1], w[2]};
+  const vrdrv::math::quat_t q_base {rr[0], rr[1], rr[2], rr[3]};
+  const vrdrv::math::quat_t q_disp = vm::normalize(vm::mul(vm::quat_from_angvel(wv, rem), q_base));
+  const vrdrv::math::quat_t q_expected = vm::normalize(vm::mul(vm::quat_from_angvel(wv, pred_s - off), vm::normalize(vrdrv::math::quat_t {q0[0], q0[1], q0[2], q0[3]})));
+  const double err_deg = vm::angle_deg(q_disp, q_expected);
+  std::printf("HMD rotation pre-shift: s=%.4f rem=%.4f err=%.5f deg\n", s, rem, err_deg);
+  EXPECT_LT(err_deg, 0.01);
+  // 拿掉預推（方向錯／沒有推 s）：會差一個 exp(w·s) ≈ 8 度
+  const vrdrv::math::quat_t q_wrong = vm::normalize(vm::mul(vm::quat_from_angvel(vrdrv::math::vec3_t {-w[0], -w[1], -w[2]}, s), vrdrv::math::normalize(vrdrv::math::quat_t {q0[0], q0[1], q0[2], q0[3]})));
+  EXPECT_GT(vm::angle_deg(q_wrong, q_expected), 1.0);
+}
+
+TEST(HmdPredictSmooth, SampleReplacementSmoothingAndResetRules) {
+  // 先暖機到遠端 τ≈50 ms（E≈80 ms），再換一筆位置跳 5 cm 的樣本：平滑位移要出現並衰減
+  auto warm_feed = [](vrdrv::hmd_predictor_t &pr, int64_t &q, float pos[3], float vel[3], float rot[4], float ang[3], uint16_t epoch,
+                      double off = -0.02, double pred_s = 0.06) {
+    for (int i = 0; i < 160; ++i) {
+      pos[0] = (float) (0.1 + 0.5 * ((double) q / (double) hmd_test::kQpf));
+      vel[0] = 0.5f;
+      (void) pr.on_fresh(pos, rot, vel, ang, q, off, pred_s, 0.7, epoch, q, hmd_test::kQpf);
+      q += 69444;  // 1/144 s
+    }
+  };
+  float pos[3] {0.0f, 0.0f, 0.0f};
+  float vel[3] {0.5f, 0.0f, 0.0f};
+  float rot[4] {0, 0, 0, 1};
+  float ang[3] {0, 0, 0};
+  int64_t q = 1000000;
+  vrdrv::hmd_predictor_t pr;
+  warm_feed(pr, q, pos, vel, rot, ang, 1);
+  EXPECT_NEAR(pr.tau_s(), 0.05, 1e-3);
+  // 位置跳 5 cm（同一 epoch、時間連續）
+  pos[0] += 0.05f;
+  ASSERT_TRUE(pr.on_fresh(pos, rot, vel, ang, q, -0.02, 0.06, 0.7, 1, q, hmd_test::kQpf));
+  const double off_len = pr.smooth_offset_m();
+  std::printf("HMD smooth jump 5cm: tau=%.1f ms off=%.2f mm\n", pr.tau_s() * 1000.0, off_len * 1000.0);
+  EXPECT_GT(off_len, 0.02);
+  EXPECT_LT(off_len, 0.05);
+  // 拿掉接軌規則（trajectory_smooth=false）時同一筆就沒有平滑位移、輸出直接跳到新樣本
+  vrdrv::hmd_predictor_t pr_off;
+  pr_off.trajectory_smooth = false;
+  int64_t q2 = 1000000;
+  float pos2[3] {0.0f, 0.0f, 0.0f};
+  warm_feed(pr_off, q2, pos2, vel, rot, ang, 1);
+  pos2[0] += 0.05f;
+  ASSERT_TRUE(pr_off.on_fresh(pos2, rot, vel, ang, q2, -0.02, 0.06, 0.7, 1, q2, hmd_test::kQpf));
+  EXPECT_DOUBLE_EQ(pr_off.smooth_offset_m(), 0.0);
+
+  // 換 space_epoch：直接到位（平滑位移歸零）
+  vrdrv::hmd_predictor_t ep;
+  int64_t qe = 1000000;
+  float pe[3] {0.0f, 0.0f, 0.0f};
+  warm_feed(ep, qe, pe, vel, rot, ang, 1);
+  pe[0] += 0.05f;
+  ASSERT_TRUE(ep.on_fresh(pe, rot, vel, ang, qe, -0.02, 0.06, 0.7, 2, qe, hmd_test::kQpf));
+  EXPECT_DOUBLE_EQ(ep.smooth_offset_m(), 0.0);
+  EXPECT_NEAR(ep.tau_s(), 0.05, 1e-3);  // 新 epoch 重新暖機會恢復 τ（但這一筆已直接到位）
+
+  // 跳 >0.30 m：直接到位
+  vrdrv::hmd_predictor_t big;
+  int64_t qb = 1000000;
+  float pb[3] {0.0f, 0.0f, 0.0f};
+  warm_feed(big, qb, pb, vel, rot, ang, 1);
+  pb[0] += 0.40f;
+  ASSERT_TRUE(big.on_fresh(pb, rot, vel, ang, qb, -0.02, 0.06, 0.7, 1, qb, hmd_test::kQpf));
+  EXPECT_DOUBLE_EQ(big.smooth_offset_m(), 0.0);
+
+  // 區網（E≈20 ms <35 ms）：τ=0，不做接軌
+  vrdrv::hmd_predictor_t lan2;
+  int64_t ql2 = 1000000;
+  float pl2[3] {0.0f, 0.0f, 0.0f};
+  for (int i = 0; i < 120; ++i) {
+    pl2[0] = (float) (0.1 + 0.5 * ((double) ql2 / (double) hmd_test::kQpf));
+    (void) lan2.on_fresh(pl2, rot, vel, ang, ql2, 0.0, 0.02, 0.7, 1, ql2, hmd_test::kQpf);  // E=20 ms
+    ql2 += 69444;
+  }
+  EXPECT_LT(lan2.tau_s(), 0.001);
+  pl2[0] += 0.05f;
+  ASSERT_TRUE(lan2.on_fresh(pl2, rot, vel, ang, ql2, 0.0, 0.02, 0.7, 1, ql2, hmd_test::kQpf));
+  EXPECT_DOUBLE_EQ(lan2.smooth_offset_m(), 0.0);
+
+  // 空窗 >250 ms：直接到位
+  vrdrv::hmd_predictor_t gap;
+  int64_t qg = 1000000;
+  float pg[3] {0.0f, 0.0f, 0.0f};
+  warm_feed(gap, qg, pg, vel, rot, ang, 1);
+  qg += 2'600'000;  // 260 ms（qpf=10M；>250 ms 直接到位）
+  pg[0] += 0.05f;
+  ASSERT_TRUE(gap.on_fresh(pg, rot, vel, ang, qg, -0.02, 0.06, 0.7, 1, qg, hmd_test::kQpf));
+  EXPECT_DOUBLE_EQ(gap.smooth_offset_m(), 0.0);
 }
