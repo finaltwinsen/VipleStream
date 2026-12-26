@@ -3259,7 +3259,9 @@ pwsh scripts\benchmark\analyze_client_log.ps1 -Path C:\Users\me\Downloads -Json 
   強度：注視點那一塊 0.6（`kTilesSharpGaze`）、全視野那一塊 0.3（`kTilesSharpWhole`，即「周邊減弱」）。
   依影像的黑白位準計算（limited range 時黑＝16、白＝235 換算到實際位元深度；full range 是 0／1），結果夾在標稱範圍與五點原有範圍之內。
   補幀（§VR-SYNTH）的分塊路徑在位移後的位置做同樣的銳化。
-- **設定**：沒有開關也沒有 CLI，分塊路徑一律開。
+  §VR-SYNTH-DEBLUR（2.1.209）：補的那張先把小數座標取樣（雙線性）吃掉的細節加回去再銳化，不多取樣；頭盔上量，補的那張相對真的那張的
+  清晰度 95% → 101%（縮小一半的錄影），GPU 時間不變。
+- **設定**：使用者沒有開關，分塊路徑一律開。開發用 `--vr-sharpen on|offset|off|blurry-synth`（`blurry-synth`＝不做 §VR-SYNTH-DEBLUR，A/B 用）。
 - **log**：`[VIPLE-VR-FOVEA] tiles: … luma sharpened: whole view 0.30, gaze 0.60, black … white …, synthesized frames too); …`（每場一次）。
 - **已知限制**：只在分塊路徑；分段曲線（沒有分塊）的場次沒有銳化。
 
