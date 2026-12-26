@@ -2858,7 +2858,7 @@ void XrVideo::shotSaveIfPending(pl_tex tex, int eyeH)
     m_ShotName.clear();
 }
 
-// dev（--vr-dump-slots）：左眼縮成一半留一份在 GPU。材質在開始的那一刻一次建好，錄的時候每張只多一個 blit
+// dev（--vr-dump-slots）：左眼（分塊時是左上那塊全視野）縮成一半留一份在 GPU。材質在開始的那一刻一次建好，錄的時候每張只多一個 blit
 void XrVideo::slotCapture(pl_tex tex, int eyeH, int64_t pts, int step, const VIPLE_VR_FRAME_META& meta)
 {
     if (xrdev::slotDumpPath.empty() || m_SlotDone || tex == nullptr) {
@@ -3942,9 +3942,7 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
     burstCheckFlag(m_Config.synth && !tiles);
     if (rendered) {
         shotSaveIfPending(tex, frameH);  // 必須在 hold 之前（同下面的 dumpTexture）
-        if (!tiles) {
-            slotCapture(tex, frameH, frame->pts, 0, meta);
-        }
+        slotCapture(tex, tiles ? tileH : frameH, frame->pts, 0, meta);
     }
     if (rendered && !m_Config.synth && m_BurstLeft > 0) {
         burstWrite(tex, false, frame->pts, true);  // 不補幀：同一張顯示兩次（必須在 hold 之前）
@@ -4290,8 +4288,8 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
         }
         m_DumpsDone++;
     }
-    if (r2 && synthOk && !tiles) {
-        slotCapture(tex2, frameH, frame->pts, synthStep, synthMeta);
+    if (r2 && synthOk) {
+        slotCapture(tex2, tiles ? tileH : frameH, frame->pts, synthStep, synthMeta);
     }
     uint64_t tSynthSubmit = 0;  // §VR-XRLOOP：補幀那一批送出的時刻
     // §VR-LATCH-FLIGHT：這一批不標在途——它做完之後的第二次發布不改 seq，frame thread 等不到它
@@ -4436,8 +4434,8 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
                                                      frame->pts, &okX, &metaX)
                                   : renderSynth(&mapped, &t3, tx, fw, frame->height, hasMeta, meta, frame->pts, &okX, &metaX);
             m_SynthRedraw = false;
-            if (rx && okX && !tiles) {
-                slotCapture(tx, frameH, frame->pts, step, metaX);
+            if (rx && okX) {
+                slotCapture(tx, tiles ? tileH : frameH, frame->pts, step, metaX);
             }
             uint64_t subX = 0;
             if (finishGpu(tx, subX, false) < 0) {
