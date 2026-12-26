@@ -5294,8 +5294,6 @@ if (zext && zmax > 0.0) {
 // 上面的 63＝(1 << vrgamemv::kDepthBits) − 1（深度量化成 round(sqrt(逆深度)·63)）
 static_assert(vrgamemv::kDepthBits == 6, "kSynthMvSelect hard-codes the 6-bit depth quantization");
 
-static int readSharpenMode();  // --vr-sharpen（dev），定義在 §VR-SHARPEN 那一段
-
 // 合成＋複製：上半原樣複製這一張（§VR-GAMEMV-HOLD 續推時 vs_k0 > 0，上半也走同一條外插路徑）；
 // 下半把這一張沿（平滑過的）剩餘位移往前推 vs_k 個串流週期——內容從 uv＋mv 移到 uv，
 // 再過 k 個週期會到 uv − k·mv，所以反向取樣 uv ＋ k·mv。取樣不跨過左右眼的分界。
@@ -5720,6 +5718,8 @@ pl_shader_desc sampledTex(const char* name, pl_tex tex)
 }
 
 }  // namespace
+
+static int readSharpenMode();  // --vr-sharpen（dev），定義在 §VR-SHARPEN 那一段
 
 bool XrVideo::serverMvOnly() const
 {
