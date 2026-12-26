@@ -6,6 +6,7 @@
 #include "streaming/vr/vrtracking.h"        // dev：--vr-synthetic-uplink-gap
 #include "streaming/vr/vrlaunchparams.h"   // §VR-EMU-FOV：--vr-fov
 #include "streaming/xr/xrdevknobs.h"        // §VR-FOVEA-REPROJ：--vr-fovea-layers、--vr-test-pose-offset（header-only，不依賴 OpenXR）
+#include "streaming/vr/vrgamemv.h"
 #include "streaming/xr/xrlatchstats.h"      // §VR-LDIAG：--vr-test-jitter 的格式檢查（header-only，不依賴 OpenXR）
 
 #include <QCommandLineParser>
@@ -821,6 +822,9 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
                            "ab = both in turn for 20 s each, with GPU times and a pixel check in the log; "
                            "quad = as on, but the chroma is shared inside each 2x2 pixel block",
                            QStringList() << "on" << "off" << "ab" << "quad");
+    parser.addChoiceOption("vr-synth-timeline", "(dev) PCVR half rate with frame synthesis (not saved): on = every display refresh shows the picture whose "
+                           "content time fits a steady timeline (default); off = the older rule, always the newest frame and then its synthesized half",
+                           QStringList() << "on" << "off");
     parser.addValueOption("vr-unwarp-max", "(dev) PCVR with foveated encoding: largest scale of the restored image over the decoded one, 1.0-2.0 (default 2.0; not saved)");
     parser.addChoiceOption("vr-fovea-layers", "(dev) PCVR with gaze tiles: how the two image layers are given to the headset's compositor (not saved): "
                            "legacy = the whole view is a projection layer that keeps the eye positions it was rendered from; "
@@ -834,8 +838,12 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
                           "afterwards, in order - an uplink that stalls and then delivers late. Format <period>:<gap> in ms, "
                           "period 50-10000, gap 5-200 and shorter than the period (e.g. 230:50). Not saved.");
     parser.addValueOption("vr-test-jitter", "(dev) PCVR arrival-jitter injection that delays each stream frame before it is rendered (not saved): "
-                          "worn | light | early[=<baseUs>:<permille>] | scan=<maxUs>, optionally followed by "
+                          "worn | light | early[=<baseUs>:<permille>] | scan=<maxUs> | wan[=<sigmaUs>:<stallMs>:<everyMs>] (delays the arrival "
+                          "itself: spread plus stalls that end in a burst), optionally followed by "
                           ",shift=<startSec>:<us>:<durSec> and ,seed=<n>");
+    parser.addValueOption("vr-test-synth-step", "(dev) PCVR frame synthesis: always project N refreshes ahead (1-3, not saved)");
+    parser.addValueOption("vr-test-mv-late", "(dev) PCVR: make the host's motion vectors show up N microseconds late (0-20000, not saved)");
+    parser.addValueOption("xr-test-pace", "(dev) pace the XR frame loop at N Hz (60-240) - SteamVR's null driver runs faster than the rate it reports");
     parser.addValueOption("xr-test-recenter-sec", "(dev) recenter the XR screen once N seconds after XR bring-up");
     parser.addFlagOption("xr-test-pointer", "(dev) synthetic XR pointer ray (4 s circle, trigger click at the top) instead of the controllers");
     parser.addFlagOption("vr-test-input", "(dev) PCVR: synthetic 8 s controller button sequence (A, B, trigger ramp, stick, grip, menu+trigger system combo) packed into 0x5506; poses still come from the runtime");
@@ -1322,6 +1330,19 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
         const QString v = parser.getChoiceOptionValue("vr-yuv-direct").toLower();
         xrdev::yuvDirect.store(v == "off" ? xrdev::YuvDirectOff : v == "ab" ? xrdev::YuvDirectAb
                                : v == "quad" ? xrdev::YuvDirectQuad : xrdev::YuvDirectOn, std::memory_order_relaxed);
+    }
+    if (parser.isSet("vr-test-synth-step")) {
+        xrdev::testSynthStep.store(std::clamp(parser.value("vr-test-synth-step").toInt(), 0, 3), std::memory_order_relaxed);
+    }
+    if (parser.isSet("vr-test-mv-late")) {
+        vrgamemv::Ring::instance().setTestLateUs(std::min(parser.value("vr-test-mv-late").toUInt(), 20000u));
+    }
+    if (parser.isSet("xr-test-pace")) {
+        const int hz = parser.value("xr-test-pace").toInt();
+        xrdev::testPaceHz.store(hz >= 60 && hz <= 240 ? hz : 0, std::memory_order_relaxed);
+    }
+    if (parser.isSet("vr-synth-timeline")) {
+        xrdev::synthTimeline.store(parser.getChoiceOptionValue("vr-synth-timeline").toLower() != "off", std::memory_order_relaxed);
     }
     if (parser.isSet("vr-unwarp-max")) {
         // §VR-UNWARP-MAX（dev）：量「還原後的影像有多大」對頭盔功耗的影響（11-10：2.0 倍比關掉注視點多約 4 W）

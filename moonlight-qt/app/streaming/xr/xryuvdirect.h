@@ -320,7 +320,7 @@ if (smv == vec2(0.0)) {
 } else {
     vec2 dsp = vs_k * smv * vs_psz;
     float dlen = length(dsp);
-    float dcap = 0.011 * vs_psz.y;
+    float dcap = 0.011 * vs_psz.y * max(1.0, 2.0 * vs_k);
     if (dlen > dcap) { dsp *= dcap / dlen; }
     float ex = px.x < 0.5 * vs_psz.x ? 0.0 : 0.5 * vs_psz.x;
     lp = clamp(px + dsp, vec2(ex + 0.5, 0.5), vec2(ex + 0.5 * vs_psz.x - 0.5, vs_psz.y - 0.5)) + vs_off;

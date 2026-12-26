@@ -405,7 +405,7 @@ public:
             return true;
         }
         static const char* const kUsage =
-            "expected worn, light, early[=<baseUs>:<permille>] or scan=<maxUs>, optionally followed by "
+            "expected worn, light, early[=<baseUs>:<permille>], scan=<maxUs> or wan[=<sigmaUs>:<stallMs>:<everyMs>], optionally followed by "
             ",shift=<startSec>:<us>:<durSec> and ,seed=<n>";
         Jitter j;
         const std::vector<std::string> parts = split(spec, ',');
@@ -437,6 +437,20 @@ public:
             }
             j.m_Mode = Mode::Scan;
             j.m_ScanMaxUs = static_cast<uint32_t>(maxUs);
+        }
+        else if (name == "wan") {
+            // 延後的是「到達」：散布 |N(0, sigma)|，加上平均每 everyMs 一次、平均 stallMs 長的停頓，停頓結束時一口氣送到
+            j.m_Mode = Mode::Wan;
+            if (hasArg) {
+                const std::vector<std::string> f = split(arg, ':');
+                uint64_t s = 0, g = 0, e = 0;
+                if (f.size() != 3 || !parseUint(f[0], 20000, &s) || !parseUint(f[1], 100, &g) || !parseUint(f[2], 60000, &e) || e == 0) {
+                    return fail(err, "wan needs <sigmaUs>:<stallMs>:<everyMs> (sigmaUs 0-20000, stallMs 0-100, everyMs 1-60000)");
+                }
+                j.m_WanSigmaUs = static_cast<uint32_t>(s);
+                j.m_WanStallUs = static_cast<uint32_t>(g) * 1000u;
+                j.m_WanEveryUs = static_cast<uint32_t>(e) * 1000u;
+            }
         }
         else {
             return fail(err, kUsage);
@@ -471,6 +485,8 @@ public:
     }
 
     bool enabled() const { return m_Mode != Mode::Off; }
+    // 延後的是到達（放進信箱之前），不是影像 render thread 自己睡
+    bool arrival() const { return m_Mode == Mode::Wan; }
     const std::string& spec() const { return m_Spec; }
 
     // 每張串流影像呼叫一次：這一張要延後幾微秒。nowUs＝呼叫時刻（shift 從第一次呼叫起算）
@@ -509,6 +525,24 @@ public:
         case Mode::Scan:
             d = rnd() % (m_ScanMaxUs + 1u);
             break;
+        case Mode::Wan: {
+            double g = 0.0;
+            for (int i = 0; i < 12; i++) {
+                g += (rnd() >> 8) / 16777216.0;  // 十二個均勻分布相加 ≈ 常態
+            }
+            d = static_cast<uint32_t>(std::fabs(g - 6.0) * m_WanSigmaUs);
+            if (m_WanStallUs != 0) {
+                while (nowUs + d >= m_WanEndUs) {
+                    const uint64_t from = (std::max)(m_WanEndUs, nowUs > 1000000ull ? nowUs - 1000000ull : 0ull);
+                    m_WanFromUs = from + expoUs(m_WanEveryUs);
+                    m_WanEndUs = m_WanFromUs + expoUs(m_WanStallUs) + 1u;
+                }
+                if (nowUs + d >= m_WanFromUs) {
+                    d = static_cast<uint32_t>(m_WanEndUs - nowUs);
+                }
+            }
+            return (std::min)(d, static_cast<uint32_t>(120000));
+        }
         case Mode::Off:
             break;
         }
@@ -522,7 +556,7 @@ public:
     }
 
 private:
-    enum class Mode { Off, Worn, Light, Early, Scan };
+    enum class Mode { Off, Worn, Light, Early, Scan, Wan };
 
     static bool fail(std::string* err, const char* why)
     {
@@ -594,6 +628,8 @@ private:
     }
 
     Mode m_Mode = Mode::Off;
+    uint32_t m_WanSigmaUs = 7000, m_WanStallUs = 18000, m_WanEveryUs = 200000;
+    uint64_t m_WanFromUs = 0, m_WanEndUs = 0;
     std::string m_Spec;
     uint32_t m_Rng = 0x9E3779B9u;
     bool m_Rough = false;

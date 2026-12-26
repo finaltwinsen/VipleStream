@@ -410,7 +410,7 @@ void close()
     }
 }
 
-void logDisplay(uint64_t nowUs, uint64_t shownSeq, int64_t shownPts, uint64_t newestSeq, bool synth)
+void logDisplay(uint64_t nowUs, uint64_t shownSeq, int64_t shownPts, uint64_t newestSeq, int synth)
 {
     std::lock_guard<std::mutex> lock(s_DispLock);
     if (s_DispLog == nullptr) {
@@ -438,7 +438,7 @@ void logDisplay(uint64_t nowUs, uint64_t shownSeq, int64_t shownPts, uint64_t ne
         s_DispFlushUs = nowUs;
     }
     fprintf(s_DispLog, "%llu %llu %lld %llu %d\n", (unsigned long long)nowUs, (unsigned long long)shownSeq,
-            (long long)shownPts, (unsigned long long)newestSeq, synth ? 1 : 0);
+            (long long)shownPts, (unsigned long long)newestSeq, synth);
     // 每秒 flush 一次（約 144 行、幾 KB）：frame thread 不每格做系統呼叫，被強制結束也最多掉一秒
     if (nowUs - s_DispFlushUs >= 1000000ull) {
         s_DispFlushUs = nowUs;

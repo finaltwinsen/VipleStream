@@ -37,6 +37,13 @@ namespace xrdev {
     enum YuvDirect : int { YuvDirectOn = 0, YuvDirectOff, YuvDirectAb, YuvDirectQuad };
     inline std::atomic<int> yuvDirect{YuvDirectOn};
 
+    // §VR-SYNTH-TIMELINE（dev，命令列 --vr-synth-timeline，不存檔）：半速補幀照固定的時間軸顯示。關著＝2.1.209 以前的規則（A/B 用）
+    inline std::atomic<bool> synthTimeline{true};
+    // dev（--vr-test-synth-step）：每張影像補出的那一格固定推幾格（0＝照時間軸）。半速推 2 格就是下一張真的影像的時刻，兩張可以直接比
+    inline std::atomic<int> testSynthStep{0};
+    // dev（--xr-test-pace）：顯示迴圈照這個更新率走（0＝不限制）。SteamVR 的虛擬頭盔不照宣告的更新率等，跑得比宣告的快
+    inline std::atomic<int> testPaceHz{0};
+
     inline std::atomic<int> layersMode{-1};
     inline std::atomic<int> cycleSec{-1};
     inline std::atomic<float> poseOffsetX{0.0f};

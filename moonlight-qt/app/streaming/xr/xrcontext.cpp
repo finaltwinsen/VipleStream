@@ -3796,6 +3796,26 @@ void XrContext::frameThreadMain()
                 wr = xrWaitFrame(m_Session, &wi, &fs);
             }
         }
+        if (const int paceHz = xrdev::testPaceHz.load(std::memory_order_relaxed); paceHz > 0 && XR_SUCCEEDED(wr)) {
+            // dev（--xr-test-pace）：睡到下一個格點，預測顯示時刻與週期也照格點給
+            const uint64_t per = 1000000000ull / static_cast<uint64_t>(paceHz);
+            static uint64_t s_Next = 0;
+            uint64_t now = steadyNowNs();
+            s_Next = s_Next + per > now && s_Next < now + per ? s_Next + per : now + per - now % per;
+            while ((now = steadyNowNs()) < s_Next) {
+                if (s_Next - now > 2500000ull) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+                else {
+                    std::this_thread::yield();
+                }
+            }
+            XrTime xrNow = 0;
+            if (nowXrTime(&xrNow)) {
+                fs.predictedDisplayTime = xrNow - static_cast<XrTime>(now - s_Next) + static_cast<XrTime>(2 * per);
+                fs.predictedDisplayPeriod = static_cast<XrDuration>(per);
+            }
+        }
         m_DiagWaitNs = steadyNowNs() - tw0;
         if (m_XrApiStuck.load(std::memory_order_acquire) || !epochLive()) {
             break;  // §VRDUAL-11A：看門狗已結束串流，或這條執行緒已經被新的 bringUp 取代
@@ -4148,7 +4168,8 @@ void XrContext::frameThreadMain()
             m_Video->setEyeFovTan(std::tan(-m_Fov[0].angleLeft) + std::tan(m_Fov[0].angleRight),
                                   std::tan(m_Fov[0].angleUp) + std::tan(-m_Fov[0].angleDown));
         }
-        bool haveVideo = !shellOn && fs.shouldRender && m_Video != nullptr && m_Video->current(&vcur);
+        bool haveVideo = !shellOn && fs.shouldRender && m_Video != nullptr &&
+                         m_Video->current(&vcur, static_cast<int64_t>(fs.predictedDisplayTime), static_cast<int64_t>(fs.predictedDisplayPeriod));
 #ifdef Q_OS_ANDROID
         // §VIPLE-QUEST-P3：收尾要求（shutdown 已等過黑畫面）時這一格不送串流影像，改送全視野黑
         if (m_ExitBlankRequested.load(std::memory_order_acquire)) {

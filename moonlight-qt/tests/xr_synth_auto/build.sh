@@ -21,3 +21,7 @@ g++ -std=c++17 -O1 -Wall -Wextra -I"${APPDIR:-$HERE/../../app}" "$HERE/swap_reus
 OUT4="$(dirname "$OUT")/swap_ring_test.exe"
 g++ -std=c++17 -O1 -Wall -Wextra -I"${APPDIR:-$HERE/../../app}" "$HERE/swap_ring_test.cpp" -o "$OUT4"
 "$OUT4"
+# §VR-SYNTH-TIMELINE：每格該顯示哪個時刻的內容（xrtimeline.h），含整條流程的模擬
+OUT5="$(dirname "$OUT")/timeline_test.exe"
+g++ -std=c++17 -O1 -Wall -Wextra -I"${APPDIR:-$HERE/../../app}" "$HERE/timeline_test.cpp" -o "$OUT5"
+"$OUT5"

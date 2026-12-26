@@ -39,7 +39,7 @@ bool isEnabled();
 void writeAccessUnit(const uint8_t* data, int length, int videoFormat, int width, int height,
                      uint32_t frameNumber, uint32_t rtpTimestamp);
 // §VR-REC：XR frame thread 每一格呼叫一次（開著 dump 才呼叫）。和 writeAccessUnit 用不同的鎖，不會等 decoder 的寫檔
-void logDisplay(uint64_t nowUs, uint64_t shownSeq, int64_t shownPts, uint64_t newestSeq, bool synth);
+void logDisplay(uint64_t nowUs, uint64_t shownSeq, int64_t shownPts, uint64_t newestSeq, int synth);
 
 // decoder 解構時呼叫：關檔並印 closed 行。沒開檔時不做事。
 void close();

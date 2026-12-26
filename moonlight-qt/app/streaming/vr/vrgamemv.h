@@ -16,6 +16,7 @@
  */
 #pragma once
 
+#include <condition_variable>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -104,10 +105,15 @@ public:
     // 查不到（沒送、太舊被覆蓋）或解碼失敗回 nullptr。回傳的 Frame 在呼叫端放手之後會被同一條執行緒的下一次 lookup 重用，
     // 要留著就留著 shared_ptr，不要留裡面的指標
     std::shared_ptr<const Frame> lookup(uint32_t videoFrameIndex);
+    // §VR-MV-WAIT：這一張的到了沒有；還沒到就最多等 maxUs 微秒（不解碼）
+    bool waitFor(uint32_t videoFrameIndex, uint32_t maxUs);
     // 換場：清掉所有資料與統計（在 LiStartConnection 之前呼叫）
     void reset();
     // dev：--vr-emulate 下無 XR render thread，sink 收到後直接解碼驗證並每 10 秒印統計
     void setEmulateVerify(bool on) { m_EmulateVerify.store(on, std::memory_order_relaxed); }
+
+    // dev（--vr-test-mv-late）：每一筆晚這麼多微秒才看得到（主機先送影像、再送向量，外地線路上會晚到）
+    void setTestLateUs(uint32_t us) { m_TestLateUs.store(us, std::memory_order_relaxed); }
 
     // ── 統計 ──
     void noteLookup(bool hit);
@@ -126,6 +132,7 @@ private:
         uint32_t videoFrameIndex = 0;
         uint8_t frameStep = 1;
         uint16_t gainQ10 = 0;
+        uint64_t readyUs = 0;  // dev（setTestLateUs）：在這之前當成還沒到
         std::vector<uint8_t> data;
     };
 
@@ -133,6 +140,8 @@ private:
     void noteDecode(uint64_t us, bool ok);
 
     std::mutex m_Lock;
+    std::condition_variable m_Arrived;
+    std::atomic<uint32_t> m_TestLateUs{0};
     Raw m_Slots[kRingFrames];
     unsigned m_Write = 0;
 

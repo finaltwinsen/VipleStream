@@ -327,8 +327,11 @@ void Ring::pushRaw(uint32_t videoFrameIndex, uint8_t frameStep, uint16_t gainQ10
         slot.videoFrameIndex = videoFrameIndex;
         slot.frameStep = frameStep == 0 ? 1 : std::min<uint8_t>(frameStep, 4);  // 伺服器端 K_step 夾在 1..4
         slot.gainQ10 = gainQ10;
+        const uint32_t lateUs = m_TestLateUs.load(std::memory_order_relaxed);
+        slot.readyUs = lateUs != 0 ? steadyUs() + lateUs : 0;
         slot.data.assign(data, data + len);
     }
+    m_Arrived.notify_all();
     // 讓 --vr-emulate 無 XrVideo 呼叫時也能解碼驗證並在 log 印 10s 統計
     if (m_EmulateVerify.load(std::memory_order_relaxed)) {
         lookup(videoFrameIndex);
@@ -347,7 +350,7 @@ std::shared_ptr<const Frame> Ring::lookup(uint32_t videoFrameIndex)
         raw.clear();
         for (int i = 1; i <= kRingFrames; i++) {
             const Raw& e = m_Slots[(m_Write + kRingFrames - static_cast<unsigned>(i)) % kRingFrames];
-            if (!e.data.empty() && e.videoFrameIndex == videoFrameIndex) {
+            if (!e.data.empty() && e.videoFrameIndex == videoFrameIndex && (e.readyUs == 0 || steadyUs() >= e.readyUs)) {
                 raw = e.data;
                 step = e.frameStep;
                 gainQ10 = e.gainQ10;
@@ -391,6 +394,19 @@ std::shared_ptr<const Frame> Ring::lookup(uint32_t videoFrameIndex)
     f->frameStep = step;
     f->gain = static_cast<float>(gainQ10) / 1024.0f;
     return f;
+}
+
+bool Ring::waitFor(uint32_t videoFrameIndex, uint32_t maxUs)
+{
+    std::unique_lock<std::mutex> lk(m_Lock);
+    return m_Arrived.wait_for(lk, std::chrono::microseconds(maxUs), [&] {
+        for (const Raw& e : m_Slots) {
+            if (!e.data.empty() && e.videoFrameIndex == videoFrameIndex && (e.readyUs == 0 || steadyUs() >= e.readyUs)) {
+                return true;
+            }
+        }
+        return false;
+    });
 }
 
 void Ring::reset()

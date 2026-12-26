@@ -17,6 +17,7 @@
 param(
     [ValidateSet('on', 'off', 'status', 'start')][string]$Mode = 'status',
     [string]$SteamDir = 'C:\Program Files (x86)\Steam',
+    [int]$Hz = 90,  # null HMD 宣告的更新率（半速補幀要 120 以上）
     [switch]$Help
 )
 
@@ -54,7 +55,7 @@ switch ($Mode) {
         $null_ = [pscustomobject]@{
             enable = $true; serialNumber = 'VIPLE-S2'; modelNumber = 'VipleS2'
             windowX = 0; windowY = 0; windowWidth = 1344; windowHeight = 720
-            renderWidth = 1344; renderHeight = 1344; secondsFromVsyncToPhotons = 0.01; displayFrequency = 90
+            renderWidth = 1344; renderHeight = 1344; secondsFromVsyncToPhotons = 0.01; displayFrequency = $Hz
         }
         Set-Prop $j 'driver_null' $null_
         Set-Prop $j.steamvr 'forcedDriver' 'null'

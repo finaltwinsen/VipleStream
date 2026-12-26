@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "xrtimeline.h"
 #include "xrsynthguard.h"  // §VR-SWAP-REUSE：SwapchainSet 裡的 SwapReuse（header-only，只用標準函式庫）
 #include "xrswapring.h"    // §VR-SYNTH-SHARED：四條共用 swapchain 的 slot／切換判斷（header-only）
 #include "xrcontext.h"
@@ -39,6 +40,7 @@
 #include "streaming/video/ffmpeg-renderers/plvk_common.h"  // §SF-DMABUF-CACHE：DrmTexCache
 #include "streaming/vr/vrgamemv.h"  // §VR-GAME-MV：外部遊戲 MV 的環（vrgamemv::Frame）
 
+#include <deque>
 #include <QImage>
 #include <QString>
 
@@ -177,6 +179,9 @@ public:
         int synthSlot = -1;
         // §VR-MODES：這一張已經顯示過、這次卻沒有合成的那一格可以回傳時，原因（xrsynth::NoSynth；其他情況＝0）
         uint8_t noSynthWhy = 0;
+        // §VR-SYNTH-TIMELINE：內容時刻（顯示格；kNone＝不能用）與往前推了幾格（0＝真的那一張）
+        int64_t at = xrtl::kNone;
+        int step = 0;
         int slot = -1;            // §VR-BUFFER／§VR-SYNTH-RING：畫在第幾條 swapchain（-1＝沒有輪流）
         // §VR-BUFFER：給 host 節拍用的那一張（＝最新發布的）。開緩衝時顯示的是較舊的一張，LATCH 的 slack 要照
         // 「最新的那一張到得多早」算，host 的節拍才和沒開緩衝時一樣（照顯示的那張算會早一整格，host 會把出圖越調越晚，
@@ -305,8 +310,9 @@ public:
     // 或建立失敗時回 false，呼叫端走拷貝版
     bool pyroWaveInterop(PyroWaveVkInterop* out);
 
-    // XR frame thread：有可顯示的影像（至少 release 過一次）就回 true
-    bool current(Current* out);
+    // XR frame thread：有可顯示的影像（至少 release 過一次）就回 true。predNs／periodNs＝這一格的預測顯示時刻與顯示週期
+    //（§VR-SYNTH-TIMELINE 數格子用；只看相鄰兩格的差，什麼時鐘都可以）
+    bool current(Current* out, int64_t predNs = 0, int64_t periodNs = 0);
     // §VR-LATCH-RELATCH（XR frame thread）：current() 的無副作用版——只看目前發布的是哪一張，不算成「顯示過一次」
     // （不動 §VR-SYNTH 的輪替，回傳的一律是真的那一半）。不可以持著 queueMutex 呼叫
     bool peek(Current* out);
@@ -543,6 +549,15 @@ private:
     void reapRetired();
     // §VR-LDIAG（dev）：這一張串流影像要延後幾微秒（沒開注入時恆為 0）。只在影像 render thread 呼叫
     uint32_t jitterNextUs();
+    // 等信箱有新影像、要停了或到 until 為止（呼叫端持 m_MailboxMutex）。wan 模式的抖動注入在這裡把到時間的影像放進信箱
+    template <class Pred>
+    bool mailboxWaitUntil(std::unique_lock<std::mutex>& lk, uint64_t untilUs, Pred pred);
+    void jitterPromoteLocked();
+    // §VR-SYNTH-TIMELINE（影像 render thread）：這一張影像照固定的時間軸顯示
+    bool timelineOn() const;
+    xrtl::Latch timelineLatch();
+    // §VR-MV-WAIT：這一張的主機向量還沒到就等一下（最晚到 untilUs；有新影像就不等）。呼叫端不可以持送出鎖
+    void waitServerMv(uint64_t untilUs);
 
     XrContext* m_Ctx;
     Config m_Config;
@@ -568,6 +583,15 @@ private:
     pl_tex m_ExtMvTex = nullptr;    // gridW×gridH RGBA16F：x/y＝SBS UV 位移、z＝正規化逆深度、w＝1
     pl_tex m_SrvMvTex = nullptr;    // §VR-FRUC-SRV：gridW×gridH RG16F 均勻空間殘差 MV（跳過 kExtFlowBody／m_FlowU）
     std::vector<uint16_t> m_SrvMvStage;
+    bool m_SrvTexValid = false;     // §VR-MV-WAIT：m_SrvMvTex 裡是幀號 m_SrvTexIndex 那一張核對過的向量
+    uint32_t m_SrvTexIndex = 0;
+    // §VR-SYNTH-TIMELINE（影像 render thread）
+    xrtl::FrameIndex m_TlIndex;     // 每張影像的內容時刻
+    int64_t m_TlAt = 0;             // 這一張的
+    int m_SynthStep = 1;            // 現在要補的那一格往前推幾格
+    bool m_SynthRedraw = false;     // 同一張再補一格：位移場、縮圖與上一張的紀錄都不動，只換推的量
+    bool m_SynthLastFast = false;   // 這一張用的是主機向量那張貼圖
+    uint32_t m_SynthTypUs = 3000;   // 補一格要多久（偏高的估計，見 noteSynthUs）
     std::shared_ptr<const vrgamemv::Frame> m_CurExtMv;  // 這一張查到的外部 MV（renderNewFrame 查一次，這一張用完就換）
     uint32_t m_ExtMvFrameIndex = 0;       // 這一張的 videoFrameIndex
     bool m_HaveExtMvFrameIndex = false;   // 拿得到幀號嗎（PyroWave 等拿不到）
@@ -778,6 +802,14 @@ private:
     int m_CurSlot = -1;                    // 影像 render thread：正在畫的那一條（-1＝沒開緩衝）
     Current m_RingPub[kRing];              // 每一條最後顯示的那張（m_SwMutex）
     std::atomic<uint64_t> m_RingRel[kRing] = {};  // 每一條最後 release 的序號（queueMutex 內寫）
+    // §VR-SYNTH-TIMELINE（m_SwMutex）：顯示格的時鐘、上一格顯示的是哪一張、給 render thread 算期限的那一格、節拍統計
+    xrtl::Clock m_TlClock;
+    xrtl::Latch m_TlLatch;
+    xrtl::Cadence m_TlCad;
+    int64_t m_TlLast = xrtl::kNone;
+    uint64_t m_TlLastSeq = 0, m_TlSeen = 0;
+    std::atomic<uint32_t> m_TlExtra{0};    // 多補的格數（第二格以後）
+    std::atomic<uint32_t> m_MvWaitN{0}, m_MvWaitHit{0}, m_MvWaitMaxUs{0}, m_MvReuse{0};  // §VR-MV-WAIT
     uint64_t m_BufLastShown = 0;           // frame thread（m_SwMutex）：current() 上次回傳的 seq
     bool m_SynthCapable = false;           // §VR-SYNTH-SHARED：這一場建構時有補幀／自動補幀，四條共用
     xrswap::SwitchTracker m_SwitchStats;   // m_StatsMutex：切換次數與切換視窗內丟掉的影格
@@ -812,6 +844,8 @@ private:
     std::mutex m_MailboxMutex;
     std::condition_variable m_MailboxCv;
     AVFrame* m_Pending = nullptr;
+    struct JitHeld { AVFrame* f; uint64_t dueUs; };
+    std::deque<JitHeld> m_JitHeld;         // dev（--vr-test-jitter wan）：還在「路上」的影像（m_MailboxMutex）
     uint64_t m_PendingAtUs = 0;            // §VR-XRLOOP：m_Pending 放進來的時刻（m_MailboxMutex）
     // §VR-RATE-CAUSE：最早一張還沒發布的影格交進來的時刻（0＝沒有）。寫在 m_MailboxMutex 內，frame thread 只讀
     std::atomic<uint64_t> m_WaitSinceUs {0};
