@@ -23,7 +23,7 @@ TEST(VrDevSession, MissingKeyIsAnOrdinarySession) {
 
 TEST(VrDevSession, AnyDevBitStopsWriteBack) {
   for (uint32_t bit : {ds::k_emulate, ds::k_synthetic_hmd, ds::k_puppet, ds::k_synthetic_hands, ds::k_synthetic_toss, ds::k_menu_at,
-                       ds::k_uplink_gap, ds::k_test_jitter}) {
+                       ds::k_uplink_gap, ds::k_test_jitter, ds::k_uplink_replay}) {
     EXPECT_FALSE(ds::keeps_learning(bit)) << bit;
   }
   EXPECT_EQ(ds::parse_mask(std::string_view("6")), ds::k_synthetic_hmd | ds::k_puppet);
@@ -55,13 +55,15 @@ TEST(VrDevSession, BitsMatchTheClient) {
   EXPECT_EQ(ds::k_menu_at, 0x20u);
   EXPECT_EQ(ds::k_uplink_gap, 0x40u);
   EXPECT_EQ(ds::k_test_jitter, 0x80u);
-  EXPECT_EQ(ds::k_known_mask, 0xFFu);
+  EXPECT_EQ(ds::k_uplink_replay, 0x100u);
+  EXPECT_EQ(ds::k_known_mask, 0x1FFu);
 }
 
 TEST(VrDevSession, DescribeNamesTheFlags) {
   EXPECT_EQ(ds::describe(0), "none");
   EXPECT_EQ(ds::describe(ds::k_synthetic_hmd | ds::k_puppet), "vr-synthetic-hmd,vr-puppet");
   EXPECT_EQ(ds::describe(ds::k_emulate | ds::k_test_jitter), "vr-emulate,vr-test-jitter");
+  EXPECT_EQ(ds::describe(ds::k_uplink_replay), "vr-synthetic-uplink-replay");
   EXPECT_EQ(ds::describe(ds::k_unparsed), "unparsed");
   EXPECT_EQ(ds::describe(ds::k_puppet | 0x300u), "vr-puppet,unknown=0x300");
 }

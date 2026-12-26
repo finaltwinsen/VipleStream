@@ -24,6 +24,7 @@ bool SfEnv::isSteamFrame() { return false; }
 bool XrShell::parseSpec(const QString&, Config*, QString*) { return false; }
 void BitstreamDump::setPath(const QString&) {}
 void VrTrackingSender::setUplinkGapTest(int, int) {}
+void VrTrackingSender::setUplinkReplay(vr_uplink_replay::Sequence, int) {}
 std::array<int, 8>& VrLaunchConfig::emuFovOverride()
 {
     static std::array<int, 8> fov{};

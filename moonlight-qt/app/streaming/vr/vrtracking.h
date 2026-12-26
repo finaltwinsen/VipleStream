@@ -12,6 +12,7 @@
 #pragma once
 
 #include "vrsynthetic.h"
+#include "vruplinkreplay.h"
 
 #include <atomic>
 #include <cstdint>
@@ -72,6 +73,11 @@ public:
     static void setUplinkGapTest(int periodMs, int gapMs);
     // §VR-DEV-NOLEARN：上面的空窗注入有沒有開（給 /launch 的 vrDev 遮罩用）
     static bool uplinkGapTestActive();
+    // dev（--vr-synthetic-uplink-replay <a|b>[:<固定延遲 ms>]）：照量到的外地線路外插長度序列，
+    // 在每一拍把已到齊的樣本整批送出；沒設＝不啟用（和 uplink gap 互斥）
+    static void setUplinkReplay(vr_uplink_replay::Sequence sequence, int delayMs);
+    static void clearUplinkReplay();
+    static bool uplinkReplayActive();
 
 private:
     void run();

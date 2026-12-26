@@ -105,7 +105,8 @@
    約 20 秒才追回來。`/resume` 帶的值和進行中的編排不同時沿用進行中的（log 一行）。舊 server 會略過不認得的 key。
    選填 `&vrDev=<十進位遮罩>`（§VR-DEV-NOLEARN，2026-12-19）：這一場開了哪些開發用的姿態／時序替代（`0x01` `--vr-emulate`、
    `0x02` `--vr-synthetic-hmd`、`0x04` `--vr-puppet`、`0x08` `--vr-synthetic-hands`、`0x10` `--vr-synthetic-toss`、
-   `0x20` `--vr-synthetic-menu-at`、`0x40` `--vr-synthetic-uplink-gap`、`0x80` `--vr-test-jitter`）。一般場次是 0、不帶。
+   `0x20` `--vr-synthetic-menu-at`、`0x40` `--vr-synthetic-uplink-gap`、`0x80` `--vr-test-jitter`、
+   `0x100` `--vr-synthetic-uplink-replay`）。一般場次是 0、不帶。
    不是 0 時 server 照常用既有的學到值當姿態預測時間的起點、場次內照常調整，但不寫回（SteamVR 路徑的 `SecondsFromVsyncToPhotons`
    與「採不採用中途改值」的判斷、runtime 路徑的時間提前量），log 一行 `[VIPLE-VR-DEV-NOLEARN]`。看不懂的值不回 400，
    當成不明的開發旗標；不認得的位元照收。回應沒有對應的欄位。舊 server 略過這個 key（照舊學）；舊 client 不帶＝一般場次。

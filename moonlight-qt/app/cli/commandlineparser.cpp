@@ -4,6 +4,7 @@
 #include "streaming/video/bitstreamdump.h"  // §SF-PROBE：stream --dump-bitstream
 #include "streaming/vr/vrnetbench.h"        // §VR-NETBENCH：--vr-netbench
 #include "streaming/vr/vrtracking.h"        // dev：--vr-synthetic-uplink-gap
+#include "streaming/vr/vruplinkreplay.h"    // dev：--vr-synthetic-uplink-replay 的格式
 #include "streaming/vr/vrlaunchparams.h"   // §VR-EMU-FOV：--vr-fov
 #include "streaming/xr/xrdevknobs.h"        // §VR-FOVEA-REPROJ：--vr-fovea-layers、--vr-test-pose-offset（header-only，不依賴 OpenXR）
 #include "streaming/vr/vrgamemv.h"
@@ -837,6 +838,9 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
     parser.addValueOption("vr-synthetic-uplink-gap", "(dev) PCVR: hold the tracking samples back for <gap> ms out of every <period> ms and send them together "
                           "afterwards, in order - an uplink that stalls and then delivers late. Format <period>:<gap> in ms, "
                           "period 50-10000, gap 5-200 and shorter than the period (e.g. 230:50). Not saved.");
+    parser.addValueOption("vr-synthetic-uplink-replay", "(dev) PCVR: replay the measured remote-uplink arrival pattern of tracking samples (not saved). "
+                          "Format <a|b>[:<delay>] in ms; delay is the fixed base delay 0-40 (default 40). "
+                          "Cannot be combined with --vr-synthetic-uplink-gap.");
     parser.addValueOption("vr-test-jitter", "(dev) PCVR arrival-jitter injection that delays each stream frame before it is rendered (not saved): "
                           "worn | light | early[=<baseUs>:<permille>] | scan=<maxUs> | wan[=<sigmaUs>:<stallMs>:<everyMs>] (delays the arrival "
                           "itself: spread plus stalls that end in a burst), optionally followed by "
@@ -1387,6 +1391,19 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
         xrdev::poseOffsetX.store(v[0], std::memory_order_relaxed);
         xrdev::poseOffsetY.store(v[1], std::memory_order_relaxed);
         xrdev::poseOffsetZ.store(v[2], std::memory_order_relaxed);
+    }
+    if (parser.isSet("vr-synthetic-uplink-replay")) {
+        // dev：格式在這裡就檢查（寫錯不可以默默變成不注入）；實際的放行在 tracking 送出執行緒
+        if (parser.isSet("vr-synthetic-uplink-gap")) {
+            parser.showError(QString("vr-synthetic-uplink-replay cannot be combined with vr-synthetic-uplink-gap"));
+        }
+        const QString spec = parser.value("vr-synthetic-uplink-replay");
+        const std::string raw = spec.toStdString();
+        vr_uplink_replay::Config config;
+        if (!vr_uplink_replay::parseSpec(raw, &config)) {
+            parser.showError(QString("vr-synthetic-uplink-replay: expected <a|b>[:<delay>] with delay 0-40 ms (got '%1')").arg(spec));
+        }
+        VrTrackingSender::setUplinkReplay(config.sequence, config.delayMs);
     }
     if (parser.isSet("vr-synthetic-uplink-gap")) {
         // dev：格式在這裡就檢查（寫錯不可以默默變成不注入）；實際的動作在 tracking 送出執行緒

@@ -24,6 +24,7 @@ constexpr uint32_t SyntheticToss = 1u << 4;   // --vr-synthetic-toss
 constexpr uint32_t MenuAt = 1u << 5;          // --vr-synthetic-menu-at（> 0）
 constexpr uint32_t UplinkGap = 1u << 6;       // --vr-synthetic-uplink-gap
 constexpr uint32_t TestJitter = 1u << 7;      // --vr-test-jitter
+constexpr uint32_t UplinkReplay = 1u << 8;    // --vr-synthetic-uplink-replay
 
 // 這一場的開發用命令列參數（都是不存檔的 dev 選項）。--vr-track-lock 等會存檔的一般設定不算
 struct Flags {
@@ -35,6 +36,7 @@ struct Flags {
     bool menuAt = false;          // --vr-synthetic-menu-at 大於 0
     bool uplinkGap = false;       // --vr-synthetic-uplink-gap 有設
     bool testJitter = false;      // --vr-test-jitter 有給規格
+    bool uplinkReplay = false;    // --vr-synthetic-uplink-replay 有設
 };
 
 // /launch 的 vrDev 值；0＝一般場次（不帶 vrDev）
@@ -47,7 +49,8 @@ inline uint32_t mask(const Flags& f)
            (f.syntheticToss ? SyntheticToss : 0u) |
            (f.menuAt ? MenuAt : 0u) |
            (f.uplinkGap ? UplinkGap : 0u) |
-           (f.testJitter ? TestJitter : 0u);
+           (f.testJitter ? TestJitter : 0u) |
+           (f.uplinkReplay ? UplinkReplay : 0u);
 }
 
 } // namespace VrDevSession

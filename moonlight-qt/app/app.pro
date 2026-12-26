@@ -485,6 +485,7 @@ HEADERS += \
     streaming/frucsession.h \
     streaming/vr/vrlaunchparams.h \
     streaming/vr/vrdevsession.h \
+    streaming/vr/vruplinkreplay.h \
     streaming/vr/vrsynthetic.h \
     streaming/vr/vrtracking.h \
     streaming/vr/vrframemeta.h \

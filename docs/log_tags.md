@@ -865,6 +865,22 @@ server 拒絕時，launch 會以「Host returned error: VR_BUSY: …」之類的
   同步降到約 1/4。這是預期的，不是上行丟失；用 client `sent` 對 host `rx` 算上行丟失的方法不受影響。
 - 直連、非 Tailscale 位址、UDP peer relay、兩條以上的連線、2D 串流都不降頻（開發機和 host 同子網路時會有第二條連線，要驗降頻得關掉多連線）。
 
+#### `[VIPLE-VR-TRACK]` —— 開發用上行重播（§VR-UPLINK-REPLAY）
+
+```
+[VIPLE-VR-TRACK] uplink replay: seq=a base=40 ms (82 rows, min extrapolation 74 ms)
+[VIPLE-VR-TRACK] uplink replay 10s: seq=a base=40 held max=34 releases=5670 batchMax=9
+```
+
+- `--vr-synthetic-uplink-replay <a|b>[:<D>]`（dev，不存檔；和 `--vr-synthetic-uplink-gap` 同時給會報錯）：
+  a／b 是 `Sunshine/tests/unit/vr_head_replay_data.h` 量到的外地線路外插長度序列，D 是固定延遲（0～40 ms，預設 40）。
+  把序列減去最小值得到每張畫面的額外樣本年齡 `age(τ)`，`R(τ)=τ−age(τ)` 是 τ 時刻已送達的最新樣本時刻；取樣時刻 s 的樣本
+  最早在 `R(now−D) ≥ s` 時放行。區網串流帶這個參數就能照外地線路的抖動與停頓重播上行樣本。
+- 開場一行 `uplink replay:`（序列、固定延遲、列數、最小外插長度）；之後每 10 秒一行 `uplink replay 10s:`：
+  `held max` 是這 10 秒佇列最多壓著幾筆（上限 512）、`releases` 是這 10 秒送出幾筆、`batchMax` 是單一拍整批放行的最多筆數。
+  只影響 client 端的開發重播，封包內容（sampleTimeNs、predictNs、按鍵）和順序都不變。
+- 這是開發場次：`/launch` 的 `vrDev` 帶 `0x100`，host 不把這場學到的姿態預測時間寫回。
+
 #### `[VIPLE-VR-FRAME]` —— 解出的幀與 0x81 metadata 的配對
 
 ```
@@ -2135,6 +2151,11 @@ PCVR 的 frame thread 挑影像之前，如果有一張串流影像已經送進 
 [VIPLE-VR-POSE] 10s: sent=… fail=… late=… noPose=…    ← noPose：XR 還沒有有效 HMD pose 的拍數（不送）
 [VIPLE-VR-POSE] dev: uplink gap test - tracking samples are held back for G ms out of every P ms and sent together afterwards
                                                      ← dev（`--vr-synthetic-uplink-gap P:G`，2026-11-14）：重現上行空窗後樣本成批晚到；session 開始時一行
+[VIPLE-VR-TRACK] uplink replay: seq=<a|b> base=<D> ms (<列數> rows, min extrapolation <ms> ms)
+[VIPLE-VR-TRACK] uplink replay 10s: seq=<a|b> base=<D> held max=<n> releases=<n> batchMax=<n>
+                                                     ← dev（`--vr-synthetic-uplink-replay <a|b>[:<D>]`，2026-12-26）：照量到的外地線路外插長度序列
+                                                       重播追蹤樣本的到達；每 10 秒一行（`held max` 是這 10 秒佇列最多壓著幾筆、`releases` 是送出幾筆、
+                                                       `batchMax` 是單一拍整批送出的最多筆數）。`base` 是固定延遲 D（0～40 ms，預設 40）
 ```
 
 - `--display-target pcvr` 不帶 `--vr-emulate` 時，XrContext 在 `initialize()` bring-up（串流尺寸決定之前）並量每眼 FOV、

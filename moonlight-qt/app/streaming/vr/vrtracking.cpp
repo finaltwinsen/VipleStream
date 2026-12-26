@@ -6,6 +6,7 @@
 
 #include <chrono>
 #include <cstring>
+#include <optional>
 #include <vector>
 
 std::mutex VrSampleHistory::s_Lock;
@@ -50,6 +51,8 @@ std::atomic<uint64_t> s_GridPeriodNs{0};
 std::atomic<int64_t> s_PhaseNs{0};
 std::atomic<int> s_GapPeriodMs{0};  // dev（--vr-synthetic-uplink-gap）
 std::atomic<int> s_GapMs{0};
+std::atomic<int> s_ReplaySeq{-1};   // dev（--vr-synthetic-uplink-replay）：−1 關、0＝a、1＝b
+std::atomic<int> s_ReplayDelayMs{40};
 }
 
 void VrTrackingSender::setUplinkGapTest(int periodMs, int gapMs)
@@ -61,6 +64,22 @@ void VrTrackingSender::setUplinkGapTest(int periodMs, int gapMs)
 bool VrTrackingSender::uplinkGapTestActive()
 {
     return s_GapPeriodMs.load(std::memory_order_relaxed) > 0 && s_GapMs.load(std::memory_order_relaxed) > 0;
+}
+
+void VrTrackingSender::setUplinkReplay(vr_uplink_replay::Sequence sequence, int delayMs)
+{
+    s_ReplaySeq.store(sequence == vr_uplink_replay::Sequence::A ? 0 : 1, std::memory_order_relaxed);
+    s_ReplayDelayMs.store(delayMs, std::memory_order_relaxed);
+}
+
+void VrTrackingSender::clearUplinkReplay()
+{
+    s_ReplaySeq.store(-1, std::memory_order_relaxed);
+}
+
+bool VrTrackingSender::uplinkReplayActive()
+{
+    return s_ReplaySeq.load(std::memory_order_relaxed) >= 0;
 }
 
 void VrTrackingSender::setDisplayGrid(uint64_t displayNs, uint64_t periodNs)
@@ -123,6 +142,23 @@ void VrTrackingSender::run()
                 m_Source ? (m_SourceName ? m_SourceName : "xr") : vrSyntheticMotionName(m_Motion));
 
     std::vector<VIPLE_VR_TRACKING> gapHeld;  // dev（--vr-synthetic-uplink-gap）：空窗裡存著還沒送的樣本
+    // dev（--vr-synthetic-uplink-replay）：序列與佇列只在這一場的送出執行緒裡存在；停掉就整個丟掉，下一場從頭接
+    const int replaySeq = s_ReplaySeq.load(std::memory_order_relaxed);
+    const int replayDelayMs = s_ReplayDelayMs.load(std::memory_order_relaxed);
+    const bool replayActive = replaySeq >= 0;
+    std::optional<vr_uplink_replay::Schedule> replaySchedule;
+    std::optional<vr_uplink_replay::ReplayQueue<VIPLE_VR_TRACKING>> replayQueue;
+    bool replayStarted = false;
+    uint64_t replayOriginNs = 0;
+    uint32_t replayHeldMax = 0, replayReleases = 0, replayBatchMax = 0;
+    if (replayActive) {
+        replaySchedule.emplace(replaySeq == 0 ? vr_uplink_replay::Sequence::A : vr_uplink_replay::Sequence::B);
+        replayQueue.emplace(*replaySchedule, replayDelayMs);
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-VR-TRACK] uplink replay: seq=%c base=%d ms (%zu rows, min extrapolation %lld ms)",
+                    replaySeq == 0 ? 'a' : 'b', replayDelayMs, replaySchedule->rowCount(),
+                    (long long)(replaySchedule->minExtrapUs() / 1000));
+    }
     if (s_GapPeriodMs.load(std::memory_order_relaxed) > 0 && s_GapMs.load(std::memory_order_relaxed) > 0) {
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-VR-POSE] dev: uplink gap test - tracking samples are held back for %d ms out of every %d ms and sent together afterwards",
@@ -224,18 +260,22 @@ void VrTrackingSender::run()
             sample.sampleId = ++sampleId;
             VrSampleHistory::record(sample.sampleId, sample.sampleTimeNs);
             const auto sendStart = clock::now();  // §PERF-1113：送出花了多久
-            // dev（--vr-synthetic-uplink-gap）：空窗裡的樣本先存著，空窗結束後的第一拍照順序一次送出（舊的在前）
-            const int gapPeriodMs = s_GapPeriodMs.load(std::memory_order_relaxed);
-            const int gapMs = s_GapMs.load(std::memory_order_relaxed);
-            const int64_t sinceStartMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - start).count();
-            if (gapPeriodMs > 0 && gapMs > 0 && sinceStartMs >= 5000 && (sinceStartMs % gapPeriodMs) < gapMs) {
-                if (gapHeld.size() < 512) {
-                    gapHeld.push_back(sample);
+            if (replayActive) {
+                // dev（--vr-synthetic-uplink-replay）：取樣時刻從第一筆起算；每一拍先收進樣本，再把放行時刻已到的整批送出。
+                // 不另開執行緒，放行節奏就只有原本的 1.7 ms 送出拍。
+                if (!replayStarted) {
+                    replayStarted = true;
+                    replayOriginNs = sample.sampleTimeNs;
                 }
-            }
-            else {
-                for (VIPLE_VR_TRACKING& h : gapHeld) {
-                    if (LiSendVrTracking(&h) == 0) {
+                const int64_t nowUs = (int64_t)((sample.sampleTimeNs - replayOriginNs) / 1000);
+                replayQueue->push(sample, nowUs);
+                if (replayQueue->waiting() > replayHeldMax) {
+                    replayHeldMax = (uint32_t)replayQueue->waiting();
+                }
+                std::vector<VIPLE_VR_TRACKING> ready;
+                const size_t released = replayQueue->popReady(nowUs, ready);
+                for (VIPLE_VR_TRACKING& s : ready) {
+                    if (LiSendVrTracking(&s) == 0) {
                         sent++;
                         totalSent++;
                     }
@@ -244,14 +284,43 @@ void VrTrackingSender::run()
                         totalFailed++;
                     }
                 }
-                gapHeld.clear();
-                if (LiSendVrTracking(&sample) == 0) {
-                    sent++;
-                    totalSent++;
+                if (released > 0) {
+                    replayReleases += (uint32_t)released;
+                    if (released > replayBatchMax) {
+                        replayBatchMax = (uint32_t)released;
+                    }
+                }
+            }
+            else {
+                // dev（--vr-synthetic-uplink-gap）：空窗裡的樣本先存著，空窗結束後的第一拍照順序一次送出（舊的在前）
+                const int gapPeriodMs = s_GapPeriodMs.load(std::memory_order_relaxed);
+                const int gapMs = s_GapMs.load(std::memory_order_relaxed);
+                const int64_t sinceStartMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - start).count();
+                if (gapPeriodMs > 0 && gapMs > 0 && sinceStartMs >= 5000 && (sinceStartMs % gapPeriodMs) < gapMs) {
+                    if (gapHeld.size() < 512) {
+                        gapHeld.push_back(sample);
+                    }
                 }
                 else {
-                    failed++;
-                    totalFailed++;
+                    for (VIPLE_VR_TRACKING& h : gapHeld) {
+                        if (LiSendVrTracking(&h) == 0) {
+                            sent++;
+                            totalSent++;
+                        }
+                        else {
+                            failed++;
+                            totalFailed++;
+                        }
+                    }
+                    gapHeld.clear();
+                    if (LiSendVrTracking(&sample) == 0) {
+                        sent++;
+                        totalSent++;
+                    }
+                    else {
+                        failed++;
+                        totalFailed++;
+                    }
                 }
             }
             {
@@ -275,6 +344,12 @@ void VrTrackingSender::run()
                         "[VIPLE-VR-POSE] cost 10s: src avg=%.1f max=%.1f us (n=%u) send avg=%.1f max=%.1f us (n=%u)",
                         srcCount ? srcNsSum / 1000.0 / srcCount : 0.0, srcNsMax / 1000.0, srcCount,
                         sendCount ? sendNsSum / 1000.0 / sendCount : 0.0, sendNsMax / 1000.0, sendCount);
+            if (replayActive) {
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-VR-TRACK] uplink replay 10s: seq=%c base=%d held max=%u releases=%u batchMax=%u",
+                            replaySeq == 0 ? 'a' : 'b', replayDelayMs, replayHeldMax, replayReleases, replayBatchMax);
+                replayHeldMax = replayReleases = replayBatchMax = 0;
+            }
             srcNsSum = sendNsSum = 0;
             srcNsMax = sendNsMax = srcCount = sendCount = 0;
             sent = failed = late = noPose = 0;

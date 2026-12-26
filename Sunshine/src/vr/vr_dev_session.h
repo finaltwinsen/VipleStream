@@ -34,7 +34,8 @@ namespace vr::dev_session {
   constexpr uint32_t k_menu_at = 1u << 5;  ///< --vr-synthetic-menu-at：定時按 MENU（無人時關掉 SteamVR 主控台）
   constexpr uint32_t k_uplink_gap = 1u << 6;  ///< --vr-synthetic-uplink-gap：刻意把追蹤樣本壓住再一起送
   constexpr uint32_t k_test_jitter = 1u << 7;  ///< --vr-test-jitter：刻意注入影像到達抖動
-  constexpr uint32_t k_known_mask = (1u << 8) - 1u;
+  constexpr uint32_t k_uplink_replay = 1u << 8;  ///< --vr-synthetic-uplink-replay：照量到的外地線路外插序列抖動送出追蹤樣本
+  constexpr uint32_t k_known_mask = (1u << 9) - 1u;
   constexpr uint32_t k_unparsed = 1u << 31;  ///< vrDev 有帶但看不懂：當成不明的開發旗標
 
   /// /launch 的 vrDev 值 → 遮罩。沒帶＝0；十進位 0～4294967295 照收（不認得的位元保留，之後的 client 多帶也不寫回）；
@@ -79,6 +80,7 @@ namespace vr::dev_session {
       {k_menu_at, "vr-synthetic-menu-at"},
       {k_uplink_gap, "vr-synthetic-uplink-gap"},
       {k_test_jitter, "vr-test-jitter"},
+      {k_uplink_replay, "vr-synthetic-uplink-replay"},
       {k_unparsed, "unparsed"},
     };
     std::string out;

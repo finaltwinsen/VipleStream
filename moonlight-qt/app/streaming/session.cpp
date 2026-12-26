@@ -2188,6 +2188,7 @@ void Session::decideVrRequest()
         dev.menuAt = m_Preferences->vrSyntheticMenuAtSec > 0.0;
         dev.uplinkGap = VrTrackingSender::uplinkGapTestActive();
         dev.testJitter = !m_Preferences->vrTestJitter.isEmpty();
+        dev.uplinkReplay = VrTrackingSender::uplinkReplayActive();
         m_VrLaunch.devMask = VrDevSession::mask(dev);
     }
 #ifdef HAVE_OPENXR

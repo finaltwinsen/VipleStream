@@ -161,6 +161,9 @@ static void testVrDevSession()
     f = Flags{};
     f.testJitter = true;
     CHECK(mask(f) == 0x80u);
+    f = Flags{};
+    f.uplinkReplay = true;
+    CHECK(mask(f) == 0x100u);
     // 真頭盔的無人場次常見組合：合成頭部姿態＋puppet
     f = Flags{};
     f.syntheticHmd = true;
@@ -168,8 +171,8 @@ static void testVrDevSession()
     CHECK(mask(f) == (SyntheticHmd | Puppet));
     CHECK(mask(f) == 6u);
     // 全開
-    Flags all{true, true, true, true, true, true, true, true};
-    CHECK(mask(all) == 0xFFu);
+    Flags all{true, true, true, true, true, true, true, true, true};
+    CHECK(mask(all) == 0x1FFu);
 }
 
 int main()
