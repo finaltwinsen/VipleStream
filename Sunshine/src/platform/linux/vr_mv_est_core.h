@@ -33,6 +33,7 @@ struct viple_mv_params_t {
   float cx, cy;  ///< 正前方在這隻眼影像裡的位置（0..1）
   float tan_w, tan_h;  ///< 這隻眼左右、上下視野的 tan 總和
   float wx, wy, wz;  ///< 2·(q_prev⁻¹·q_cur).xyz
+  float mx, my, mz;  ///< §VR-MV-PARALLAX：這隻眼從上一張到這一張移動了多少（公尺，上一張的頭部座標）；全 0＝不知道或沒動
 };
 
 struct viple_mv_flow_t {
@@ -49,7 +50,7 @@ struct viple_mv_cell_t {
 };
 
 // host 與 PTX 兩邊的配置要一樣（參數以值傳進 kernel、結果整塊複製回來）
-static_assert(sizeof(viple_mv_params_t) == 60 && sizeof(viple_mv_flow_t) == 16 && sizeof(viple_mv_cell_t) == 8, "host and device layouts must match");
+static_assert(sizeof(viple_mv_params_t) == 72 && sizeof(viple_mv_flow_t) == 16 && sizeof(viple_mv_cell_t) == 8, "host and device layouts must match");
 
 VIPLE_MV_FN float viple_mv_min(float a, float b) {
   return a < b ? a : b;
@@ -71,12 +72,16 @@ VIPLE_MV_FN float viple_mv_abs(float v) {
   return v < 0.f ? -v : v;
 }
 
-VIPLE_MV_FN float viple_mv_len(float x, float y) {
+VIPLE_MV_FN float viple_mv_sqrt(float v) {
 #if defined(__CUDA__)
-  return __nvvm_sqrt_rn_f(x * x + y * y);
+  return __nvvm_sqrt_rn_f(v);
 #else
-  return sqrtf(x * x + y * y);
+  return sqrtf(v);
 #endif
+}
+
+VIPLE_MV_FN float viple_mv_len(float x, float y) {
+  return viple_mv_sqrt(x * x + y * y);
 }
 
 /// 四捨五入到偶數（同 GLSL 的 roundEven、HLSL 的 round）。|v| 要在 int 範圍內
@@ -129,14 +134,23 @@ VIPLE_MV_FN float viple_mv_sample(const float *img, int w, int h, float x, float
   return a + (b - a) * fy;
 }
 
-/// 頭部轉動造成的位移（這一層的像素，上一張 − 這一張）。x、y 是格；同 vr_mv_cs.hlsl 的 head_rot_px
-VIPLE_MV_FN void viple_mv_head_rot(const viple_mv_params_t &p, int w, int h, int x, int y, float &gx, float &gy) {
-  const float tx = (((float) x + 0.5f) / (float) w - p.cx) * p.tan_w;
-  const float ty = -(((float) y + 0.5f) / (float) h - p.cy) * p.tan_h;
-  const float dtx = p.wy * (1.f + tx * tx) + p.wz * ty - p.wx * tx * ty;
-  const float dty = -p.wx * (1.f + ty * ty) - p.wz * tx + p.wy * tx * ty;
-  gx = -dtx / p.tan_w * (float) w;
-  gy = dty / p.tan_h * (float) h;
+/// 頭部轉動造成的位移（這一層的像素，上一張 − 這一張）。x、y 是格。
+/// 照四元數精確地轉，不用小角度近似：一張轉 3 度時近似在畫面邊緣會差將近半格，跟要量的視差一樣大
+VIPLE_MV_FN void viple_mv_head_rot(const viple_mv_params_t &p, int w, int h, float x, float y, float &gx, float &gy) {
+  const float vx = ((x + 0.5f) / (float) w - p.cx) * p.tan_w;
+  const float vy = -((y + 0.5f) / (float) h - p.cy) * p.tan_h;
+  const float ax = 0.5f * p.wx, ay = 0.5f * p.wy, az = 0.5f * p.wz;
+  const float aw = viple_mv_sqrt(1.f - viple_mv_min(ax * ax + ay * ay + az * az, 1.f));
+  // v' = v + 2w(a×v) + 2a×(a×v)，v＝(vx, vy, -1)
+  const float tx = 2.f * (-ay - az * vy);
+  const float ty = 2.f * (az * vx + ax);
+  const float tz = 2.f * (ax * vy - ay * vx);
+  const float rx = vx + aw * tx + ay * tz - az * ty;
+  const float ry = vy + aw * ty + az * tx - ax * tz;
+  const float rz = -1.f + aw * tz + ax * ty - ay * tx;
+  const float k = 1.f / viple_mv_max(-rz, 0.1f);
+  gx = (rx * k - vx) / p.tan_w * (float) w;
+  gy = -(ry * k - vy) / p.tan_h * (float) h;
 }
 
 /// §VR-SYNTH-EDGE：扣掉頭部轉動之後落在上一張外面的格不估（上一張沒有那塊內容）
@@ -264,7 +278,7 @@ VIPLE_MV_FN viple_mv_flow_t viple_mv_search4(const viple_mv_params_t &p, const f
   float patch[9];
   viple_mv_patch(cur, w, h, x, y, patch);
   float gx, gy;
-  viple_mv_head_rot(p, w, h, x, y, gx, gy);
+  viple_mv_head_rot(p, w, h, (float) x, (float) y, gx, gy);
   f.c_zero = f.best = viple_mv_cost(prev, w, h, patch, x, y, gx, gy);
   if (!(f.c_zero > 0.125f) || viple_mv_ref_outside(w, h, x, y, gx, gy)) {
     return f;
@@ -312,7 +326,7 @@ VIPLE_MV_FN viple_mv_flow_t viple_mv_refine3(const viple_mv_params_t &p, const f
   float patch[9];
   viple_mv_patch(cur, w, h, x, y, patch);
   float gx, gy;
-  viple_mv_head_rot(p, w, h, x, y, gx, gy);
+  viple_mv_head_rot(p, w, h, (float) x, (float) y, gx, gy);
   f.c_zero = f.best = viple_mv_cost(prev, w, h, patch, x, y, gx, gy);
   if (!(f.c_zero > 0.125f) || viple_mv_ref_outside(w, h, x, y, gx, gy)) {
     return f;
@@ -379,6 +393,166 @@ VIPLE_MV_FN viple_mv_flow_t viple_mv_refine3(const viple_mv_params_t &p, const f
   return base.best <= fine.best + 1e-6f ? base : fine;
 }
 
+/**
+ * §VR-MV-PARALLAX（2026-12-26）：不到一格的位移。
+ *
+ * 上面的搜尋要差很多才算有動（門檻擋雜訊），每張移動 8 個解碼像素以下幾乎都被當成 0。頭一移動，整個房間的視差每張就是
+ * 1～8 像素：補幀不推它，世界就一格停、一格跳。這裡用影像梯度直接解：
+ *   1. parallax：靜止的場景往哪個方向移是已知的（頭移了多少、往哪移），只解一個未知數（1／距離）。直線、磚牆這類
+ *      只看得出一個方向的紋理也解得準。說得通（差不比 free 大多少）就用它。
+ *   2. free：會動的東西。從搜尋的結果（或 0）出發，解兩個方向的位移。
+ * 離線（真的 VR 畫面，快速擺頭＋左右 15 cm）：每張 4～8 像素的背景，補出來的誤差 16.2 → 3.3 角分；靜止的東西不動。
+ */
+struct viple_mv_warp_t {
+  float gx, gy;  ///< 這一格的轉動
+  float ax, ay, bx, by;  ///< 轉動往右、往下一格的變化
+};
+
+VIPLE_MV_FN viple_mv_warp_t viple_mv_warp(const viple_mv_params_t &p, int w, int h, int x, int y) {
+  viple_mv_warp_t g;
+  viple_mv_head_rot(p, w, h, (float) x, (float) y, g.gx, g.gy);
+  viple_mv_head_rot(p, w, h, (float) x + 1.f, (float) y, g.ax, g.ay);
+  viple_mv_head_rot(p, w, h, (float) x, (float) y + 1.f, g.bx, g.by);
+  g.ax -= g.gx;
+  g.ay -= g.gy;
+  g.bx -= g.gx;
+  g.by -= g.gy;
+  return g;
+}
+
+/// 7×7（中間重）窗內的加總：r＝這一張 − 照 (dx, dy) 對回去的上一張
+struct viple_mv_sums_t {
+  float xx, xy, yy;  ///< 梯度的平方與交叉項
+  float xr, yr;  ///< 梯度 × r
+  float rr;  ///< r²（加權平均）
+};
+
+VIPLE_MV_FN viple_mv_sums_t viple_mv_window(const float *cur, const float *prev, int w, int h, int x, int y, const viple_mv_warp_t &g, float dx, float dy) {
+  viple_mv_sums_t s = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
+  float sw = 0.f;
+  for (int j = -3; j <= 3; ++j) {
+    for (int i = -3; i <= 3; ++i) {
+      const int cx = x + i;
+      const int cy = y + j;
+      if (cx < 0 || cy < 0 || cx >= w || cy >= h) {
+        continue;
+      }
+      const float px = (float) cx + g.gx + (float) i * g.ax + (float) j * g.bx + dx;
+      const float py = (float) cy + g.gy + (float) i * g.ay + (float) j * g.by + dy;
+      if (px < 0.f || py < 0.f || px > (float) (w - 1) || py > (float) (h - 1)) {
+        continue;  // 上一張沒拍到的地方不能比
+      }
+      const float wt = (float) (4 - (i < 0 ? -i : i)) * (float) (4 - (j < 0 ? -j : j));
+      const float ix = 0.5f * (viple_mv_l3_at(cur, w, h, cx + 1, cy) - viple_mv_l3_at(cur, w, h, cx - 1, cy));
+      const float iy = 0.5f * (viple_mv_l3_at(cur, w, h, cx, cy + 1) - viple_mv_l3_at(cur, w, h, cx, cy - 1));
+      const float r = cur[cy * w + cx] - viple_mv_sample(prev, w, h, px, py);
+      s.xx += wt * ix * ix;
+      s.xy += wt * ix * iy;
+      s.yy += wt * iy * iy;
+      s.xr += wt * ix * r;
+      s.yr += wt * iy * r;
+      s.rr += wt * r * r;
+      sw += wt;
+    }
+  }
+  s.rr = sw >= 64.f ? s.rr / sw : 9.f;  // 看得到的不到四分之一：不算
+  return s;
+}
+
+VIPLE_MV_FN viple_mv_flow_t viple_mv_subcell(const viple_mv_params_t &p, const float *cur, const float *prev, viple_mv_flow_t f, int x, int y) {
+  const float damp = 6e-4f;  // 沒有紋理的地方不亂跑
+  const float quiet = 1e-6f;  // 差這麼小（均方，約 0.25/255）＝已經對上了
+  if (!p.have_prev) {
+    return f;
+  }
+  const int w = p.l3_w;
+  const int h = p.l3_h;
+  const viple_mv_warp_t g = viple_mv_warp(p, w, h, x, y);
+  if (viple_mv_ref_outside(w, h, x, y, g.gx, g.gy)) {
+    return f;
+  }
+  const viple_mv_sums_t zero = viple_mv_window(cur, prev, w, h, x, y, g, 0.f, 0.f);
+  const bool found = f.x != 0.f || f.y != 0.f;
+  // 內插本身就有誤差，跟紋理的強度成正比；差得比「移動 0.07 格」還小就不解
+  if (!found && zero.rr <= quiet + 0.005f * (zero.xx + zero.yy) / 256.f) {
+    f.best = viple_mv_min(9.f * 0.8f * viple_mv_sqrt(zero.rr), 9.f);
+    return f;
+  }
+
+  // 1. parallax：上一張的位置＝投影(R·v + rho·m)，rho＝1／距離
+  viple_mv_sums_t s = zero;
+  float sx = 0.f, sy = 0.f;  // 靜止場景的解
+  float still_rr = 9.f;
+  if (p.mx * p.mx + p.my * p.my + p.mz * p.mz > 1e-7f) {
+    const float px = (((float) x + g.gx + 0.5f) / (float) w - p.cx) * p.tan_w;
+    const float py = -(((float) y + g.gy + 0.5f) / (float) h - p.cy) * p.tan_h;
+    const float jx = (p.mx + px * p.mz) / p.tan_w * (float) w;
+    const float jy = -(p.my + py * p.mz) / p.tan_h * (float) h;
+    float rho = 0.f;
+    still_rr = zero.rr;
+    for (int it = 0; it < 3; ++it) {
+      const float a = jx * jx * (s.xx + 0.05f * damp) + 2.f * jx * jy * s.xy + jy * jy * (s.yy + 0.05f * damp) + 1e-9f;
+      rho = viple_mv_clamp(rho + (jx * s.xr + jy * s.yr) / a, 0.f, 5.f);  // 最近 20 cm
+      const float k = rho / viple_mv_max(1.f - rho * p.mz, 0.2f);
+      s = viple_mv_window(cur, prev, w, h, x, y, g, k * jx, k * jy);
+      if (!(s.rr < still_rr)) {
+        break;
+      }
+      const bool done = s.rr > 0.9f * still_rr;
+      still_rr = s.rr;
+      sx = k * jx;
+      sy = k * jy;
+      if (done) {
+        break;
+      }
+    }
+  }
+
+  // 2. free：靜止場景說不通（或頭沒動）才解。差到這麼小時 free 再好也不會改用它，不必算
+  float fx = sx, fy = sy, out_rr = still_rr;
+  if (still_rr > 4e-6f) {
+    s = found ? viple_mv_window(cur, prev, w, h, x, y, g, f.x, f.y) : zero;
+    float free_rr = s.rr;
+    float dx = f.x, dy = f.y, vx = f.x, vy = f.y;
+    for (int it = 0; it < 3; ++it) {
+      // 只看得出一個方向的紋理：看不出來的那個方向不要亂跑
+      const float edge = damp + 0.03f * (s.xx + s.yy);
+      const float a = s.xx + edge;
+      const float c = s.yy + edge;
+      const float det = a * c - s.xy * s.xy;
+      dx += (c * s.xr - s.xy * s.yr) / det;
+      dy += (a * s.yr - s.xy * s.xr) / det;
+      if (!((dx - f.x) * (dx - f.x) + (dy - f.y) * (dy - f.y) <= 9.f)) {
+        break;
+      }
+      s = viple_mv_window(cur, prev, w, h, x, y, g, dx, dy);
+      if (!(s.rr < free_rr)) {
+        break;
+      }
+      const bool done = s.rr > 0.9f * free_rr;
+      free_rr = s.rr;
+      vx = dx;
+      vy = dy;
+      if (done) {
+        break;
+      }
+    }
+    if (!found && !(free_rr < 0.81f * zero.rr)) {
+      vx = vy = 0.f;
+      free_rr = zero.rr;
+    }
+    if (still_rr > 1.25f * free_rr + 4e-6f) {
+      fx = vx;
+      fy = vy;
+      out_rr = free_rr;
+    }
+  }
+  f.x = fx;
+  f.y = fy;
+  f.best = viple_mv_min(9.f * 0.8f * viple_mv_sqrt(out_rr), 9.f);  // 殘差（九點絕對差總和的尺度）：整張可不可信看它
+  return f;
+}
+
 /// v 是 1/8 層的像素；resid 是 9 點絕對差總和
 VIPLE_MV_FN viple_mv_cell_t viple_mv_quantize(const viple_mv_params_t &p, float vx, float vy, float resid) {
   float ux = vx / (2.f * (float) p.l3_w);  // 這一隻眼的像素 → 並排影像的 UV：寬是兩倍
@@ -402,27 +576,39 @@ VIPLE_MV_FN viple_mv_cell_t viple_mv_quantize(const viple_mv_params_t &p, float 
   return out;
 }
 
-/// 輸出 1/8 格：去掉孤立的小位移
+/// 輸出 1/8 格：單獨一格跟周圍都不一樣、但差得不大＝算錯的，改用周圍的（3×3 的向量中位數；周圍沒動就是 0）。
+/// 差超過 1.5 格的留著：球就是那樣的一格
 VIPLE_MV_FN viple_mv_cell_t viple_mv_pack3(const viple_mv_params_t &p, const viple_mv_flow_t *flow3, int x, int y) {
   const viple_mv_flow_t f = flow3[y * p.l3_w + x];
   float vx = f.x;
   float vy = f.y;
-  const float d2 = vx * vx + vy * vy;
-  if (d2 > 0.04f && d2 < 2.25f) {
-    int nb = 0;
-    for (int dy = -1; dy <= 1; ++dy) {
-      for (int dx = -1; dx <= 1; ++dx) {
-        if (dx == 0 && dy == 0) {
-          continue;
-        }
-        const viple_mv_flow_t &n = flow3[viple_mv_clampi(y + dy, 0, p.l3_h - 1) * p.l3_w + viple_mv_clampi(x + dx, 0, p.l3_w - 1)];
-        if (n.x * n.x + n.y * n.y > 0.04f) {
-          ++nb;
-        }
+  float nx[9], ny[9];
+  int alike = 0;
+  for (int k = 0; k < 9; ++k) {
+    const viple_mv_flow_t &n = flow3[viple_mv_clampi(y + k / 3 - 1, 0, p.l3_h - 1) * p.l3_w + viple_mv_clampi(x + k % 3 - 1, 0, p.l3_w - 1)];
+    nx[k] = n.x;
+    ny[k] = n.y;
+    const float d2 = (n.x - vx) * (n.x - vx) + (n.y - vy) * (n.y - vy);
+    if (k != 4 && d2 <= 0.04f + 0.02f * (vx * vx + vy * vy)) {
+      ++alike;
+    }
+  }
+  if (alike < 2) {
+    int best = 4;
+    float best_sum = 1e9f;
+    for (int k = 0; k < 9; ++k) {
+      float sum = 0.f;
+      for (int m = 0; m < 9; ++m) {
+        sum += viple_mv_len(nx[k] - nx[m], ny[k] - ny[m]);
+      }
+      if (sum < best_sum) {
+        best_sum = sum;
+        best = k;
       }
     }
-    if (nb == 0) {
-      vx = vy = 0.f;
+    if ((nx[best] - vx) * (nx[best] - vx) + (ny[best] - vy) * (ny[best] - vy) < 2.25f) {
+      vx = nx[best];
+      vy = ny[best];
     }
   }
   return viple_mv_quantize(p, vx, vy, f.best);

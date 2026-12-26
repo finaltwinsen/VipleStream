@@ -38,6 +38,7 @@ namespace vr::mv_budget {
   inline constexpr int k_packet_bytes = 1156;  ///< 一個 T_MV 封包裝得下的壓縮流位元組數
   inline constexpr int k_unlimited = -1;
   inline constexpr int k_limit_kbps = 40000;  ///< 影像碼率低於這個值才限制向量
+  inline constexpr std::size_t k_dense_cap_bytes = 6 * k_packet_bytes;  ///< 見 controller_t::set_dense_cap
   inline constexpr int k_release_kbps = 60000;  ///< 限制過之後，要回到這個值才解除
 
   /// 影像目標碼率 → 向量預算（kbps）。k_unlimited＝不限制：碼率未知（≤0），或 40 Mbps 以上（品質要和沒有預算時一樣）
@@ -86,6 +87,14 @@ namespace vr::mv_budget {
       maybe_down(now_us);
     }
 
+    /**
+     * §VR-MV-PARALLAX：第 0 級單張最多幾個位元組（0＝不管），碼率再高也算。頭在移動時整張都有位移，1/8 要 13 Mbps，
+     * 1/16 只要 2.6 Mbps，補出來的畫面一樣好（離線量測）；只有少數東西在動的畫面不會超過，照舊用 1/8。
+     */
+    void set_dense_cap(std::size_t bytes) noexcept {
+      dense_cap_ = bytes;
+    }
+
     int level() const noexcept {
       return level_;
     }
@@ -109,6 +118,9 @@ namespace vr::mv_budget {
     /// 這一張用 lvl 編出來 bytes 太大：改用哪一級重編（-1＝可以送，或已經是最省的）
     int fallback_level(int lvl, std::size_t bytes) const noexcept {
       const std::size_t cap = frame_cap_bytes();
+      if (cap == 0 && lvl == 0 && dense_cap_ != 0 && bytes > dense_cap_) {
+        return 1;
+      }
       if (cap == 0 || bytes <= cap || lvl + 1 >= k_level_count) {
         return -1;
       }
@@ -147,6 +159,8 @@ namespace vr::mv_budget {
     }
 
   private:
+    std::size_t dense_cap_ = 0;
+
     static int64_t scaled(int64_t v, int from, int to) noexcept {
       return v * k_levels[to].size_permille / k_levels[from].size_permille;
     }
@@ -218,6 +232,9 @@ namespace vr::mv_budget {
         while (best < level_ && scaled(win_busy_q8_, level_, best) > want) {
           ++best;
         }
+      }
+      if (best == 0 && level_ > 0 && dense_cap_ != 0 && budget_ == k_unlimited && scaled(win_peak_, level_, 0) > static_cast<int64_t>(dense_cap_) * 9 / 10) {
+        best = 1;
       }
       if (best < level_) {
         ema_q8_ = scaled(ema_q8_, level_, best);

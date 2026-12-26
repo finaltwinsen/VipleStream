@@ -426,6 +426,7 @@ namespace platf::dxgi {
             vcfg.fovea_inset_u0 = vr_mv_fovea_inset_u0;
             vcfg.tan_w = vr_mv_tan_w;
             vcfg.tan_h = vr_mv_tan_h;
+            vcfg.ipd_m = vr_mv_ipd_m;
             vcfg.cx_l = vr_mv_cx_l;
             vcfg.cx_r = vr_mv_cx_r;
             vcfg.cy_l = vr_mv_cy_l;
@@ -1042,6 +1043,7 @@ namespace platf::dxgi {
     int vr_mv_fovea_inset_u0 = 0;
     float vr_mv_tan_w = 3.2f;
     float vr_mv_tan_h = 3.2f;
+    float vr_mv_ipd_m = 0.063f;
     float vr_mv_cx_l = 0.5f;
     float vr_mv_cx_r = 0.5f;
     float vr_mv_cy_l = 0.5f;
@@ -1082,6 +1084,7 @@ namespace platf::dxgi {
       base.vr_mv_fovea_inset_u0 = vr_mv_fovea_inset_u0;
       base.vr_mv_tan_w = vr_mv_tan_w;
       base.vr_mv_tan_h = vr_mv_tan_h;
+      base.vr_mv_ipd_m = vr_mv_ipd_m;
       base.vr_mv_cx_l = vr_mv_cx_l;
       base.vr_mv_cx_r = vr_mv_cx_r;
       base.vr_mv_cy_l = vr_mv_cy_l;
@@ -1253,6 +1256,7 @@ namespace platf::dxgi {
       base.vr_mv_fovea_inset_u0 = vr_mv_fovea_inset_u0;
       base.vr_mv_tan_w = vr_mv_tan_w;
       base.vr_mv_tan_h = vr_mv_tan_h;
+      base.vr_mv_ipd_m = vr_mv_ipd_m;
       base.vr_mv_cx_l = vr_mv_cx_l;
       base.vr_mv_cx_r = vr_mv_cx_r;
       base.vr_mv_cy_l = vr_mv_cy_l;

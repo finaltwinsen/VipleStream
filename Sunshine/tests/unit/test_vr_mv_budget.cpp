@@ -438,3 +438,31 @@ TEST(VrMvBudgetTest, BusyFieldEndToEnd) {
   }
   EXPECT_LE(total * 8 / 1000, 990u);  // 第二秒：≤ 0.9 Mbps ＋ 10%
 }
+
+TEST(VrMvBudget, DenseCapUsesCoarserGridWithoutFlapping) {
+  // §VR-MV-PARALLAX：碼率不限時，整張都在動的向量改用 1/16，而且一直動就不來回換；安靜下來之後回到 1/8
+  mv_budget::controller_t c;
+  c.set_dense_cap(mv_budget::k_dense_cap_bytes);
+  c.set_rate(80000, 72, 0);
+  int64_t now = 0;
+  const auto feed = [&](std::size_t full, int pictures) {
+    for (int i = 0; i < pictures; ++i, now += 13'889) {
+      c.set_rate(80000, 72, now);
+      int lvl = c.level();
+      std::size_t bytes = lvl == 0 ? full : full * 29 / 100;
+      if (const int next = c.fallback_level(lvl, bytes); next >= 0) {
+        lvl = next;
+        bytes = full * 29 / 100;
+      }
+      EXPECT_LE(lvl, 1);
+      c.on_frame(lvl, bytes, now);
+    }
+  };
+  feed(3000, 200);
+  EXPECT_EQ(c.level(), 0);
+  feed(22000, 1500);
+  EXPECT_EQ(c.level(), 1);
+  EXPECT_LE(c.switches(), 1u);
+  feed(3000, 400);
+  EXPECT_EQ(c.level(), 0);
+}

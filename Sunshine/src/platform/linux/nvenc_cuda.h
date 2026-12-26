@@ -346,7 +346,8 @@ namespace platf::linux_vr {
     // 成功之後一定要呼叫 motion_finish()，而且在那之前不可以 swap_nv12()／fill_nv12()／close()。失敗回 false（這一張沒有排進去）。
     // motion_finish 最多等 max_wait_ms；到期就放棄這一張（timeout），GPU 把它做完之前 motion_launch 一律回 false（motion_stale()）。
     // 放棄的那一趟可能還在讀已經換走的 NV12：讀到一半新畫面也沒關係，那份結果不會被用到。
-    bool motion_launch(bool compare, const float wvec[3], MotionView view = MotionView::Whole);
+    // move＝這隻眼從上一張到這一張移動了多少（公尺，上一張的頭部座標；全 0＝不知道，見 §VR-MV-PARALLAX）
+    bool motion_launch(bool compare, const float wvec[3], const float move[3], MotionView view = MotionView::Whole);
     MotionResult motion_finish(double max_wait_ms, MotionView view = MotionView::Whole);
     bool motion_stale(MotionView view = MotionView::Whole) const;
     // 上一張的亮度在不在。編碼器重開（換卡）之後要先留下一張才有；這時 motion_launch 不可以帶 compare＝true

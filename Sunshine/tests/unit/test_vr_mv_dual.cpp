@@ -81,11 +81,11 @@ namespace {
   };
 
   // 照 nvenc_cuda.cpp 的 motion_launch 同樣的順序跑一張（每個 kernel 換成迴圈）
-  out_t run(const eye_t &prev, const eye_t &cur, bool full, const float wvec[3], float cx = 0.5f, float cy = 0.5f, float tan_w = 2.4f, float tan_h = 2.4f, int max_w = kMaxW) {
+  out_t run(const eye_t &prev, const eye_t &cur, bool full, const float wvec[3], float cx = 0.5f, float cy = 0.5f, float tan_w = 2.4f, float tan_h = 2.4f, int max_w = kMaxW, const float *move = nullptr) {
     out_t o;
     o.g = eye_grid(cur.w, cur.h, max_w, kMaxH);
     EXPECT_TRUE(o.g.ok);
-    viple_mv_params_t p {o.g.l3_w, o.g.l3_h, o.g.l4_w, o.g.l4_h, o.g.out_w, o.g.out_h, full ? 1 : 0, 1, cx, cy, tan_w, tan_h, wvec[0], wvec[1], wvec[2]};
+    viple_mv_params_t p {o.g.l3_w, o.g.l3_h, o.g.l4_w, o.g.l4_h, o.g.out_w, o.g.out_h, full ? 1 : 0, 1, cx, cy, tan_w, tan_h, wvec[0], wvec[1], wvec[2], move ? move[0] : 0.0f, move ? move[1] : 0.0f, move ? move[2] : 0.0f};
     std::vector<float> l3[2], l4[2];
     const eye_t *src[2] = {&prev, &cur};
     for (int k = 0; k < 2; ++k) {
@@ -108,7 +108,7 @@ namespace {
     }
     for (int y = 0; y < p.l3_h; ++y) {
       for (int x = 0; x < p.l3_w; ++x) {
-        f3.push_back(viple_mv_refine3(p, l3[1].data(), l3[0].data(), f4.data(), x, y));
+        f3.push_back(viple_mv_subcell(p, l3[1].data(), l3[0].data(), viple_mv_refine3(p, l3[1].data(), l3[0].data(), f4.data(), x, y), x, y));
       }
     }
     for (int y = 0; y < p.out_h; ++y) {
@@ -374,7 +374,12 @@ TEST(VrMvDual, HeadTurnIsSubtracted) {
   const auto without = run(prev, cur, true, kNoTurn, cx, cy, tan_w, tan_h);
   const int cells = with.g.out_w * with.g.out_h;
   EXPECT_GT(without.nonzero(), cells / 2);  // 沒扣就整張都在動
-  EXPECT_LT(with.nonzero(), cells / 50);
+  // 內插的誤差會留下一點點（不到 1.5 像素）；真的動起來的不可以多
+  int moving = 0;
+  for (const auto &c : with.cells) {
+    moving += std::abs(c.qx) > 5 || std::abs(c.qy) > 5;
+  }
+  EXPECT_LT(moving, cells / 25);
 }
 
 TEST(VrMvDual, HeadTurnPlusObjectMotion) {
@@ -384,6 +389,106 @@ TEST(VrMvDual, HeadTurnPlusObjectMotion) {
   const auto o = run(panned(0, 0), panned(rot_px + 10.0, 0), true, w);
   const auto &c = o.cells[(o.g.out_h / 2) * o.g.out_w + o.g.out_w / 2];
   EXPECT_NEAR(c.qx, -10.0 / (2.0 * kW) * 4096.0, 3.0);
+}
+
+TEST(VrMvDual, SmallMotionIsNotDropped) {
+  // §VR-MV-PARALLAX：每張 2～6 像素（不到 1/8 層的一格）以前一律當成 0，補幀時世界一格停一格跳
+  for (const double d : {2.0, 4.0, 6.0}) {
+    const auto o = run(panned(0, 0), panned(d, -d / 2), true, kNoTurn);
+    double qx = 0, qy = 0;
+    o.median(qx, qy);
+    EXPECT_NEAR(qx, -d / (2.0 * kW) * 4096.0, 1.5) << d;
+    EXPECT_NEAR(qy, d / 2 / kH * 4096.0, 2.0) << d;
+  }
+}
+
+TEST(VrMvDual, LoneCellFollowsItsNeighboursUnlessItIsABall) {
+  viple_mv_params_t p {};
+  p.l3_w = p.out_w = 9;
+  p.l3_h = p.out_h = 9;
+  std::vector<viple_mv_flow_t> f(81);
+  for (auto &c : f) {
+    c.x = 0.5f;
+  }
+  const auto at = [&](int x) {
+    return viple_mv_pack3(p, f.data(), x, 4).qx;
+  };
+  const int around = at(1);
+  f[4 * 9 + 4].x = -0.6f;  // 差 1.1 格：算錯的
+  EXPECT_EQ(at(4), around);
+  f[4 * 9 + 4].x = 4.0f;  // 差 3.5 格：球
+  EXPECT_NEAR(at(4), 8 * around, 4);
+  for (int x = 3; x < 6; ++x) {
+    f[4 * 9 + x].x = -0.6f;  // 一格高的細線：留著
+  }
+  EXPECT_LT(at(4), 0);
+}
+
+TEST(VrMvDual, StillPictureStaysStill) {
+  // 沒動的畫面加上編碼前的微小雜訊（±1）：一格都不可以動，頭在移動時也一樣
+  const float move[3] = {0.003f, 0.0f, 0.0f};
+  eye_t a = panned(0, 0), b = panned(0, 0);
+  unsigned seed = 1;
+  for (auto &v : b.y) {
+    seed = seed * 1103515245u + 12345u;
+    v = static_cast<unsigned char>(std::clamp(static_cast<int>(v) + static_cast<int>((seed >> 16) % 3) - 1, 0, 255));
+  }
+  for (const float *m : {static_cast<const float *>(nullptr), move}) {
+    const auto o = run(a, b, true, kNoTurn, 0.5f, 0.5f, 2.4f, 2.4f, kMaxW, m);
+    EXPECT_LT(o.nonzero(), static_cast<int>(o.cells.size()) / 100);
+  }
+}
+
+TEST(VrMvDual, HeadMoveGivesParallax) {
+  // 正前方 1.5 m 的牆，頭往右 1 cm：牆往左移 0.01/1.5/2.4*640 ≈ 1.78 px。只有直條紋（只看得出水平方向）也要對
+  const float q[4] = {0, 0, 0, 1};
+  const float p0[3] = {0.1f, 1.6f, 0.2f}, p1[3] = {0.11f, 1.6f, 0.2f};
+  ref_t ref;
+  ref.set(true, q, p0);
+  const auto pr = ref.pair(true, q, p1);
+  ASSERT_TRUE(pr.ok && pr.moved_ok);
+  float move[3];
+  pr.eye_move(-0.0315f, move);
+  EXPECT_NEAR(move[0], 0.01f, 1e-5f);
+  const double px = 0.01 / 1.5 / 2.4 * kW;
+  eye_t prev, cur;
+  prev.fill(kW, kH, true, [](double x, double) {
+    return 0.5 + 0.3 * std::sin(x / 9.0);
+  });
+  cur.fill(kW, kH, true, [&](double x, double) {
+    return 0.5 + 0.3 * std::sin((x + px) / 9.0);
+  });
+  const auto o = run(prev, cur, true, pr.wvec, 0.5f, 0.5f, 2.4f, 2.4f, kMaxW, move);
+  double qx = 0, qy = 0;
+  o.median(qx, qy);
+  EXPECT_NEAR(qx, px / (2.0 * kW) * 4096.0, 1.5);
+  EXPECT_NEAR(qy, 0.0, 0.5);
+}
+
+TEST(VrMvDual, EyeMovesWhenHeadTurns) {
+  // 頭往左轉 5 度、位置不動：右眼（右邊 3 cm）繞著頭中心往後移；轉過的頭要換回上一張的座標
+  const float half = 2.5f * 3.14159265f / 180.0f;
+  const float q0[4] = {0, 0, 0, 1}, q1[4] = {0, std::sin(half), 0, std::cos(half)};
+  const float at[3] = {0, 1.6f, 0};
+  ref_t ref;
+  ref.set(true, q0, at);
+  float m[3];
+  ref.pair(true, q1, at).eye_move(0.03f, m);
+  EXPECT_NEAR(m[0], 0.03f * (std::cos(2 * half) - 1), 1e-6f);
+  EXPECT_NEAR(m[1], 0.0f, 1e-6f);
+  EXPECT_NEAR(m[2], -0.03f * std::sin(2 * half), 1e-6f);
+  // 上一張已經往左轉 90 度：世界的 −z 是那時的右邊
+  const float r = std::sqrt(0.5f);
+  const float left[4] = {0, r, 0, r}, fwd[3] = {0, 1.6f, -0.02f};
+  ref.set(true, left, at);
+  ref.pair(true, left, fwd).eye_move(0.0f, m);
+  EXPECT_NEAR(m[0], 0.02f, 1e-6f);
+  EXPECT_NEAR(m[2], 0.0f, 1e-6f);
+  // 跳了 30 cm（重新置中）、或不知道位置：當作沒有移動資訊，轉動照用
+  const float far_away[3] = {0.3f, 1.6f, 0};
+  EXPECT_TRUE(ref.pair(true, left, far_away).ok);
+  EXPECT_FALSE(ref.pair(true, left, far_away).moved_ok);
+  EXPECT_FALSE(ref.pair(true, left).moved_ok);
 }
 
 TEST(VrMvDual, PairNeedsReference) {

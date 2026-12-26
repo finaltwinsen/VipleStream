@@ -2,6 +2,7 @@
 
 #include "xrrenderer.h"
 
+#include "streaming/vr/vrdualpair.h"
 #include "streaming/xr/xrcontext.h"
 #include "streaming/xr/xrvideo.h"
 
@@ -101,6 +102,24 @@ AVFrame* XrRenderer::readbackIfNeeded(const AVFrame* frame, bool* failed)
     int err = av_hwframe_transfer_data(sw, frame, 0);
     if (err >= 0) {
         err = av_frame_copy_props(sw, frame);
+    }
+    // §VR-DUAL-EYE：copy_props 不會帶右眼過來（複製出來的那筆認不得），右眼要自己搬、重新掛上
+    const AVFrame* const right = VrDualEye::rightOf(frame);
+    if (err >= 0 && right != nullptr) {
+        AVFrame* swRight = av_frame_alloc();
+        err = swRight == nullptr ? AVERROR(ENOMEM) : 0;
+        if (err >= 0 && right->hw_frames_ctx == nullptr) {
+            err = av_frame_ref(swRight, right);  // 右眼是軟體解碼
+        }
+        else if (err >= 0 && (err = av_hwframe_transfer_data(swRight, right, 0)) >= 0) {
+            err = av_frame_copy_props(swRight, right);
+        }
+        if (err < 0) {
+            av_frame_free(&swRight);
+        }
+        else if (!VrDualEye::attachRight(sw, swRight)) {
+            err = AVERROR(ENOMEM);
+        }
     }
     const uint64_t t1 = nowUs();
     if (err < 0) {

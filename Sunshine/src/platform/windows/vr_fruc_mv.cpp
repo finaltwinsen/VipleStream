@@ -462,26 +462,17 @@ namespace platf::dxgi {
 
     bool pair_ok = false;
     float wvec[4] {0.0f, 0.0f, 0.0f, 0.0f};
+    float eye_move[2][4] {};
     if (have_prev_ && meta.valid) {
       const bool frame_contiguous = (meta.frame_id == 0 || prev_frame_id_ == 0 || (meta.frame_id >= prev_frame_id_ && meta.frame_id - prev_frame_id_ <= 3));
       if (frame_contiguous) {
-        const float *a = prev_rot_;
-        const float *b = meta.rot;
-        const float ax = -a[0], ay = -a[1], az = -a[2], aw = a[3];
-        float d0 = aw * b[0] + ax * b[3] + ay * b[2] - az * b[1];
-        float d1 = aw * b[1] - ax * b[2] + ay * b[3] + az * b[0];
-        float d2 = aw * b[2] + ax * b[1] - ay * b[0] + az * b[3];
-        float d3 = aw * b[3] - ax * b[0] - ay * b[1] - az * b[2];
-        if (d3 < 0.0f) {
-          d0 = -d0; d1 = -d1; d2 = -d2; d3 = -d3;
-        }
-        if (d3 > 0.9962f) {
-          wvec[0] = 2.0f * d0;
-          wvec[1] = 2.0f * d1;
-          wvec[2] = 2.0f * d2;
-          pair_ok = true;
-        } else {
-          ++stat_rot_skip_;
+        const ::vr::mv_dual::pair_t pair = prev_ref_.pair(true, meta.rot, meta.pos);
+        pair_ok = pair.ok;
+        stat_rot_skip_ += pair.too_fast ? 1 : 0;
+        if (pair.ok) {
+          std::memcpy(wvec, pair.wvec, sizeof(pair.wvec));
+          pair.eye_move(-0.5f * cfg_.ipd_m, eye_move[0]);
+          pair.eye_move(0.5f * cfg_.ipd_m, eye_move[1]);
         }
       }
     }
@@ -517,6 +508,7 @@ namespace platf::dxgi {
       cb.tan_w = std::max(0.5f, cfg_.tan_w);
       cb.tan_h = std::max(0.5f, cfg_.tan_h);
       std::memcpy(cb.wvec, wvec, sizeof(wvec));
+      std::memcpy(cb.eye_move, eye_move, sizeof(eye_move));
       std::memcpy(mapped.pData, &cb, sizeof(cb));
       ctx_->Unmap(cb_, 0);
     }
@@ -724,6 +716,7 @@ namespace platf::dxgi {
       uint16_t gw = 0, gh = 0;
       const auto t_enc0 = std::chrono::steady_clock::now();
       const int64_t now_us = std::chrono::duration_cast<std::chrono::microseconds>(now.time_since_epoch()).count();
+      budget_.set_dense_cap(::vr::mv_budget::k_dense_cap_bytes);
       budget_.set_rate(video_kbps_, (live_fps_ > 0 ? live_fps_ : cfg_.fps) / std::max(1, enc_div), now_us);
       const bool encoded = ::vr::mv_codec::encode_budgeted(
         budget_,
@@ -819,7 +812,7 @@ namespace platf::dxgi {
     cur_pair_ ^= 1;
     have_prev_ = meta.valid;
     prev_frame_id_ = meta.frame_id;
-    std::memcpy(prev_rot_, meta.rot, sizeof(prev_rot_));
+    prev_ref_.set(true, meta.rot, meta.pos);
     prev_tp_ = now;
     log_stats_if_due(now);
   }

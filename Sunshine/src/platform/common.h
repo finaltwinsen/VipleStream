@@ -512,6 +512,7 @@ namespace platf {
     int vr_mv_fovea_inset_u0 = 0;
     float vr_mv_tan_w = 3.2f;
     float vr_mv_tan_h = 3.2f;
+    float vr_mv_ipd_m = 0.063f;  ///< 兩眼距離（公尺）
     float vr_mv_cx_l = 0.5f;
     float vr_mv_cx_r = 0.5f;
     float vr_mv_cy_l = 0.5f;

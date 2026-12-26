@@ -5344,6 +5344,7 @@ namespace video {
           result->vr_mv_fovea_inset_u0 = np.fovea_inset_u0;
           result->vr_mv_tan_w = std::max(0.5f, (static_cast<float>(std::abs(np.fov[0]) + std::abs(np.fov[1]))) / 10000.0f);
           result->vr_mv_tan_h = std::max(0.5f, (static_cast<float>(std::abs(np.fov[2]) + std::abs(np.fov[3]))) / 10000.0f);
+          result->vr_mv_ipd_m = std::clamp(static_cast<float>(np.ipd) / 100000.0f, 0.0f, 0.1f);
           const auto fov_ctr = [](float a, float b) {
             return (a + b) > 1e-6f ? std::clamp(a / (a + b), 0.05f, 0.95f) : 0.5f;
           };

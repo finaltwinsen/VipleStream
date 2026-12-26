@@ -156,12 +156,29 @@ namespace vr::mv_dual {
     bool ok = false;  ///< 有上一張可比，而且頭沒有轉太快（約 10 度以內）
     bool too_fast = false;
     float wvec[3] {0.0f, 0.0f, 0.0f};  ///< 2·(q_prev⁻¹·q_cur).xyz
+    float move[3] {0.0f, 0.0f, 0.0f};  ///< 頭移動了多少（公尺，上一張的頭部座標）
+    bool moved_ok = false;  ///< move 可信；false＝位置不知道或跳了一下（重新置中），只用轉動
+
+    /// §VR-MV-PARALLAX：離頭中心 eye_x 公尺（右為正）的那隻眼移動了多少。頭轉動時眼睛也會跟著移
+    void eye_move(float eye_x, float out[3]) const {
+      out[0] = out[1] = out[2] = 0.0f;
+      if (!ok || !moved_ok) {
+        return;
+      }
+      const float x = 0.5f * wvec[0], y = 0.5f * wvec[1], z = 0.5f * wvec[2];
+      const float w = std::sqrt(std::max(0.0f, 1.0f - x * x - y * y - z * z));
+      out[0] = move[0] - 2.0f * (y * y + z * z) * eye_x;
+      out[1] = move[1] + 2.0f * (x * y + w * z) * eye_x;
+      out[2] = move[2] + 2.0f * (x * z - w * y) * eye_x;
+    }
   };
 
   /// 上一張「真的編出去」的影像的頭部姿態。估計器的亮度緩衝跟著它走：have＝false 時緩衝裡的內容不可以拿來比
   struct ref_t {
     bool have = false;
     float rot[4] {0.0f, 0.0f, 0.0f, 1.0f};
+    float pos[3] {0.0f, 0.0f, 0.0f};
+    bool have_pos = false;
 
     void drop() {
       have = false;
@@ -174,12 +191,17 @@ namespace vr::mv_dual {
       }
     }
 
-    void set(bool pose_valid, const float q[4]) {
+    /// at＝頭的位置（公尺；nullptr＝不知道）
+    void set(bool pose_valid, const float q[4], const float *at = nullptr) {
       have = pose_valid;
+      have_pos = at != nullptr;
+      if (have_pos) {
+        std::memcpy(pos, at, sizeof(pos));
+      }
       std::memcpy(rot, q, sizeof(rot));
     }
 
-    pair_t pair(bool pose_valid, const float b[4]) const {
+    pair_t pair(bool pose_valid, const float b[4], const float *at = nullptr) const {
       pair_t r;
       if (!have || !pose_valid) {
         return r;
@@ -200,6 +222,21 @@ namespace vr::mv_dual {
         r.wvec[i] = 2.0f * sign * d[i];
       }
       r.ok = true;
+      if (have_pos && at != nullptr) {
+        // 兩張之間走超過 20 cm 不是頭在動，是座標換了
+        const float m[3] = {at[0] - pos[0], at[1] - pos[1], at[2] - pos[2]};
+        const float d2 = m[0] * m[0] + m[1] * m[1] + m[2] * m[2];
+        if (d2 < 0.2f * 0.2f) {
+          // 換到上一張的頭部座標：q⁻¹ · m
+          const float tx = 2.0f * (ay * m[2] - az * m[1]);
+          const float ty = 2.0f * (az * m[0] - ax * m[2]);
+          const float tz = 2.0f * (ax * m[1] - ay * m[0]);
+          r.move[0] = m[0] + aw * tx + (ay * tz - az * ty);
+          r.move[1] = m[1] + aw * ty + (az * tx - ax * tz);
+          r.move[2] = m[2] + aw * tz + (ax * ty - ay * tx);
+          r.moved_ok = true;
+        }
+      }
       return r;
     }
   };

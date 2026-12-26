@@ -931,6 +931,14 @@ private:
     bool m_BurstEyeOnly = false;
     int m_BurstKindOverride = -1;         // burstFlush 寫種類 6（續推幀的未續推版）時用
     void burstCheckFlag(bool fast);
+    // dev（--vr-dump-slots，見 xrdevknobs.h）：render thread 專用。必須在 finishGpu 之前呼叫（要 libplacebo 仍持有影像）
+    struct SlotRec { int64_t pts; int step; VIPLE_VR_FRAME_META meta; };
+    std::vector<pl_tex> m_SlotTex;
+    std::vector<SlotRec> m_SlotRecs;
+    uint64_t m_SlotT0Us = 0;
+    bool m_SlotDone = false;
+    void slotCapture(pl_tex tex, int eyeH, int64_t pts, int step, const VIPLE_VR_FRAME_META& meta);
+    void slotFlush();
     void burstFlush();
     pl_tex m_BurstAbTex = nullptr;       // 同幀 A/B：同一份遊戲 MV 不看深度合成的那一張（只有連續傾印時才建）
     bool m_BurstAbReady = false;          // 這一張的 m_BurstAbTex 有畫好（renderSynth 設、呼叫端寫完清掉）

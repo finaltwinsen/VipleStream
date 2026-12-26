@@ -30,6 +30,7 @@ namespace platf::dxgi {
     int fovea_pct = 100;     ///< 非 tiles 時注視點密度（100=無壓縮, >100=壓縮）
     int fovea_inset_u0 = 0;  ///< 分段曲線 u0 * 10000（0=三次曲線）
     float tan_w = 3.2f;      ///< 一眼水平 FOV tan(|L|) + tan(|R|)
+    float ipd_m = 0.063f;  ///< 兩眼距離（公尺）
     float tan_h = 3.2f;      ///< 一眼垂直 FOV tan(|D|) + tan(|U|)
     float cx_l = 0.5f;       ///< 左眼正前方水平 UV (0..1)
     float cx_r = 0.5f;       ///< 右眼正前方水平 UV (0..1)
@@ -136,6 +137,7 @@ namespace platf::dxgi {
       float fv[4];
       float cyR, fu, tan_w, tan_h;
       float wvec[4];
+      float eye_move[2][4];  ///< §VR-MV-PARALLAX
     };
     struct down2_cb_t {
       uint32_t src_w, src_h, dst_w, dst_h;
@@ -227,7 +229,7 @@ namespace platf::dxgi {
 
     bool have_prev_ = false;
     uint32_t prev_frame_id_ = 0;
-    float prev_rot_[4] {0.0f, 0.0f, 0.0f, 1.0f};
+    ::vr::mv_dual::ref_t prev_ref_;  ///< 上一張的頭部姿態（有沒有上一張看 have_prev_）
     std::chrono::steady_clock::time_point prev_tp_ {};
 
     int video_kbps_ = 0;  ///< §VR-MV-BUDGET

@@ -842,6 +842,8 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
                           "itself: spread plus stalls that end in a burst), optionally followed by "
                           ",shift=<startSec>:<us>:<durSec> and ,seed=<n>");
     parser.addValueOption("vr-test-synth-step", "(dev) PCVR frame synthesis: always project N refreshes ahead (1-3, not saved)");
+    parser.addValueOption("vr-dump-slots", "(dev) PCVR: record the left eye of every image handed to the headset: <path>[,<start sec>[,<count>]] "
+                          "(default 25 s, 700 images; not saved). Order them with the .display.txt of --dump-bitstream");
     parser.addValueOption("vr-test-mv-late", "(dev) PCVR: make the host's motion vectors show up N microseconds late (0-20000, not saved)");
     parser.addValueOption("xr-test-pace", "(dev) pace the XR frame loop at N Hz (60-240) - SteamVR's null driver runs faster than the rate it reports");
     parser.addValueOption("xr-test-recenter-sec", "(dev) recenter the XR screen once N seconds after XR bring-up");
@@ -1333,6 +1335,12 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
     }
     if (parser.isSet("vr-test-synth-step")) {
         xrdev::testSynthStep.store(std::clamp(parser.value("vr-test-synth-step").toInt(), 0, 3), std::memory_order_relaxed);
+    }
+    if (parser.isSet("vr-dump-slots")) {
+        const QStringList v = parser.value("vr-dump-slots").split(QLatin1Char(','));
+        xrdev::slotDumpPath = QFileInfo(v.value(0)).absoluteFilePath().toStdString();
+        xrdev::slotDumpStartSec = v.size() > 1 ? std::clamp(v[1].toInt(), 1, 600) : 25;
+        xrdev::slotDumpCount = v.size() > 2 ? std::clamp(v[2].toInt(), 1, 1500) : 700;
     }
     if (parser.isSet("vr-test-mv-late")) {
         vrgamemv::Ring::instance().setTestLateUs(std::min(parser.value("vr-test-mv-late").toUInt(), 20000u));

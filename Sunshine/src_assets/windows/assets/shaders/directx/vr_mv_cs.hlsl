@@ -27,6 +27,7 @@ cbuffer VrMvCb : register(b0) {
     float  tan_h;  // 一眼垂直視角 tan(|D|)+tan(|U|)
 
     float4 wvec;   // (wx, wy, wz, 0) = 2 * (q_prev^-1 * q_cur).xyz
+    float4 eye_move[2];  // §VR-MV-PARALLAX：左、右眼從上一張到這一張移動了多少（公尺，上一張的頭部座標；全 0＝不知道）
 };
 
 SamplerState samp_linear : register(s0);
@@ -146,13 +147,24 @@ float2 fovea_unwarp_uv(float2 po_uv) {
     return float2((is_right ? 0.5f : 0.0f) + 0.5f * ix, iy);
 }
 
-// 計算該 UV 位置因頭部轉動造成的「壓縮空間像素位移」
-float2 head_rot_px(float2 uv, float2 grid_sz, out float2 out_slope) {
+// 計算該 UV 位置因頭部轉動造成的「壓縮空間像素位移」；out_ray＝上一張裡的視線方向。
+// 照四元數精確地轉，不用小角度近似（同 vr_mv_est_core.h 的 viple_mv_head_rot）
+float2 head_rot_ray_px(float2 uv, float2 grid_sz, out float2 out_slope, out float2 out_ray) {
     float2 txy;
     fovea_ray_and_slope(uv, txy, out_slope);
-    float dtx =  wvec.y * (1.0f + txy.x * txy.x) + wvec.z * txy.y - wvec.x * txy.x * txy.y;
-    float dty = -wvec.x * (1.0f + txy.y * txy.y) - wvec.z * txy.x + wvec.y * txy.x * txy.y;
-    return float2(-0.5f * dtx / tan_w, dty / tan_h) / out_slope * grid_sz;
+    float3 a = 0.5f * wvec.xyz;
+    float aw = sqrt(1.0f - min(dot(a, a), 1.0f));
+    float3 v = float3(txy, -1.0f);
+    float3 t = 2.0f * cross(a, v);
+    float3 r = v + aw * t + cross(a, t);
+    out_ray = r.xy / max(-r.z, 0.1f);
+    float2 d = out_ray - txy;
+    return float2(0.5f * d.x / tan_w, -d.y / tan_h) / out_slope * grid_sz;
+}
+
+float2 head_rot_px(float2 uv, float2 grid_sz, out float2 out_slope) {
+    float2 ray;
+    return head_rot_ray_px(uv, grid_sz, out_slope, ray);
 }
 
 // §VR-SYNTH-EDGE：扣掉頭部轉動之後，這一格在上一張裡的位置（uv + g）落在這一眼的影像外面＝頭轉動時從邊緣轉進來的
@@ -413,6 +425,126 @@ void cs_search_l4(uint3 tid : SV_DispatchThreadID) {
     flow_l4[tid.xy] = float4(bd.x, bd.y, c_zero, best);
 }
 
+// §VR-MV-PARALLAX：不到一格的位移。演算法、門檻與原因同 vr_mv_est_core.h 的 viple_mv_subcell，兩邊要一起改。
+struct sums_t {
+    float3 h;   // 梯度的平方與交叉項（xx, xy, yy）
+    float2 r;   // 梯度 × 差
+    float  rr;  // 差的平方（加權平均）
+};
+
+// 7×7（中間重）窗。a、b＝轉動往右、往下一格的變化。這一張的亮度與梯度每次直接讀：先存進暫存陣列反而慢一倍（GPU 的區域記憶體）
+sums_t sub_window(int2 c, int xmin, int xmax, float2 g, float2 a, float2 b, float2 d) {
+    sums_t s;
+    s.h = float3(0.0f, 0.0f, 0.0f);
+    s.r = float2(0.0f, 0.0f);
+    s.rr = 0.0f;
+    float sw = 0.0f;
+    float2 lo = float2((float)xmin, 0.0f);
+    float2 hi = float2((float)xmax, (float)(l3_h - 1u));
+    float2 inv = 1.0f / float2((float)l3_w, (float)l3_h);
+    [loop]
+    for (uint k = 0u; k < 49u; k++) {
+        int2 q = c + int2((int)(k % 7u) - 3, (int)(k / 7u) - 3);
+        if (q.x < xmin || q.x > xmax || q.y < 0 || q.y >= (int)l3_h) continue;
+        float2 o = float2((float)(k % 7u) - 3.0f, (float)(k / 7u) - 3.0f);
+        float2 p = float2(c) + o + g + o.x * a + o.y * b + d;
+        if (any(p < lo) || any(p > hi)) continue;  // 上一張沒拍到的地方不能比
+        float wt = (4.0f - abs(o.x)) * (4.0f - abs(o.y));
+        float r = cur_l3.Load(int3(q, 0)) - prev_l3.SampleLevel(samp_linear, (p + 0.5f) * inv, 0).r;
+        float2 e = 0.5f * float2(l3_cell_in_eye(q.x + 1, q.y, xmin, xmax) - l3_cell_in_eye(q.x - 1, q.y, xmin, xmax),
+                                 l3_cell_in_eye(q.x, q.y + 1, xmin, xmax) - l3_cell_in_eye(q.x, q.y - 1, xmin, xmax));
+        s.h += wt * float3(e.x * e.x, e.x * e.y, e.y * e.y);
+        s.r += wt * r * e;
+        s.rr += wt * r * r;
+        sw += wt;
+    }
+    s.rr = (sw >= 64.0f) ? s.rr / sw : 9.0f;
+    return s;
+}
+
+// f＝(x, y, c_zero, c_best)
+float4 subcell(int2 c, float2 uv, float2 sz, float4 f) {
+    const float damp = 6e-4f;
+    const float quiet = 1e-6f;
+    bool is_right = (c.x >= (int)(l3_w / 2u));
+    int xmin, xmax;
+    l3_eye_bounds(c.x, xmin, xmax);
+    float2 slope, sl, ray, rx;
+    float2 g = head_rot_ray_px(uv, sz, slope, ray);
+    if (head_rot_ref_outside(uv, g, 1.0f / sz)) return f;
+    // 往另一邊取差，免得在兩眼的交界跨過去
+    float sx = (c.x < xmax) ? 1.0f : -1.0f;
+    float2 a = (head_rot_ray_px(uv + float2(sx, 0.0f) / sz, sz, sl, rx) - g) * sx;
+    float2 b = head_rot_ray_px(uv + float2(0.0f, 1.0f) / sz, sz, sl, rx) - g;
+
+    sums_t zero = sub_window(c, xmin, xmax, g, a, b, float2(0.0f, 0.0f));
+    bool found = any(f.xy != 0.0f);
+    if (!found && zero.rr <= quiet + 0.005f * (zero.h.x + zero.h.z) / 256.0f) {
+        f.w = min(9.0f * 0.8f * sqrt(zero.rr), 9.0f);
+        return f;
+    }
+
+    // 1. parallax：靜止的場景，只解 1／距離
+    sums_t s = zero;
+    float2 still = float2(0.0f, 0.0f);
+    float still_rr = 9.0f;
+    float3 m = eye_move[is_right ? 1 : 0].xyz;
+    if (dot(m, m) > 1e-7f) {
+        float2 jt = m.xy + ray * m.z;
+        float2 j = float2(0.5f * jt.x / tan_w, -jt.y / tan_h) / slope * sz;
+        float rho = 0.0f;
+        still_rr = zero.rr;
+        [loop]
+        for (int n = 0; n < 3; n++) {
+            float den = j.x * j.x * (s.h.x + 0.05f * damp) + 2.0f * j.x * j.y * s.h.y + j.y * j.y * (s.h.z + 0.05f * damp) + 1e-9f;
+            rho = clamp(rho + dot(j, s.r) / den, 0.0f, 5.0f);
+            float2 at = j * (rho / max(1.0f - rho * m.z, 0.2f));
+            s = sub_window(c, xmin, xmax, g, a, b, at);
+            if (!(s.rr < still_rr)) break;
+            bool done = s.rr > 0.9f * still_rr;
+            still_rr = s.rr;
+            still = at;
+            if (done) break;
+        }
+    }
+
+    // 2. free：會動的東西。靜止場景說得夠準就不必算
+    float2 v = still;
+    float out_rr = still_rr;
+    [branch]
+    if (still_rr > 4e-6f) {
+        s = zero;
+        if (found) s = sub_window(c, xmin, xmax, g, a, b, f.xy);
+        float free_rr = s.rr;
+        float2 d = f.xy;
+        float2 w = f.xy;
+        [loop]
+        for (int it = 0; it < 3; it++) {
+            float edge = damp + 0.03f * (s.h.x + s.h.z);
+            float ha = s.h.x + edge;
+            float hc = s.h.z + edge;
+            float det = ha * hc - s.h.y * s.h.y;
+            d += float2(hc * s.r.x - s.h.y * s.r.y, ha * s.r.y - s.h.y * s.r.x) / det;
+            if (!(dot(d - f.xy, d - f.xy) <= 9.0f)) break;
+            s = sub_window(c, xmin, xmax, g, a, b, d);
+            if (!(s.rr < free_rr)) break;
+            bool done = s.rr > 0.9f * free_rr;
+            free_rr = s.rr;
+            w = d;
+            if (done) break;
+        }
+        if (!found && !(free_rr < 0.81f * zero.rr)) {
+            w = float2(0.0f, 0.0f);
+            free_rr = zero.rr;
+        }
+        if (still_rr > 1.25f * free_rr + 4e-6f) {
+            v = w;
+            out_rr = free_rr;
+        }
+    }
+    return float4(v, f.z, min(9.0f * 0.8f * sqrt(out_rr), 9.0f));
+}
+
 [numthreads(16, 16, 1)]
 void cs_refine_l3(uint3 tid : SV_DispatchThreadID) {
     if (tid.x >= l3_w || tid.y >= l3_h) return;
@@ -548,7 +680,7 @@ void cs_refine_l3(uint3 tid : SV_DispatchThreadID) {
         }
     }
 
-    flow_l3[tid.xy] = float4(bd.x, bd.y, c_zero, best);
+    flow_l3[tid.xy] = subcell(int2(tid.xy), uv, sz, float4(bd.x, bd.y, c_zero, best));
 }
 
 [numthreads(16, 16, 1)]
@@ -696,21 +828,33 @@ void cs_filter_pack_l3(uint3 tid : SV_DispatchThreadID) {
 
     float4 f = fine_l3[uint2(gx, gy)];
     float2 v_l3 = f.xy;
-    // 消除孤立 1 格雜訊（若周圍 8 鄰格皆靜止且本格位移小於 1.5 L3 px 則歸零）
-    if (dot(v_l3, v_l3) > 0.04f) {
-        int nb = 0;
-        for (int dy = -1; dy <= 1; dy++) {
-            for (int dx = -1; dx <= 1; dx++) {
-                if (dx == 0 && dy == 0) continue;
-                int nx = clamp((int)gx + dx, (int)eye_l3_min, (int)eye_l3_max);
-                int ny = clamp((int)gy + dy, 0, (int)l3_h - 1);
-                float2 fv2 = fine_l3[uint2(nx, ny)].xy;
-                if (dot(fv2, fv2) > 0.04f) nb++;
+    // 單獨一格跟周圍都不一樣、但差得不大＝算錯的，改用周圍的（3×3 的向量中位數；周圍沒動就是 0）。
+    // 差超過 1.5 格的留著：球就是那樣的一格。同 vr_mv_est_core.h 的 viple_mv_pack3
+    float2 nb[9];
+    uint alike = 0u;
+    [unroll]
+    for (uint k = 0u; k < 9u; k++) {
+        int nx = clamp((int)gx + (int)(k % 3u) - 1, (int)eye_l3_min, (int)eye_l3_max);
+        int ny = clamp((int)gy + (int)(k / 3u) - 1, 0, (int)l3_h - 1);
+        nb[k] = fine_l3[uint2(nx, ny)].xy;
+        float2 e = nb[k] - f.xy;
+        if (k != 4u && dot(e, e) <= 0.04f + 0.02f * dot(f.xy, f.xy)) alike++;
+    }
+    [branch]
+    if (alike < 2u) {
+        float2 mid = f.xy;
+        float mid_sum = 1e9f;
+        [unroll]
+        for (uint a = 0u; a < 9u; a++) {
+            float sum = 0.0f;
+            [unroll]
+            for (uint b = 0u; b < 9u; b++) sum += length(nb[a] - nb[b]);
+            if (sum < mid_sum) {
+                mid_sum = sum;
+                mid = nb[a];
             }
         }
-        if (nb == 0 && dot(v_l3, v_l3) < 2.25f) {
-            v_l3 = float2(0.0f, 0.0f);
-        }
+        if (dot(mid - f.xy, mid - f.xy) < 2.25f) v_l3 = mid;
     }
 
     float2 sz3 = float2((float)l3_w, (float)l3_h);

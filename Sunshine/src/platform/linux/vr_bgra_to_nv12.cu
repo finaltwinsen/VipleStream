@@ -277,7 +277,7 @@ extern "C" __attribute__((global)) void mv_refine_v1(const float *cur3, const fl
   const int x = (int) viple_gx();
   const int y = (int) viple_gy();
   if (x < p.l3_w && y < p.l3_h) {
-    flow3[y * p.l3_w + x] = viple_mv_refine3(p, cur3, prev3, flow4, x, y);
+    flow3[y * p.l3_w + x] = viple_mv_subcell(p, cur3, prev3, viple_mv_refine3(p, cur3, prev3, flow4, x, y), x, y);  // §VR-MV-PARALLAX
   }
 }
 

@@ -21,6 +21,7 @@
 #pragma once
 
 #include <atomic>
+#include <string>
 
 namespace xrdev {
 
@@ -43,6 +44,11 @@ namespace xrdev {
     inline std::atomic<int> testSynthStep{0};
     // dev（--xr-test-pace）：顯示迴圈照這個更新率走（0＝不限制）。SteamVR 的虛擬頭盔不照宣告的更新率等，跑得比宣告的快
     inline std::atomic<int> testPaceHz{0};
+    // dev（--vr-dump-slots <路徑>[,<第幾秒開始>[,<張數>]]）：每張發布出去的影像（真的、補的、多推的）左眼縮成一半留在 GPU，錄滿才寫檔。
+    // 不關任何一條路、不等 GPU，錄到的就是平常的顯示流程；離線照 .display.txt 排回每一格實際看到的畫面。解析命令列時寫一次，之後只讀
+    inline std::string slotDumpPath;
+    inline int slotDumpStartSec = 25;
+    inline int slotDumpCount = 0;
 
     inline std::atomic<int> layersMode{-1};
     inline std::atomic<int> cycleSec{-1};

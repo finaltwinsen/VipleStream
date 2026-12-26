@@ -2345,7 +2345,7 @@ namespace platf::linux_vr {
     }
     m.view = view;
     m.x = rect.x;
-    m.p = viple_mv_params_t {g.l3_w, g.l3_h, g.l4_w, g.l4_h, g.out_w, g.out_h, impl_->params.full_range ? 1 : 0, 0, cx, cy, std::max(tan_w, 0.1f), std::max(tan_h, 0.1f), 0.0f, 0.0f, 0.0f};
+    m.p = viple_mv_params_t {g.l3_w, g.l3_h, g.l4_w, g.l4_h, g.out_w, g.out_h, impl_->params.full_range ? 1 : 0, 0, cx, cy, std::max(tan_w, 0.1f), std::max(tan_h, 0.1f), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
     std::string failed;
     static const char *const names[5] = {"mv_luma_v1", "mv_down_v1", "mv_search_v1", "mv_refine_v1", "mv_pack_v1"};
     for (int i = 0; i < 5 && failed.empty(); ++i) {
@@ -2417,7 +2417,7 @@ namespace platf::linux_vr {
     return m.live && m.view == view;
   }
 
-  bool NvencCuda::motion_launch(bool compare, const float wvec[3], MotionView view) {
+  bool NvencCuda::motion_launch(bool compare, const float wvec[3], const float move[3], MotionView view) {
     Impl::Motion &m = impl_->motion[Impl::motion_slot(view)];
     if (!m.live || m.inflight || !impl_->push()) {
       return false;
@@ -2447,6 +2447,9 @@ namespace platf::linux_vr {
     p.wx = wvec[0];
     p.wy = wvec[1];
     p.wz = wvec[2];
+    p.mx = move[0];
+    p.my = move[1];
+    p.mz = move[2];
     // 右眼（§VR-SINGLE-MV）：Y 的起點往右移就好，kernel 只認 pitch 與自己的格數，不用改 PTX
     CUdeviceptr y_plane = impl_->nv12_at(impl_->front) + static_cast<CUdeviceptr>(m.x);
     int pitch = static_cast<int>(impl_->pitch);

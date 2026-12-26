@@ -2082,6 +2082,9 @@ PCVR 的 frame thread 挑影像之前，如果有一張串流影像已經送進 
 
 - `--display-target xr-desktop` 在 `startConnectionAsync` 開頭（`/launch` 與 relay 之前）bring-up，逾時 5 s；拆除在 decoder 刪除之後、`SDL_DestroyWindow` 之前。
 - 沒有影像時畫 loading quad（前方 1.5 m、寬 60°、深灰）；X2 起影像由 XrRenderer（frontend，只放 mailbox）交給 XR thread，用 `pl_vulkan_import` 共用 XrContext 的 VkDevice（queue lock 同一把）以 libplacebo 畫進影像 quad swapchain。testRenderFrame 在 XR 的 pl_gpu 上實際 map 一次，失敗退回平面。
+- dev：`--vr-dump-slots <path>[,<第幾秒開始>[,<張數>]]`（預設第 25 秒、700 張）：量「補幀順不順」用。每一張發布的影像（真的、補一格、
+  往前多推的）左眼縮一半留在 GPU，錄滿才寫 `<path>.raw`（RGB888，一張接一張）與 `<path>.txt`（每張一行：寬 高 pts 步數 算圖姿態的方向 xyzw 位置 xyz）；
+  不會關掉任何一條路（`--xr-dump-frame` 會關掉多推與主機向量的快速路徑，錄到的不是平常的畫面）。印 `[VIPLE-XR] slot dump: …`。分塊時不錄。
 - dev：`--xr-dump-frame <path>` 把第 300 幀的影像 quad 讀回存 PNG（最長邊 ≤ 1280）。補幀（§VR-SYNTH）開著時改成從第 2400 張起
   每 480 張存一組、一共六組：`<path>` 是第二次發布的那一張（上半真的、下半合成），`<path 去掉副檔名>-first.png` 是第一次
   發布的那一張；第 2 組起檔名在副檔名之前加 `-2`、`-3`…。兩張的上半必須逐像素相同（2026-10-10 的畫面錯亂就是先發布的

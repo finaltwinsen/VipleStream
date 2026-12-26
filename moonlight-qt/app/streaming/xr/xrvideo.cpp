@@ -1958,6 +1958,10 @@ void XrVideo::releaseResources(bool gpuWedged)
         }
         m_BurstRing.clear();
         m_BurstRecs.clear();
+        for (pl_tex& t : m_SlotTex) {
+            pl_tex_destroy(m_Vulkan->gpu, &t);  // dev（--vr-dump-slots）
+        }
+        m_SlotTex.clear();
         m_BurstCapLeft = 0;
         m_BurstFlush = false;
         pl_tex_destroy(m_Vulkan->gpu, &m_FlowU);       // §SYNTH-FOV-FOLD
@@ -2854,6 +2858,79 @@ void XrVideo::shotSaveIfPending(pl_tex tex, int eyeH)
     m_ShotName.clear();
 }
 
+// dev（--vr-dump-slots）：左眼縮成一半留一份在 GPU。材質在開始的那一刻一次建好，錄的時候每張只多一個 blit
+void XrVideo::slotCapture(pl_tex tex, int eyeH, int64_t pts, int step, const VIPLE_VR_FRAME_META& meta)
+{
+    if (xrdev::slotDumpPath.empty() || m_SlotDone || tex == nullptr) {
+        return;
+    }
+    const uint64_t now = nowUs();
+    if (m_SlotT0Us == 0) {
+        m_SlotT0Us = now;
+    }
+    if (now - m_SlotT0Us < static_cast<uint64_t>(xrdev::slotDumpStartSec) * 1000000ull) {
+        return;
+    }
+    pl_gpu g = m_Vulkan->gpu;
+    const int ew = tex->params.w / 2;
+    if (m_SlotTex.empty()) {
+        pl_tex_params tp = {};
+        tp.w = ew / 2;
+        tp.h = eyeH / 2;
+        tp.format = tex->params.format;
+        tp.blit_dst = true;
+        tp.host_readable = true;
+        for (int i = 0; i < xrdev::slotDumpCount && tex->params.blit_src; i++) {
+            pl_tex t = pl_tex_create(g, &tp);
+            if (t == nullptr) {
+                break;
+            }
+            m_SlotTex.push_back(t);
+        }
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR] slot dump: %d images of %dx%d", static_cast<int>(m_SlotTex.size()), tp.w, tp.h);
+        if (m_SlotTex.empty()) {
+            m_SlotDone = true;
+            return;
+        }
+    }
+    if (m_SlotRecs.size() >= m_SlotTex.size()) {
+        return;  // 錄滿了，下一張影像開始時寫檔
+    }
+    pl_tex_blit_params bp = {};
+    bp.src = tex;
+    bp.dst = m_SlotTex[m_SlotRecs.size()];
+    bp.src_rc = {0, 0, 0, ew, eyeH, 1};
+    bp.dst_rc = {0, 0, 0, bp.dst->params.w, bp.dst->params.h, 1};
+    bp.sample_mode = PL_TEX_SAMPLE_LINEAR;
+    pl_tex_blit(g, &bp);
+    m_SlotRecs.push_back({pts, step, meta});
+}
+
+// <路徑>.raw＝RGB888 接在一起；<路徑>.txt 每張一行：寬 高 pts 步數 方向（x y z w）位置（x y z）
+void XrVideo::slotFlush()
+{
+    m_SlotDone = true;
+    const QString base = QString::fromStdString(xrdev::slotDumpPath);
+    QFile raw(base + QLatin1String(".raw")), idx(base + QLatin1String(".txt"));
+    const bool ok = raw.open(QIODevice::WriteOnly) && idx.open(QIODevice::WriteOnly | QIODevice::Text);
+    for (size_t i = 0; ok && i < m_SlotRecs.size(); i++) {
+        const QImage img = readbackTexture(m_SlotTex[i], false, 0).convertToFormat(QImage::Format_RGB888);
+        const SlotRec& r = m_SlotRecs[i];
+        for (int y = 0; y < img.height(); y++) {
+            raw.write(reinterpret_cast<const char*>(img.constScanLine(y)), static_cast<qint64>(img.width()) * 3);
+        }
+        idx.write(QString::asprintf("%d %d %lld %d %.7f %.7f %.7f %.7f %.5f %.5f %.5f\n", img.width(), img.height(),
+                                    static_cast<long long>(r.pts), r.step, r.meta.renderRot[0], r.meta.renderRot[1], r.meta.renderRot[2],
+                                    r.meta.renderRot[3], r.meta.renderPos[0], r.meta.renderPos[1], r.meta.renderPos[2]).toLatin1());
+    }
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR] slot dump: %s, %d images", ok ? "done" : "cannot write", static_cast<int>(m_SlotRecs.size()));
+    for (pl_tex& t : m_SlotTex) {
+        pl_tex_destroy(m_Vulkan->gpu, &t);
+    }
+    m_SlotTex.clear();
+    m_SlotRecs.clear();
+}
+
 // 連續傾印的開始訊號（約每 60 張看一次 <dump 路徑>.burst，內容＝張數）。fast＝這一張走 renderSynth（補幀、不分塊）：用快速傾印
 void XrVideo::burstCheckFlag(bool fast)
 {
@@ -3050,6 +3127,9 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
     // server 是「這一幀的影像封包送完之後才送 MV」（§8.2），偶爾會比第一次查詢晚到：合成之前再查一次（extMvTryLookup）
     if (m_BurstFlush) {
         burstFlush();  // dev：快速連續傾印錄滿了，這裡一次讀回寫檔
+    }
+    if (!m_SlotTex.empty() && m_SlotRecs.size() >= m_SlotTex.size()) {
+        slotFlush();  // dev（--vr-dump-slots）
     }
     m_CurExtMv.reset();
     m_CurIsRepeat = false;
@@ -3571,6 +3651,10 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
         burstCheckFlag(m_Config.synth && !tiles);
         if (r2) {
             shotSaveIfPending(tex, frameH);  // 必須在 finishGpu／release 之前
+            slotCapture(tex, frameH, frame->pts, 0, meta);
+            if (synthOk) {
+                slotCapture(tex2, frameH, frame->pts, 1, synthMeta);
+            }
         }
         if (r2 && synthOk && m_BurstLeft > 0) {
             burstWrite(tex, true, frame->pts, false, false, true);  // 種類 5：重送幀續推（必須在 finishGpu／release 之前）
@@ -3858,6 +3942,9 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
     burstCheckFlag(m_Config.synth && !tiles);
     if (rendered) {
         shotSaveIfPending(tex, frameH);  // 必須在 hold 之前（同下面的 dumpTexture）
+        if (!tiles) {
+            slotCapture(tex, frameH, frame->pts, 0, meta);
+        }
     }
     if (rendered && !m_Config.synth && m_BurstLeft > 0) {
         burstWrite(tex, false, frame->pts, true);  // 不補幀：同一張顯示兩次（必須在 hold 之前）
@@ -4203,6 +4290,9 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
         }
         m_DumpsDone++;
     }
+    if (r2 && synthOk && !tiles) {
+        slotCapture(tex2, frameH, frame->pts, synthStep, synthMeta);
+    }
     uint64_t tSynthSubmit = 0;  // §VR-XRLOOP：補幀那一批送出的時刻
     // §VR-LATCH-FLIGHT：這一批不標在途——它做完之後的第二次發布不改 seq，frame thread 等不到它
     const int fin2 = finishGpu(tex2, tSynthSubmit, false);
@@ -4346,6 +4436,9 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
                                                      frame->pts, &okX, &metaX)
                                   : renderSynth(&mapped, &t3, tx, fw, frame->height, hasMeta, meta, frame->pts, &okX, &metaX);
             m_SynthRedraw = false;
+            if (rx && okX && !tiles) {
+                slotCapture(tx, frameH, frame->pts, step, metaX);
+            }
             uint64_t subX = 0;
             if (finishGpu(tx, subX, false) < 0) {
                 alive = false;

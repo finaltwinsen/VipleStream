@@ -420,6 +420,7 @@ namespace platf::flat_nvenc {
       to.vr_mv_fovea_inset_u0 = from.vr_mv_fovea_inset_u0;
       to.vr_mv_tan_w = from.vr_mv_tan_w;
       to.vr_mv_tan_h = from.vr_mv_tan_h;
+      to.vr_mv_ipd_m = from.vr_mv_ipd_m;
       to.vr_mv_cx_l = from.vr_mv_cx_l;
       to.vr_mv_cx_r = from.vr_mv_cx_r;
       to.vr_mv_cy_l = from.vr_mv_cy_l;

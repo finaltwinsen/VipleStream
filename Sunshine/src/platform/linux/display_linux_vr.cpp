@@ -451,6 +451,7 @@ namespace platf::linux_vr {
           eye_ {left, right},
           one_gpu_(one_gpu),
           path_(one_gpu ? "single" : "dual") {
+        rate_.set_dense_cap(::vr::mv_budget::k_dense_cap_bytes);
       }
 
       struct Picture {
@@ -497,7 +498,7 @@ namespace platf::linux_vr {
         notice_ = false;  // 又開始送向量了：還沒送出去的停用標記作廢，不要在之後某張沒有向量的影像上才送
         // 有一隻眼的編碼器剛換卡重開：那張卡上沒有上一張的亮度，換完的第一張又可能就是新畫面（中間沒有等待畫面）
         ref_.require(eye_[0].enc->motion_has_reference(eye_[0].view), eye_[1].enc->motion_has_reference(eye_[1].view));
-        pic.pair = ref_.pair(j.vr_meta->valid, j.vr_meta->rot);
+        pic.pair = ref_.pair(j.vr_meta->valid, j.vr_meta->rot, j.vr_meta->pos);
         rot_skip_ += pic.pair.too_fast ? 1 : 0;
         return pic;
       }
@@ -508,7 +509,9 @@ namespace platf::linux_vr {
           return;  // 左眼沒排進去，這一張兩眼都不送：右眼不必白算；也不要在這裡把左眼的逾時標記清掉，finish() 要靠它分「太忙」與「壞掉」
         }
         if (pic.run) {
-          pic.launched[index] = eye_[index].enc->motion_launch(pic.pair.ok, pic.pair.wvec, eye_[index].view);
+          float move[3];
+          pic.pair.eye_move((index == 0 ? -0.5f : 0.5f) * dev_.vr_mv_ipd_m, move);
+          pic.launched[index] = eye_[index].enc->motion_launch(pic.pair.ok, pic.pair.wvec, move, eye_[index].view);
         }
       }
 
@@ -579,7 +582,7 @@ namespace platf::linux_vr {
         if (ok) {
           fails_ = 0;
           // 兩眼的亮度都換成這一張了：下一張跟它比
-          ref_.set(j.vr_meta->valid, j.vr_meta->rot);
+          ref_.set(j.vr_meta->valid, j.vr_meta->rot, j.vr_meta->pos);
           if (pic.job) {
             encoded = pack(pic, j, r, reduce_ms);
           }
