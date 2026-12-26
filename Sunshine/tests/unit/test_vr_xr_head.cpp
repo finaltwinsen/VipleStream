@@ -195,11 +195,6 @@ namespace {
                       const NoiseBank *noise = nullptr) {
     const int64_t period_us = (int64_t) rows[nrows - 1].t_us + 13889;  // 約一個 72 Hz 週期，接回第一列時樣本時刻仍往前走
     const int64_t total_us = period_us * cycles;
-    int min_tick = 0, max_tick = 0;
-    if (noise) {
-      min_tick = (int) std::floor(-200000.0 * 576.0 / 1e6) - 4;
-      max_tick = (int) std::ceil((double) total_us * 576.0 / 1e6) + 4;
-    }
     px::head_smoother_t sm;
     std::vector<std::array<double, 2>> out;
     std::vector<double> truth_norm;
@@ -636,7 +631,6 @@ TEST(VrXrHead, DisabledAndBadInputs) {
   o.smooth = false;
   px::TrackShm s = make_track(o);
   ASSERT_FALSE(px::head_smooth_on(s));
-  ASSERT_TRUE(same_bits(px::head_pos_at(s, t), px::head_pos_at(s, t)));  // 新公式本身有加速度（下面另驗舊路徑）
   px::head_smoother_t sm;
   ASSERT_TRUE(same_bits(sm.advance(s, t), old_head_pos(s, t)));
 
@@ -647,6 +641,17 @@ TEST(VrXrHead, DisabledAndBadInputs) {
   ASSERT_FALSE(px::head_smooth_on(s));
   ASSERT_TRUE(same_bits(sm.advance(s, t), old_head_pos(s, t)));
   o.acc_writes_match = true;
+
+  // 姿態時刻或要的時刻不知道（0）：不外插，和舊的一樣停在樣本位置（不可以當成樣本舊到底而外插到上限）
+  s = make_track(o);
+  ASSERT_TRUE(px::head_smooth_on(s));
+  const px::HeadVec3 raw {s.pose[0].pos[0], s.pose[0].pos[1], s.pose[0].pos[2]};
+  ASSERT_TRUE(same_bits(px::head_pos_at(s, 0), raw));
+  s.pose_time_ns = 0;
+  ASSERT_TRUE(same_bits(px::head_pos_at(s, t), raw));
+  px::head_smoother_t sm0;
+  ASSERT_TRUE(same_bits(sm0.advance(s, t), raw));
+  ASSERT_LT(sm0.tau_s(), 0.001);
 
   // NaN 加速度：gain 當 0
   o.acc[1] = std::numeric_limits<float>::quiet_NaN();

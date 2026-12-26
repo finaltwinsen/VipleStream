@@ -84,7 +84,8 @@ namespace viple_xr {
 
     inline HeadVec3 head_pos_fields(const float pos[3], const float vel[3], const float acc[3], float gain, int64_t pose_time_ns, int64_t t_ns) {
       const double raw_e = ((double) t_ns - (double) pose_time_ns) * 1e-9;
-      const bool time_ok = std::isfinite(raw_e);
+      // 時刻不知道（0）就不外插，跟舊的 predict_pose 一樣；不擋的話會當成樣本舊到底、一路外插到上限
+      const bool time_ok = t_ns > 0 && pose_time_ns > 0 && std::isfinite(raw_e);
       const double e = time_ok ? std::max(raw_e, kHeadExtrapMin) : 0.0;
       double ec = e;
       if (e > kHeadTaperStart) {
@@ -260,7 +261,7 @@ namespace viple_xr {
   }
 
   inline void head_smoother_t::stat_note_frame_(const head_sample_t &s, int64_t t_ns, bool on, const HeadVec3 &off, double tau) {
-    const double e_ms = (((double) t_ns - (double) s.pose_time_ns) * 1e-9) * 1000.0;
+    const double e_ms = s.pose_time_ns > 0 ? (((double) t_ns - (double) s.pose_time_ns) * 1e-9) * 1000.0 : 0.0;
     const double em = std::isfinite(e_ms) ? e_ms : 0.0;
     if (stat_frames_ == 0 || em > stat_extrap_max_ms_) stat_extrap_max_ms_ = em;
     const double eb = std::clamp(em, 0.0, (double) (kHistN - 1) * kExtrapBucketMs);
@@ -329,7 +330,7 @@ namespace viple_xr {
       clear_cache_();
     }
 
-    const double e_s = ((double) t_ns - (double) cur.pose_time_ns) * 1e-9;
+    const double e_s = cur.pose_time_ns > 0 ? ((double) t_ns - (double) cur.pose_time_ns) * 1e-9 : 0.0;
     if (!have_frame_) {
       e_avg_ = std::isfinite(e_s) ? e_s : 0.0;  // 第一筆直接採用
     } else {
