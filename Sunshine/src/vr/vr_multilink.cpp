@@ -332,6 +332,9 @@ namespace vr::multilink {
     std::atomic<uint64_t> mv_tx_chunks {0};
     std::atomic<uint64_t> mv_tx_bytes {0};
     std::atomic<uint64_t> mv_not_ready {0};
+    std::atomic<uint64_t> mv_not_ready_timeout {0};  ///< 等待逾時（期限內 state 仍 pending）
+    std::atomic<uint64_t> mv_not_ready_failed {0};  ///< 失敗（state=failed，或 ready 但 compressed 為空）
+    std::atomic<uint64_t> mv_wait_max_us {0};  ///< 上次印 10s 行以來實際等待的最大值（µs）；印完 exchange(0)
     std::atomic<uint64_t> mv_too_big {0};
     std::atomic<uint64_t> mv_sock_err {0};
     clock::time_point mv_log_prev {};
@@ -339,6 +342,8 @@ namespace vr::multilink {
     uint64_t mv_tx_chunks_prev = 0;
     uint64_t mv_tx_bytes_prev = 0;
     uint64_t mv_not_ready_prev = 0;
+    uint64_t mv_not_ready_timeout_prev = 0;
+    uint64_t mv_not_ready_failed_prev = 0;
     uint64_t mv_too_big_prev = 0;
     uint64_t mv_sock_err_prev = 0;
 
@@ -2142,9 +2147,25 @@ namespace vr::multilink {
     return sent_dgrams;
   }
 
-  void hub_t::note_mv_not_ready() {
+  void hub_t::note_mv_not_ready(bool failed) {
     if (impl_) {
       impl_->mv_not_ready.fetch_add(1, std::memory_order_relaxed);
+      if (failed) {
+        impl_->mv_not_ready_failed.fetch_add(1, std::memory_order_relaxed);
+      } else {
+        impl_->mv_not_ready_timeout.fetch_add(1, std::memory_order_relaxed);
+      }
+    }
+  }
+
+  void hub_t::note_mv_wait(uint64_t wait_us) {
+    if (!impl_) {
+      return;
+    }
+    // 只留最大值：CAS 更新，和同一時刻 maybe_log_mv_tx() 的 exchange(0) 不會把值蓋掉或漏記
+    auto &max_us = impl_->mv_wait_max_us;
+    uint64_t cur = max_us.load(std::memory_order_relaxed);
+    while (wait_us > cur && !max_us.compare_exchange_weak(cur, wait_us, std::memory_order_relaxed)) {
     }
   }
 
@@ -2170,6 +2191,9 @@ namespace vr::multilink {
     const uint64_t chunks = m.mv_tx_chunks.load(std::memory_order_relaxed);
     const uint64_t bytes = m.mv_tx_bytes.load(std::memory_order_relaxed);
     const uint64_t not_ready = m.mv_not_ready.load(std::memory_order_relaxed);
+    const uint64_t not_ready_timeout = m.mv_not_ready_timeout.load(std::memory_order_relaxed);
+    const uint64_t not_ready_failed = m.mv_not_ready_failed.load(std::memory_order_relaxed);
+    const uint64_t wait_max_us = m.mv_wait_max_us.exchange(0, std::memory_order_relaxed);
     const uint64_t too_big = m.mv_too_big.load(std::memory_order_relaxed);
     const uint64_t sock_err = m.mv_sock_err.load(std::memory_order_relaxed);
 
@@ -2177,6 +2201,9 @@ namespace vr::multilink {
                     << " chunks=" << (chunks - m.mv_tx_chunks_prev)
                     << " bytes=" << (bytes - m.mv_tx_bytes_prev)
                     << " notReady=" << (not_ready - m.mv_not_ready_prev)
+                    << " (timeout=" << (not_ready_timeout - m.mv_not_ready_timeout_prev)
+                    << " failed=" << (not_ready_failed - m.mv_not_ready_failed_prev) << ")"
+                    << " waitMaxUs=" << wait_max_us
                     << " tooBig=" << (too_big - m.mv_too_big_prev)
                     << " sockErr=" << (sock_err - m.mv_sock_err_prev);
 
@@ -2184,6 +2211,8 @@ namespace vr::multilink {
     m.mv_tx_chunks_prev = chunks;
     m.mv_tx_bytes_prev = bytes;
     m.mv_not_ready_prev = not_ready;
+    m.mv_not_ready_timeout_prev = not_ready_timeout;
+    m.mv_not_ready_failed_prev = not_ready_failed;
     m.mv_too_big_prev = too_big;
     m.mv_sock_err_prev = sock_err;
   }

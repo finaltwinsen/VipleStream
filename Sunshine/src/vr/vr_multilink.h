@@ -156,8 +156,12 @@ namespace vr::multilink {
      */
     int send_mv(uint32_t videoFrameIndex, uint8_t frameStep, uint16_t gainQ10, std::string_view stream);
 
-    /// §VR-GAME-MV：記錄一次影像廣播執行緒等待 MV 壓縮工作逾時（wait_ready 失敗或結果為空）
-    void note_mv_not_ready();
+    /// §VR-GAME-MV：記錄一次影像廣播執行緒等待 MV 壓縮工作沒拿到結果（notReady 總數）；
+    /// failed＝失敗（state=failed，或 ready 但 compressed 為空），false＝逾時。實際等待時間用 note_mv_wait() 另記。
+    void note_mv_not_ready(bool failed = false);
+
+    /// §VR-GAME-MV：記錄一次等待 MV 壓縮工作的實際耗時（µs；成功、逾時、失敗都算），給 [VIPLE-VR-MV-TX] 10s 的 waitMaxUs。
+    void note_mv_wait(uint64_t wait_us);
 
     /// §VR-GAME-MV：每 10 秒輸出一行 [VIPLE-VR-MV-TX] 統計（由 videoBroadcastThread 呼叫）
     void maybe_log_mv_tx();

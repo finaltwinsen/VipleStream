@@ -9887,10 +9887,21 @@ namespace stream {
         }
 
         // §VR-GAME-MV（M-MV2）：這一幀影像封包送完後，若附帶了遊戲內 MV 且 hub 協商了 F_GAME_MV，
-        // 等待壓縮工作最多 2 ms；完成且非空就切塊加密送出，逾時或失敗計數 notReady。每 10 秒印一次 [VIPLE-VR-MV-TX]。
+        // 等待壓縮工作最多 4 ms（Linux；Windows 維持 2 ms，見 vr_game_mv_job.h 的 sleep 粒度說明）；
+        // 完成且非空就切塊加密送出，逾時與失敗分開計數（ready 但 compressed 為空算失敗），
+        // 這次實際等多久也記給 [VIPLE-VR-MV-TX] 10s 的 waitMaxUs。每 10 秒印一次該行。
         if (vr_links && (vr_links->features() & VIPLE_VR_LINK_F_GAME_MV)) {
           if (packet->vr_meta.game_mv) {
-            if (packet->vr_meta.game_mv->wait_ready(2ms) && !packet->vr_meta.game_mv->compressed.empty()) {
+#ifdef _WIN32
+            constexpr auto mv_wait_limit = 2ms;
+#else
+            constexpr auto mv_wait_limit = 4ms;
+#endif
+            const auto mv_wait_begin = std::chrono::steady_clock::now();
+            const auto mv_state = packet->vr_meta.game_mv->wait_state(mv_wait_limit);
+            const auto mv_wait_elapsed = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - mv_wait_begin).count();
+            vr_links->note_mv_wait(static_cast<uint64_t>(mv_wait_elapsed > 0 ? mv_wait_elapsed : 0));
+            if (mv_state == video::vr_game_mv_job_t::wait_state_t::ready && !packet->vr_meta.game_mv->compressed.empty()) {
               const auto &comp = packet->vr_meta.game_mv->compressed;
               vr_links->send_mv(
                 (uint32_t) packet->frame_index(),
@@ -9899,7 +9910,8 @@ namespace stream {
                 std::string_view {(const char *) comp.data(), comp.size()}
               );
             } else {
-              vr_links->note_mv_not_ready();
+              // 逾時與失敗分開記；ready 但結果為空是壓縮失敗，不算逾時
+              vr_links->note_mv_not_ready(mv_state != video::vr_game_mv_job_t::wait_state_t::timeout);
             }
           } else if (packet->vr_meta.game_mv_meta.repeat_marker) {
             // §VR-GAMEMV-HOLD：重送的舊遊戲幀，送 12 B codec 標頭標記（無資料）

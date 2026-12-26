@@ -243,14 +243,19 @@ namespace vr::mv_dual {
 
   // ── 預算 ───────────────────────────────────────────────
 
-  /// 影像送出之後幾 ms 內向量要好。送出端最多等 2 ms（stream.cpp 的 wait_ready），影像封包送完本身還要一點時間；
-  /// 比這個晚的向量多半沒上車，頭盔那一格就不補
+  /// 影像送出之後幾 ms 內向量要好。送出端最多等 2 ms（Windows；Linux 4 ms，stream.cpp 的 wait_state），
+  /// 影像封包送完本身還要一點時間；比這個晚的向量多半沒上車，頭盔那一格就不補。
+  /// Linux 等得比較久（3～4 ms 的向量仍會送出），門檻跟著放到 4 ms；Windows 維持 2 ms／3 ms 不變。
+#ifdef _WIN32
   constexpr double k_late_ms = 3.0;
+#else
+  constexpr double k_late_ms = 4.0;
+#endif
 
   /// 編碼執行緒在影像送出之後最多等兩張卡幾 ms（兩眼合計）。下一張的編碼排在這後面：GPU 被遊戲佔住時寧可放棄這一張的
-  /// 向量，也不讓影像變慢。比 k_late_ms 大：到期的張一定也算「來不及」，一直這樣就照超標的規則停用
+  /// 向量，也不讓影像變慢。不低於 k_late_ms：Windows 是 4 > 3；Linux 同為 4，內部等滿期限時 slow 已經算 late
   constexpr double k_wait_max_ms = 4.0;
-  static_assert(k_wait_max_ms > k_late_ms);
+  static_assert(k_wait_max_ms >= k_late_ms);
 
   /// 一張的成本（ms）。編碼執行緒在影像送出之後才等 GPU 做完、合併、壓縮；gpu_ms＝both_eyes_gpu_ms()
   constexpr double picture_cost_ms(double gpu_ms, double wait_ms, double pack_ms) {
@@ -266,7 +271,7 @@ namespace vr::mv_dual {
 
   /**
    * §VR-MV-AFTER-SEND：SteamVR 那條路（Windows 的 vr_fruc_mv.cpp）用的「來不及」窗口。
-   * 向量的收尾在影像送出之後才做，送出端最多等 2 ms：比 k_late_ms 晚好的向量算完也沒人送，頭盔那一格不補，
+   * 向量的收尾在影像送出之後才做，送出端最多等 2 ms（Windows；Linux 4 ms，k_late_ms 分別是 3／4 ms）：比 k_late_ms 晚好的向量算完也沒人送，頭盔那一格不補，
    * 下一格沒有參考也不補。一秒一個窗口，超過四分之一來不及就把這一秒當成成本超標；呼叫端接在原本
    * 「連續超標 15 秒就停用」的規則上（跟 budget_monitor_t 同一個比例）。時間由呼叫端給（秒，單調遞增）。
    */

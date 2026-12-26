@@ -779,8 +779,8 @@ namespace platf::dxgi {
 
     const int eff_fps = std::max(15, (live_fps_ > 0 ? live_fps_ : cfg_.fps) / std::max(1, enc_div));
     const double interval_ms = 1000.0 / static_cast<double>(eff_fps);
-    // §VR-MV-AFTER-SEND：這段收尾現在排在影像送出之後，cpu_ms 就是「影像送出到向量好」。送出端最多等 2 ms
-    // （stream.cpp 的 wait_ready），比 k_late_ms 晚的向量算完也沒人送；門檻（一張間隔的四成）比這個寬，
+    // §VR-MV-AFTER-SEND：這段收尾現在排在影像送出之後，cpu_ms 就是「影像送出到向量好」。Windows 送出端最多等 2 ms
+    // （stream.cpp 的 wait_state；Linux 是 4 ms），比 k_late_ms 晚的向量算完也沒人送；門檻（一張間隔的四成）比這個寬，
     // 中間那一段每張都白算、頭盔卻一直等不到。一秒內超過四分之一來不及就算超標，照下面 15 秒的規則停用，讓頭盔自己估
     const bool too_late = late_win_.on_picture(std::chrono::duration<double>(now.time_since_epoch()).count(), cpu_ms);
     if (late_win_.restarted) {
@@ -936,7 +936,7 @@ namespace platf::dxgi {
       return;
     }
 
-    // 剛才的收尾如果觸發了停用，通知不在這裡送：這一張多半已經超過送出端等待的 2 ms，塞進來幾乎一定沒人讀，
+    // 剛才的收尾如果觸發了停用，通知不在這裡送：這一張多半已經超過 Windows 送出端等待的 2 ms，塞進來幾乎一定沒人讀，
     // 之後又不再估、也就不會再有機會送。留給下一張的 begin_job()，它在影像送出前就是 ready，一定送得到。
     // 這一張照送剛算好的向量
     std::vector<uint8_t> comp;
