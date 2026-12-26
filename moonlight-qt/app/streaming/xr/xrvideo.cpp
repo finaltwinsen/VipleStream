@@ -4376,7 +4376,7 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
         }
         flushSwLocked();
     }
-    // §VR-SYNTH-TIMELINE：下一張還沒到、時間軸已經快走到下一格 → 用同一張再多推一格（最多 kMaxStep 格）。
+    // §VR-SYNTH-TIMELINE：下一張還沒到、時間軸已經快走到下一格 → 用同一張再多推一格（最多 kMaxStep＝5 格，執行期由 maxStep 限制）。
     // 等到非開始畫不可才畫；期間有新影像就馬上放掉這一張。dev 傾印的場次不做（讀回的時機以每張一次為準）
     bool alive = true;
     if (timeline && r2 && synthOk && fin2 > 0 && m_Config.dumpPath.isEmpty()) {
@@ -6118,8 +6118,8 @@ bool XrVideo::uploadServerMv(const vrgamemv::Frame& f, const float d[4], const f
     tp.format = fmt;
     tp.sampleable = true;
     tp.host_writable = true;
-    m_SrvTexValid = false;
-    if (fmt == nullptr || !pl_tex_recreate(g, &m_SrvMvTex, &tp)) {
+    if (fmt == nullptr) {
+        // 格式不成立：照原本失敗處理
         m_ExtMvFailed = true;
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-FRUC-SRV] RG16F MV texture (%dx%d) unavailable", gw, gh);
         vrgamemv::Ring::instance().noteUpload(false);
@@ -6200,11 +6200,21 @@ bool XrVideo::uploadServerMv(const vrgamemv::Frame& f, const float d[4], const f
     m_SrvPrevIndex = m_ExtMvFrameIndex;
     m_SrvPrevValid = m_HaveExtMvFrameIndex;
     if (!check) {
-        // §VR-SYNTH-SRVREF：沒有核對過的向量不拿來補。這一份已經留給下一張核對；貼圖不必上傳
+        // §VR-SYNTH-SRVREF：沒有核對過的向量不拿來補。這一份已經留給下一張核對；貼圖不必上傳。
+        // 貼圖（與 m_SrvTexValid）留在這裡不動：下一張說不定要沿用裡面上一份核對過的向量。
         m_SrvNoRef.fetch_add(1, std::memory_order_relaxed);
         if (noRef != nullptr) {
             *noRef = true;
         }
+        return false;
+    }
+    // 真的要上傳這一張了才作廢舊貼圖並重建（失敗時旗標保持 false）。只把旗標留著不夠：網格尺寸改變時
+    // pl_tex_recreate 會把舊內容作廢，所以重建也必須在「noRef 返回」之後，不可以提前做。
+    m_SrvTexValid = false;
+    if (!pl_tex_recreate(g, &m_SrvMvTex, &tp)) {
+        m_ExtMvFailed = true;
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-FRUC-SRV] RG16F MV texture (%dx%d) unavailable", gw, gh);
+        vrgamemv::Ring::instance().noteUpload(false);
         return false;
     }
     for (size_t i = 0; i < cells; ++i) {
@@ -6254,8 +6264,11 @@ bool XrVideo::tryFastServerMv(bool hasMeta, const VIPLE_VR_FRAME_META& meta, int
             // §VR-MV-WAIT：等過了還是沒到 → 沿用前一兩張的（假設速度沒變；頭部轉動主機已經扣掉，不受影響）。
             // 重複同一張在快速移動時看得出來，推的量差一點看不太出來
             float dr[4];
-            if (!m_CurIsRepeat && !m_SrvMvHostOff && timelineOn() && m_SrvTexValid && m_HaveExtMvFrameIndex &&
-                m_ExtMvFrameIndex - m_SrvTexIndex <= 2u && synthPair(hasMeta, meta, pts, dr) == PairVerdict::Ok) {
+            const bool reuseBase = xrsynth::srvReuseUsable(timelineOn(), m_SrvTexValid, m_HaveExtMvFrameIndex, m_ExtMvFrameIndex,
+                                                           m_SrvTexIndex, m_CurIsRepeat, m_SrvMvHostOff, true);
+            if (reuseBase && xrsynth::srvReuseUsable(timelineOn(), m_SrvTexValid, m_HaveExtMvFrameIndex, m_ExtMvFrameIndex,
+                                                     m_SrvTexIndex, m_CurIsRepeat, m_SrvMvHostOff,
+                                                     synthPair(hasMeta, meta, pts, dr) == PairVerdict::Ok)) {
                 stats.noteFallback(vrgamemv::Fallback::NoData);
                 m_MvReuse.fetch_add(1, std::memory_order_relaxed);
                 m_PrevThumbsGray = grayThumbs;
@@ -6300,7 +6313,20 @@ bool XrVideo::tryFastServerMv(bool hasMeta, const VIPLE_VR_FRAME_META& meta, int
     bool noRef = false;
     if (!uploadServerMv(*m_CurExtMv, d, centre, refW, &noRef)) {
         if (noRef) {
-            // §VR-SYNTH-SRVREF：這一份沒有主機前一張的向量可以核對 → 這一張不補（那一格重複顯示真的影像）。
+            // §VR-SYNTH-SRVREF：這一份沒有主機前一張的向量可以核對。貼圖裡若還留著前一兩張核對過的向量
+            // （中間缺一份時是第 n−1 張），而且時間軸開著、這一張與上一張的配對成立（synthPair 已經 Ok），
+            // 就沿用那一份（速度相近的假設），不要整張不補：不補會停一格再跳兩格，下一張自己的向量到了
+            // 卻又沒有第 n 份可以核對。新到的這一份已經留給下一張核對（uploadServerMv 存好了）；m_PairSpan
+            // 保留這一組的值（位移場仍是主機相鄰兩張之間的量，extrapolateK 的 perHostFrame 要為真）。
+            if (xrsynth::srvReuseUsable(timelineOn(), m_SrvTexValid, m_HaveExtMvFrameIndex, m_ExtMvFrameIndex, m_SrvTexIndex,
+                                        m_CurIsRepeat, m_SrvMvHostOff, true)) {
+                stats.noteFallback(vrgamemv::Fallback::Cadence);
+                m_MvReuse.fetch_add(1, std::memory_order_relaxed);
+                m_PrevThumbsGray = grayThumbs;
+                m_FlowExternal = true;
+                return true;
+            }
+            // 沒有可以沿用的 → 這一張不補（那一格重複顯示真的影像）。
             // 不退回頭盔自己估：那一條在這種時候同樣沒有上一張可以比（縮圖只在沒有主機向量的張才畫）
             stats.noteFallback(vrgamemv::Fallback::Cadence);
             m_PairSpan = 0.0f;
@@ -9203,9 +9229,9 @@ std::function<std::string()> XrVideo::takeStatsDeferred()
         if (d.synth && d.tl) {
             // §VR-SYNTH-TIMELINE（行尾再新增；說明在 docs/log_tags.md）
             const xrtl::Cadence& c = d.cad;
-            out += QStringLiteral(" | timeline even=%1/%2 stuck=%3 back=%4 jump=%5 shown=%6,%7,%8,%9")
+            out += QStringLiteral(" | timeline even=%1/%2 stuck=%3 back=%4 jump=%5 shown=%6,%7,%8,%9,%10,%11")
                        .arg(c.even).arg(c.total).arg(c.stuck).arg(c.back).arg(c.jump)
-                       .arg(c.step[0]).arg(c.step[1]).arg(c.step[2]).arg(c.step[3]).toStdString();
+                       .arg(c.step[0]).arg(c.step[1]).arg(c.step[2]).arg(c.step[3]).arg(c.step[4]).arg(c.step[5]).toStdString();
             out += QStringLiteral(" ahead=%1 adj=%2/%3 extra=%4 mvWait=%5/%6 max=%7us mvReuse=%8")
                        .arg(d.tlDelay).arg(d.tlUp).arg(d.tlDown).arg(d.tlExtra).arg(d.mvWaitHit).arg(d.mvWaitN).arg(d.mvWaitMaxUs)
                        .arg(d.mvReuse).toStdString();

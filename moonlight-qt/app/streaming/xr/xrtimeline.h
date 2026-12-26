@@ -5,24 +5,31 @@
 // 720 張，有 80～200 張沒顯示過，每 15 秒約 500 格是多停的——補出來的影像都有，節拍卻是亂的，看起來仍然一頓一頓。
 //
 // 現在固定一條時間軸：每個顯示格的內容時刻＝這一格的序號 − 落後量 D（單位都是顯示格）。真的影像有自己的內容時刻 c（由主機的
-// Present 時戳算），補出來的影像是 c＋1、c＋2、c＋3（往前推 0.5、1、1.5 個串流週期）。每格從手上的影像挑內容時刻最接近的：
+// Present 時戳算），補出來的影像是 c＋1、c＋2、c＋3、c＋4、c＋5（往前推 0.5～2.5 個串流週期）。每格從手上的影像挑內容時刻最接近的：
 //   - 晚到：先用上一張多推一格、兩格，不重複同一張；晚到的那一張來了以後直接接在時間軸該在的位置，不從頭顯示。
 //   - 早到：先把上一張補出來的那一格顯示完。
 // D 由最近的到達情形決定：慢規則每 36 張看一次、一次一格；連續 2 張往同一邊走就走快速規則，延遲慢慢漲落時才跟得上。
 // 原本快速規則要連續 14 張才動，一次 85 ms 的漲落理論上只該付約 25 格不均，實際卻付了 160～180 格：調得比漲落慢，
 // 中間就一直落後。兩個方向都要快——只快一邊，停頓後降回來時還是會留下第二輪的停與跳。
 //
+// 最多往前推的格數原本是 3：晚到超過三格時只能凍住（重複顯示真的那一張），是剩下不均的最大來源。離線拿頭盔錄到的真影像
+// 比過：對 6 格後的真影像，會動的地方的誤差（停在真的那一張＝100）凍在第 3 步是 63～65、推到第 5 步是 44～52；加到 6
+// 幾乎沒有再多。所以 kMaxStep 改成 5，另外留 maxStep 這個執行期上限（--vr-test-max-step）給同一支程式做新舊對照。
+//
 // 純邏輯：不依賴 OpenXR／Qt／libplacebo，沒有鎖；tests/xr_synth_auto/timeline_test.cpp 直接測（含整條流程的模擬）。
 #pragma once
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 
 namespace xrtl {
 
-constexpr int kMaxStep = 3;               // 最多往前推幾格（3 格＝1.5 個串流週期；再遠位移就不可信了）
+constexpr int kMaxStep = 5;               // 最多往前推幾格（5 格＝2.5 個串流週期；6 格幾乎沒有再改善）
+// 執行期上限（夾在 1～kMaxStep；預設 kMaxStep）：dev 的 --vr-test-max-step 調它，同一支程式才能新舊對照
+inline std::atomic<int> maxStep{kMaxStep};
 constexpr int64_t kNone = INT64_MIN / 4;  // 沒有內容時刻
 
 // 串流影像的內容時刻（顯示格）。影像 render thread 每張呼叫一次。只累加相鄰兩張的差（各自取整數），主機與頭盔的時鐘差不會累積成
@@ -196,14 +203,15 @@ inline int pick(const Image* im, int n, int64_t want, int64_t last)
 // done＝已經補過的最大步數（0＝還沒）、wantNext＝趕得上的最近一格要的內容時刻（不知道時給 kNone）
 inline int nextStep(int64_t content, int done, int64_t wantNext)
 {
-    if (done >= kMaxStep) {
+    const int cap = std::clamp(maxStep.load(std::memory_order_relaxed), 1, kMaxStep);
+    if (done >= cap) {
         return 0;
     }
     int64_t s = done + 1;
     if (wantNext != kNone) {
         s = std::max<int64_t>(s, wantNext - content);
     }
-    return static_cast<int>(std::min<int64_t>(s, kMaxStep));
+    return static_cast<int>(std::min<int64_t>(s, cap));
 }
 
 // 顯示格的記錄（給 render thread 算期限用）：lastLatchUs＝上一次挑影像的時刻、want＝那一格要的內容時刻

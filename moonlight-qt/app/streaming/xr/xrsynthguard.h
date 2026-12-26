@@ -438,6 +438,19 @@ namespace xrsynth {
         return p;
     }
 
+    /// 這一張沒有自己的向量可上傳（向量沒到，或到了卻沒有前一張可以核對）時，可不可以沿用貼圖裡還留著的那一份。
+    /// timelineOn＝時間軸開著（沿用要走時間軸的合成路線）；texValid＝貼圖裡還有一份有效的向量；
+    /// haveIndex／frameIndex＝這一張的幀號；texIndex＝貼圖裡那一份的幀號；repeatFrame＝這一張是重送的舊遊戲幀；
+    /// hostOff＝主機停用了向量；pairOk＝synthPair() 已經判定這一張與上一張連續而且沒有轉頭過大。
+    /// 幀號差用 uint32_t 相減：索引回繞時（0xFFFFFFFF → 0）仍然是 1、2，不會變成很大的數。
+    /// 差到 2＝中間只缺一份（第 n 份沒到、第 n+1 份到了），正好是這條規則要救的情況；再舊的速度與內容都對不上，不沿用。
+    inline bool srvReuseUsable(bool timelineOn, bool texValid, bool haveIndex, uint32_t frameIndex, uint32_t texIndex,
+                               bool repeatFrame, bool hostOff, bool pairOk)
+    {
+        return timelineOn && texValid && haveIndex && static_cast<uint32_t>(frameIndex - texIndex) <= 2u &&
+               !repeatFrame && !hostOff && pairOk;
+    }
+
     /// 主機協力向量的網格（兩眼並排、均勻空間；值×unit＝整張並排影像的 UV 位移，上一張的位置 − 這一張的位置 − 頭部轉動）
     struct MvGrid {
         const int16_t* vx = nullptr;

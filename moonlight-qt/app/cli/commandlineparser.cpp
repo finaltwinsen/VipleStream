@@ -7,6 +7,7 @@
 #include "streaming/vr/vruplinkreplay.h"    // dev：--vr-synthetic-uplink-replay 的格式
 #include "streaming/vr/vrlaunchparams.h"   // §VR-EMU-FOV：--vr-fov
 #include "streaming/xr/xrdevknobs.h"        // §VR-FOVEA-REPROJ：--vr-fovea-layers、--vr-test-pose-offset（header-only，不依賴 OpenXR）
+#include "streaming/xr/xrtimeline.h"        // §VR-SYNTH-TIMELINE：--vr-test-max-step
 #include "streaming/vr/vrgamemv.h"
 #include "streaming/xr/xrlatchstats.h"      // §VR-LDIAG：--vr-test-jitter 的格式檢查（header-only，不依賴 OpenXR）
 
@@ -845,7 +846,8 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
                           "worn | light | early[=<baseUs>:<permille>] | scan=<maxUs> | wan[=<sigmaUs>:<stallMs>:<everyMs>] (delays the arrival "
                           "itself: spread plus stalls that end in a burst), optionally followed by "
                           ",shift=<startSec>:<us>:<durSec> and ,seed=<n>");
-    parser.addValueOption("vr-test-synth-step", "(dev) PCVR frame synthesis: always project N refreshes ahead (1-3, not saved)");
+    parser.addValueOption("vr-test-synth-step", "(dev) PCVR frame synthesis: always project N refreshes ahead (1-5, not saved)");
+    parser.addValueOption("vr-test-max-step", "(dev) PCVR frame synthesis: cap the timeline at N refreshes ahead (1-5, not saved)");
     parser.addValueOption("vr-dump-slots", "(dev) PCVR: record the left eye of every image handed to the headset: <path>[,<start sec>[,<count>]] "
                           "(default 25 s, 700 images; not saved). Order them with the .display.txt of --dump-bitstream");
     parser.addValueOption("vr-test-mv-late", "(dev) PCVR: make the host's motion vectors show up N microseconds late (0-20000, not saved)");
@@ -1338,7 +1340,10 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
                                : v == "quad" ? xrdev::YuvDirectQuad : xrdev::YuvDirectOn, std::memory_order_relaxed);
     }
     if (parser.isSet("vr-test-synth-step")) {
-        xrdev::testSynthStep.store(std::clamp(parser.value("vr-test-synth-step").toInt(), 0, 3), std::memory_order_relaxed);
+        xrdev::testSynthStep.store(std::clamp(parser.value("vr-test-synth-step").toInt(), 0, 5), std::memory_order_relaxed);
+    }
+    if (parser.isSet("vr-test-max-step")) {
+        xrtl::maxStep.store(std::clamp(parser.value("vr-test-max-step").toInt(), 1, xrtl::kMaxStep), std::memory_order_relaxed);
     }
     if (parser.isSet("vr-dump-slots")) {
         const QStringList v = parser.value("vr-dump-slots").split(QLatin1Char(','));

@@ -253,8 +253,15 @@ int main()
         CHECK(nextStep(10, 0, 9) == 1);
         CHECK(nextStep(10, 0, 12) == 2);
         CHECK(nextStep(10, 1, 11) == 2);
-        CHECK(nextStep(10, 0, 40) == 3);
-        CHECK(nextStep(10, 3, 40) == 0);
+        CHECK(nextStep(10, 0, 40) == 5);
+        CHECK(nextStep(10, 5, 40) == 0);
+        CHECK(nextStep(10, 3, 14) == 4);
+        {   // 執行期上限：--vr-test-max-step 調回 3 時，同一支程式回到舊上限
+            const int saved = maxStep.load();
+            maxStep.store(3);
+            CHECK(nextStep(10, 0, 40) == 3);
+            maxStep.store(saved);
+        }
         Latch l; CHECK(l.wantAfter(5) == kNone); CHECK(l.whenUs(5) == 0);
         l.us = 100000; l.periodUs = 7000; l.want = 50;
         CHECK(l.wantAfter(100001) == 51); CHECK(l.wantAfter(107000) == 51); CHECK(l.wantAfter(107001) == 52);
@@ -306,8 +313,8 @@ int main()
                     a.even, 100.0 - a.even, a.stuck, a.jump, a.back, static_cast<long long>(a.d));
         std::printf("tri 140 ms     timeline even=%5.1f%% uneven=%5.1f%% stuck=%4.1f jump=%4.1f back=%4.1f D=%lld\n",
                     b.even, 100.0 - b.even, b.stuck, b.jump, b.back, static_cast<long long>(b.d));
-        CHECK(100.0 - a.even <= 8.0);
-        CHECK(100.0 - b.even <= 10.0);
+        CHECK(100.0 - a.even <= 4.0);
+        CHECK(100.0 - b.even <= 5.0);
     }
     {   // 每 10 秒停 190 ms 再一次到齊（防退步）
         const Out a = simulate(true, 0, 0, 0, 7, 120, stop190);
@@ -322,8 +329,8 @@ int main()
                     a.even, 100.0 - a.even, a.stuck, a.jump, a.back, static_cast<long long>(a.d));
         std::printf("replay Q2      timeline even=%5.1f%% uneven=%5.1f%% stuck=%4.1f jump=%4.1f back=%4.1f D=%lld\n",
                     b.even, 100.0 - b.even, b.stuck, b.jump, b.back, static_cast<long long>(b.d));
-        CHECK(100.0 - a.even <= 27.0);
-        CHECK(100.0 - b.even <= 27.0);
+        CHECK(100.0 - a.even <= 12.0);
+        CHECK(100.0 - b.even <= 12.0);
     }
     std::printf(g_Fail ? "timeline_test: %d FAILED\n" : "timeline_test: all passed\n", g_Fail);
     return g_Fail ? 1 : 0;

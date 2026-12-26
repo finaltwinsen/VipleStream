@@ -290,6 +290,28 @@ int main()
         CHECK(newHeld == 1, "only the frame after the LOST vectors (105) is held; skipped/overwritten ones are checked via the ring");
         CHECK(newPushed == 4, "101, 103, 107 and 108 are still synthesized (100 has no previous frame)");
 
+        // §VR-SYNTH-SRVREF：沒有自己的向量可上傳（向量沒到，或到了卻沒有前一張可以核對）時，貼圖裡上一份還能不能沿用
+        {
+            using xrsynth::srvReuseUsable;
+            // 中間缺一份：第 101 張向量沒到，第 102 張自己的到了卻沒得核對，貼圖裡還是第 100 張核對過的 → 沿用
+            CHECK(srvReuseUsable(true, true, true, 102u, 100u, false, false, true), "one missing frame: reuse the texture's earlier field");
+            // 連缺兩份：貼圖是第 100 張、現在第 103 張 → 差 3，太舊不沿用
+            CHECK(!srvReuseUsable(true, true, true, 103u, 100u, false, false, true), "two missing frames: too old to reuse");
+            // 索引回繞：0xFFFFFFFF → 1 差 2 可以沿用；0xFFFFFFFE → 1 差 3 不可以（無符號相減）
+            CHECK(srvReuseUsable(true, true, true, 1u, 0xFFFFFFFFu, false, false, true), "index wrap: two frames apart is still reuse");
+            CHECK(!srvReuseUsable(true, true, true, 1u, 0xFFFFFFFEu, false, false, true), "index wrap: three frames apart is too old");
+            CHECK(srvReuseUsable(true, true, true, 0u, 0xFFFFFFFEu, false, false, true), "index wrap through zero: two frames apart");
+            // 貼圖無效（重建失敗或從沒上傳過）→ 不沿用
+            CHECK(!srvReuseUsable(true, false, true, 102u, 100u, false, false, true), "invalid texture: no reuse");
+            // 時間軸關著 → 不沿用（走原本的路）
+            CHECK(!srvReuseUsable(false, true, true, 102u, 100u, false, false, true), "timeline off: no reuse");
+            // 沒有幀號、重送幀、主機停用、配對不成立都不沿用（和「向量沒到」那條共用同一個函式）
+            CHECK(!srvReuseUsable(true, true, false, 102u, 100u, false, false, true), "no frame index: no reuse");
+            CHECK(!srvReuseUsable(true, true, true, 102u, 100u, true, false, true), "repeat frame: no reuse");
+            CHECK(!srvReuseUsable(true, true, true, 102u, 100u, false, true, true), "host turned vectors off: no reuse");
+            CHECK(!srvReuseUsable(true, true, true, 102u, 100u, false, false, false), "pair not consecutive / turned too far: no reuse");
+        }
+
         // 靜止的選單整塊被配錯（上一份那裡是 0）：核對後整塊歸零；沒核對就是整塊被推走
         const int W = 64, H = 16;
         const float unit = 1.0f / 4096.0f;  // 64 單位＝1 格

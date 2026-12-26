@@ -3704,10 +3704,10 @@ client 早問、重問的補包也會被算進去（`pacing auto: on` 的視窗�
   `ring`＝補幀輪流用幾條 swapchain（共用四條時 4；非共用 1＝2.0.438 以前的單一條）；`reuseReal`＝改寫的那一塊**真的被 xrEndFrame 送出過**、離最後一次送出
   不到 0.5／0.75／1 個顯示週期的次數（frame thread 的送出紀錄，不是 `reuseGap`／`reuseEarly` 那種「可能被送出」的上界；送出紀錄在
   xrEndFrame 返回之後才寫，中間幾微秒的改寫會漏記，只會少算）；`swapSwitch`＝這 10 秒內全速↔半速補幀的切換次數、`switchMissed`＝切換視窗內（切換後到下一張真的成功發布前）丟掉的影格數（原地共用時應該是 0）。
-- `[VIPLE-XR] 10s video … | timeline even=A/B stuck=N back=N jump=N shown=a,b,c,d ahead=N adj=上/下 extra=N mvWait=等到/等過 max=<µs>us mvReuse=N`
+- `[VIPLE-XR] 10s video … | timeline even=A/B stuck=N back=N jump=N shown=a,b,c,d,e,f ahead=N adj=上/下 extra=N mvWait=等到/等過 max=<µs>us mvReuse=N`
   （§VR-SYNTH-TIMELINE，2026-12-26，只有補幀的視窗）：每一格照「這一格該是哪個時刻的內容」挑影像之後，實際顯示得均不均勻。
   `even`＝內容剛好往前一格的次數／顯示格數；`stuck`＝同一個時刻又顯示一次、`jump`＝一次跳超過一格、`back`＝往回；`shown`＝顯示的是真的、
-  推 1／2／3 格的各幾次；`ahead`＝目前讓內容晚顯示幾格（可以是負的）、`adj`＝這一場往上／往下調了幾次（同側連續 2 張就調，這個次數會比以前多，不是異常）；`extra`＝下一張還沒到、用同一張再多推
+  推 1／2／3／4／5 格的各幾次（依序 a 真的、b～f 推 1～5 格）；`ahead`＝目前讓內容晚顯示幾格（可以是負的）、`adj`＝這一場往上／往下調了幾次（同側連續 2 張就調，這個次數會比以前多，不是異常）；`extra`＝下一張還沒到、用同一張再多推
   一格的次數；`mvWait`＝主機的向量比影像晚到、等了幾次（等到幾次）；`mvReuse`＝等不到、沿用前一張向量的次數。
   判讀：線路順的時候 `even` 應在 97% 以上；到達不均的外地線路 90% 上下。`stuck` 多而 `mvWait` 等不到＝向量沒來或晚太多；
   `shown` 幾乎都是同一欄＝時間軸沒跟上（不正常）。
