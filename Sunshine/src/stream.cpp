@@ -93,7 +93,6 @@ extern "C" {
 #include "vr/vr_scene_focus.h"
 #include "vr/vr_abr_outage.h"
 #include "vr/vr_abr_fast.h"
-#include "vr/vr_abr_seed.h"
 #include "vr/vr_link_cap_policy.h"
 #include "vr/vr_radio_budget.h"
 #include "vr/vr_fec_spread.h"
@@ -968,8 +967,6 @@ namespace stream {
       vr::abr::outage_state_t vrOutage;
       // §VR-ABR-FAST（2026-10-30）：VR 反應式快速降碼率控制器。abrMutex 保護。
       std::unique_ptr<vr::abr::fast_controller_t> vrAbrFast;
-      // §VR-ABR-WAN-SEED（2026-12-26）：這一場已在開場 10 秒內試過取上一場的容量種子（一場最多一次；握 abrMutex）
-      bool vrSeedChecked {false};
       // §VR-LINKCAP（2026-12-13）：單連線碼率上限（只看實測品質）。vrLinkCapCuts＝上一次判斷時控制器的降碼次數。abrMutex 保護
       ::vr::linkcap::policy_t vrLinkCap;
       int vrLinkCapCuts{0};
@@ -5486,59 +5483,6 @@ namespace stream {
     }
   }
 
-  // §VR-ABR-WAN-SEED：上一場量到的容量只放行程記憶體，key 用既有 client 憑證 UUID、路徑種類與往返最低值；
-  // 不對外呼叫、不寫檔、不把識別寫進 log。所有呼叫端都握 video.abrMutex。
-  static vr::abr::wan_seed_store_t &vr_wan_seed_store() {
-    static vr::abr::wan_seed_store_t store;
-    return store;
-  }
-  /// 多場同時串流時各自的 abrMutex 不是同一把；共用的種子記憶體再自己序列化（鎖序：abrMutex → 這把）。
-  static std::mutex &vr_wan_seed_mtx() {
-    static std::mutex mtx;
-    return mtx;
-  }
-
-  /// 這一場目前的路徑種類（直連／中繼／未知）。只用既有的監看狀態與已建立的隧道，不新增外部呼叫。
-  static vr::abr::wan_path_e vr_wan_path_kind(session_t *session) {
-    if (session->tsPathGen != 0) {
-      if (tailscale_path::on_relay(session->tsPathGen)) {
-        return vr::abr::wan_path_e::relay;
-      }
-      if (tailscale_path::on_direct(session->tsPathGen)) {
-        return vr::abr::wan_path_e::direct;
-      }
-      if (tailscale_path::recently_on_relay(session->control.expected_peer_address)) {
-        return vr::abr::wan_path_e::relay;
-      }
-    }
-    if (const auto tun = session->get_tunnel()) {
-      switch (tun->carrier()) {
-        case udp_tunnel::Carrier::UDP_RELAY:
-        case udp_tunnel::Carrier::WS_RELAY:
-          return vr::abr::wan_path_e::relay;
-        case udp_tunnel::Carrier::DIRECT:
-        case udp_tunnel::Carrier::QUIC_DIRECT:
-          return vr::abr::wan_path_e::direct;
-        default:
-          break;
-      }
-    }
-    return vr::abr::wan_path_e::unknown;
-  }
-
-  /// 場次結束時存下一場要用的容量（沒有容量類降碼就清掉同 client 的舊值；非外地規則不存）。
-  static void vr_wan_seed_finish(session_t &session) {
-    if (!session.vr || !session.video.vrAbrFast) {
-      return;
-    }
-    std::lock_guard<std::mutex> lk(session.video.abrMutex);
-    const auto &f = *session.video.vrAbrFast;
-    std::lock_guard<std::mutex> seed_lk(vr_wan_seed_mtx());
-    vr_wan_seed_store().finish_session(session.client_cert_uuid, vr_wan_path_kind(&session),
-                                       static_cast<int>(abr_rtt_baseline(&session)), f.remote(),
-                                       f.next_session_capacity_kbps(), std::chrono::steady_clock::now());
-  }
-
   void run_abr_aimd(session_t *session, int lossCount, long long elapsedMs, const char *src) {
     ts_relay_rate_locked(session, false);  // §TS-RELAY-RATE
     if (relay_rate_feedback_locked(session, lossCount, elapsedMs)) {
@@ -5827,26 +5771,6 @@ namespace stream {
         // §VR-ABR-WAN：往返時間的基線決定用區網還是外地的規則；要在 tick 之前（第一輪決定起始碼率）
         if (session->video.abrRttSampled) {
           f.update_remote((int) abr_rtt_baseline(session), abrNow);
-        }
-        // §VR-ABR-WAN-SEED：往返時間量到、控制器確定進入外地規則之後才取種子；一場最多一次、只在開場 10 秒內。
-        // 不符合時也印一行原因，方便對照為什麼沒有沿用上一場的容量（不印 client 識別或位址）。
-        if (!session->video.vrSeedChecked && f.remote() && session->viple_stream_started != std::chrono::steady_clock::time_point {} &&
-            abrNow >= session->viple_stream_started && abrNow - session->viple_stream_started <= std::chrono::seconds(10)) {
-          session->video.vrSeedChecked = true;
-          const int rtt = static_cast<int>(abr_rtt_baseline(session));
-          const auto path = vr_wan_path_kind(session);
-          vr::abr::seed_take_t got;
-          {
-            std::lock_guard<std::mutex> seed_lk(vr_wan_seed_mtx());
-            got = vr_wan_seed_store().take(session->client_cert_uuid, path, rtt, abrNow);
-          }
-          if (got.result == vr::abr::seed_take_e::ok && f.seed_wan_capacity(got.kbps, abrNow)) {
-            BOOST_LOG(info) << "[VIPLE-VR-ABR-FAST] seed: " << got.kbps << " kbps from the last session (age=" << got.age_s
-                            << "s rtt=" << rtt << '/' << got.saved_rtt_ms << " ms)";
-          } else {
-            const auto why = got.result == vr::abr::seed_take_e::ok ? vr::abr::seed_take_e::none : got.result;
-            BOOST_LOG(info) << "[VIPLE-VR-ABR-FAST] seed: " << vr::abr::seed_take_name(why);
-          }
         }
         const int div = std::max(1, session->vr->rate_div());
         const int before = f.applied_kbps();
@@ -11120,8 +11044,6 @@ namespace stream {
       }
       BOOST_LOG(debug) << "Waiting for control to end..."sv;
       session.controlEnd.view();
-      // §VR-ABR-WAN-SEED（2026-12-26）：控制與影像執行緒都結束後才存，值才不會再被後續的刀改掉。
-      vr_wan_seed_finish(session);
       // §CTRL-FLAT-GRACE：影像／音訊都收了，不再有 UDP PING；把存活登記撤掉（shared_ptr 讓執行緒間不會懸空）
       if (session.broadcast_ref && session.clientUdpPingKey) {
         {

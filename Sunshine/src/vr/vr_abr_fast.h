@@ -214,11 +214,6 @@
  *     - 超過 34 Mbps 就一次掉一串、沒有先排隊的線路，20 分鐘：平均 19.3 → 27.4 Mbps，斷訊 2.1 → 6.0 次（同一條線路完全沒有補包時
  *       是 30 次）——要知道送得動多少就得碰到它，所以掉了幀的失敗間隔拉得最長。
  *     區網規則下這些都不做。
- *   - §VR-ABR-WAN-SEED（2026-12-26）：外地場次沿用上一場量到的容量。沒有參考值時從 20000 kbps 起跑、每秒加 25%，
- *     實測第一次塞車常在 24～43 Mbps、線路其實只有 13～23 Mbps，開場都先塞一次。場次結束時把這一場最後一次容量類降碼
- *     之後的碼率記在記憶體（沒有容量類降碼就不存，同一個 client 的舊值清掉）；下一場同一 client、同一路徑種類、
- *     往返最低值相差 30% 以內、30 分鐘以內才拿來當起始參考（值×0.9，且不超過原本的 20000 與現在的碼率），
- *     不算降碼次數、不進塞車點記憶、不動穩定值，換路或回區網即作廢。規則在 vr_abr_seed.h。
  *   - §VR-ABR-WAN-LOW（2026-12-26）：外地線路的低碼率塞車點要記得住。15 Mbps 以下畫質最容易掉、容量卻常常回得來；
  *     一次塞車記下的點如果下一次就在附近又塞，代表那不是偶發，要一直記著，不要每次都當成新的點、又馬上衝回去再撞。
  *     * 塞車點只在容量類（有排隊證據）而且不是同一次事件（5 秒內）時記：碼率 ≥ 15 Mbps 把點與次數歸零；
@@ -1018,41 +1013,6 @@ namespace vr::abr {
     int remote_rebases() const { return wan_rebases_; }
     int remote_ref_kbps() const { return wan_ref_kbps_; }
     steady::time_point remote_cut_at() const { return wan_cut_at_; }
-    /// §VR-ABR-WAN-SEED：這一場最後一次容量類降碼（有排隊證據、非解碼／時序刀）之後的碼率；0＝這一場還沒有。
-    int last_capacity_cut_kbps() const { return wan_capacity_cut_kbps_; }
-    /// §VR-ABR-WAN-SEED：場次結束時留給下一場的容量；0＝這一場沒塞過。
-    /// 平常就是降後的值。但那一刀可能只是暫時的低谷，之後又爬回去撐住了：那一刀之後有更高的穩定值就用穩定值，
-    /// 否則下一場會從低谷起跑、白白糊上幾十秒。穩定值要是那一刀之後才更新的（之前留下的可能就是塞車的碼率）
-    int next_session_capacity_kbps() const {
-      if (wan_capacity_cut_kbps_ <= 0) {
-        return 0;
-      }
-      const bool stable_after_cut = !stable_hist_.empty() && stable_hist_.back().first > last_cut_time_;
-      return stable_after_cut ? std::max(wan_capacity_cut_kbps_, stable_kbps_) : wan_capacity_cut_kbps_;
-    }
-    /// §VR-ABR-WAN-SEED：套用上一場的容量種子。只在外地規則、這一場還沒有任何降碼時有效。
-    /// 起始碼率＝min(現在, k_wan_start_kbps, 值×0.9)，走既有 pending_target_ 待套用流程（下一個 tick 套用），
-    /// 理由 wan-seed；不算降碼次數、不進塞車點記憶（wan_low_*／wan_trouble_*）、不動穩定值。
-    /// 為什麼先設塞車點與停留時間：讓回升照「已知容量」的節奏走，不再從 20 Mbps 直接探頂塞一次。
-    bool seed_wan_capacity(int kbps, steady::time_point now) {
-      if (!remote_ || cuts_count_ != 0 || kbps <= 0) {
-        return false;
-      }
-      const int start = std::min({applied_kbps_, k_wan_start_kbps,
-                                  static_cast<int>(std::lround(static_cast<double>(kbps) * 0.9))});
-      if (start <= 0) {
-        return false;
-      }
-      wan_ref_kbps_ = kbps;
-      wan_cut_at_ = now;
-      wan_plateau_ = k_wan_plateau;
-      wan_seeded_ = true;
-      seed_pending_ = true;
-      pending_target_ = start;
-      current_target_kbps_ = start;
-      last_reason_ = "wan-seed";
-      return true;
-    }
     /// §VR-ABR-WAN：外地規則排了一刀還沒套用。呼叫端看到就馬上跑一輪，不要等下一個 500 ms 的 tick（佇列這段時間還在長）
     bool remote_cut_pending() const { return remote_ && pending_target_.has_value(); }
     /// §VR-ABR-WAN：每輪 tick 之前交進這一場往返時間的基線，決定用哪一組規則
@@ -1212,9 +1172,6 @@ namespace vr::abr {
     int wan_trouble_near_kbps() const { return std::max(k_wan_low_kbps, static_cast<int>(k_wan_trouble_near * wan_trouble_kbps_)); }
     double wan_trouble_probe_pct(steady::time_point now) const { return 100.0 * trouble_probe_rate(now); }
     int wan_troubles() const { return wan_troubles_; }
-    /// §VR-ABR-WAN-LOW／WAN-CEIL：低碼率塞車點的次數與碼率（給測試確認容量種子不會寫進塞車點記憶）
-    int wan_low_hits() const { return wan_low_hits_; }
-    int wan_low_kbps() const { return wan_low_kbps_; }
     int wan_trouble_quiet_s() const { return static_cast<int>(wan_trouble_quiet_.count()); }
     /// §VR-ABR-WAN-CEIL2：最近撐住 60 秒以上的碼率（上界往下修不低於它；0＝沒有）、體感刀記進上界的次數、
     /// 上界以上現在每秒可以加的 %（不管現在在不在上界以上）
@@ -2136,10 +2093,6 @@ namespace vr::abr {
       if (pending_target_.has_value()) {
         const int target = *pending_target_;
         pending_target_.reset();
-        if (seed_pending_) {
-          seed_pending_ = false;
-          last_reason_ = "wan-seed";
-        }
         // 為什麼丟掉：pending 是上一拍排好的降碼。中間若被外部砍得更低，套用會把碼率拉回去
         // （V-4：applied 17187、pending 25781，下一輪印成 ramp ... by=fast）。
         // applied 已經低於下限時仍套用，否則會停在技術下限以下。hold_until_ 沿用排這一刀時設的冷卻。
@@ -2507,23 +2460,6 @@ namespace vr::abr {
       held_hist_.clear();
       wan_held_kbps_ = 0;
       wan_held_at_ = {};
-      // §VR-ABR-WAN-SEED：換路（on_path_upgraded）或回到區網時上一場的容量種子一併作廢；
-      // 還沒套用的種子 pending 也要取消，否則下一個 tick 會把舊路徑的起始碼率套到新路徑上。
-      if (seed_pending_ && pending_target_.has_value()) {
-        pending_target_.reset();
-        if (last_reason_ == "wan-seed") {
-          last_reason_ = "none";
-        }
-      }
-      if (wan_seeded_) {
-        wan_ref_kbps_ = 0;
-        wan_cut_at_ = {};
-        wan_plateau_ = k_wan_plateau;
-      }
-      wan_seeded_ = false;
-      seed_pending_ = false;
-      // 換路後舊路徑量到的容量也不能當成新路徑的上一場紀錄帶走
-      wan_capacity_cut_kbps_ = 0;
     }
 
     /// 出事的種類：outage＝沒有排隊證據的刀或斷訊（只往上記）；capacity＝有排隊證據（直接記成當時的碼率）；
@@ -3325,8 +3261,6 @@ namespace vr::abr {
       }
       wan_ref_kbps_ = capacity_kbps;
       wan_cut_at_ = now;
-      wan_seeded_ = false;  // 現在是這一場自己量到的塞車點，不再是上一場的種子
-      seed_pending_ = false;
     }
 
     std::chrono::milliseconds get_ramp_interval() const {
@@ -3932,15 +3866,9 @@ namespace vr::abr {
         new_target = applied_kbps_;
       }
 
-      // §VR-ABR-WAN-SEED：容量類降碼＝外地規則、有排隊證據（loss_floor==0）且不是解碼／時序刀；
-      // 這個降後的值才是下一場可以沿用的容量。隨機丟包、斷訊保底與本機刀都不記。
-      if (remote_ && !local_reason && loss_floor == 0) {
-        wan_capacity_cut_kbps_ = new_target;
-      }
       state_ = fast_state_e::cut;
       last_reason_ = reason;
       pending_target_ = new_target;
-      seed_pending_ = false;
       current_target_kbps_ = new_target;
       hold_until_ = now + get_hold_duration();
       ++cuts_count_;
@@ -4094,10 +4022,6 @@ namespace vr::abr {
     std::chrono::milliseconds wan_settle_ {};   ///< 排好還沒套用的那一刀，套用後要等多久（0＝沒有）
     steady::time_point wan_ramp_at_ {};
     std::chrono::seconds wan_plateau_ = k_wan_plateau;
-    // §VR-ABR-WAN-SEED
-    int wan_capacity_cut_kbps_ = 0;  ///< 最後一次容量類降碼之後的碼率（0＝這一場還沒有）
-    bool wan_seeded_ = false;        ///< 塞車點與停留時間目前來自上一場的種子（換路／回區網要作廢）
-    bool seed_pending_ = false;      ///< pending_target_ 是 wan-seed 起始碼率，不是真的降碼
     // §VR-ABR-WAN-DROP
     struct short_frame_t {
       uint32_t frame;
