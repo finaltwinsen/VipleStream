@@ -389,13 +389,15 @@ private:
 //          early[=<baseUs>:<permille>]  每張固定延後 baseUs，其中 permille‰ 不延後（預設 5500:10）。host 的控制器會把
 //                                     平均相位補回去，所以沒延後的那一張相對早到 baseUs
 //          scan=<maxUs>              每張延後 U(0, maxUs)
-//   shift：第一張影像後第 startSec 秒起 durSec 秒內，每張再多延後 us
+//   shift：第一張影像後第 startSec 秒起 durSec 秒內，每張再多延後 us（上限 20 ms；wan 是 80 ms——它延後的是到達、有排隊，
+//          拿來模擬外地線路的固定下行延遲：延遲長了主機的提前量才會長，姿態外插的長度才會跟外地一樣）
 //   seed ：亂數種子（xorshift32，預設 0x9E3779B9）
 class Jitter
 {
 public:
     static constexpr uint32_t kMaxDelayUs = 20000;   // 單一參數的上限
     static constexpr uint32_t kMaxTotalUs = 30000;   // 一張影像最多延後這麼久
+    static constexpr uint32_t kMaxWanShiftUs = 80000;  // wan 的 shift 上限
 
     // 空字串＝關。格式不對回 false，*err 是可以直接給命令列的英文說明；設定維持「關」
     bool configure(const std::string& spec, std::string* err)
@@ -467,9 +469,9 @@ public:
             else if (name == "shift") {
                 const std::vector<std::string> f = split(arg, ':');
                 uint64_t startSec = 0, us = 0, durSec = 0;
-                if (!hasArg || f.size() != 3 || !parseUint(f[0], 3600, &startSec) || !parseUint(f[1], kMaxDelayUs, &us) ||
+                if (!hasArg || f.size() != 3 || !parseUint(f[0], 3600, &startSec) || !parseUint(f[1], j.m_Mode == Mode::Wan ? kMaxWanShiftUs : kMaxDelayUs, &us) ||
                     !parseUint(f[2], 3600, &durSec) || us == 0 || durSec == 0) {
-                    return fail(err, "shift needs =<startSec>:<us>:<durSec> (startSec 0-3600, us 1-20000, durSec 1-3600)");
+                    return fail(err, "shift needs =<startSec>:<us>:<durSec> (startSec 0-3600, us 1-20000 or 1-80000 with wan, durSec 1-3600)");
                 }
                 j.m_ShiftStartUs = startSec * 1000000ull;
                 j.m_ShiftUs = static_cast<uint32_t>(us);
@@ -541,21 +543,24 @@ public:
                     d = static_cast<uint32_t>(m_WanEndUs - nowUs);
                 }
             }
-            return (std::min)(d, static_cast<uint32_t>(120000));
+            return (std::min)(d + shiftUs(nowUs), static_cast<uint32_t>(120000));
         }
         case Mode::Off:
             break;
         }
-        if (m_ShiftUs != 0 && nowUs >= m_FirstUs) {
-            const uint64_t t = nowUs - m_FirstUs;
-            if (t >= m_ShiftStartUs && t - m_ShiftStartUs < m_ShiftDurUs) {
-                d += m_ShiftUs;
-            }
-        }
-        return (std::min)(d, kMaxTotalUs);
+        return (std::min)(d + shiftUs(nowUs), kMaxTotalUs);
     }
 
 private:
+    uint32_t shiftUs(uint64_t nowUs) const
+    {
+        if (m_ShiftUs == 0 || nowUs < m_FirstUs) {
+            return 0;
+        }
+        const uint64_t t = nowUs - m_FirstUs;
+        return t >= m_ShiftStartUs && t - m_ShiftStartUs < m_ShiftDurUs ? m_ShiftUs : 0;
+    }
+
     enum class Mode { Off, Worn, Light, Early, Scan, Wan };
 
     static bool fail(std::string* err, const char* why)
@@ -1318,6 +1323,17 @@ inline int selfTest(const std::function<void(const char* name, bool ok, const st
         char buf[96];
         std::snprintf(buf, sizeof(buf), "0s=%u 9.99s=%u 10s=%u 14.99s=%u 15s=%u", a, b, c, d, e);
         caseDone("jitter-shift", a == 0 && b == 0 && c == 3000 && d == 3000 && e == 0, buf);
+    }
+    {
+        // wan 的 shift：上限 80 ms、真的會加上去；其他模式照舊最多 20 ms
+        Jitter j, over, other;
+        std::string err;
+        const bool ok = j.configure("wan=0:0:1000,shift=2:45000:3", &err);
+        const uint32_t x = j.nextUs(5000000), y = j.nextUs(7000000), z = j.nextUs(10000000);
+        const bool limits = !over.configure("wan=0:0:1000,shift=2:80001:3", &err) && !other.configure("light,shift=2:20001:3", &err);
+        char buf[96];
+        std::snprintf(buf, sizeof(buf), "0s=%u 2s=%u 5s=%u limits=%d", x, y, z, (int) limits);
+        caseDone("jitter-wan-shift", ok && x == 0 && y == 45000 && z == 0 && limits, buf);
     }
     {
         // 同一個種子的序列相同、不同種子不同；總延後不超過 kMaxTotalUs
