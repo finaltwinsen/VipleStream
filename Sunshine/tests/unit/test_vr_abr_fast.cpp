@@ -5213,7 +5213,9 @@ TEST_F(VrAbrFastTest, WanClimbBacksOffWhenTheCapacityIsReallyThatLow) {
 
   climb_line_t clean(t0, 0, k_room(12000), [](int) { return 0.0; });
   clean.run(610.0);
-  EXPECT_LE(l.c.cuts() * 4, clean.c.cuts());
+  // §VR-ABR-WAN-LOW：低碼率塞車點記住之後，有補包的那條線也少撞了（對照的乾淨線路自己也一樣少撞），
+  // 原本 ×4 的餘裕不再成立；只要求不比對照線路多撞。
+  EXPECT_LE(l.c.cuts(), clean.c.cuts());
   EXPECT_LT(l.spike_s, clean.spike_s);
   RecordProperty("cuts_vs_clean_line", std::to_string(l.c.cuts()) + " vs " + std::to_string(clean.c.cuts()));
 }
@@ -5537,4 +5539,413 @@ TEST(AbrSignalsDualQp, TakesTheWorseEye) {
   EXPECT_EQ(abr_signals::dual_frame_qp(18, -1), 18);
   EXPECT_EQ(abr_signals::dual_frame_qp(0, 0), -1);
   EXPECT_EQ(abr_signals::dual_frame_qp(-1, -1), -1);
+}
+
+// ==============================================================================
+// §VR-ABR-WAN-LOW（2026-12-26）：外地低碼率的塞車點要記得住
+// ==============================================================================
+namespace {
+  /// 小型閉迴路線路模型：applied×1.2 是線上送出量、cap(秒)×1.2 是線路容量（cap 是影像碼率容量，kbps）。
+  /// 每 100 ms 用流體佇列算排隊延遲（上限 200 ms），餵 3 筆單向延遲與往返時間；每 500 ms 餵一次收送速率並 tick
+  /// （有一刀待套用時當場 tick，跟 stream.cpp 一樣）。remote＝false 模擬區網（非 remote），其他節奏相同。
+  /// 另記下每次降碼的時刻與過程中 ramp_limit_reason() 是否出現 slow-low。
+  struct low_line_t {
+    static constexpr double kOverhead = 1.2;
+    fast::fast_controller_t c{150000};
+    fast::steady::time_point t;
+    fast::steady::time_point t0;
+    std::function<double(double)> cap;
+    bool remote_line;
+    double queue_kbit = 0.0;
+    double queue_ms = 0.0;
+    int last_cuts = 0;
+    bool saw_slow_low = false;
+    std::vector<double> cuts_at;
+
+    low_line_t(fast::steady::time_point start, std::function<double(double)> cap_, bool remote = true)
+        : t(start), t0(start), cap(std::move(cap_)), remote_line(remote) {
+      c.set_far_peer(remote);
+      c.set_applied_kbps(20000);
+      c.set_cap_kbps(75000);
+      c.on_rtt(remote ? 20 : 2, t);
+      c.update_remote(remote ? 20 : 2, t);
+      c.tick(t);
+    }
+    double now_s() const { return std::chrono::duration<double>(t - t0).count(); }
+    void step() {
+      t += 100ms;
+      const double s = now_s();
+      const double ck = std::max(1.0, cap(s));
+      const double cap_online = ck * kOverhead;
+      const double arr = c.applied_kbps() * kOverhead;
+      const double dt = 0.1;
+      const double in_kbit = arr * dt;
+      const double out_cap = cap_online * dt;
+      const double out_kbit = (queue_kbit > 0.0 || in_kbit > out_cap) ? std::min(queue_kbit + in_kbit, out_cap) : in_kbit;
+      queue_kbit = std::min(queue_kbit + in_kbit - out_kbit, cap_online * 0.2);
+      queue_ms = queue_kbit / cap_online * 1000.0;
+      c.on_rtt((remote_line ? 20 : 2) + static_cast<int>(queue_ms), t);
+      for (int k = 0; k < 3; ++k) {
+        c.on_owd((remote_line ? 10020.0 : 2000.0) + queue_ms, t);
+      }
+      const int n = static_cast<int>(std::lround(s * 10.0));
+      if (n % 5 == 0) {
+        const int send = static_cast<int>(std::lround(arr));
+        const int recv = static_cast<int>(std::lround(out_kbit / dt));
+        c.on_rates(recv, send, t, 72, 72);
+        c.on_wan_loss(0.0, 500, t);
+        c.on_wan_hitch(0, 500, t);
+      }
+      c.set_cap_kbps(75000);
+      c.update_remote(remote_line ? 20 : 2, t);
+      if (n % 5 == 0 || c.remote_cut_pending()) {
+        if (const auto r = c.tick(t)) {
+          c.set_applied_kbps(*r, t);
+        }
+      }
+      for (; last_cuts < c.cuts(); ++last_cuts) {
+        cuts_at.push_back(s);
+      }
+      if (std::strcmp(c.ramp_limit_reason(t), "slow-low") == 0) {
+        saw_slow_low = true;
+      }
+    }
+    void run(double secs) {
+      for (int i = 0; i < static_cast<int>(std::lround(secs * 10.0)); ++i) {
+        step();
+      }
+    }
+  };
+
+  /// 直接觸發一刀 capacity 類（owd-queue）：先洗 450 ms 的基準樣本，再連續送 +30 ms 的樣本直到降碼並套用。
+  void wan_low_cut(fast::fast_controller_t &c, fast::steady::time_point &t, int kbps) {
+    c.set_applied_kbps(kbps, t);
+    for (int i = 0; i < 30; ++i) {
+      t += 20ms;
+      c.on_owd(10020.0, t);
+    }
+    const int before = c.cuts();
+    for (int i = 0; i < 40 && c.cuts() == before; ++i) {
+      t += 20ms;
+      c.on_owd(10050.0, t);
+    }
+    if (c.remote_cut_pending()) {
+      if (const auto r = c.tick(t)) {
+        c.set_applied_kbps(*r, t);
+      }
+    }
+  }
+  /// 讓上一刀的事件視窗（5 秒）與佇列樣本都過期，下一次同一個點才算新的一次事件
+  void wan_low_settle(fast::fast_controller_t &c, fast::steady::time_point &t) {
+    t += 6s;
+    c.on_owd(10020.0, t);
+    c.tick(t);
+  }
+
+  /// f 用：外地 46987 kbps 穩態。可選擇 12 秒「滿載送出」或「只送 2000 kbps」（閒置），再做一次深的塞車降碼。
+  struct low_stable_t {
+    fast::fast_controller_t c{150000};
+    fast::steady::time_point t;
+    explicit low_stable_t(fast::steady::time_point start) : t(start) {
+      c.set_far_peer(true);
+      c.set_applied_kbps(46987);
+      c.set_cap_kbps(75000);
+      c.on_rtt(20, t);
+      c.update_remote(20, t);
+      c.tick(t);  // 記下 46987 這筆歷史（wan-start 之後馬上恢復 46987）
+      c.set_cap_kbps(46987);
+      c.set_applied_kbps(46987, t);
+    }
+    void feed(double secs, bool full) {
+      for (int i = 0; i < static_cast<int>(std::lround(secs * 10.0)); ++i) {
+        t += 100ms;
+        c.on_rtt(20, t);
+        c.update_remote(20, t);
+        for (int k = 0; k < 3; ++k) {
+          c.on_owd(10020.0, t);
+        }
+        if (i % 5 == 4) {
+          if (full) {
+            const int send = static_cast<int>(c.applied_kbps() * 1.2);
+            c.on_rates(send, send, t, 72, 72);
+          } else {
+            c.on_rates(2000, 2000, t, 72, 72);
+          }
+        }
+        if (const auto r = c.tick(t)) {
+          c.set_applied_kbps(*r, t);
+        }
+      }
+    }
+    /// 5 幀只收到 16/40（有排隊 40 ms）：frame-drop+delay 一刀降到約容量以下
+    void cut_deep() {
+      const auto begin = t;
+      c.on_owd(10020.0, begin);
+      c.on_owd(10060.0, begin);
+      t = begin + 5 * 14ms + 60ms;
+      for (int i = 0; i < 5; ++i) {
+        c.on_short_frame(1000 + i, 40, 16, 0, begin + i * 14ms, t);
+        c.on_fec_failed(1, t);
+      }
+      if (const auto r = c.tick(t)) {
+        c.set_applied_kbps(*r, t);
+      }
+    }
+    void wait_after_cut(double secs, bool full) {
+      const int n = static_cast<int>(std::lround(secs * 2.0));
+      for (int i = 0; i < n; ++i) {
+        t += 500ms;
+        c.on_rtt(20, t);
+        c.update_remote(20, t);
+        if (full) {
+          const int send = static_cast<int>(c.applied_kbps() * 1.2);
+          c.on_rates(send, send, t, 72, 72);
+        } else {
+          c.on_rates(2000, 2000, t, 72, 72);
+        }
+        if (const auto r = c.tick(t)) {
+          c.set_applied_kbps(*r, t);
+        }
+      }
+    }
+  };
+}  // namespace
+
+// a. 固定 9 Mbps 閉迴路 300 秒：同一個低碼率點塞過第二次之後，每分鐘塞車不超過 2 次，而且過程真的出現 slow-low
+TEST_F(VrAbrFastTest, WanLowFixedNineMbpsCongestsAtMostTwiceAMinute) {
+  low_line_t l(t0, [](double) { return 9000.0; });
+  l.run(300.0);
+  EXPECT_TRUE(l.saw_slow_low);
+  ASSERT_GE(l.cuts_at.size(), 3u);
+  const double second = l.cuts_at[1];
+  // 第二次塞車之後（不含第二次本身）任何連續 60 秒內最多再塞 2 次
+  int in_first_minute = 0;
+  for (const double c : l.cuts_at) {
+    if (c > second && c <= second + 60.0) {
+      ++in_first_minute;
+    }
+  }
+  EXPECT_LE(in_first_minute, 2);
+  for (std::size_t i = 2; i < l.cuts_at.size(); ++i) {
+    int count = 0;
+    for (const double c : l.cuts_at) {
+      if (c > second && c >= l.cuts_at[i] && c < l.cuts_at[i] + 60.0) {
+        ++count;
+      }
+    }
+    EXPECT_LE(count, 2) << i << " at " << l.cuts_at[i];
+  }
+  RecordProperty("cuts_at_s", [&] {
+    std::string out;
+    for (const double c : l.cuts_at) {
+      out += (out.empty() ? "" : " ") + std::to_string(static_cast<int>(c));
+    }
+    return out;
+  }());
+}
+
+// b. 容量 9 → 18 Mbps：舊的低碼率點記著，但容量回來後 75 秒內仍要爬到新容量的 85%（15.3 Mbps）
+TEST_F(VrAbrFastTest, WanLowCapacityRecoversFromNineToEighteenWithin75s) {
+  low_line_t l(t0, [](double s) { return s < 120.0 ? 9000.0 : 18000.0; });
+  double reach = -1.0;
+  for (int i = 0; i < 2000 && reach < 0.0; ++i) {
+    l.step();
+    if (l.now_s() >= 120.0 && l.c.applied_kbps() >= std::lround(0.85 * 18000.0)) {
+      reach = l.now_s() - 120.0;
+    }
+  }
+  EXPECT_TRUE(l.saw_slow_low);
+  ASSERT_GE(reach, 0.0);
+  EXPECT_LE(reach, 75.0);
+  EXPECT_GE(l.c.applied_kbps(), std::lround(0.85 * 18000.0));
+}
+
+// c. 只有斷訊或隨機丟包：不算容量類塞車點，整段不會出現 slow-low
+TEST_F(VrAbrFastTest, WanLowOutagesAndRandomLossNeverSlowLow) {
+  bool saw = false;
+  // 斷訊：6100 kbps 連續三次新事件的 on_wan_outage；若被算成容量點，第二次起就會 slow-low
+  {
+    fast::fast_controller_t c(150000);
+    auto t = t0;
+    c.set_far_peer(true);
+    c.set_applied_kbps(20000);
+    c.set_cap_kbps(75000);
+    c.on_rtt(20, t);
+    c.update_remote(20, t);
+    c.tick(t);
+    c.set_applied_kbps(6100, t);
+    for (int i = 0; i < 3; ++i) {
+      if (i > 0) {
+        t += 6s;
+      }
+      c.on_wan_outage(6100, t);
+    }
+    for (int i = 0; i < 300; ++i) {
+      t += 100ms;
+      c.on_rtt(20, t);
+      c.update_remote(20, t);
+      for (int k = 0; k < 3; ++k) {
+        c.on_owd(10020.0, t);
+      }
+      if (const auto r = c.tick(t)) {
+        c.set_applied_kbps(*r, t);
+      }
+      saw = saw || std::strcmp(c.ramp_limit_reason(t), "slow-low") == 0;
+    }
+  }
+  // 隨機丟包：沒有排隊證據的 loss-ge-2+persistent（12000 kbps 連兩次）；若被算成容量點，點會記在 12000
+  {
+    fast::fast_controller_t c(150000);
+    auto t = t0;
+    c.set_far_peer(true);
+    c.set_applied_kbps(20000);
+    c.set_cap_kbps(75000);
+    c.on_rtt(20, t);
+    c.update_remote(20, t);
+    c.tick(t);
+    for (int i = 0; i < 2; ++i) {
+      if (i > 0) {
+        t += 6s;
+      }
+      c.set_applied_kbps(12000, t);
+      c.on_loss(12, t);
+      if (const auto r = c.tick(t)) {
+        c.set_applied_kbps(*r, t);
+      }
+    }
+    EXPECT_GE(c.cuts(), 2);
+    c.set_applied_kbps(11000, t);
+    for (int i = 0; i < 300; ++i) {
+      t += 100ms;
+      c.on_rtt(20, t);
+      c.update_remote(20, t);
+      if (const auto r = c.tick(t)) {
+        c.set_applied_kbps(*r, t);
+      }
+      saw = saw || std::strcmp(c.ramp_limit_reason(t), "slow-low") == 0;
+    }
+  }
+  EXPECT_FALSE(saw);
+}
+
+// d. 25 與 40 Mbps 線路（>=15000 不記低碼率點）、以及區網（非 remote）：不出現 slow-low
+TEST_F(VrAbrFastTest, WanLowNeverAppliesToHighRateLinesOrLan) {
+  for (const int cap : {25000, 40000}) {
+    low_line_t l(t0, [cap](double) { return static_cast<double>(cap); });
+    l.run(300.0);
+    EXPECT_GT(l.c.cuts(), 0) << cap;
+    EXPECT_FALSE(l.saw_slow_low) << cap;
+  }
+  low_line_t lan(t0, [](double) { return 9000.0; }, false);
+  lan.run(120.0);
+  EXPECT_FALSE(lan.c.remote());
+  EXPECT_FALSE(lan.saw_slow_low);
+}
+
+// e. 同一點（約 6100、6200、6100）連塞：第二次之後 30 秒內碼率不超過該點的 0.95 倍；
+//    而且回升的一步不可以跨過點的 0.90 倍（慢速回升會停在 0.90 倍，再由每秒 0.1% 慢慢加）
+TEST_F(VrAbrFastTest, WanLowSamePointStaysUnder95PercentFor30s) {
+  fast::fast_controller_t c(150000);
+  auto t = t0;
+  c.set_far_peer(true);
+  c.set_applied_kbps(20000);
+  c.set_cap_kbps(75000);
+  c.on_rtt(20, t);
+  c.update_remote(20, t);
+  c.tick(t);  // 先套用起始 20 Mbps
+
+  wan_low_cut(c, t, 6100);
+  wan_low_settle(c, t);
+  wan_low_cut(c, t, 6200);
+  ASSERT_EQ(c.cuts(), 2);
+  const int point2 = 6200;
+  const int from2 = static_cast<int>(0.90 * point2);
+  int prev = c.applied_kbps();
+  int highest = prev;
+  bool crossed = false;
+  for (int i = 0; i < 300; ++i) {  // 第二次塞車後 30 秒
+    t += 100ms;
+    c.on_owd(10020.0, t);
+    if (const auto r = c.tick(t)) {
+      c.set_applied_kbps(*r, t);
+    }
+    const int now = c.applied_kbps();
+    if (prev < from2 && now > from2) {
+      crossed = true;
+    }
+    prev = now;
+    highest = std::max(highest, now);
+  }
+  EXPECT_FALSE(crossed);  // 一步不可跨過 0.90 倍
+  EXPECT_LE(highest, static_cast<int>(0.95 * point2));
+  EXPECT_STREQ(c.ramp_limit_reason(t), "slow-low");
+
+  wan_low_settle(c, t);
+  wan_low_cut(c, t, 6100);
+  ASSERT_EQ(c.cuts(), 3);
+  const int point3 = 6100;
+  const int from3 = static_cast<int>(0.90 * point3);
+  prev = c.applied_kbps();
+  highest = prev;
+  crossed = false;
+  for (int i = 0; i < 300; ++i) {  // 第三次（同一個點再塞）之後 30 秒
+    t += 100ms;
+    c.on_owd(10020.0, t);
+    if (const auto r = c.tick(t)) {
+      c.set_applied_kbps(*r, t);
+    }
+    const int now = c.applied_kbps();
+    if (prev < from3 && now > from3) {
+      crossed = true;
+    }
+    prev = now;
+    highest = std::max(highest, now);
+  }
+  EXPECT_FALSE(crossed);
+  EXPECT_LE(highest, static_cast<int>(0.95 * point3));
+  EXPECT_STREQ(c.ramp_limit_reason(t), "slow-low");
+}
+
+// f. 閒置期間不更新穩定值：
+//    從 46987 起步、12 秒只送 2000 kbps，再塞車降碼，約 8 秒後要求拉回：不拉回、stable_kbps() 為 0。
+//    對照：12 秒都滿載送出 → 仍會拉回；滿載 10 秒後才閒置 → 之前的穩定值保留。
+TEST_F(VrAbrFastTest, WanLowIdleDoesNotCreateOrOverwriteStableValue) {
+  // 12 秒只送 2000 kbps（閒置）→ 沒有穩定值；塞車降碼後 8 秒要求拉回，外地規則沒有穩定值不拉回
+  {
+    low_stable_t l(t0);
+    l.feed(12.0, false);
+    ASSERT_EQ(l.c.stable_kbps(), 0);
+    l.cut_deep();
+    ASSERT_STREQ(l.c.last_reason(), "frame-drop+delay");
+    ASSERT_LT(l.c.applied_kbps(), 30000);
+    l.wait_after_cut(8.0, false);
+    EXPECT_EQ(l.c.on_outage_restored(46987, l.t), 0);
+    EXPECT_EQ(l.c.stable_kbps(), 0);
+  }
+  // 對照：12 秒都滿載送出 → 穩定值 46987；同樣塞車降碼後 8 秒要求拉回 → 拉回（夾在上界七成 32890）
+  {
+    low_stable_t l(t0);
+    l.feed(12.0, true);
+    ASSERT_EQ(l.c.stable_kbps(), 46987);
+    l.cut_deep();
+    ASSERT_STREQ(l.c.last_reason(), "frame-drop+delay");
+    const int deep = l.c.applied_kbps();
+    ASSERT_LT(deep, 30000);
+    l.wait_after_cut(8.0, true);
+    const int before = l.c.applied_kbps();
+    const int got = l.c.on_outage_restored(46987, l.t);
+    EXPECT_GT(got, before);
+    EXPECT_LE(got, l.c.wan_trouble_near_kbps());
+    EXPECT_GT(l.c.stable_kbps(), 0);
+  }
+  // 滿載 10 秒（穩定值 46987）之後才閒置：閒置期間即使碼率被降下來也不更新穩定值，之前的值保留
+  {
+    low_stable_t l(t0);
+    l.feed(10.0, true);
+    ASSERT_EQ(l.c.stable_kbps(), 46987);
+    l.feed(2.0, false);
+    l.c.set_applied_kbps(20000, l.t);
+    l.feed(10.0, false);
+    EXPECT_EQ(l.c.stable_kbps(), 46987);
+  }
 }

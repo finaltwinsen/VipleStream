@@ -214,6 +214,17 @@
  *     - 超過 34 Mbps 就一次掉一串、沒有先排隊的線路，20 分鐘：平均 19.3 → 27.4 Mbps，斷訊 2.1 → 6.0 次（同一條線路完全沒有補包時
  *       是 30 次）——要知道送得動多少就得碰到它，所以掉了幀的失敗間隔拉得最長。
  *     區網規則下這些都不做。
+ *   - §VR-ABR-WAN-LOW（2026-12-26）：外地線路的低碼率塞車點要記得住。15 Mbps 以下畫質最容易掉、容量卻常常回得來；
+ *     一次塞車記下的點如果下一次就在附近又塞，代表那不是偶發，要一直記著，不要每次都當成新的點、又馬上衝回去再撞。
+ *     * 塞車點只在容量類（有排隊證據）而且不是同一次事件（5 秒內）時記：碼率 ≥ 15 Mbps 把點與次數歸零；
+ *       落在上一點的 0.80～1.25 倍（同 §VR-ABR-WAN-CEIL 的同一點範圍）次數加 1，否則次數記 1。斷訊、隨機丟包不算容量類，不記。
+ *       換路（trouble_reset）一起清掉。
+ *     * 同一個低碼率點累積兩次以上、而且碼率在點的 0.90～1.05 倍時放慢回升：塞車後 30 秒內每秒最多 0.1%，
+ *       之後每秒最多 0.4%（原因 slow-low）；超過 1.05 倍就照原本規則，離開那個點就不再壓抑。
+ *     * 回升的一步不可以跨過點的 0.90 倍：被擋或慢下來之後的第一步是一整秒的量，跨過去等於沒有慢到、直接又撞同一個點。
+ *     * 閒置的判斷（wan_idle）抽出來共用：update_stable 在閒置期間不更新穩定值（wan_idle_at_），閒置前真的送到的穩定值保留，
+ *       載入畫面只送約 2 Mbps，這時的目標（實測 47 Mbps）從沒真的送過；記成「撐得住」的話，
+ *       塞車降碼之後會一次拉回太高、不到一秒又塞住。
  *
  * 純邏輯、無 I/O、無 log、無全域狀態，可單元測試。呼叫端（stream.cpp）持 abrMutex 加鎖呼叫並負責記錄 log。
  */
@@ -530,6 +541,12 @@ namespace vr::abr {
   constexpr double k_wan_loss_feel_step_min = 0.90;                           ///< loss-feel 降不到這個比例以下（已經貼著保底）就不試
   // §VR-ABR-WAN-CEIL2（2026-12-06 午，規則見檔頭）
   constexpr double k_wan_trouble_over_rate = 0.001;                           ///< 到了上界本身之後每秒最多加這麼多（一分鐘約 1.06 倍）
+  // §VR-ABR-WAN-LOW（2026-12-26，規則見檔頭）：外地低碼率的塞車點要記得住
+  constexpr double k_wan_low_near = 0.90;                                     ///< 到了點的九成才開始壓抑，以下照常快爬；回升一步也不跨過這裡
+  constexpr double k_wan_low_far = 1.05;                                      ///< 超過點的 1.05 倍就照原本規則（已經離開那個低碼率塞車點）
+  constexpr auto k_wan_low_hold = std::chrono::seconds(30);                   ///< 塞車後這麼久內最慢（先別急著衝回去再塞一次）
+  constexpr double k_wan_low_hold_rate = 0.001;                               ///< 塞車後 k_wan_low_hold 內每秒最多加 0.1%
+  constexpr double k_wan_low_probe = 0.004;                                   ///< 過了 k_wan_low_hold 之後每秒最多加 0.4%（附近慢慢試探）
   constexpr auto k_wan_trouble_over_quiet = std::chrono::seconds(300);        ///< 上界以上維持最慢，直到這麼久（且不短於安靜期兩倍）沒出事
   constexpr auto k_wan_feel_band_keep = std::chrono::minutes(5);              ///< 兩次體感刀隔多久以內才算「同一個碼率帶累積兩次」
   constexpr double k_wan_feel_band_climb = 1.05;                              ///< 第二刀降前至少是第一刀降後的這個倍數（中間真的爬回去過；降後慢爬幾 % 不算）
@@ -1430,6 +1447,12 @@ namespace vr::abr {
 
     const char *ramp_block_reason(steady::time_point now) const { return block_reason(now, true); }
 
+    /// §VR-ABR-WAN-LOW：畫面還沒有內容（載入中等）＝送出量遠低於目標、而且有新鮮的收送速率。
+    /// block_reason（idle）與 update_stable（不把沒真的送過的目標記成穩定值）共用同一個判斷，兩邊才不會各看各的
+    bool wan_idle(steady::time_point now) const {
+      return remote_ && last_rates_time_ != steady::time_point {} && now - last_rates_time_ <= k_fast_rates_fresh_window &&
+             send_kbps_ < 0.6 * applied_kbps_;
+    }
     /// with_repairs＝false：補包造成的兩個（次數、補包量）以外還有沒有別的原因擋著（§VR-ABR-WAN-CLIMB 往上試之前要看。
     /// 補包跟碼率有沒有關係正是要試的，補包量那一條自己判要 25～90 秒、之後加倍，不可以再擋一次）
     const char *block_reason(steady::time_point now, bool with_repairs) const {
@@ -1442,8 +1465,7 @@ namespace vr::abr {
         return "delay";
       }
       // §VR-ABR-WAN：畫面還沒有內容（載入中）時送出量遠低於目標，這時往上加等於沒探過，一進遊戲就把線路塞爆
-      if (remote_ && last_rates_time_ != steady::time_point {} && now - last_rates_time_ <= k_fast_rates_fresh_window &&
-          send_kbps_ < 0.6 * applied_kbps_) {
+      if (wan_idle(now)) {
         return "idle";
       }
       // §VR-ABR-WAN-FEEL：往返時間一直比最低值高＝慢慢長出來的排隊；缺包比例偏高＝再加碼被打到的幀更多
@@ -2430,6 +2452,8 @@ namespace vr::abr {
       wan_trouble_episode_kbps_ = 0;
       wan_trouble_quiet_ = k_wan_trouble_quiet;
       wan_probe_done_ = false;
+      wan_low_kbps_ = wan_low_hits_ = 0;  // §VR-ABR-WAN-LOW：換路／回區網，舊的低碼率塞車點不算
+      wan_low_at_ = {};
       feel_band_kbps_ = 0;  // §VR-ABR-WAN-CEIL2
       feel_band_post_kbps_ = 0;
       feel_band_at_ = {};
@@ -2455,6 +2479,14 @@ namespace vr::abr {
       }
       const int old = wan_trouble_kbps_;
       wan_trouble_at_ = now;
+      // §VR-ABR-WAN-LOW：只在容量類（有排隊證據）而且是新的一次事件時記低碼率塞車點。斷訊、隨機丟包不是容量，
+      // 記進去會把點一路帶低；同一次事件的後續刀講的是同一件事，不算再塞一次
+      if (kind == trouble_e::capacity && !same_episode) {
+        const bool near_last = wan_low_kbps_ > 0 && at_kbps >= k_wan_trouble_same_lo * wan_low_kbps_ && at_kbps <= k_wan_trouble_same_hi * wan_low_kbps_;
+        wan_low_hits_ = at_kbps >= k_wan_low_kbps ? 0 : near_last ? wan_low_hits_ + 1 : 1;
+        wan_low_kbps_ = at_kbps >= k_wan_low_kbps ? 0 : at_kbps;
+        wan_low_at_ = now;
+      }
       // 同一次出事的後續刀：第一刀已經把碼率降下來了，後續刀看到的是降過的碼率，不是出事的碼率——用這一次出事開始時的碼率
       // （12-06 實測：owd-queue 30.7 → 16.3 Mbps，150 ms 後 frame-drop+delay 把上界改寫成 16.3；另一場第一刀沒有排隊證據、
       // 40 ms 後有排隊證據的那一刀把上界記成降過的 12.6 而不是出事的 14.5）
@@ -3178,6 +3210,14 @@ namespace vr::abr {
           rate = over <= 0.0 ? 0.005 : std::min(0.12, 0.03 * std::pow(1.2, over));
         }
       }
+      // §VR-ABR-WAN-LOW：低碼率的同一個點塞過兩次以上，碼率回到點的九成～1.05 倍就慢慢試：
+      // 塞車後 30 秒內每秒最多 0.1%，之後最多 0.4%。原本每秒兩成或越探越快都會在幾秒內又衝回去撞同一個點
+      if (const int from = low_ceil_from_kbps(); from > 0 && applied_kbps_ >= from && applied_kbps_ < k_wan_low_far * wan_low_kbps_) {
+        const double slow = now - wan_low_at_ < k_wan_low_hold ? k_wan_low_hold_rate : k_wan_low_probe;
+        if (rate > slow) {
+          rate = limited(slow, "slow-low");
+        }
+      }
       // §VR-ABR-WAN-CEIL：探頂結束之後，超過確認過的碼率只能每秒 2%；到這一場出過事的碼率附近只能慢慢試探
       if (wan_probe_done_ && applied_kbps_ >= k_wan_low_kbps) {
         const int proven = wan_guard_proven_kbps(now);
@@ -3198,6 +3238,10 @@ namespace vr::abr {
         }
       }
       return rate;
+    }
+    /// §VR-ABR-WAN-LOW：同一個低碼率點（15 Mbps 以下）已經在新事件塞過兩次以上時，回傳點的九成；否則 0（不壓抑）
+    int low_ceil_from_kbps() const {
+      return remote_ && wan_low_hits_ >= 2 ? static_cast<int>(k_wan_low_near * wan_low_kbps_) : 0;
     }
     /// §VR-ABR-WAN-CEIL：探頂結束後限速用的「確認過送得動的碼率」（過期或沒有就用塞車點；都沒有是 0）
     int wan_guard_proven_kbps(steady::time_point now) const {
@@ -3275,6 +3319,11 @@ namespace vr::abr {
         // 這一步最多到那個碼率，下一步起就是限速後的速度
         if (const int slow_from = wan_slow_from_kbps(last_tick_); slow_from > 0 && applied_kbps_ + step > slow_from) {
           step = slow_from - applied_kbps_;
+        }
+        // §VR-ABR-WAN-LOW：被擋或慢下來之後的第一步是一整秒的量，不可以一步跨過低碼率塞車點的九成；
+        // 跨過去等於沒有慢到，下一步就直接在點附近再撞一次
+        if (const int from = low_ceil_from_kbps(); applied_kbps_ < from && applied_kbps_ + step > from) {
+          step = from - applied_kbps_;
         }
         // §VR-ABR-WAN-CLIMB：次數擋著時，一般回升只到試過的碼率為止，再往上要一步一步試
         if (climb_ok_kbps_ > applied_kbps_ && applied_kbps_ + step > climb_ok_kbps_ && climb_holds(last_tick_)) {
@@ -3491,7 +3540,12 @@ namespace vr::abr {
       while (applied_hist_.size() >= 2 && now - applied_hist_[1].first >= k_fast_stable_window) {
         applied_hist_.pop_front();
       }
-      const auto quiet_since = std::max(first_tick_, last_cut_time_);
+      // §VR-ABR-WAN-LOW：閒置（載入畫面之類，幾乎沒有送出）期間不更新穩定值，並把安靜期起點推到最後一次閒置：
+      // 目標從沒真的送過，不能當成線路撐得住（否則塞車後會一次拉回太高、馬上又塞）；閒置前真的送到的穩定值留著
+      if (wan_idle(now)) {
+        wan_idle_at_ = now;
+      }
+      const auto quiet_since = std::max({first_tick_, last_cut_time_, wan_idle_at_});
       if (now - quiet_since < k_fast_stable_window) {
         return;
       }
@@ -4093,6 +4147,10 @@ namespace vr::abr {
     // §VR-ABR-WAN-CEIL
     bool hitch_slow_ = false;                   ///< 次數到了放慢的門檻（有遲滯）
     int stream_fps_ = 0;                        ///< 每秒實際送出的幀數（0＝不知道）
+    int wan_low_kbps_ = 0;                      ///< §VR-ABR-WAN-LOW：最近一個 15 Mbps 以下的容量類塞車點（0＝沒有或已歸零）
+    int wan_low_hits_ = 0;                      ///< 同一個低碼率塞車點（0.80～1.25 倍內）連續新事件次數
+    steady::time_point wan_low_at_ {};          ///< 最近一次記低碼率塞車點的時刻（slow-low 的 30 秒從這裡算）
+    steady::time_point wan_idle_at_ {};         ///< 最近一次看到閒置的時刻（update_stable 的安靜期不能跨過閒置）
     int wan_trouble_kbps_ = 0;                  ///< 上界：最近一次出事時的碼率（0＝沒有）
     steady::time_point wan_trouble_at_ {};
     std::chrono::seconds wan_trouble_quiet_ = k_wan_trouble_quiet;  ///< 出事後多久才開始加快試探
