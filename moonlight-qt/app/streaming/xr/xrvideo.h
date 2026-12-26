@@ -503,6 +503,7 @@ private:
         bool m_Held[2] = {false, false};
     };
     int m_PlaneUseDepth = 0;  // 只有影像 render thread 用
+    bool m_LoggedForeignVk = false;  // 收到別的 VkDevice 解碼的影像，只印一次
     bool renderTiles(pl_frame* mapped, const pl_frame* targetProto, pl_tex swTex, int tw, int th, const char** why);
     // §VR-SYNTH＋§VR-FOVEA-TILES（2026-11-11）：分塊畫面的補幀（swapchain 兩倍高，下半是合成的那一張，同樣的排法）
     bool renderTilesSynth(pl_frame* mapped, const pl_frame* targetProto, pl_tex swTex, int tw, int th, int rw, int rh,
@@ -747,7 +748,6 @@ private:
     // 會每一張都重新匯入，所以分開
     PlvkCommon::DrmTexCache m_DrmCacheR{"[VIPLE-XR-R]"};
     bool m_LoggedCacheFallback = false;
-    bool m_LoggedForeignVk = false;  // 收到別的 VkDevice 解碼的影像，只印一次
 #endif
 #ifdef Q_OS_ANDROID
     struct AhbImporter;
