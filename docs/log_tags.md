@@ -5549,3 +5549,18 @@ client（Qt `SDL_Log`／Android logcat）：
 - **協商**：client 在 ANNOUNCE 的 SDP 帶 `x-viple-audio-fec-delay:1`，主機照做時在回應標頭帶 `X-Viple-Audio-Fec-Delay: 1`，client 收到才改等待規則。任何一邊是舊版都維持原樣：舊 client 看到下一組的封包就放棄缺包的那一組，主機不可以自行延後。
 - **client 等多久**：等到該來的同位包都過了（下一組第 3 包已到，或再下一組出現）就放棄；上限是整組時間＋10 ms＋`RTPQ_OOS_WAIT_TIME_MS`（5 ms 封包共 40 ms）。看過亂序的場次（多連線）只看時間上限，同位包可能被後面的封包超前。
 - 效果看 client 的 `[VIPLE-AUDIO-GAP]`：`gaps` 是補回之前量的，不會變；同樣的掉包下 `recovered` 會增加，`Unable to recover audio data block` 的行數會減少。實測（每分鐘約 100 次 5～20 ms 的短斷，兩組各 60 秒）：放棄的組 47、53 降到 19、17。低碼率（10 ms 封包）25、26 降到 11、4。
+
+### 2026-12-26 新增：§VR-ABR-WAN-SEED（外地場次沿用上一場量到的容量）
+
+只在外地規則（`remote`）的 PCVR 場次有；區網規則不取也不存，決定和以前相同。容量記在行程記憶體（`Sunshine/src/vr/vr_abr_seed.h`），key 是既有的 client 憑證 UUID、路徑種類（直連／中繼／未知）與往返最低值；識別不出現在 log。規則：
+- 場次結束時（控制與影像執行緒都結束後，握 `abrMutex`）：只有在這一場使用外地規則、而且有過「容量類降碼」（外地規則下非解碼／時序刀、且有排隊證據、`loss_floor==0`；隨機丟包與斷訊保底不算）時才存，存的是**最後一次容量類降碼之後**的碼率。這一場沒有容量類降碼就不存；記憶體裡若已經有同一個 client 的舊值就清掉（這一場證明那條線路沒塞），別人的舊值不動。換路或切回區網時，這一場尚未存的容量點也一併作廢。
+- 下一場確認進入外地規則後、開場 10 秒內最多取一次：client 相同、路徑種類相同、往返最低值相差 30% 以內、距存入不超過 30 分鐘，四項全符合才給；任一不符就丟掉整筆、不給。控制器收到種子後只在外地規則、這一場還沒有任何降碼時有效：設塞車點＝種子值、停留時間 6 秒，起始碼率＝min(現在碼率, 20000, 種子×0.9)，走既有待套用流程，理由 `wan-seed`；不算降碼次數、不進 `wan_low_*`／`wan_trouble_*` 塞車點記憶、不動 `stable_kbps()`；換路（`on_path_upgraded`／`trouble_reset`）或回區網時作廢。
+- 下一個 tick 真的套用起始碼率時，照一般套用行印：
+  `[VIPLE-VR-ABR-FAST] cut reason=wan-seed from=<原碼率> to=<起始碼率> state=hold by=fast …`
+  （`wan-seed` 是控制器 `last_reason` 的新值；`[VIPLE-VR-ABR-FAST] 10s:` 的欄位與以前相同，`cuts=` 不因種子增加。）
+- 每次確認外地規則後的取用結果印一行（一場最多一次）：
+```
+[VIPLE-VR-ABR-FAST] seed: <kbps> kbps from the last session (age=<N>s rtt=<A>/<B> ms)
+[VIPLE-VR-ABR-FAST] seed: none|age|rtt|path|client
+```
+  `kbps`＝上一場存下的容量；`age`＝距上一場存入的秒數；`rtt=A/B`＝這一場目前的往返最低值／上一場存下的往返最低值（ms）。沒有紀錄印 `none`；超過 30 分鐘印 `age`；往返最低值差超過 30% 印 `rtt`；路徑種類不同印 `path`；client 不同印 `client`（任一不符都已在記憶體清掉該筆）。行內不含 client 識別或位址。

@@ -14,6 +14,7 @@
 #include <src/abr_signals.h>
 #include <src/vr/vr_abr_fast.h>
 #include <src/vr/vr_abr_outage.h>
+#include <src/vr/vr_abr_seed.h>
 
 namespace fast = vr::abr;
 using namespace std::chrono_literals;
@@ -5560,15 +5561,19 @@ namespace {
     double queue_ms = 0.0;
     int last_cuts = 0;
     bool saw_slow_low = false;
+    double max_queue_ms = 0.0;  // §VR-ABR-WAN-SEED：開場最大佇列（ms）
     std::vector<double> cuts_at;
 
-    low_line_t(fast::steady::time_point start, std::function<double(double)> cap_, bool remote = true)
+    low_line_t(fast::steady::time_point start, std::function<double(double)> cap_, bool remote = true, int seed_kbps = 0)
         : t(start), t0(start), cap(std::move(cap_)), remote_line(remote) {
       c.set_far_peer(remote);
       c.set_applied_kbps(20000);
       c.set_cap_kbps(75000);
       c.on_rtt(remote ? 20 : 2, t);
       c.update_remote(remote ? 20 : 2, t);
+      if (seed_kbps > 0) {
+        c.seed_wan_capacity(seed_kbps, t);  // §VR-ABR-WAN-SEED：跟 stream.cpp 一樣在 update_remote 之後、tick 之前
+      }
       c.tick(t);
     }
     double now_s() const { return std::chrono::duration<double>(t - t0).count(); }
@@ -5584,6 +5589,7 @@ namespace {
       const double out_kbit = (queue_kbit > 0.0 || in_kbit > out_cap) ? std::min(queue_kbit + in_kbit, out_cap) : in_kbit;
       queue_kbit = std::min(queue_kbit + in_kbit - out_kbit, cap_online * 0.2);
       queue_ms = queue_kbit / cap_online * 1000.0;
+      max_queue_ms = std::max(max_queue_ms, queue_ms);
       c.on_rtt((remote_line ? 20 : 2) + static_cast<int>(queue_ms), t);
       for (int k = 0; k < 3; ++k) {
         c.on_owd((remote_line ? 10020.0 : 2000.0) + queue_ms, t);
@@ -5948,4 +5954,323 @@ TEST_F(VrAbrFastTest, WanLowIdleDoesNotCreateOrOverwriteStableValue) {
     l.feed(10.0, false);
     EXPECT_EQ(l.c.stable_kbps(), 46987);
   }
+}
+
+// ==============================================================================
+// §VR-ABR-WAN-SEED（2026-12-26）：外地場次沿用上一場量到的容量
+// ==============================================================================
+
+// 種子走待套用流程：起始碼率＝min(現在, 20000, 值×0.9)，理由是 wan-seed；不算降碼、不進塞車點記憶、不動穩定值
+TEST_F(VrAbrFastTest, WanSeedStartsFromLastCapacityWithoutCountingAsCut) {
+  fast::fast_controller_t c(150000);
+  auto t = t0;
+  c.set_far_peer(true);
+  c.set_applied_kbps(100000);
+  c.set_cap_kbps(75000);
+  c.on_rtt(20, t);
+  c.update_remote(20, t);
+  ASSERT_TRUE(c.remote());
+  ASSERT_EQ(c.cuts(), 0);
+
+  ASSERT_TRUE(c.seed_wan_capacity(13000, t));
+  EXPECT_TRUE(c.remote_cut_pending());
+  EXPECT_EQ(c.remote_ref_kbps(), 13000);
+  EXPECT_EQ(c.remote_cut_at(), t);
+  EXPECT_STREQ(c.last_reason(), "wan-seed");
+  EXPECT_EQ(c.cuts(), 0);
+  EXPECT_EQ(c.stable_kbps(), 0);
+  EXPECT_EQ(c.wan_troubles(), 0);
+  EXPECT_EQ(c.wan_trouble_kbps(), 0);
+  EXPECT_EQ(c.wan_low_hits(), 0);
+  EXPECT_EQ(c.wan_low_kbps(), 0);
+  EXPECT_EQ(c.last_capacity_cut_kbps(), 0);
+
+  auto first = c.tick(t + 100ms);
+  ASSERT_TRUE(first.has_value());
+  EXPECT_EQ(*first, 11700);  // min(100000, 20000, 13000 * 0.9)
+  EXPECT_EQ(c.applied_kbps(), 11700);
+  EXPECT_STREQ(c.last_reason(), "wan-seed");
+  EXPECT_EQ(c.cuts(), 0);  // 不是降碼
+  EXPECT_EQ(c.stable_kbps(), 0);
+  EXPECT_EQ(c.wan_troubles(), 0);
+  EXPECT_EQ(c.wan_low_hits(), 0);
+  EXPECT_EQ(c.last_capacity_cut_kbps(), 0);
+  // 舊的 wan-start（20000）不可以把種子起始碼率再抬回去
+  (void) c.tick(t + 200ms);
+  EXPECT_EQ(c.applied_kbps(), 11700);
+
+  // 現在已經比較低時不再往上抬（min 裡有「現在」）
+  fast::fast_controller_t low(150000);
+  low.set_far_peer(true);
+  low.set_applied_kbps(5000);
+  low.on_rtt(20, t);
+  low.update_remote(20, t);
+  ASSERT_TRUE(low.seed_wan_capacity(30000, t));
+  auto r = low.tick(t + 100ms);
+  ASSERT_TRUE(r.has_value());
+  EXPECT_EQ(*r, 5000);
+
+  // 種子值比原本起始還高時仍夾在 20000
+  fast::fast_controller_t fastStart(150000);
+  fastStart.set_far_peer(true);
+  fastStart.set_applied_kbps(100000);
+  fastStart.set_cap_kbps(75000);
+  fastStart.on_rtt(20, t);
+  fastStart.update_remote(20, t);
+  ASSERT_TRUE(fastStart.seed_wan_capacity(30000, t));
+  auto r2 = fastStart.tick(t + 100ms);
+  ASSERT_TRUE(r2.has_value());
+  EXPECT_EQ(*r2, 20000);
+}
+
+// 區網規則不生效（不遠處地規則的起始壓低）
+TEST_F(VrAbrFastTest, WanSeedIsIgnoredUnderLanRules) {
+  fast::fast_controller_t c(150000);
+  const auto t = t0;
+  c.set_far_peer(false);
+  c.set_applied_kbps(100000);
+  c.on_rtt(2, t);
+  c.update_remote(2, t);
+  ASSERT_FALSE(c.remote());
+  EXPECT_FALSE(c.seed_wan_capacity(13000, t));
+  EXPECT_FALSE(c.remote_cut_pending());
+  EXPECT_EQ(c.remote_ref_kbps(), 0);
+  EXPECT_EQ(c.remote_cut_at(), fast::steady::time_point {});
+  EXPECT_EQ(c.applied_kbps(), 100000);
+  EXPECT_STRNE(c.last_reason(), "wan-seed");
+  EXPECT_EQ(c.cuts(), 0);
+
+  low_line_t lan(t0, [](double) { return 15000.0; }, false, 13000);
+  EXPECT_FALSE(lan.c.remote());
+  EXPECT_EQ(lan.c.remote_ref_kbps(), 0);
+  EXPECT_EQ(lan.c.cuts(), 0);
+  lan.run(10.0);
+  EXPECT_FALSE(lan.saw_slow_low);
+}
+
+// 這一場已經降過任何一刀之後再呼叫無效（那只代表線路的容量已經被這一場改寫）
+TEST_F(VrAbrFastTest, WanSeedIsIgnoredAfterAnyCut) {
+  fast::fast_controller_t c(150000);
+  auto t = t0;
+  c.set_far_peer(true);
+  c.set_applied_kbps(20000);
+  c.set_cap_kbps(75000);
+  c.on_rtt(20, t);
+  c.update_remote(20, t);
+  c.tick(t);
+  wan_low_cut(c, t, 20000);
+  ASSERT_GT(c.cuts(), 0);
+  const int ref_before = c.remote_ref_kbps();
+  const int applied_before = c.applied_kbps();
+  const int cuts_before = c.cuts();
+  EXPECT_FALSE(c.seed_wan_capacity(13000, t));
+  EXPECT_EQ(c.cuts(), cuts_before);
+  EXPECT_EQ(c.remote_ref_kbps(), ref_before);
+  EXPECT_EQ(c.applied_kbps(), applied_before);
+  EXPECT_FALSE(c.remote_cut_pending());
+  EXPECT_EQ(c.stable_kbps(), 0);
+
+  // 種子本身不增加 cuts、也不改穩定值
+  fast::fast_controller_t fresh(150000);
+  fresh.set_far_peer(true);
+  fresh.set_applied_kbps(20000);
+  fresh.on_rtt(20, t);
+  fresh.update_remote(20, t);
+  fresh.tick(t);
+  ASSERT_EQ(fresh.cuts(), 0);
+  ASSERT_EQ(fresh.stable_kbps(), 0);
+  EXPECT_TRUE(fresh.seed_wan_capacity(13000, t));
+  EXPECT_EQ(fresh.cuts(), 0);
+  EXPECT_EQ(fresh.stable_kbps(), 0);
+}
+
+// 外地、記憶 13000、線路 15 Mbps：開場 40 秒內塞車次數與最大佇列都比不帶種子時少
+TEST_F(VrAbrFastTest, WanSeedLowersOpeningCongestionAndQueue) {
+  low_line_t plain(t0, [](double) { return 15000.0; });
+  plain.run(40.0);
+  low_line_t seeded(t0, [](double) { return 15000.0; }, true, 13000);
+  seeded.run(40.0);
+  ASSERT_GT(plain.cuts_at.size(), 0u);
+  EXPECT_LT(seeded.cuts_at.size(), plain.cuts_at.size())
+      << "plain cuts=" << plain.cuts_at.size() << " seeded cuts=" << seeded.cuts_at.size();
+  EXPECT_LT(seeded.max_queue_ms, plain.max_queue_ms)
+      << "plain max queue=" << plain.max_queue_ms << " seeded max queue=" << seeded.max_queue_ms;
+}
+
+// 線路 60 Mbps：帶 13000 種子 45 秒內爬到 40 Mbps 以上（實測約 19.5 秒）
+TEST_F(VrAbrFastTest, WanSeedClimbsToFortyOnSixtyMbpsLineWithin45s) {
+  low_line_t l(t0, [](double) { return 60000.0; }, true, 13000);
+  // 起始真的降到 13000 × 0.9（不是沒有種子的 20000）
+  ASSERT_EQ(l.c.applied_kbps(), 11700);
+  double reached = -1.0;
+  for (int i = 0; i < 600 && reached < 0.0; ++i) {
+    l.step();
+    if (l.c.applied_kbps() >= 40000) {
+      reached = l.now_s();
+    }
+  }
+  ASSERT_GE(reached, 0.0);
+  EXPECT_LE(reached, 45.0) << "reached 40 Mbps at " << reached << " s";
+}
+
+// 種子不進塞車點記憶（wan_low_*、wan_trouble_*），也不出現 slow-low
+TEST_F(VrAbrFastTest, WanSeedLeavesCongestionPointMemoryAndSlowLowAlone) {
+  fast::fast_controller_t c(150000);
+  auto t = t0;
+  c.set_far_peer(true);
+  c.set_applied_kbps(20000);
+  c.set_cap_kbps(75000);
+  c.on_rtt(20, t);
+  c.update_remote(20, t);
+  c.tick(t);
+  ASSERT_TRUE(c.seed_wan_capacity(13000, t));
+  EXPECT_TRUE(c.remote_cut_pending());
+  EXPECT_EQ(c.remote_ref_kbps(), 13000);
+  for (int i = 0; i < 100; ++i) {
+    t += 100ms;
+    c.on_rtt(20, t);
+    c.update_remote(20, t);
+    for (int k = 0; k < 3; ++k) {
+      c.on_owd(10020.0, t);
+    }
+    if (i % 5 == 4) {
+      const int send = c.applied_kbps() * 6 / 5;
+      c.on_rates(send, send, t, 72, 72);
+      c.on_wan_loss(0.0, 500, t);
+      c.on_wan_hitch(0, 500, t);
+    }
+    if (const auto r = c.tick(t)) {
+      c.set_applied_kbps(*r, t);
+    }
+    EXPECT_NE(std::strcmp(c.ramp_limit_reason(t), "slow-low"), 0) << t.time_since_epoch().count();
+  }
+  EXPECT_EQ(c.wan_troubles(), 0);
+  EXPECT_EQ(c.wan_trouble_kbps(), 0);
+  EXPECT_EQ(c.wan_low_hits(), 0);
+  EXPECT_EQ(c.wan_low_kbps(), 0);
+  EXPECT_EQ(c.cuts(), 0);
+}
+
+// 換路（中繼→直連的 on_path_upgraded、既有 trouble_reset）或回到區網時，種子一併作廢
+TEST_F(VrAbrFastTest, WanSeedIsInvalidatedOnPathChange) {
+  auto t = t0;
+  // 已套用的種子：換路後塞車點／停留時間清掉
+  {
+    fast::fast_controller_t c(150000);
+    c.set_far_peer(true);
+    c.set_applied_kbps(20000);
+    c.on_rtt(20, t);
+    c.update_remote(20, t);
+    c.tick(t);
+    ASSERT_TRUE(c.seed_wan_capacity(13000, t));
+    const auto r = c.tick(t + 100ms);
+    ASSERT_TRUE(r.has_value());
+    ASSERT_EQ(c.applied_kbps(), 11700);
+    ASSERT_EQ(c.remote_ref_kbps(), 13000);
+    c.on_path_upgraded(t + 1s);
+    EXPECT_EQ(c.remote_ref_kbps(), 0);
+    EXPECT_EQ(c.remote_cut_at(), fast::steady::time_point {});
+    EXPECT_EQ(c.last_capacity_cut_kbps(), 0);
+  }
+  // 還沒套用的種子 pending：換路時取消，不把舊路徑起始碼率套出去
+  {
+    fast::fast_controller_t c(150000);
+    c.set_far_peer(true);
+    c.set_applied_kbps(20000);
+    c.on_rtt(20, t);
+    c.update_remote(20, t);
+    c.tick(t);
+    ASSERT_TRUE(c.seed_wan_capacity(13000, t));
+    ASSERT_TRUE(c.remote_cut_pending());
+    c.on_path_upgraded(t + 10ms);
+    EXPECT_FALSE(c.remote_cut_pending());
+    EXPECT_EQ(c.remote_ref_kbps(), 0);
+    EXPECT_FALSE(c.tick(t + 20ms).has_value());
+    EXPECT_EQ(c.applied_kbps(), 20000);
+    EXPECT_STRNE(c.last_reason(), "wan-seed");
+  }
+  // 回到區網（遠端→區網）也作廢；pending 一樣取消
+  {
+    fast::fast_controller_t c(150000);
+    c.set_far_peer(true);
+    c.set_applied_kbps(20000);
+    c.on_rtt(20, t);
+    c.update_remote(20, t);
+    c.tick(t);
+    ASSERT_TRUE(c.seed_wan_capacity(13000, t));
+    ASSERT_TRUE(c.remote_cut_pending());
+    c.update_remote(1, t + 10ms);
+    ASSERT_FALSE(c.remote());
+    EXPECT_FALSE(c.remote_cut_pending());
+    EXPECT_EQ(c.remote_ref_kbps(), 0);
+    EXPECT_FALSE(c.tick(t + 20ms).has_value());
+    EXPECT_EQ(c.applied_kbps(), 20000);
+  }
+  // 已套用後回到區網：塞車點清掉，舊容量不再留給之後重新進外地規則
+  {
+    fast::fast_controller_t c(150000);
+    c.set_far_peer(true);
+    c.set_applied_kbps(20000);
+    c.on_rtt(20, t);
+    c.update_remote(20, t);
+    c.tick(t);
+    ASSERT_TRUE(c.seed_wan_capacity(13000, t));
+    ASSERT_TRUE(c.tick(t + 100ms).has_value());
+    c.update_remote(1, t + 1s);
+    ASSERT_FALSE(c.remote());
+    EXPECT_EQ(c.remote_ref_kbps(), 0);
+    EXPECT_EQ(c.remote_cut_at(), fast::steady::time_point {});
+  }
+}
+
+// 容量類降碼之後的碼率才是要存的值：controller getter 記下降後的目標，而不是降前或非容量刀
+TEST_F(VrAbrFastTest, WanCapacityCutGetterKeepsThePostCutBitrate) {
+  fast::fast_controller_t c(150000);
+  auto t = t0;
+  c.set_far_peer(true);
+  c.set_applied_kbps(20000);
+  c.set_cap_kbps(75000);
+  c.on_rtt(20, t);
+  c.update_remote(20, t);
+  c.tick(t);
+  ASSERT_EQ(c.last_capacity_cut_kbps(), 0);
+  wan_low_cut(c, t, 30000);
+  ASSERT_GT(c.cuts(), 0);
+  ASSERT_LT(c.applied_kbps(), 30000);
+  EXPECT_EQ(c.last_capacity_cut_kbps(), c.applied_kbps());
+  // 用這個 getter 存進種子記憶體，下一場拿到的就是降後的值
+  vr::abr::wan_seed_store_t store;
+  store.finish_session("client-a", vr::abr::wan_path_e::direct, 20, c.remote(), c.last_capacity_cut_kbps(), t);
+  const auto got = store.take("client-a", vr::abr::wan_path_e::direct, 20, t + 1min);
+  ASSERT_EQ(got.result, vr::abr::seed_take_e::ok);
+  EXPECT_EQ(got.kbps, c.applied_kbps());
+  EXPECT_LT(got.kbps, 30000);
+}
+
+// §VR-ABR-WAN-SEED：那一刀只是暫時的低谷、之後爬回去撐住了 → 留給下一場的是撐住的碼率，不是低谷。
+// 剛降完就結束的場次還沒有新的穩定值，仍然用降後的值（降碼前留下的穩定值就是塞車的碼率，不可以拿來用）
+TEST_F(VrAbrFastTest, WanSeedValueFollowsRecoveryAfterADip) {
+  fast::fast_controller_t c(150000);
+  auto t = t0;
+  c.set_far_peer(true);
+  c.set_applied_kbps(20000);
+  c.set_cap_kbps(75000);
+  c.on_rtt(20, t);
+  c.update_remote(20, t);
+  for (int i = 0; i < 40; ++i) {  // 降碼前先有 20 秒的穩定值
+    c.tick(t);
+    t += 500ms;
+  }
+  EXPECT_EQ(c.next_session_capacity_kbps(), 0);  // 沒塞過就不留
+  wan_low_cut(c, t, 30000);
+  const int dip = c.last_capacity_cut_kbps();
+  ASSERT_GT(dip, 0);
+  EXPECT_EQ(c.next_session_capacity_kbps(), dip);
+  for (int i = 0; i < 240; ++i) {
+    c.tick(t);
+    t += 500ms;
+  }
+  ASSERT_GT(c.applied_kbps(), dip);
+  EXPECT_GT(c.next_session_capacity_kbps(), dip);
+  EXPECT_LE(c.next_session_capacity_kbps(), c.applied_kbps());
 }
