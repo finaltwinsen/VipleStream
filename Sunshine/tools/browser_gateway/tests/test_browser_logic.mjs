@@ -608,7 +608,7 @@ await test('走直連時只列 WebRTC 也收得了的格式，H.264 一定留著
   assert.deepEqual(rtcCodecs(['hevc']), []);
   if (old) globalThis.RTCRtpReceiver = old;
 });
-const { allowBlend, blendBlocked, blockBlend, blockCodec, codecBlocked, fpsForScreen, lastRate, screenHz } = await load('settings.js');
+const { BLEND_VERSION, allowBlend, blendBlocked, blockBlend, blockCodec, codecBlocked, fpsForScreen, lastRate, screenHz } = await load('settings.js');
 const RELEASE = kinds([packReleaseAll()])[0];
 
 // ── 影像 ──
@@ -1700,6 +1700,155 @@ await test('格式與補幀太慢的記錄：同負載以上才擋，輕一點�
   blockBlend('gl', { codec: 'av1' });
   assert.equal(blendBlocked(1920 * 1080, 30, ['hevc']), 'gl'); // 畫不起來跟格式無關
   allowBlend();
+});
+
+await test('太慢的補幀紀錄只記一天且要同量測版本；gl 維持七天', () => {
+  const key = 'viple.blend';
+  const put = (r) => localStorage.setItem(key, JSON.stringify(r));
+  const slowRec = (at, v) => ({ why: 'slow', ...(v === undefined ? {} : { v }), area: 1920 * 1080, fps: 30, codec: 'av1', at });
+  put(slowRec(Date.now() - 23 * 3600e3, BLEND_VERSION));
+  assert.equal(blendBlocked(1920 * 1080, 30), 'slow');
+  put(slowRec(Date.now() - 25 * 3600e3, BLEND_VERSION));
+  assert.equal(blendBlocked(1920 * 1080, 30), ''); // 太慢的只記一天，不再是七天
+  put(slowRec(Date.now() - 1000, BLEND_VERSION - 1));
+  assert.equal(blendBlocked(1920 * 1080, 30), ''); // 量測版本不同不算
+  put(slowRec(Date.now() - 1000, undefined));
+  assert.equal(blendBlocked(1920 * 1080, 30), ''); // 沒有版本欄位的舊紀錄不算
+  allowBlend();
+  blockBlend('slow', { w: 1920, h: 1080, fps: 30, codec: 'av1' });
+  assert.equal(JSON.parse(localStorage.getItem(key)).v, BLEND_VERSION);
+  assert.equal(blendBlocked(1920 * 1080, 30), 'slow');
+  put({ why: 'gl', area: 0, fps: 0, at: Date.now() - 2 * 864e5 });
+  assert.equal(blendBlocked(1920 * 1080, 30), 'gl'); // gl 維持七天、與版本無關
+  put({ why: 'gl', area: 0, fps: 0, at: Date.now() - 8 * 864e5 });
+  assert.equal(blendBlocked(1920 * 1080, 30), '');
+  allowBlend();
+});
+
+await test('#params 用這次真的會送的張數查紀錄：auto 降過張數後補幀回得來；換格式就再試的原意保留', async () => {
+  const kept = { res: settings.res, fps: settings.fps, blend: settings.blend, auto: settings.auto };
+  const oldVD = globalThis.VideoDecoder;
+  const oldCaps = navigator.mediaCapabilities;
+  delete navigator.mediaCapabilities;
+  allowBlend();
+  Object.assign(settings, { res: '1080', fps: 120, blend: true, auto: false });
+  globalThis.VideoDecoder = { isConfigSupported: async (c) => ({ supported: /^avc/.test(c.codec) }) };
+  const { s, sent } = session();
+  const last = () => sent.filter((x) => x[0] === 'restart').at(-1)[1];
+  try {
+    s.mode = Promise.resolve('0');
+    s.linkState = 'open';
+    blockBlend('slow', { w: 1920, h: 1080, fps: 60, codec: 'h264' });
+    await s.restart();
+    assert.deepEqual([last().motion, last().fps, s.want.shownFps], [false, 120, 120]); // 還沒降時同負載照舊擋
+    s.auto.fps = 60; // 這次真的只送 30，低於紀錄的 60，要能再試
+    await s.restart();
+    assert.deepEqual([last().motion, last().fps, s.want.shownFps], [true, 30, 60]);
+    // 換了格式（紀錄是 av1 量出來的、這次只有 h264）就再試一次
+    allowBlend();
+    blockBlend('slow', { w: 1920, h: 1080, fps: 30, codec: 'av1' });
+    s.auto = { fps: 0, area: 0 };
+    await s.restart();
+    assert.deepEqual([last().motion, last().fps, s.want.shownFps], [true, 60, 120]);
+  } finally {
+    Object.assign(settings, kept);
+    allowBlend();
+    if (oldCaps) navigator.mediaCapabilities = oldCaps;
+    if (oldVD === undefined) delete globalThis.VideoDecoder;
+    else globalThis.VideoDecoder = oldVD;
+  }
+});
+
+await test('補幀太慢先降一階再補（120 顯示降到 60、主機送 30），還太慢才停用，最多多一次重連', async () => {
+  const kept = { res: settings.res, fps: settings.fps, blend: settings.blend, auto: settings.auto };
+  const oldVD = globalThis.VideoDecoder;
+  const oldCaps = navigator.mediaCapabilities;
+  const oldInfo = console.info;
+  const notes = [];
+  console.info = (...a) => notes.push(a.join(' '));
+  delete navigator.mediaCapabilities;
+  allowBlend();
+  Object.assign(settings, { res: '1080', fps: 120, blend: true, auto: false });
+  globalThis.VideoDecoder = { isConfigSupported: async (c) => ({ supported: /^avc/.test(c.codec) }) };
+  const { s, sent, events } = session();
+  const restarts = () => sent.filter((x) => x[0] === 'restart');
+  try {
+    s.mode = Promise.resolve('0');
+    s.linkState = 'open';
+    await s.restart();
+    assert.deepEqual([s.want.shownFps, s.want.fps, s.want.motion], [120, 60, true]);
+    s.info.video = { w: 1920, h: 1080, fps: 60, codec: 'avc1.640034' };
+    sent.length = 0;
+    s.fromWorker({ k: 'blendOff', why: 'slow' });
+    await settle();
+    await settle();
+    assert.equal(restarts().length, 1);
+    assert.deepEqual([restarts()[0][1].motion, restarts()[0][1].fps, s.want.shownFps, s.auto.fps], [true, 30, 60, 60]);
+    assert.equal(s.blendOff, '');
+    assert.equal(s.blendHalved, true);
+    assert.equal(events.filter((e) => e[0] === 'blendOff').length, 0); // 先試降張數，不先停用也不記帳
+    assert.equal(blendBlocked(1920 * 1080, 60), '');
+    assert.ok(notes.some((n) => n.includes('blend slow down fps=60 was=120')), notes.join('\n'));
+    s.info.video = { w: 1920, h: 1080, fps: 30, codec: 'avc1.640034' }; // 主機改送 30 之後的下一張才會再被判太慢
+    s.fromWorker({ k: 'blendOff', why: 'slow' });
+    await settle();
+    await settle();
+    assert.equal(restarts().length, 2); // 最多多這一次（降階那次）就停用，不來回
+    assert.deepEqual([restarts().at(-1)[1].motion, restarts().at(-1)[1].fps], [false, 60]);
+    assert.deepEqual(events.filter((e) => e[0] === 'blendOff'), [['blendOff', 'slow']]);
+    assert.equal(blendBlocked(1920 * 1080, 60), 'slow'); // 這時才記下來
+    allowBlend();
+    await s.again();
+    assert.equal(s.blendHalved, false); // 重試會重新來過
+    assert.deepEqual([s.want.shownFps, s.want.motion], [120, true]);
+  } finally {
+    console.info = oldInfo;
+    Object.assign(settings, kept);
+    allowBlend();
+    if (oldCaps) navigator.mediaCapabilities = oldCaps;
+    if (oldVD === undefined) delete globalThis.VideoDecoder;
+    else globalThis.VideoDecoder = oldVD;
+  }
+});
+
+await test('補幀太慢降不了張數的那一階（顯示 60）照 qualityStep 降大小再試一次', async () => {
+  const kept = { res: settings.res, fps: settings.fps, blend: settings.blend, auto: settings.auto };
+  const oldVD = globalThis.VideoDecoder;
+  const oldCaps = navigator.mediaCapabilities;
+  delete navigator.mediaCapabilities;
+  allowBlend();
+  Object.assign(settings, { res: '1080', fps: 60, blend: true, auto: false });
+  globalThis.VideoDecoder = { isConfigSupported: async (c) => ({ supported: /^avc/.test(c.codec) }) };
+  const { s, sent, events } = session();
+  const restarts = () => sent.filter((x) => x[0] === 'restart');
+  try {
+    s.mode = Promise.resolve('0');
+    s.linkState = 'open';
+    await s.restart();
+    assert.deepEqual([s.want.shownFps, s.want.fps, s.want.motion], [60, 30, true]);
+    s.info.video = { w: 1920, h: 1080, fps: 30, codec: 'avc1.64002A' };
+    sent.length = 0;
+    s.fromWorker({ k: 'blendOff', why: 'slow' });
+    await settle();
+    await settle();
+    assert.equal(restarts().length, 1);
+    assert.deepEqual([restarts()[0][1].w, restarts()[0][1].h, restarts()[0][1].fps, restarts()[0][1].motion], [1280, 720, 30, true]);
+    assert.equal(s.auto.area, 1280 * 720);
+    assert.equal(events.filter((e) => e[0] === 'blendOff').length, 0);
+    s.info.video = { w: 1280, h: 720, fps: 30, codec: 'avc1.64002A' };
+    s.fromWorker({ k: 'blendOff', why: 'slow' });
+    await settle();
+    await settle();
+    assert.equal(restarts().length, 2);
+    assert.equal(restarts().at(-1)[1].motion, false);
+    assert.deepEqual(events.filter((e) => e[0] === 'blendOff'), [['blendOff', 'slow']]);
+  } finally {
+    Object.assign(settings, kept);
+    allowBlend();
+    if (oldCaps) navigator.mediaCapabilities = oldCaps;
+    if (oldVD === undefined) delete globalThis.VideoDecoder;
+    else globalThis.VideoDecoder = oldVD;
+  }
 });
 
 await test('影像 transform 沒帶出向量：先退回 DataChannel 再試，第二次才停用補幀', async () => {

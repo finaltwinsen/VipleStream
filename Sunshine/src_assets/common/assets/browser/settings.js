@@ -63,12 +63,15 @@ export const autoLimit = (w, h, fps) => Math.round(Math.min(20000, Math.max(6000
 export const directLimit = (w, h, fps) => Math.round(Math.min(KBPS_MAX, Math.max(15000, (w * h * Math.max(fps, Math.min(60, fps * 1.3)) * 0.25) / 1000)));
 
 const BLEND = 'viple.blend';
+/** 「太慢」量測方法版本的紀錄：上傳方式改版就加一，舊版量出來的結果不算數（見 blend.js 的上傳） */
+export const BLEND_VERSION = 1;
+const BLEND_SLOW_DAYS = 1; // 太慢的紀錄只記一天：瀏覽器更新或換了顯示卡之後要能再試
 
 /** 這台裝置補幀補不動，記幾天就好：瀏覽器更新或換了顯示卡之後要能再試 */
 export function blockBlend(why, { w, h, fps, codec = '' } = {}) {
   try {
     // 瀏覽器不給 WebGL 時跟大小無關；太慢的話，之後選小一點或慢一點仍然可以試
-    localStorage.setItem(BLEND, JSON.stringify({ why, area: why === 'slow' ? w * h : 0, fps: why === 'slow' ? fps : 0, codec, at: Date.now() }));
+    localStorage.setItem(BLEND, JSON.stringify({ why, v: BLEND_VERSION, area: why === 'slow' ? w * h : 0, fps: why === 'slow' ? fps : 0, codec, at: Date.now() }));
   } catch {
     // 存不了就每次開始時再量一次
   }
@@ -83,11 +86,17 @@ export function allowBlend() {
   }
 }
 
-/** 傳回停用的原因；空的＝可以補。太慢可能是當時那種格式解得慢：給了 codecs（這次會用的）而當時那種不在裡面，就再試一次 */
+/**
+ * 傳回停用的原因；空的＝可以補。太慢可能是當時那種格式解得慢：給了 codecs（這次會用的）而當時那種不在裡面，就再試一次。
+ * 太慢的紀錄只算一天，而且要同一個量測版本（沒有版本欄位的舊紀錄、或版本不同的都不算）；畫不起來的 gl 維持七天、與版本無關。
+ */
 export function blendBlocked(area, fps, codecs = null) {
   try {
     const r = JSON.parse(localStorage.getItem(BLEND));
-    if (!r || !['gl', 'slow'].includes(r.why) || !(Date.now() - r.at < RATE_DAYS * 864e5)) return '';
+    if (!r || !['gl', 'slow'].includes(r.why)) return '';
+    const days = r.why === 'slow' ? BLEND_SLOW_DAYS : RATE_DAYS;
+    if (!(Date.now() - r.at < days * 864e5)) return '';
+    if (r.why === 'slow' && r.v !== BLEND_VERSION) return '';
     if (r.why === 'slow' && codecs && r.codec && !codecs.includes(r.codec)) return '';
     return area >= r.area && fps >= r.fps ? r.why : '';
   } catch {

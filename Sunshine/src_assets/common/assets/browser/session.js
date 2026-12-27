@@ -108,6 +108,7 @@ export class Session {
     this.motion = false; // 現在的畫布是不是給補幀用的
     this.canvasLost = false; // WebGL 被系統收走過
     this.blendOff = ''; // 補幀為什麼停用：gl、slow、data；空的＝沒有停用
+    this.blendHalved = false; // 補幀太慢已經降過一次張數或大小再試，不可以來回重連
     this.recovery = new DecodeRecovery();
     this.recovering = false;
     this.quality = new QualityWatch(); // 每秒的統計，連續太慢就降一階
@@ -243,10 +244,12 @@ export class Session {
     let { w, h } = (this.size = streamSize());
     if (this.auto.area) ({ w, h } = fitSize(w, h, this.auto.area));
     if (this.recovery.small) ({ w, h } = fitSize(w, h, SMALL_AREA));
-    this.info.blendOff = settings.blend ? this.blendOff || blendBlocked(w * h, Math.max(30, settings.fps / 2)) : '';
-    let motion = settings.blend && !this.info.blendOff;
+    // 查太慢紀錄用這次真的會送的張數：auto.fps 可能已經把顯示張數降下來，用設定值會拿更高的張數去比、永遠擋住
     const shownFps = Math.min(fpsForScreen(settings.fps, measuredHz()), this.auto.fps || Infinity);
-    let fps = motion ? Math.max(30, shownFps / 2) : shownFps;
+    const motionFps = Math.max(30, shownFps / 2);
+    this.info.blendOff = settings.blend ? this.blendOff || blendBlocked(w * h, motionFps) : '';
+    let motion = settings.blend && !this.info.blendOff;
+    let fps = motion ? motionFps : shownFps;
     const pick = () => this.#codecPick(w, h, fps);
     let codecs = await pick();
     if (!codecs.length && w * h > HD_AREA) { // 這麼大的硬體解不動：退到 1080p
@@ -256,10 +259,10 @@ export class Session {
     if (!codecs.length) return null;
     // 補幀太慢的舊紀錄是用這次不會再用的格式量的，就重新來過（畫不起來 gl 不放行）。用整份清單比：主機編不出第一種時實際用的是後面的
     if (settings.blend && !this.blendOff && this.info.blendOff === 'slow'
-      && !blendBlocked(w * h, Math.max(30, settings.fps / 2), codecs)) {
+      && !blendBlocked(w * h, motionFps, codecs)) {
       this.info.blendOff = '';
       motion = true;
-      fps = Math.max(30, shownFps / 2);
+      fps = motionFps;
       codecs = await pick();
       if (!codecs.length) return null;
     }
@@ -462,6 +465,7 @@ export class Session {
     this.exclude = [];
     this.recovery = new DecodeRecovery();
     this.blendOff = '';
+    this.blendHalved = false;
     this.canvasLost = false;
     this.noMotionRtp = false;
     this.auto = { fps: 0, area: 0 };
@@ -539,6 +543,26 @@ export class Session {
     this.worker?.postMessage({ k: 'halt' });
   }
 
+  /**
+   * 補幀太慢先降一階再補，只試一次：照 qualityStep 走既有的 auto 機制（張數降得動就降張數，
+   * 主機至少送 30 張降不動的那一階就降大小），多一次重新連線。降過了或沒有下一階就回 false 照常停用並記下
+   */
+  #slowStep() {
+    if (!this.motion || this.blendOff || this.blendHalved || !this.want) return false;
+    const step = qualityStep(true, this.want.shownFps, this.want.w * this.want.h);
+    if (!step) return false;
+    this.blendHalved = true;
+    if (step.fps) {
+      this.auto.fps = step.fps;
+      this.note(`blend slow down fps=${step.fps} was=${this.want.shownFps}`);
+    } else {
+      this.auto.area = step.area;
+      this.note(`blend slow down size=${step.area} was=${this.want.w}x${this.want.h}`);
+    }
+    this.restart();
+    return true;
+  }
+
   /** 補幀補不出來：主機改送完整的張數。張數在開始串流時就決定，所以要重新連線 */
   #stopBlend(why) {
     if (!this.motion || this.blendOff) return;
@@ -601,7 +625,9 @@ export class Session {
         if (this.info.video) this.#failed(codecName(d.codec)); // 沒有的話是重新連線之前的那一個說的
         break;
       case 'blendOff':
-        // 向量是主機的事，下次可能就有了；這張顯示卡趕不趕得上則記起來（連同當時的格式），不然每次開始都要白白重新連線一次
+        // 太慢先降一階再補一次（#slowStep），那次不記；真的停用才記起來（連同當時的格式），不然每次開始都要白白重新連線一次。
+        // 向量是主機的事（data），下次可能就有了，不記
+        if (d.why === 'slow' && this.#slowStep()) break;
         if (this.motion && !this.blendOff && d.why !== 'data') blockBlend(d.why, { ...this.info.video, codec: codecName(this.info.video?.codec || '') });
         this.#stopBlend(d.why);
         break;
