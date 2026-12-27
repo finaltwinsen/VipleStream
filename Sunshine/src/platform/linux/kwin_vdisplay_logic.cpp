@@ -11,6 +11,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "src/fruc_display_rate.h"
+
 namespace kwin_vdisplay::logic {
 
   namespace {
@@ -472,7 +474,7 @@ namespace kwin_vdisplay::logic {
 
   double display_hz(int framerate, int framerate_x100, bool server_assisted_fruc, bool triple) {
     const double hz = requested_hz(framerate, framerate_x100);
-    return server_assisted_fruc && (triple || hz <= 50.0) ? hz * 3.0 : hz;
+    return hz * fruc_display_rate::multiplier(hz, server_assisted_fruc, triple);
   }
 
 }  // namespace kwin_vdisplay::logic

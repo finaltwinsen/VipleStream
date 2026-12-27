@@ -26,12 +26,14 @@
 // local includes
 #include "audio.h"
 #include "display_mode_pick.h"
+#include "fruc_display_rate.h"
 #include "platform/common.h"
 #include "rtsp.h"
 
 // platform-specific includes
 #ifdef _WIN32
   #include <display_device/windows/settings_manager.h>
+  #include "platform/windows/fruc_display_learn.h"
   #include <display_device/windows/win_api_layer.h>
   #include <display_device/windows/win_display_device.h>
   #include <windows.h>  // §H.4-SNAP：EnumDisplaySettingsW
@@ -928,21 +930,28 @@ namespace display_device {
         if (parsed_config->m_device_id.empty()) {
           devices = enumerate_devices();
         }
-        // §FRUC-3X-HOSTFPS：主機協力補幀的場次中途會在 1/3 與 1/2 之間換幀率，顯示器更新率卻是開場就定的。
-        // 幀率低、或 client 明說是三倍的，一開始就挑三倍，1/3 與 1/2 都整除得到（跟 kwin_vdisplay::logic::display_hz
-        // 同一條規則）。只動「自動」；手動指定、使用者的對應表改過的值，或顯示器到不了三倍時不碰。
-        // 不為「client 可能停補、改收完整幀率」再往上調：螢幕調高，遊戲每一場都要多畫一倍，為的只是少數停補的場次；
-        // 60 fps 的串流配 60 Hz 的螢幕節拍也最整齊。代價是開著自動設定螢幕時，中途停補之後每兩張有一張是重複的。
-        if (session.flat_fruc_srv && video_config.dd.refresh_rate_option == config::video_t::dd_t::refresh_rate_option_e::automatic &&
-            session.fps > 0 && (session.flat_fruc_triple || session.fps <= 50) && refresh_rate_hz(parsed_config->m_refresh_rate) == session.fps) {
-          auto tripled {*parsed_config};
-          tripled.m_refresh_rate = Rational {static_cast<unsigned int>(session.fps) * 3, 1};
-          const auto snapped {snap_display_mode(tripled, devices)};
-          if (refresh_rate_hz(snapped.m_refresh_rate) >= session.fps * 3) {
-            BOOST_LOG(info) << "[VIPLE-RES] frame interpolation session: display refresh " << refresh_rate_hz(snapped.m_refresh_rate) << "Hz for a " << session.fps << " fps stream";
+        // §FRUC-HOSTHZ：主機協力補幀的場次，螢幕開到補完之後的更新率（倍數的規則在 fruc_display_rate.h，跟 Linux 的虛擬螢幕
+        // 同一條）。兩倍的場次只有「上一場看到顯示卡有餘裕」的遊戲才開：開垂直同步的遊戲反應時間減半，吃滿顯示卡的反而變慢。
+        // 只動「自動」；手動指定、使用者的對應表改過的值，或顯示器給不出來時不碰。
+        const bool doubles = fruc_display_rate::multiplier(session.fps, session.flat_fruc_srv, session.flat_fruc_triple, true) == 2;
+        const bool headroom = doubles && fruc_display_learn::begin(session.appid, session.width, session.height, session.fps);
+        const int mult = fruc_display_rate::multiplier(session.fps, session.flat_fruc_srv, session.flat_fruc_triple, headroom);
+        if (mult > 1 && video_config.dd.refresh_rate_option == config::video_t::dd_t::refresh_rate_option_e::automatic &&
+            refresh_rate_hz(parsed_config->m_refresh_rate) == session.fps) {
+          auto raised {*parsed_config};
+          raised.m_refresh_rate = Rational {static_cast<unsigned int>(session.fps * mult), 1};
+          const auto snapped {snap_display_mode(raised, devices)};
+          const double hz = refresh_rate_hz(snapped.m_refresh_rate);
+          if (fruc_display_rate::usable(hz, session.fps, mult)) {
+            BOOST_LOG(info) << "[VIPLE-RES] frame interpolation session: display refresh " << hz << "Hz for a " << session.fps << " fps stream";
+            if (mult == 2) {
+              fruc_display_learn::raised();
+            }
             configure_display(snapped);
             return;
           }
+          BOOST_LOG(info) << "[VIPLE-RES] frame interpolation session: the display offers " << hz << "Hz, not usable for a " << session.fps
+                          << " fps stream at " << mult << "x; keeping the stream rate";
         }
         configure_display(snap_display_mode(*parsed_config, devices));
         return;

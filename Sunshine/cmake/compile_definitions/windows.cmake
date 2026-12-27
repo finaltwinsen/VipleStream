@@ -209,6 +209,7 @@ set(PLATFORM_TARGET_FILES
         # src/platform/linux/vr_gpu_probe.h 的 Windows 實作（System32 的 nvml.dll）
         "${CMAKE_SOURCE_DIR}/src/vr/vr_dualgpu_win.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/vr_win_gpu_probe.cpp"
+        "${CMAKE_SOURCE_DIR}/src/platform/windows/fruc_display_learn.cpp"  # §FRUC-HOSTHZ
         "${CMAKE_SOURCE_DIR}/src/platform/windows/vr_mic_win.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/vr_scene_focus_win.cpp"  # §VR-FOCUS
         # §VR M1b V2：vr_bridge（pipe／shm／ring 貼圖／握手）、admin pipe（--vr-selftest 的 server 端）、
@@ -271,6 +272,7 @@ if(MSVC)
             ksuser
             ${MINHOOK_LIBRARY}
             ntdll
+            pdh  # §FRUC-HOSTHZ：顯示卡使用率
             setupapi
             ole32
             oleaut32
@@ -308,6 +310,7 @@ else()
             libwinpthread.a
             minhook::minhook
             ntdll
+            pdh  # §FRUC-HOSTHZ：顯示卡使用率
             setupapi
             ole32
             oleaut32

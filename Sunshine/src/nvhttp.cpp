@@ -3851,6 +3851,7 @@ namespace nvhttp {
         // We want to prepare display only if there are no active sessions at
         // the moment. This should be done before probing encoders as it could
         // change the active displays.
+        launch_session->appid = current_appid;  // /resume 不帶 appid；§FRUC-HOSTHZ 靠它認出是哪個遊戲
         display_device::configure_display(config::video, *launch_session);
       } else {
         // §VR 步驟 6：stub 直接擷取目前的桌面，不動顯示器設定

@@ -68,6 +68,10 @@ Client log 位置：`%TEMP%\VipleStream-*.log`（檔名的數字是啟動時的 
   （開了 dd、`output_name` 對得到已啟用裝置；列舉結果快取 10 秒）或
   `[VIPLE-RES] /serverinfo advertising primary display current mode: WxH @ NHz`（原本行為）；目標裝置未啟用時先印
   `dd target '...' not active/enumerable; falling back ...`。
+- server 端（僅 Windows）`[VIPLE-FRUC-HOSTHZ]`（§FRUC-HOSTHZ，2.1.220 起；兩倍補幀的場次）：主機螢幕要不要開到送出幀率的兩倍
+  - `frame interpolation session: this game is unknown|raise|full, …`（開場）：`raise`＝上次看到顯示卡有餘裕，這一場要兩倍；`full`＝開過兩倍但顯示卡吃滿，不再開
+  - `session over: display at 1x|2x, gpu load every 10 s [..], learned A -> B`（結束）：前兩個數字是啟動與載入，不算；一場不到 60 秒不下結論
+  - 真的開了會有 `[VIPLE-RES] frame interpolation session: display refresh NHz for a M fps stream`；結論存在設定資料夾的 `fruc_display_rate.json`
 - server 端：`[VIPLE-RES] dd refresh snap: WxH @ XHz not in \\.\DISPLAYn mode list; setting display to NHz (encode fps unchanged)`
   —— §H.4-SNAP：要求的更新率不在目標顯示器該解析度的模式表裡（XR runtime 72／20 Hz 等），改把顯示器設成
   ≥ 要求值的最小可用 Hz（沒有就最高），否則 Windows 設模式失敗（1610）連解析度都不切；編碼 fps 不變。
