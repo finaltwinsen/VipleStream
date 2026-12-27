@@ -68,7 +68,7 @@ Client log 位置：`%TEMP%\VipleStream-*.log`（檔名的數字是啟動時的 
   （開了 dd、`output_name` 對得到已啟用裝置；列舉結果快取 10 秒）或
   `[VIPLE-RES] /serverinfo advertising primary display current mode: WxH @ NHz`（原本行為）；目標裝置未啟用時先印
   `dd target '...' not active/enumerable; falling back ...`。
-- server 端（僅 Windows）`[VIPLE-FRUC-HOSTHZ]`（§FRUC-HOSTHZ，2.1.227 起；兩倍補幀的場次，更新率設定為自動時）：主機螢幕要不要開到送出幀率的兩倍。
+- server 端（僅 Windows）`[VIPLE-FRUC-HOSTHZ]`（§FRUC-HOSTHZ，2.1.228 起；兩倍補幀的場次，更新率設定為自動時）：主機螢幕要不要開到送出幀率的兩倍。
   只看「一個遊戲」的項目；Desktop 與 Steam Big Picture 裡會換不同的遊戲，不學也不開
   - `frame interpolation session: this game is unknown|raise|full[ (reconnected, same choice as before)], asking for twice the stream rate|keeping the stream rate`（開場）：
     `raise`＝上次看到顯示卡有餘裕；`full`＝開過兩倍但顯示卡吃滿、或顯示器設不上去，30 天內不再試。斷線接回還在跑的遊戲沿用原本的決定，不換模式
@@ -568,7 +568,7 @@ Control message took over 10 ms to send (net latency: %u ms | packet loss: %f%%)
 | （無專屬 log）§MP-RTO2 | **host** `quic_server.cpp` | sticky 判定「目前影像路徑已死」由 `nb_retransmit > 0` 改為 `≥ 2`：Wi-Fi 上單次 RTO 常見，舊規則讓健康路徑換路＋IDR。真的斷線由 client §MP-FAST-STALL＋§MP-BACKUP-FLIP 處理 |
 | （無專屬 log）§MP-MEASURE | **host** `quic_server.cpp` | §Q-STICKY-ESCAPE 的量測改為比例式：每 500 ms 視窗以 `bytes_sent/send_mtu` 估封包數、`nb_losses_found − nb_spurious` 算真實 loss；< 30 包的視窗記為「未量測」，≥ 2% 才算 lossy。候選須 6 視窗中 ≥ 4 個有樣本、0 個 lossy、loss 比例 ≤ 目前路徑一半、RTT 不差超過 1 ms、非 backup（§MP-SINGLE-AVAIL 下備援路徑沒有樣本，escape 目前等同停用；品質換路改由 client §Q-LOSS-DEMOTE／§MP-FAST-STALL 觸發）。`§Q-STICKY-ESCAPE: leaving path …` 行尾會印 `loss X‰ vs Y‰`。起因：閒置路徑沒樣本卻被當成「6 視窗零 loss」，M7 把影像切到 −73 dBm 的家用 Wi-Fi 後 ABR 從 17 Mbps 砍到 1.8 Mbps |
 | `[VIPLE-MPQUIC] §Q-SEVERE-ESCAPE: video path N lost P% over the last 3 s - moving to standby path M …` | **host** `quic_server.cpp`、`quic_last_resort.h` | 2.1.160 起。影像路徑連續 3 秒都有遺失、合計四成以上，而 §Q-STICKY-ESCAPE 又找不到「量得到、比較好」的候選（備援沒有流量，平常量不到）時，直接改走已驗證的備援：不走 VPN 的優先，再比往返時間；離開的那條 60 秒內不再選。換路後 10 秒內不會再換。2.1.162 起遺失用位元組算；備援若其實早就斷了、又回到壞的那條，印 `§Q-SEVERE-ESCAPE: back on the bad path id=… standby id=… did not hold`，那條備援 60 秒不選、3 秒後改試別條 |
-| `[VIPLE-MPQUIC] §Q-PARITY-HOLD: repair packets paused - the line is full, not lossy (sent=N lost=N)`、`… back on …` | **host** `quic_server.cpp` | 2.1.227 起。主機因為佇列塞滿丟過影像、線路本身又幾乎沒有掉封包（每秒不到 0.5%）時，QUIC 影像先不附 4+2 的補償封包，讓最低碼率放得進窄線路；最後一次丟影像之後 10 秒恢復，量到掉封包時 5 秒內照附 |
+| `[VIPLE-MPQUIC] §Q-PARITY-HOLD: repair packets paused - the line is full, not lossy (sent=N lost=N)`、`… back on …` | **host** `quic_server.cpp` | 2.1.228 起。主機因為佇列塞滿丟過影像、線路本身又幾乎沒有掉封包（每秒不到 0.5%）時，QUIC 影像先不附 4+2 的補償封包，讓最低碼率放得進窄線路；最後一次丟影像之後 10 秒恢復，量到掉封包時 5 秒內照附 |
 | `[VIPLE-MPQUIC] §Q-GRACE-BOUND: N video datagrams queued during path-switch grace (cap M) - dropping new ones`、`§Q-KEYFRAME-FIRST: key frame while the queue is backed up - dropped N older video datagrams` | **host** `quic_server.cpp` | 線路比碼率窄、QUIC 佇列塞住時：換路寬限期間（含開場約 9 秒）最多堆 0.3 秒，完整畫面進來時清掉它前面的舊影像。丟掉的都算進 stale，自動碼率會直接降到線路實際送得到的量（`Bitrate: … staleDrops=N`）。一直出現代表碼率沒有降下來。各每 2 秒最多一行 |
 | `[VIPLE-MPQUIC] §MP-PURGE: dropped N stale video datagrams queued on old path id=…` | **host** `quic_server.cpp` | 影像換路時清掉舊路徑 per-path queue 裡的影像資料報並扣回 approxVQ。舊路徑被 client 標成 backup 後 picoquic 不再從它送 datagram，裡面的幾千個影像會一直讓 §Q-STALE 誤判而每 ~6 s 觸發安全閥 |
 | `[VIPLE-MPQUIC] §MP-BACKUP-FLIP: video path id=… flipped to backup by peer — back to cnx-level queue, purged N video datagrams` | **host** `quic_server.cpp` | per-path 模式下目前影像路徑被 peer 的 PATH_BACKUP 翻成 backup：退回 cnx-level queue（3 s 後才可 resume）並清掉卡住的影像。client 的 REGAIN 駐留期間常見 |
@@ -3284,7 +3284,7 @@ pwsh scripts\benchmark\analyze_client_log.ps1 -Path C:\Users\me\Downloads -Json 
   強度：注視點那一塊 0.6（`kTilesSharpGaze`）、全視野那一塊 0.3（`kTilesSharpWhole`，即「周邊減弱」）。
   依影像的黑白位準計算（limited range 時黑＝16、白＝235 換算到實際位元深度；full range 是 0／1），結果夾在標稱範圍與五點原有範圍之內。
   補幀（§VR-SYNTH）的分塊路徑在位移後的位置做同樣的銳化。
-  §VR-SYNTH-DEBLUR（2.1.227）：補的那張先把小數座標取樣（雙線性）吃掉的細節加回去再銳化，不多取樣；頭盔上量，補的那張相對真的那張的
+  §VR-SYNTH-DEBLUR（2.1.228）：補的那張先把小數座標取樣（雙線性）吃掉的細節加回去再銳化，不多取樣；頭盔上量，補的那張相對真的那張的
   清晰度 95% → 101%（縮小一半的錄影），GPU 時間不變。
   先轉成 RGB 再補的那條（`kCombineBody`／`kCombineFastBody`）與不分塊直接畫的那條（`xryuvdirect.h`，§VR-YUV-DIRECT）也做，只在會動的像素多取四個鄰點；真的那張在這條路上沒有銳化，所以補的也不銳化。
 - **設定**：使用者沒有開關，分塊路徑一律開。開發用 `--vr-sharpen on|offset|off|blurry-synth`（`blurry-synth`＝不做 §VR-SYNTH-DEBLUR，A/B 用）。
@@ -3324,7 +3324,7 @@ pwsh scripts\benchmark\analyze_client_log.ps1 -Path C:\Users\me\Downloads -Json 
 - host `[VIPLE-MULTI] /resume takeover by uuid=<uuid> prior_owner=<名稱>`：§RESUME-TAKEOVER（2.1.149），使用者在 client 上確認接手、而且要開的正好是同一個程式（client 這時送 /resume）：斷開原本的連線、換擁有者，程式不關。沒確認的照舊印 `/resume denied` 回 403。
 - host `[VIPLE-MULTI] another /launch or /resume is still being handled - refusing this one`：兩個啟動請求同時到（HTTPS 與 HTTP 各有執行緒），後到的等了 3 秒還輪不到，回 503。
 - host `[VIPLE-MULTI] /resume: orphan app_id=<id> now owned by uuid=<uuid> name=<名稱>`：§RESUME-CLAIM（2.0.451），`/resume reclaiming orphan app` 接回無主場次、回應成功時把呼叫者設成擁有者（同 /launch；之後印 `idle watchdog start`），serverinfo 對它回 `SessionOwnedByCaller=1`，其他非管理者裝置的 /resume、/cancel 照常 403。沒有配對身分的呼叫（relay 代打）不設、維持無主。
-- host `[VIPLE-DEPS] libcurl/<版號> OpenSSL/<版號> …`（2.1.227 起）：啟動時在 version 行後面印一次，實際連結的 libcurl 與 OpenSSL 版本。Windows 是建置腳本自己編的固定版本；Linux 是系統套件。
+- host `[VIPLE-DEPS] libcurl/<版號> OpenSSL/<版號> …`（2.1.228 起）：啟動時在 version 行後面印一次，實際連結的 libcurl 與 OpenSSL 版本。Windows 是建置腳本自己編的固定版本；Linux 是系統套件。
 - host `[VIPLE-UPDATE] the host came into use during the download; install postponed`（2.1.128 前是 `a stream started during the download`）：下載期間開始有人用、這次不裝。自動安裝把串流、看影片、操作主機選單、背景複製搬移都算使用中；手動安裝只看串流。
 - host `[VIPLE-UPDATE] auto install v<版號> was already tried within 24 h and did not complete; waiting`（2.1.128 起）：上次自動安裝停過服務但沒裝成（紀錄在 config 的 `self_update.tried`），24 小時內不再自動試；從圖示選單仍可安裝。`auto install v<版號> skipped: it cannot be installed on this PC (the previous version was kept; the tray menu can still install it)` 與 `v<版號> cannot be installed on this PC; it will not be installed automatically`（2.1.205 起）：Linux helper 在安裝前確認相依不滿足等（結束碼 7），把版號與 `install` 原因寫進 `self_update.bad`，自動更新不再下載／重試同一版；手動從圖示仍可重試，下一版照常，成功後清掉。
 - Android `[VIPLE-REFRESH] the display is back at <Hz> Hz: the next stream uses the full rate again`（2.1.128 起）：螢幕恢復原更新率，清掉上一場記下的上限。
@@ -3729,7 +3729,7 @@ client 早問、重問的補包也會被算進去（`pacing auto: on` 的視窗�
   或 `path upgraded (relay -> direct) at N kbps (LAN bitrate rules: nothing to clear)`（區網規則）。
 - host 啟動時 `config: 'vr_abr_experimental' was removed and is ignored; the VR bitrate rules it enabled no longer exist`（Warning）：
   設定檔還留著這個鍵、而且設成開才印一次；設成關或沒有這個鍵都不印，也不會落到「不認得的選項」。
-- `vr_av1_recovery` 可用的值：`idr_wait`、`idr_feed`、`idr_hold`、`rfi_hold`（§VR-AV1-RFI，2.1.188 起）、`wave`。預設是 `rfi_hold`（2.1.227 起；之前是 `idr_hold`），值寫錯時也退回它：`[VIPLE-VR-SESSION] av1 policy=` 在沒有設定這個鍵時印 `rfi_hold`。
+- `vr_av1_recovery` 可用的值：`idr_wait`、`idr_feed`、`idr_hold`、`rfi_hold`（§VR-AV1-RFI，2.1.188 起）、`wave`。預設是 `rfi_hold`（2.1.228 起；之前是 `idr_hold`），值寫錯時也退回它：`[VIPLE-VR-SESSION] av1 policy=` 在沒有設定這個鍵時印 `rfi_hold`。
 
 ### 2026-12-06 補幀兩條 swapchain（§VR-SYNTH-RING，client）
 半速＋補幀時影像改畫進兩條輪流的 swapchain（每張串流影像一條，真的與補出的兩半在同一條；沿用 §VR-BUFFER 的輪流，但不走緩衝的挑選，
@@ -4028,7 +4028,7 @@ NvEnc: created encoder HEVC <preset> ... refs=<5..7> rfi ...
 ```
 - 第一組三行在 `/launch` 協商時印：這一場給 client 的波長是 1（client 的 `[VIPLE-VR-SESSION] negotiated … irFrames=1`、`[VIPLE-VR-LOSSHOLD] on … waveFrames=1`）。
 - Windows SteamVR 路徑（D3D11 NVENC）只在 `vr_pcvr=enabled`（不含 stub 桌面擷取測試）、`recovery_intra`、HEVC、NVENC 且探測支援 RFI 時開啟；AMD／Intel 編碼器照舊。
-- **AV1（§VR-AV1-RFI，2.1.188 起）**：2.1.227 起是預設。host 的 `vr_av1_recovery` 是 `rfi_hold`、而且 client 宣告 `VIPLE_VR_CLIENT_CAP_HOLD_RFI`（0x1000）時，AV1 的停送場次走同一條路，協商回應多 `holdRfi=1`、`irFrames=1`。
+- **AV1（§VR-AV1-RFI，2.1.188 起）**：2.1.228 起是預設。host 的 `vr_av1_recovery` 是 `rfi_hold`、而且 client 宣告 `VIPLE_VR_CLIENT_CAP_HOLD_RFI`（0x1000）時，AV1 的停送場次走同一條路，協商回應多 `holdRfi=1`、`irFrames=1`。
   政策是 `rfi_hold` 的 AV1 場次協商時多印一行 `[VIPLE-VR-RFI] av1 rfi_hold: holdRfi=1 (…)`｜`not used, the client does not announce it or cannot hold frames - IDR recovery`｜`not used, this path or encoder cannot invalidate references - IDR recovery`。
   client 的解碼器自己回報錯誤（LOSS 的 `reason=DECODE_ERROR`）時不做作廢參考，直接 `idr reason=refresh-fallback`。
   **AV1 印 `references invalidated` 不代表省下了 IDR**：NVENC 的 AV1 只留最近約 4 張參考，`span` ≥ 4 時它自己交出 IDR，client 印 `hold end: IDR`；`span` ≤ 3（區網）才是 `hold end: RFI`。
@@ -4123,7 +4123,7 @@ NvEnc: created encoder HEVC <preset> ... refs=<5..7> rfi ...
 [VIPLE-VR-HOLD] restarted Steam client did not report ready within 45 s - resending launch URL anyway
 [VIPLE-VR-HOLD] resent <url> after restarting Steam (ok=<0|1>)
 ```
-- 設記憶的時機：Windows runtime 路徑在「等對話框時被取消（停止）」或「等待 runtime 逾時（`host_action_required`）」、以及 SteamVR 路徑在離開 ACTIVE 時對話框還沒回答、遊戲也沒接上（逾時、取消、主機上關掉 SteamVR 都算，2.1.227 起）時，都會記下對話框種類與當時主控台 `steam.exe` 的 PID 與行程建立時刻（查不到 Steam 行程就不留記憶）；記憶年齡上限為 12 小時，超過就當作沒有。
+- 設記憶的時機：Windows runtime 路徑在「等對話框時被取消（停止）」或「等待 runtime 逾時（`host_action_required`）」、以及 SteamVR 路徑在離開 ACTIVE 時對話框還沒回答、遊戲也沒接上（逾時、取消、主機上關掉 SteamVR 都算，2.1.228 起）時，都會記下對話框種類與當時主控台 `steam.exe` 的 PID 與行程建立時刻（查不到 Steam 行程就不留記憶）；記憶年齡上限為 12 小時，超過就當作沒有。
 - 觸發條件（Windows runtime 路徑）：同時成立「記著未過期的未回應對話框（`<task>`）」、「送出啟動網址後 20 秒內 `console_log.txt` 沒有出現這個 appid 的任何 `GameAction` 行，也沒有看到遊戲或 runtime 行程」。
 - 重啟前核對：若 Steam 沒在跑、或 PID／建立時刻與記憶不同（期間曾重啟過），清記憶、不重啟並印 `nothing to recover`；若讀到主控台使用者的 `RunningAppID` 且 `Apps\<id>\Running` 非 0（主機上有別的遊戲在跑），不重啟並照舊走 90 秒逾時。
 - 單次嘗試最多重啟 Steam 一次，優雅關閉等待 15 秒；送出關閉後若中途收到 stop，先等舊行程退出（最多 5 秒，還在就強制結束）再呼叫 `start_steam_silent()` 才跳出，避免 Steam 留在關閉狀態。觸發重啟即清除記憶並重送一次啟動網址、計時重新起算；沒有這筆記憶時絕不因 Steam 慢而重啟。重啟後若再次跳出對話框，照既有流程以 code=24 結束、不再重啟。
@@ -4151,7 +4151,7 @@ NvEnc: created encoder HEVC <preset> ... refs=<5..7> rfi ...
 [VIPLE-VR-COMPAT] not launching appid=<id>: <name> cannot start in VR on this host: … (on the cannot-start-in-VR list for this platform)   (warning)
 [VIPLE-VR-DUAL] decision single appid=<id> reason=this game is not suited to one GPU per eye (<name>: …)
 ```
-- `refused a non-game process`：2.1.227 起 Windows 版 OpenComposite 不再中止這類程式（patch 0010），改成回錯誤碼，這一行只剩舊紀錄與 Linux 的 xrizer 會出現。
+- `refused a non-game process`：2.1.228 起 Windows 版 OpenComposite 不再中止這類程式（patch 0010），改成回錯誤碼，這一行只剩舊紀錄與 Linux 的 xrizer 會出現。
   `[VIPLE-VR-IPC] <role> pid=… (Steam client, not the game)`（§VR-STEAM-NOT-GAME）：Steam 用戶端自己載入了我們的 runtime，不算遊戲——遊戲結束後場次照常收場。
 - `game main process appeared`：等 runtime 的 90 秒改從遊戲本體出現起算（Linux＝第一個不是 Steam 啟動外殼、也不是 Proton／wine 輔助行程的；
   Windows 照安裝目錄找到的就是本體，不印這一行）。更早那行 `game processes appeared` 掃到的通常只是 `reaper`、`pressure-vessel` 這些外殼。
@@ -4725,11 +4725,11 @@ client：
 - `[VIPLE-VR-COMPAT-RETRY]`（client）：收到代碼 26 時通知 VR 介面、對同一台主機同一款遊戲自動重開一次、或因為這次點遊戲已重開過而不再重開。
 - `[VIPLE-CFG-RETIRED] config: option [<鍵>] is no longer used since <版本> (<原因>); ignoring it. Saving the settings in the web UI removes it from the config file`（server，info，§CFG-RETIRED）：舊設定檔留著已拿掉的設定鍵，每次啟動每個鍵一行，取代原本的 `Unrecognized configurable option` 警告。目前：`vr_dual_gpu_try_unlisted`、`vr_compat_record_baseline`、`vr_compat_perf_fallback`（2.1.28 拿掉）。
 - `[VIPLE-MEDIA-QUALITY]`（client，影片播放器，§MEDIA-QUALITY）：開片一行（模式、是不是主機分享的檔、主機能轉的格式）；每次決定換來源一行（緩衝秒數、最近與平均下載速度、需要的碼率、原檔碼率、目標碼率與高度、交接點、原因 start-too-slow／low-and-falling／stalled-too-slow／fast-again）；換好、換不成（錯誤碼、退避或停用轉檔）、取消、轉檔串流斷了退回原檔（§MEDIA-CHUNK-EOF 起主機送完是正常結束，不再印 broke；§MEDIA-PAUSE-REOPEN 起，暫停超過 60 秒之後才斷的改用同一個畫質接回，那一行的結尾是 `closed during a long pause, opening the same quality again`）、跳轉重開；原始畫質的提示與「選了等」；轉檔串流的時間戳位移。
-  - `up: … -> <kbps> kbps … (step-up)`（§MEDIA-STEP-UP，2.1.227 起）：線路不夠播原檔、但撐得住目前 1.5 倍以上的轉檔碼率，升到實測速度的七成；速度只取緩衝還沒存滿時量到的平均，或上次被擋下時量到的。主機一個裝置一次只轉一條，所以往上試的時候舊的那條會被停掉；沒換成就先播存好的，再用同一個畫質接回（`…, given up while trying another quality`）。
-  - `down:`／`up:` 那一行的 `(last 3 s: <n>)`（§MEDIA-DOWN-RECENT，2.1.227 起）：只看最近 3 秒的下載速度。降畫質時取它與平均之中較低的（不低於平均的兩成）；`avg` 後面的秒數不到 3 秒時再打五折，因為剛開檔時讀到的多半是系統已經收好的資料，會高估。
-  - §MEDIA-SWITCH-FREE-LINK（2.1.227 起）沒有新的 tag：換來源時舊的讀到交接點就關掉連線，不再只是停讀（停讀時主機仍會把資料塞滿接收緩衝，慢線路上新的那條開不起來）。原檔沒換成時從原位置重開一段；轉檔換轉檔時舊的不能從中間重開，沒換成就走上一條的接回。
-  - `up rejected at <s> s: <來源> loaded at <a> Mbps over <t> s, needs <b>; keeping <來源> with <n> s stored, next try after <w> s`（§MEDIA-UP-PROOF，2.1.227 起）：要升回原檔，但到交接點時新的一條實際載入得比影片需要的慢，所以不換、手上存的照播，下次等待加倍。同時會有一行 `switch to original cancelled (the connection is still too slow)`。緩衝滿的時候 `rx=` 是讀系統早就收好的資料，會高得離譜，不能當線路速度看。
-  - `the transcoded stream broke at <s> s (…): playing the <n> s already here first`（§MEDIA-BREAK-SEAMLESS，2.1.227 起）：轉檔串流斷了，多半是暫停太久、主機約 2 分鐘沒送出東西就收掉。先播存好的，剩 15 秒時在背景開新的，播到存好的尾端接過去，之後會有一行 `switched to …`。存好的不到 4 秒、或解碼器停了才會照舊關掉重開（`reopened …`）。無人驗法：`build-appimage-native.sh --openxr` 建的 client 跑 `play <主機分享網址> --no-xr --saved-pc --test-script "4:xcode=28000,20:pause,185:play"`。
+  - `up: … -> <kbps> kbps … (step-up)`（§MEDIA-STEP-UP，2.1.228 起）：線路不夠播原檔、但撐得住目前 1.5 倍以上的轉檔碼率，升到實測速度的七成；速度只取緩衝還沒存滿時量到的平均，或上次被擋下時量到的。主機一個裝置一次只轉一條，所以往上試的時候舊的那條會被停掉；沒換成就先播存好的，再用同一個畫質接回（`…, given up while trying another quality`）。
+  - `down:`／`up:` 那一行的 `(last 3 s: <n>)`（§MEDIA-DOWN-RECENT，2.1.228 起）：只看最近 3 秒的下載速度。降畫質時取它與平均之中較低的（不低於平均的兩成）；`avg` 後面的秒數不到 3 秒時再打五折，因為剛開檔時讀到的多半是系統已經收好的資料，會高估。
+  - §MEDIA-SWITCH-FREE-LINK（2.1.228 起）沒有新的 tag：換來源時舊的讀到交接點就關掉連線，不再只是停讀（停讀時主機仍會把資料塞滿接收緩衝，慢線路上新的那條開不起來）。原檔沒換成時從原位置重開一段；轉檔換轉檔時舊的不能從中間重開，沒換成就走上一條的接回。
+  - `up rejected at <s> s: <來源> loaded at <a> Mbps over <t> s, needs <b>; keeping <來源> with <n> s stored, next try after <w> s`（§MEDIA-UP-PROOF，2.1.228 起）：要升回原檔，但到交接點時新的一條實際載入得比影片需要的慢，所以不換、手上存的照播，下次等待加倍。同時會有一行 `switch to original cancelled (the connection is still too slow)`。緩衝滿的時候 `rx=` 是讀系統早就收好的資料，會高得離譜，不能當線路速度看。
+  - `the transcoded stream broke at <s> s (…): playing the <n> s already here first`（§MEDIA-BREAK-SEAMLESS，2.1.228 起）：轉檔串流斷了，多半是暫停太久、主機約 2 分鐘沒送出東西就收掉。先播存好的，剩 15 秒時在背景開新的，播到存好的尾端接過去，之後會有一行 `switched to …`。存好的不到 4 秒、或解碼器停了才會照舊關掉重開（`reopened …`）。無人驗法：`build-appimage-native.sh --openxr` 建的 client 跑 `play <主機分享網址> --no-xr --saved-pc --test-script "4:xcode=28000,20:pause,185:play"`。
 - `[VIPLE-MEDIA-XCODE]`（server，§MEDIA-XCODE）：`probe:`（用隨附或系統的轉檔器、能用的編碼器、`<Transcode>`、耗時）；`start`（路徑雜湊、start、kbps、height、codec、第一個編碼器、`source=<來源格式>/<像素格式>`，後面有 `(known)`＝同一個檔的資訊已經記住、這次沒有重新探測、uuid）；`attempt failed`（編碼器、`decode=`、結束碼、錯誤摘要，路徑換成 `<file>`）；`end`（原因 done／replaced／client closed or idle／idle timeout／server stopping／transcoder exited、送出 bytes、`encoder=<實際編碼器>+<解碼方式>`、`first_ms`＝受理到轉檔器吐出第一段資料、秒數）；解碼方式是**要求的**那一種（2.1.196 起，以前固定印 `+hwdec`）：`nvdec-gpu`（NVDEC、畫面留在顯示卡）、`nvdec`（NVDEC、每張搬回主記憶體；顯示卡不會解的格式 FFmpeg 會自己改軟體解碼）、`auto`（FFmpeg 自己選，選不到就是軟體解碼；非 NVIDIA 的編碼器、以及顯示卡不能編 AV1 時的 AV1 來源）、`software`；另有 `busy`、`denied`、`bad request`。2.1.123 起輸入改由已驗證的 handle 供應：Linux 子行程命令列只有 `/proc/self/fd/3`，Windows 用 handle 查出的真實路徑（期間 handle 與上層目錄不允許刪除／改名）；協定只開 `file`、格式只開 `mov,matroska,avi,mpegts,mpeg,flv,asf,ogg`（排除 concat／HLS／DASH 等會開別的檔或網址的格式），log 裡的輸入路徑一律換成 `<file>`。
 - `[VIPLE-DUAL-VERIFY] … | hard empty=N moved=N frozen=N | … next: stop splitting: blank|frozen`／`next: second round in Ns (right eye blank|frozen)`（layer，§DUAL-VERIFY-HARD）；server 端是 `stopped splitting the eyes mid-session: … (second GPU right eye is blank|frozen …)`。
 - `[VIPLE-MEDIA-QUALITY] dev: test script asked for <來源>`（client 播放器，`--test-script xcode=<kbps>`）。
@@ -4809,7 +4809,7 @@ client：
 - client `[VIPLE-HTTP] <主機名稱> answered with a different certificate than the paired one - treated as unreachable …`（2.1.193 起；Android 是 `[VIPLE-HTTP] host answered with a different certificate than the paired one`）：這個位址的主機憑證和配對時記下的不同，當成連不到（每台每次啟動只記一次）。2.1.194 起，那個位址自稱是同一台（明文的 `uniqueid` 相同）才記，畫面也才說「身分不同」；自稱是別台時只當成離線、不記。主機重設過就在 client 選「重新配對」；沒有的話就是別台機器在用同一個身分。
 - client `[VIPLE-HTTP] <主機名稱> - stored certificate removed at the user's request, pairing starts over`（2.1.194 起；Android 沒有主機名稱）：使用者在「身分不同」的對話框選了重新配對，記下的憑證已清掉，接著走第一次配對的流程。
 - client `[VIPLE-HTTP] host certificate was reissued with the same key - updating the pinned copy`（2.1.193 起）：主機用同一把金鑰換了自簽憑證，client 更新記下的那一份，不必重新配對。
-- Android `[VIPLE-HTTP] poll of the active address failed: <例外>`（2.1.227 起）：剛才還連得到的主機位址這一輪查詢失敗的原因；一直連不到的位址不記。Android 9 模擬器會一直出現 `unexpected end of stream`，那是模擬器的網路漏掉回應的最後一個位元組，不是主機。
+- Android `[VIPLE-HTTP] poll of the active address failed: <例外>`（2.1.228 起）：剛才還連得到的主機位址這一輪查詢失敗的原因；一直連不到的位址不記。Android 9 模擬器會一直出現 `unexpected end of stream`，那是模擬器的網路漏掉回應的最後一個位元組，不是主機。
 - client `[VIPLE-HTTP] <指令> response larger than N bytes - aborted`：回應超過上限就中止。明文 HTTP（沒有驗證過身分的 `/serverinfo`、`/pair`）是 128 KiB（2.1.193 起，以前 16 MiB），配對過的 HTTPS 是 16 MiB。
 - client `[VIPLE-HTTP] <指令> unexpected redirect, httpStatus: N`（§REVIEW-1224，2.1.196 起，只有桌面與頭盔 client）：主機回了轉址。主機與中繼的端點都不用轉址，client 不跟隨、當成請求失敗；正常情況不會出現。Android 不記這一行，照一般的 HTTP 錯誤狀態處理。
 - client `[VIPLE-HTTP] "launch"|"resume" failed before the connection was up (error N after N ms) - retry N of 2 in N ms`（§LAUNCH-CONNECT-RETRY，LD-020，2.1.187 起；`nvhttp.cpp`、`launchconnectretry.h`）：TLS 交握完成之前、3 秒內就失敗的 `/launch`、`/resume` 自動再送，最多兩次（隔 400、1200 毫秒）。請求還沒送出去，不會重複開 app；交握完成後才失敗的不重送。都失敗才走 relay 或顯示錯誤。
@@ -5614,7 +5614,7 @@ client（Qt `SDL_Log`／Android logcat）：
 - 亂序晚到不算掉包：序號先放在 256 包的重排窗裡，晚到的封包若在窗內把缺口補回就不記缺口（即使 FEC 已經先還原過，也比照；`packets` 仍算唯一收到的包）；重複的同序號包不重複計入。真的要等超過 256 包（5 ms 封包約 1.28 秒）才到的舊包已經超出重排窗，和缺包一樣記進缺口；超過重排窗的大跳號（例如斷流後恢復）記成一次連續缺口。
 - 只記帳、不改播放、不改 FEC 或佇列回傳值；收包執行緒每個資料包只做固定的視窗索引與計數，格式化只在每 60 秒與場次收尾各一次。只在 host 協商 FEC、音訊走正常佇列時記；舊 host 停用 FEC（`incompatibleServer`）或音訊走直接通過路徑時沒有這一行的數字。開場為了追上積壓而被丟掉的前 500 ms 不計入（還沒進佇列）。
 
-### `[VIPLE-AUDIO-FEC]`：聲音同位包延後送（host，§AUDIO-FEC-DELAY，2.1.227 起）
+### `[VIPLE-AUDIO-FEC]`：聲音同位包延後送（host，§AUDIO-FEC-DELAY，2.1.228 起）
 
 ```
 [VIPLE-AUDIO-FEC] parity delayed by 5/10 ms
