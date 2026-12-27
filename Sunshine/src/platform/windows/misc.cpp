@@ -3108,7 +3108,8 @@ namespace platf {
         {
           // §VR-HOTSPOT-OTHER-SSID：平常照舊 500 ms／5 秒一輪，但 on_acm／arm 更新狀態後會把這裡提早叫醒。
           // 別人的那一次若還在連，也把等待縮到它逾時（kMaxWaitMs）的那一刻，結束通知沒到也醒得來；
-          // 逾時後還沒結束就用平常的短輪詢等它有結果，不空轉。
+          // 逾時後還沒結束就用平常的短輪詢等它有結果，不空轉。它剛失敗、我們還沒接回時也用短輪詢：失敗通知到的那一刻
+          // 介面常常還沒回到「未連線」，等滿 5 秒就白白多斷一段（超過 kDownSlackMs 還接不回就回到平常的間隔）。
           std::unique_lock lk(mtx);
           auto wait_dur = std::chrono::duration_cast<std::chrono::milliseconds>(fast ? kFastPoll : kPoll);
           if (diff_tracker.seen() && diff_tracker.end_ms == 0 && !diff_tracker.consumed) {
@@ -3118,6 +3119,8 @@ namespace platf {
             } else {
               wait_dur = std::min(wait_dur, std::chrono::milliseconds(500));
             }
+          } else if (diff_tracker.failed && !diff_tracker.consumed && now_ms() - diff_tracker.end_ms < hotspot_rival::kDownSlackMs) {
+            wait_dur = std::min(wait_dur, std::chrono::milliseconds(250));
           }
           wake_cv.wait_for(lk, wait_dur, [&] { return wake_gen != wake_seen; });
           wake_seen = wake_gen;
