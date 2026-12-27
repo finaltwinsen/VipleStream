@@ -521,7 +521,8 @@ export class SurfaceInput {
   }
 
   #down(e) {
-    e.preventDefault();
+    // 滑鼠的不可以取消：取消之後瀏覽器連 mousedown／mouseup 都不給，同時按的第二顆就收不到。預設動作在 mousedown 取消
+    if (e.pointerType !== 'mouse') e.preventDefault();
     this.o.onActivity?.();
     if (e.pointerType === 'mouse') {
       this.#reconcile(e);
