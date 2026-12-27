@@ -883,7 +883,22 @@ namespace display_device {
   }  // namespace
 #endif
 
+#ifdef _WIN32
+  namespace {
+    /// 查得到目標顯示器的模式表（顯示器已啟用）
+    bool has_mode_list(const SingleDisplayConfiguration &config, const EnumeratedDeviceList &devices) {
+      const auto *target = find_target_device(devices, config.m_device_id);
+      return target && !target->m_display_name.empty() && !list_modes(target->m_display_name).empty();
+    }
+
+    void configure_display_doubled(const SingleDisplayConfiguration &doubled, const SingleDisplayConfiguration &single, const std::shared_ptr<fruc_display_learn::target_t> &learned);
+  }  // namespace
+#endif
+
   void configure_display(const config::video_t &video_config, const rtsp_stream::launch_session_t &session) {
+#ifdef _WIN32
+    fruc_display_learn::clear();
+#endif
     const auto result {parse_configuration(video_config, session)};
     if (const auto *parsed_config {std::get_if<SingleDisplayConfiguration>(&result)}; parsed_config) {
       // §K.dd.fallback v1.5.201 (Fix Q.4)：套用前驗證目標顯示器存在。
@@ -933,24 +948,29 @@ namespace display_device {
         // §FRUC-HOSTHZ：主機協力補幀的場次，螢幕開到補完之後的更新率（倍數的規則在 fruc_display_rate.h，跟 Linux 的虛擬螢幕
         // 同一條）。兩倍的場次只有「上一場看到顯示卡有餘裕」的遊戲才開：開垂直同步的遊戲反應時間減半，吃滿顯示卡的反而變慢。
         // 只動「自動」；手動指定、使用者的對應表改過的值，或顯示器給不出來時不碰。
-        const bool doubles = fruc_display_rate::multiplier(session.fps, session.flat_fruc_srv, session.flat_fruc_triple, true) == 2;
-        const bool headroom = doubles && fruc_display_learn::begin(session.appid, session.width, session.height, session.fps);
-        const int mult = fruc_display_rate::multiplier(session.fps, session.flat_fruc_srv, session.flat_fruc_triple, headroom);
-        if (mult > 1 && video_config.dd.refresh_rate_option == config::video_t::dd_t::refresh_rate_option_e::automatic &&
-            refresh_rate_hz(parsed_config->m_refresh_rate) == session.fps) {
+        const bool automatic = video_config.dd.refresh_rate_option == config::video_t::dd_t::refresh_rate_option_e::automatic &&
+                               refresh_rate_hz(parsed_config->m_refresh_rate) == session.fps;
+        const bool doubles = automatic && session.single_game &&
+                             fruc_display_rate::multiplier(session.fps, session.flat_fruc_srv, session.flat_fruc_triple, true) == 2;
+        const auto learned = doubles ? fruc_display_learn::begin(session.appid, session.width, session.height, session.fps, session.resumed) : nullptr;
+        const int mult = automatic ? fruc_display_rate::multiplier(session.fps, session.flat_fruc_srv, session.flat_fruc_triple, learned && learned->raise) : 1;
+        if (mult > 1) {
           auto raised {*parsed_config};
           raised.m_refresh_rate = Rational {static_cast<unsigned int>(session.fps * mult), 1};
           const auto snapped {snap_display_mode(raised, devices)};
           const double hz = refresh_rate_hz(snapped.m_refresh_rate);
-          if (fruc_display_rate::usable(hz, session.fps, mult)) {
+          // 顯示器還沒啟用時查不到模式表，snap 會原樣交回要求的值：兩倍的場次要真的在表裡才開
+          const bool listed = mult != 2 || has_mode_list(snapped, devices);
+          if (listed && fruc_display_rate::usable(hz, session.fps, mult)) {
             BOOST_LOG(info) << "[VIPLE-RES] frame interpolation session: display refresh " << hz << "Hz for a " << session.fps << " fps stream";
             if (mult == 2) {
-              fruc_display_learn::raised();
+              configure_display_doubled(snapped, snap_display_mode(*parsed_config, devices), learned);
+            } else {
+              configure_display(snapped);
             }
-            configure_display(snapped);
             return;
           }
-          BOOST_LOG(info) << "[VIPLE-RES] frame interpolation session: the display offers " << hz << "Hz, not usable for a " << session.fps
+          BOOST_LOG(info) << "[VIPLE-RES] frame interpolation session: the display offers " << (listed ? hz : 0.0) << "Hz, not usable for a " << session.fps
                           << " fps stream at " << mult << "x; keeping the stream rate";
         }
         configure_display(snap_display_mode(*parsed_config, devices));
@@ -1153,6 +1173,60 @@ namespace display_device {
   }  // namespace
 #endif
 
+  namespace {
+    /// 套用一次；模式設不上去時照備選規則
+    template<class Settings>
+    SettingsManagerInterface::ApplyResult apply_once(Settings &settings_iface, const SingleDisplayConfiguration &config, bool &unavailable_logged) {
+      auto result {settings_iface.applySettings(config)};
+#ifdef _WIN32
+      if (result == SettingsManagerInterface::ApplyResult::DisplayModePrepFailed) {
+        log_mode_apply_failure(settings_iface, config);
+        if (config.m_resolution || config.m_refresh_rate) {
+          result = apply_mode_fallback(settings_iface, config);
+        }
+      }
+      if (result == SettingsManagerInterface::ApplyResult::ApiTemporarilyUnavailable && !std::exchange(unavailable_logged, true)) {
+        log_api_unavailable();  // 重試期間只記第一次
+      }
+#endif
+      return result;
+    }
+
+#ifdef _WIN32
+    /**
+     * §FRUC-HOSTHZ：先試兩倍；設不上去就改套原本的一倍設定，不走「挑接近的模式」（那會停在 100 或 144 Hz，60 張分不平均）。
+     * 真的套用成功才標記，學習時才不會把一倍的使用率當成兩倍的。
+     */
+    void configure_display_doubled(const SingleDisplayConfiguration &doubled, const SingleDisplayConfiguration &single, const std::shared_ptr<fruc_display_learn::target_t> &learned) {
+      std::lock_guard lock {DD_DATA.mutex};
+      if (!DD_DATA.sm_instance) {
+        return;
+      }
+      DD_DATA.sm_instance->schedule([doubled, single, learned, unavailable_logged = std::make_shared<bool>(false)](auto &settings_iface, auto &stop_token) {
+        using ApplyResult = SettingsManagerInterface::ApplyResult;
+        auto result = learned->raise ? settings_iface.applySettings(doubled) : ApplyResult::DisplayModePrepFailed;
+        if (result == ApplyResult::Ok) {
+          learned->raised = true;
+        } else if (result == ApplyResult::DisplayModePrepFailed) {
+          if (learned->raise) {
+            log_mode_apply_failure(settings_iface, doubled);
+            BOOST_LOG(info) << "[VIPLE-FRUC-HOSTHZ] the display did not accept twice the stream rate; using the stream rate";
+            learned->raise = false;
+            fruc_display_learn::unavailable(learned);
+          }
+          result = apply_once(settings_iface, single, *unavailable_logged);
+        } else if (result == ApplyResult::ApiTemporarilyUnavailable && !std::exchange(*unavailable_logged, true)) {
+          log_api_unavailable();
+        }
+        if (result != ApplyResult::ApiTemporarilyUnavailable) {
+          stop_token.requestStop();
+        }
+      },
+                                    {.m_sleep_durations = {DEFAULT_RETRY_INTERVAL}});
+    }
+#endif
+  }  // namespace
+
   void configure_display(const SingleDisplayConfiguration &config) {
     std::lock_guard lock {DD_DATA.mutex};
     if (!DD_DATA.sm_instance) {
@@ -1163,19 +1237,7 @@ namespace display_device {
     DD_DATA.sm_instance->schedule([config, unavailable_logged = std::make_shared<bool>(false)](auto &settings_iface, auto &stop_token) {
       // We only want to keep retrying in case of a transient errors.
       // In other cases, when we either fail or succeed we just want to stop...
-      auto result {settings_iface.applySettings(config)};
-#ifdef _WIN32
-      if (result == SettingsManagerInterface::ApplyResult::DisplayModePrepFailed) {
-        log_mode_apply_failure(settings_iface, config);
-        if (config.m_resolution || config.m_refresh_rate) {
-          result = apply_mode_fallback(settings_iface, config);
-        }
-      }
-      if (result == SettingsManagerInterface::ApplyResult::ApiTemporarilyUnavailable && !std::exchange(*unavailable_logged, true)) {
-        log_api_unavailable();  // 重試期間只記第一次
-      }
-#endif
-      if (result != SettingsManagerInterface::ApplyResult::ApiTemporarilyUnavailable) {
+      if (apply_once(settings_iface, config, *unavailable_logged) != SettingsManagerInterface::ApplyResult::ApiTemporarilyUnavailable) {
         stop_token.requestStop();
       }
     },

@@ -68,8 +68,11 @@ Client log 位置：`%TEMP%\VipleStream-*.log`（檔名的數字是啟動時的 
   （開了 dd、`output_name` 對得到已啟用裝置；列舉結果快取 10 秒）或
   `[VIPLE-RES] /serverinfo advertising primary display current mode: WxH @ NHz`（原本行為）；目標裝置未啟用時先印
   `dd target '...' not active/enumerable; falling back ...`。
-- server 端（僅 Windows）`[VIPLE-FRUC-HOSTHZ]`（§FRUC-HOSTHZ，2.1.220 起；兩倍補幀的場次）：主機螢幕要不要開到送出幀率的兩倍
-  - `frame interpolation session: this game is unknown|raise|full, …`（開場）：`raise`＝上次看到顯示卡有餘裕，這一場要兩倍；`full`＝開過兩倍但顯示卡吃滿，不再開
+- server 端（僅 Windows）`[VIPLE-FRUC-HOSTHZ]`（§FRUC-HOSTHZ，2.1.220 起；兩倍補幀的場次，更新率設定為自動時）：主機螢幕要不要開到送出幀率的兩倍。
+  只看「一個遊戲」的項目；Desktop 與 Steam Big Picture 裡會換不同的遊戲，不學也不開
+  - `frame interpolation session: this game is unknown|raise|full[ (reconnected, same choice as before)], asking for twice the stream rate|keeping the stream rate`（開場）：
+    `raise`＝上次看到顯示卡有餘裕；`full`＝開過兩倍但顯示卡吃滿、或顯示器設不上去，30 天內不再試。斷線接回還在跑的遊戲沿用原本的決定，不換模式
+  - `the display did not accept twice the stream rate; using the stream rate`：設不上去，改套一倍
   - `session over: display at 1x|2x, gpu load every 10 s [..], learned A -> B`（結束）：前兩個數字是啟動與載入，不算；一場不到 60 秒不下結論
   - 真的開了會有 `[VIPLE-RES] frame interpolation session: display refresh NHz for a M fps stream`；結論存在設定資料夾的 `fruc_display_rate.json`
 - server 端：`[VIPLE-RES] dd refresh snap: WxH @ XHz not in \\.\DISPLAYn mode list; setting display to NHz (encode fps unchanged)`

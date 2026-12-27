@@ -74,6 +74,10 @@ namespace rtsp_stream {
     std::string flat_fruc_srv_reason;
     /// §FRUC-3X-HOSTFPS：client 開場要的是三倍（flatFrucSrvRatio=3，2.1.142 起）；中途可能改要 1/2，選顯示器更新率時要留餘地
     bool flat_fruc_triple = false;
+    /// §FRUC-HOSTHZ：這個項目就是一個遊戲。Desktop、Big Picture 裡會換不同的遊戲，不能拿上一場的顯示卡用量當準
+    bool single_game = false;
+    /// §FRUC-HOSTHZ：接回還在跑的遊戲（/resume），不是新開的
+    bool resumed = false;
 
     // §STREAM-ID：client 在 /launch 或 /resume 帶來的編號。空字串＝沒帶，或格式不合格。
     // 不含身分、不寫進磁碟。server 沒有配對的另一端時不自己產生。

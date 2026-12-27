@@ -37,13 +37,35 @@ namespace fruc_display_learn {
     /// 檔案最多記這麼多個；滿了就從頭學，不做淘汰順序
     constexpr std::size_t k_max_entries = 300;
 
+    /// 「吃滿」過這麼多天再試一次：遊戲設定、驅動或顯示卡可能換了
+    constexpr long long k_full_days = 30;
+
+    struct entry_t {
+      state_e state = state_e::unknown;
+      long long day = 0;  ///< 記下的日子（1970 起算）
+    };
+
     struct store_t {
       std::mutex mutex;
       bool loaded = false;
-      std::map<std::string, state_e> items;
-      std::string key;  ///< 目前這一場；空＝沒有補幀場次設定過顯示器
-      bool raised = false;
+      std::map<std::string, entry_t> items;
+      std::shared_ptr<target_t> current;  ///< 最近一次設定顯示器的遊戲；空＝那次不是兩倍補幀的遊戲
+      std::string play_key;  ///< 這次遊玩（/launch 起）是哪個遊戲
+      bool play_raise = false;  ///< 這次遊玩一開始的決定
     } store;
+
+    long long today() {
+      return std::chrono::floor<std::chrono::days>(std::chrono::system_clock::now()).time_since_epoch().count();
+    }
+
+    /// 呼叫端持有 store.mutex
+    state_e state_locked(const std::string &key) {
+      const auto it = store.items.find(key);
+      if (it == store.items.end() || (it->second.state == state_e::full && today() - it->second.day >= k_full_days)) {
+        return state_e::unknown;
+      }
+      return it->second.state;
+    }
 
     std::string file_path() {
       return (platf::appdata() / "fruc_display_rate.json").string();
@@ -76,22 +98,22 @@ namespace fruc_display_learn {
         return;
       }
       for (const auto &[k, v] : j.items()) {
-        if (v.is_string() && store.items.size() < k_max_entries) {
-          const auto s = v.get<std::string>();
-          if (s == "raise") {
-            store.items[k] = state_e::raise;
-          } else if (s == "full") {
-            store.items[k] = state_e::full;
-          }
+        if (!v.is_object() || !v.contains("state") || !v["state"].is_string() || !v.contains("day") || !v["day"].is_number_integer() ||
+            store.items.size() >= k_max_entries) {
+          continue;
+        }
+        const auto s = v["state"].get<std::string>();
+        if (s == "raise" || s == "full") {
+          store.items[k] = {s == "raise" ? state_e::raise : state_e::full, v["day"].get<long long>()};
         }
       }
     }
 
     void save_locked() {
       nlohmann::json j = nlohmann::json::object();
-      for (const auto &[k, s] : store.items) {
-        if (s != state_e::unknown) {
-          j[k] = std::string {name(s)};
+      for (const auto &[k, e] : store.items) {
+        if (e.state != state_e::unknown) {
+          j[k] = {{"state", std::string {name(e.state)}}, {"day", e.day}};
         }
       }
       if (file_handler::write_file(file_path().c_str(), j.dump(1))) {
@@ -165,11 +187,19 @@ namespace fruc_display_learn {
       PDH_HCOUNTER counter_ = nullptr;
     };
 
-    void finish(const std::string &key, bool raised, const std::vector<double> &loads) {
+    void set_locked(const std::string &key, state_e state) {
+      if (store.items.size() >= k_max_entries) {
+        store.items.clear();
+      }
+      store.items[key] = {state, today()};
+      save_locked();
+    }
+
+    void finish(const target_t &target, const std::vector<double> &loads) {
       std::lock_guard lock {store.mutex};
       load_locked();
-      const auto it = store.items.find(key);
-      const auto before = it == store.items.end() ? state_e::unknown : it->second;
+      const bool raised = target.raised;
+      const auto before = state_locked(target.key);
       const auto after = fruc_display_rate::learn(before, raised, loads);
       std::string list;
       for (const double v : loads) {
@@ -177,63 +207,74 @@ namespace fruc_display_learn {
       }
       BOOST_LOG(info) << "[VIPLE-FRUC-HOSTHZ] session over: display at "sv << (raised ? 2 : 1) << "x, gpu load every 10 s ["sv << list << "], learned "sv
                       << name(before) << " -> "sv << name(after);
-      if (after == before) {
-        return;
+      if (after != before) {
+        set_locked(target.key, after);
       }
-      if (store.items.size() >= k_max_entries) {
-        store.items.clear();
-      }
-      store.items[key] = after;
-      save_locked();
     }
   }  // namespace
 
-  bool begin(int app_id, int width, int height, int fps) {
+  void clear() {
     std::lock_guard lock {store.mutex};
-    load_locked();
-    store.key = std::format("{}:{}x{}@{}", app_id, width, height, fps);
-    store.raised = false;
-    const auto it = store.items.find(store.key);
-    const auto state = it == store.items.end() ? state_e::unknown : it->second;
-    BOOST_LOG(info) << "[VIPLE-FRUC-HOSTHZ] frame interpolation session: this game is "sv << name(state) << (state == state_e::raise ? ", asking for twice the stream rate"sv : ", keeping the stream rate"sv);
-    return state == state_e::raise;
+    store.current.reset();
   }
 
-  void raised() {
+  std::shared_ptr<target_t> begin(int app_id, int width, int height, int fps, bool resumed) {
+    auto target = std::make_shared<target_t>();
+    target->key = std::format("{}:{}x{}@{}", app_id, width, height, fps);
     std::lock_guard lock {store.mutex};
-    store.raised = true;
+    load_locked();
+    const auto state = state_locked(target->key);
+    const bool same_play = resumed && store.play_key == target->key;
+    target->raise = same_play ? store.play_raise : state == state_e::raise;
+    store.play_key = target->key;
+    store.play_raise = target->raise;
+    store.current = target;
+    BOOST_LOG(info) << "[VIPLE-FRUC-HOSTHZ] frame interpolation session: this game is "sv << name(state) << (same_play ? " (reconnected, same choice as before)"sv : ""sv)
+                    << (target->raise ? ", asking for twice the stream rate"sv : ", keeping the stream rate"sv);
+    return target;
+  }
+
+  void unavailable(const std::shared_ptr<target_t> &target) {
+    std::lock_guard lock {store.mutex};
+    load_locked();
+    target->raised = false;
+    if (store.play_key == target->key) {
+      store.play_raise = false;
+    }
+    set_locked(target->key, state_e::full);
   }
 
   watch_t::watch_t(bool enabled) {
     if (!enabled) {
       return;
     }
-    std::string key;
-    bool raised_now = false;
+    std::shared_ptr<target_t> target;
     {
       std::lock_guard lock {store.mutex};
-      key = store.key;
-      raised_now = store.raised;
+      target = store.current;
     }
-    if (key.empty()) {
+    if (!target) {
       return;
     }
-    worker_ = std::jthread {[key = std::move(key), raised_now](std::stop_token stop) {
+    worker_ = std::jthread {[target = std::move(target)](std::stop_token stop) {
       platf::set_thread_name("fruc::gpu_load");
       gpu_load_t gpu;
       std::vector<double> loads;
       std::mutex m;
       std::condition_variable_any cv;
       std::unique_lock lock {m};
-      while (!cv.wait_for(lock, stop, 10s, [] {
-        return false;
-      }) &&
-             !stop.stop_requested()) {
+      while (!stop.stop_requested()) {
+        cv.wait_for(lock, stop, 10s, [] {
+          return false;
+        });
+        if (stop.stop_requested()) {
+          break;  // 不滿 10 秒的尾巴不算
+        }
         if (const auto pct = gpu.sample(); pct && loads.size() < 2000) {
           loads.push_back(*pct);
         }
       }
-      finish(key, raised_now, loads);
+      finish(*target, loads);
     }};
   }
 }  // namespace fruc_display_learn

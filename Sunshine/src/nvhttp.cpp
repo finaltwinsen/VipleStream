@@ -3007,6 +3007,11 @@ namespace nvhttp {
     return std::nullopt;
   }
 
+  /// §FRUC-HOSTHZ：清單上的這一項是不是「一個」遊戲。沒有指令的（Desktop）與 Steam Big Picture 裡面會換不同的遊戲，不算
+  bool is_single_game(const std::optional<proc::ctx_t> &app) {
+    return app && (!app->steam_app_id.empty() || (!app->cmd.empty() && app->cmd.find("bigpicture") == std::string::npos));
+  }
+
   /// §VR-DUALGPU：app 的 Steam AppID（不是 Steam 遊戲回 0）
   uint32_t steam_appid_of(const std::optional<proc::ctx_t> &app) {
     return app ? (uint32_t) std::strtoul(app->steam_app_id.c_str(), nullptr, 10) : 0u;
@@ -3436,6 +3441,7 @@ namespace nvhttp {
         // We want to prepare display only if there are no active sessions at
         // the moment. This should be done before probing encoders as it could
         // change the active displays.
+        launch_session->single_game = is_single_game(find_app(appid));
         display_device::configure_display(config::video, *launch_session);
       } else {
         // §VR 步驟 6：stub 直接擷取目前的桌面（encoder 縮放到 client 要求的尺寸），
@@ -3852,6 +3858,8 @@ namespace nvhttp {
         // the moment. This should be done before probing encoders as it could
         // change the active displays.
         launch_session->appid = current_appid;  // /resume 不帶 appid；§FRUC-HOSTHZ 靠它認出是哪個遊戲
+        launch_session->single_game = is_single_game(find_app(current_appid));
+        launch_session->resumed = true;
         display_device::configure_display(config::video, *launch_session);
       } else {
         // §VR 步驟 6：stub 直接擷取目前的桌面，不動顯示器設定

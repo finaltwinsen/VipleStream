@@ -4,20 +4,33 @@
  */
 #pragma once
 
+#include <atomic>
+#include <memory>
 #include <string>
 #include <thread>
 
 namespace fruc_display_learn {
+  /// 一次顯示器設定對應的遊戲。設定是排程執行的，可能比串流晚完成，所以用共用物件，不靠「目前是誰」去猜。
+  struct target_t {
+    std::string key;
+    bool raise = false;  ///< 這一場要不要開兩倍
+    std::atomic<bool> raised {false};  ///< 真的套用成功了
+  };
+
+  /// 每次設定顯示器一開始呼叫：上一個遊戲不可以沿用（這一場可能不補幀、或顯示器不在而提早離開）
+  void clear();
+
   /**
-   * @brief 設定顯示器之前呼叫：這個遊戲＋尺寸＋幀率上次看起來有沒有餘裕。同時記住這一場是誰，給 watch_t 用。
+   * @brief 設定顯示器之前呼叫：這個遊戲＋尺寸＋幀率上次看起來有沒有餘裕。
+   * @param resumed 接回還在跑的遊戲：沿用這次遊玩一開始的決定，斷線重連不可以讓螢幕換模式。
    */
-  bool begin(int app_id, int width, int height, int fps);
+  std::shared_ptr<target_t> begin(int app_id, int width, int height, int fps, bool resumed);
 
-  /// 螢幕真的開到兩倍之後呼叫
-  void raised();
+  /// 模式表裡有、實際上設不上去：這個遊戲過一陣子再試
+  void unavailable(const std::shared_ptr<target_t> &target);
 
   /**
-   * @brief 一場補幀串流期間每 10 秒記一次顯示卡使用率，解構時更新結論並存檔。沒有先呼叫 begin() 就什麼都不做。
+   * @brief 一場補幀串流期間每 10 秒記一次顯示卡使用率，解構時更新結論並存檔。這次設定顯示器沒有走到 begin() 就什麼都不做。
    */
   class watch_t {
   public:
