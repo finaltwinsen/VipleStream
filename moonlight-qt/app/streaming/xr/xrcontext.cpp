@@ -1209,7 +1209,8 @@ bool XrContext::createInstance(QString* error)
 #else
     const char* const timeExt = kExtTimespec;
 #endif
-    const bool wantTime = m_Options.pcvr && has(timeExt);
+    // §FLAT-SYNTH 的時間軸也要顯示格點，沒有換算就只能猜每張佔兩格
+    const bool wantTime = (m_Options.pcvr || m_Options.flatSynth) && has(timeExt);
     if (wantTime) {
         enable.push_back(timeExt);
     }
