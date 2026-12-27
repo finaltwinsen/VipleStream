@@ -38,4 +38,11 @@ public class FramePacingPolicyTest {
             Assert.assertFalse(FramePacingPolicy.usesChoreographer(mode, true));
         }
     }
+
+    @Test
+    public void interpolationKeepsAShortBacklog() {
+        // 不補幀只留最新一張；補幀時擠在一起的影像照順序送，但不可以無限積下去
+        Assert.assertEquals(1, FramePacingPolicy.backlogLimit(false));
+        Assert.assertEquals(3, FramePacingPolicy.backlogLimit(true));
+    }
 }

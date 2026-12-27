@@ -76,6 +76,17 @@ public final class FrucPresentPacer {
         return ready;
     }
 
+    /** 停這麼久（或四個來源間隔，取大的）才算真的斷過，那一張不補。 */
+    static final long STALL_NS = 100_000_000L;
+
+    /**
+     * 離上一張這麼久，這一張還要不要補。以前超過兩個來源間隔（60 fps 時 34 ms）就不補、也不看節拍：
+     * 線路抖一下就少一張，而排定的時間通常還沒到。過期的格子由 {@link #skipSlots()} 決定不送。
+     */
+    public static boolean isStall(long gapNs, long sourceIntervalNs) {
+        return gapNs > Math.max(STALL_NS, 4L * sourceIntervalNs);
+    }
+
     /** 每 10 秒產出的統計（同一個物件重複使用，不每幀配置）。 */
     public static final class Report {
         public int src;
@@ -85,6 +96,8 @@ public final class FrucPresentPacer {
         public int late;
         public int slip;
         public int held;
+        /** 過期而沒送的補幀格數。 */
+        public int skipped;
         public double marginMs;
         /** 節拍讓畫面多等了多久（呈現基準 − 到達）。 */
         public double offsetP50Ms;
@@ -112,6 +125,7 @@ public final class FrucPresentPacer {
     private int windowLateEvents;
     private int windowSlipCount;
     private int windowHeldCount;
+    private int windowSkippedCount;
     private int zeroLateWindows;
 
     private final long[] gapsNs = new long[GAP_CAPACITY];
@@ -195,6 +209,7 @@ public final class FrucPresentPacer {
                 // 節拍不動：過期的格子不送，下一張回到原來的時刻
                 windowHeldCount++;
                 skipSlots = (int) Math.min(ratio - 1L, (behindNs - halfSlotNs + outputPeriodNs - 1L) / outputPeriodNs);
+                windowSkippedCount += skipSlots;
                 presentBaseNs = cadenceNs + marginNs;
             } else if (behindNs > 0) {
                 // 來不及：算一次 slip，節拍重設到現在（扣掉緩衝），不累積延遲。
@@ -342,6 +357,7 @@ public final class FrucPresentPacer {
         report.late = late;
         report.slip = slip;
         report.held = windowHeldCount;
+        report.skipped = windowSkippedCount;
         report.marginMs = marginNs / 1_000_000.0;
         reportReady = true;
 
@@ -351,6 +367,7 @@ public final class FrucPresentPacer {
         windowLateEvents = 0;
         windowSlipCount = 0;
         windowHeldCount = 0;
+        windowSkippedCount = 0;
         gapCount = 0;
         offsetCount = 0;
     }

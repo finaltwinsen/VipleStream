@@ -349,4 +349,40 @@ public class FrucPresentPacerTest {
         // 補一張 11 ms：第二張 22 ms 才好，扣掉晚一格的 8.3 ms，第一張要等 13.7 ms
         Assert.assertEquals(22_000_000L - p, FrucPresentPacer.groupReadyNs(11_000_000L, 2, p));
     }
+
+    @Test
+    public void shortGapIsStillInterpolated() {
+        // 60 fps 來源晚到 35～90 ms：顯示時間已經提早排好，照補；真的停住才不補
+        Assert.assertFalse(FrucPresentPacer.isStall(35_000_000L, SOURCE_NS));
+        Assert.assertFalse(FrucPresentPacer.isStall(90_000_000L, SOURCE_NS));
+        Assert.assertTrue(FrucPresentPacer.isStall(120_000_000L, SOURCE_NS));
+        // 來源本來就慢（24 fps）：四個間隔以上才算停
+        Assert.assertFalse(FrucPresentPacer.isStall(150_000_000L, 41_666_667L));
+        Assert.assertTrue(FrucPresentPacer.isStall(170_000_000L, 41_666_667L));
+    }
+
+    @Test
+    public void burstsInOrderKeepTheOutputNearFullRate() {
+        // 線路抖動：每 10 張有一張晚 40 ms，後面兩張跟著擠在一起到。照順序全部交給節拍器：
+        // 過期不送的格子很少，而且每張的等待不會一路加上去
+        final FrucPresentPacer pacer = new FrucPresentPacer();
+        long now = T0;
+        long due = T0;
+        long maxOffset = 0;
+        int skipped = 0;
+        int frames = 0;
+        pacer.onFrame(T0, PERIOD_NS, 2, true);
+        for (int i = 1; i <= 600; i++) {
+            due += SOURCE_NS;
+            now = Math.max(now + 1_500_000L, due + (i % 10 == 0 ? 40_000_000L : 0L));
+            final long base = pacer.onFrame(now, PERIOD_NS, 2, false);
+            skipped += pacer.skipSlots();
+            frames++;
+            if (i > 60) {
+                maxOffset = Math.max(maxOffset, base - now);
+            }
+        }
+        Assert.assertTrue("skipped " + skipped, skipped <= frames / 20);
+        Assert.assertTrue("wait " + maxOffset, maxOffset <= 60_000_000L);
+    }
 }

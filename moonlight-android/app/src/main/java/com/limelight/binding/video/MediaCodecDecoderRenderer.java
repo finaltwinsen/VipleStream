@@ -195,6 +195,9 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     /** 平衡節奏把輸出緩衝排進佇列時，一併記下 queueInputBuffer 的 PTS，繪製端才能對上向量。 */
     private final ConcurrentHashMap<Integer, Long> outputBufferPtsUs = new ConcurrentHashMap<>();
     private static final int OUTPUT_BUFFER_QUEUE_LIMIT = 2;
+    // 補幀時還沒輪到的解碼輸出 {index, ptsUs}，見 FramePacingPolicy.backlogLimit。只有輸出執行緒用；
+    // 解碼器重置時（那時輸出執行緒停著等）跟 outputBufferQueue 一起清掉
+    private final java.util.ArrayDeque<long[]> frucBacklog = new java.util.ArrayDeque<>();
     private long lastRenderedFrameTimeNanos;
     private HandlerThread choreographerHandlerThread;
     private volatile Handler choreographerHandler;
@@ -1849,6 +1852,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                 nextInputBuffer = null;
                 nextInputBufferIndex = -1;
                 outputBufferQueue.clear();
+                frucBacklog.clear();
                 outputBufferPtsUs.clear();
                 synchronized (perfLock) {
                     inFlightHead = 0;
@@ -2321,27 +2325,35 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                 while (!stopping) {
                     try {
                         // Try to output a frame
-                        int outIndex = dequeueOutputBufferSync(info, 50000);
+                        final long[] waiting = frucBacklog.pollFirst();
+                        int outIndex = waiting != null ? (int) waiting[0] : dequeueOutputBufferSync(info, 50000);
                         if (outIndex >= 0) {
-                            long presentationTimeUs = info.presentationTimeUs;
+                            long presentationTimeUs = waiting != null ? waiting[1] : info.presentationTimeUs;
                             int lastIndex = outIndex;
-                            onOutputBufferDequeued(outIndex, presentationTimeUs, System.nanoTime());
+                            if (waiting == null) {
+                                onOutputBufferDequeued(outIndex, presentationTimeUs, System.nanoTime());
 
-                            numFramesOut++;
+                                numFramesOut++;
+                            }
 
                             // Render the latest frame now if frame pacing isn't in balanced mode
                             // §FRUC-PACE：「平衡」加補幀也走這裡（見 FramePacingPolicy）
                             if (!choreographerPacing) {
-                                // Get the last output buffer in the queue
+                                // 不補幀：只留最新一張。補幀：照順序送，積太多才丟最舊的（FramePacingPolicy.backlogLimit）
+                                final int backlogLimit = FramePacingPolicy.backlogLimit(
+                                        frucEnabled && frucRenderer != null && frucRenderer.isServerAssistedActive());
                                 while ((outIndex = dequeueOutputBufferSync(info, 0)) >= 0) {
+                                    numFramesOut++;
+                                    onOutputBufferDequeued(outIndex, info.presentationTimeUs, System.nanoTime());
+                                    frucBacklog.addLast(new long[] {outIndex, info.presentationTimeUs});
+                                }
+                                while (frucBacklog.size() >= backlogLimit) {
                                     onOutputBufferReleased(lastIndex, false);
                                     releaseOutputBufferSync(lastIndex, false);
 
-                                    numFramesOut++;
-
-                                    lastIndex = outIndex;
-                                    presentationTimeUs = info.presentationTimeUs;
-                                    onOutputBufferDequeued(outIndex, presentationTimeUs, System.nanoTime());
+                                    final long[] newer = frucBacklog.pollFirst();
+                                    lastIndex = (int) newer[0];
+                                    presentationTimeUs = newer[1];
                                 }
 
                                 if (directOutputSurface != null) {

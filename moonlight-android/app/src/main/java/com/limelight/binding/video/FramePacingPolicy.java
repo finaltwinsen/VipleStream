@@ -16,12 +16,19 @@ final class FramePacingPolicy {
      * 所以補幀開著時不走 Choreographer：解碼輸出迴圈一拿到影像就交給補幀端，節拍由它的送出決定。
      *
      * §REVIEW-1213 取捨：直接送出這條路沒有「平衡」原本那兩格的輸出佇列（抖動緩衝），
-     * 解碼器一次吐出多張時只留最新一張、其餘丟掉（跟「偏好低延遲」同一段程式）。
-     * 網路抖動大時補幀端偶爾會少一張輸入（那一格重複上一張），換來每張少等一次 vsync
-     * （90 Hz 約 11 ms）。抖動下少掉的輸入有多少還沒量過（12-13 模擬器對照沒有注入網路抖動），要在實體手機確認。
+     * 換來每張少等一次 vsync（90 Hz 約 11 ms）。解碼器一次吐出多張時照順序補，見 {@link #backlogLimit}。
      * 注意：這個結果在 start() 算一次；場次中途補幀重建失敗時節拍仍停在直接送出（等同低延遲模式）。
      */
     static boolean usesChoreographer(int framePacing, boolean frucActive) {
         return framePacing == PreferenceConfiguration.FRAME_PACING_BALANCED && !frucActive;
+    }
+
+    /**
+     * 解碼器一次吐出多張時最多留幾張依序送出（含正要送的那張），再多就丟最舊的。
+     * 不補幀時只留最新一張。補幀時少一張輸入就少兩次顯示，而且兩張之間的位移對不上；Pixel 9 走抖動大的線路，
+     * 每 10 秒丟 27～72 張（12-27 實測），這些影像其實都到了。補幀端本來就提早排好顯示時間，晚一點交給它趕得上。
+     */
+    static int backlogLimit(boolean frucActive) {
+        return frucActive ? 3 : 1;
     }
 }

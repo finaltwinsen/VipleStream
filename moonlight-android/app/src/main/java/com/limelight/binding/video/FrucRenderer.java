@@ -197,7 +197,9 @@ public class FrucRenderer {
     private boolean slowDisplayLogged = false;
 
     // VipleStream v17: frame gap detection + connection quality
-    private long lastRenderTimeMs = 0;
+    private long lastArrivalNs = 0;
+    private long lastPresentNs = 0;
+    private int realOnlyLate = 0;  // 10 秒內停太久或連線差而沒補的張數
     private int renderFrameCount = 0;
     private volatile boolean connectionPoor = false;  // set by Game.java
 
@@ -504,8 +506,12 @@ public class FrucRenderer {
     }
 
     /** 拿一張可以寫的貼圖；顯示端最後一次讀它的指令還沒做完時，讓 GPU 先等。0＝一直沒有空的。 */
+    private long texWaitNs = 0L;  // 10 秒內等空貼圖的總時間
+
     private int acquireTexture() {
+        final long t0 = System.nanoTime();
         final int tex = texPool.acquire(100);
+        texWaitNs += System.nanoTime() - t0;
         if (tex != 0) {
             final long fence = texPool.takeFence(tex);
             if (fence != 0L) {
@@ -518,6 +524,7 @@ public class FrucRenderer {
 
     /** 送一張到螢幕，排在 presentNs 顯示。scheduled＝false：不拿它來調提前量（見 FrucPresenter.submit）。 */
     private void present(int tex, long presentNs, boolean scheduled) {
+        lastPresentNs = presentNs;
         if (presenter != null) {
             presenter.submit(tex, presentNs, scheduled);
             return;
@@ -732,19 +739,18 @@ public class FrucRenderer {
             final long presentNs = presentPacer.onFrame(frameArrivalNs, vsyncPeriodNs, presentRatio, true);
             present(currFrameTex, presentNs, false);
             swapFrameTextures();
-            lastRenderTimeMs = android.os.SystemClock.elapsedRealtime();
+            lastArrivalNs = frameArrivalNs;
             logToFile("frame=1: first frame stored, no interp");
             logPaceReport();
             return false;
         }
 
         // VipleStream v17: Frame gap detection
-        long now = android.os.SystemClock.elapsedRealtime();
-        long gap = now - lastRenderTimeMs;
+        long gapNs = frameArrivalNs - lastArrivalNs;
         // §FRUC-SRV-3X：預期間隔由實際主機幀率推（原本寫死 33 只適合 30fps 輸入；三倍主機可能只送 30～80fps）。
-        long expectedMs = sourceFps > 0 ? Math.max(1L, Math.round(1000.0 / sourceFps)) : 33L;
-        boolean frameLate = (renderFrameCount > 10) && (gap > expectedMs * 2);
-        lastRenderTimeMs = now;
+        boolean frameLate = renderFrameCount > 10
+                && FrucPresentPacer.isStall(gapNs, 1_000_000_000L / (sourceFps > 0 ? sourceFps : 30));
+        lastArrivalNs = frameArrivalNs;
         renderFrameCount++;
 
         // VipleStream v17: Skip interpolation on late frame or poor connection
@@ -753,11 +759,13 @@ public class FrucRenderer {
             // 重設的話，那段時間會變成之後每一張都多等的延遲
             presentPacer.onFrame(frameArrivalNs, vsyncPeriodNs, presentRatio, consumePaceReset(), lostFrames);
             // 這一張不補，直接顯示真實畫面並更新狀態
-            present(currFrameTex, frameArrivalNs, false);
+            realOnlyLate++;
+            // 前一張可能還在排隊：不可以排到它前面，不然它一亮就被蓋掉
+            present(currFrameTex, Math.max(frameArrivalNs, lastPresentNs + vsyncPeriodNs), false);
             // §PERF-1113：這條分支原本也只更新「上一張」影像、不動 MV 場，交換版照舊
             swapFrameTextures();
             if (frameLate && frameCount % 100 == 0) {
-                logToFile("frame=" + frameCount + " SKIPPED (late=" + gap + "ms, poor=" + connectionPoor + ")");
+                logToFile("frame=" + frameCount + " SKIPPED (late=" + gapNs / 1_000_000L + "ms, poor=" + connectionPoor + ")");
             }
             logPaceReport();
             return false;
@@ -964,8 +972,11 @@ public class FrucRenderer {
         final FrucPresentPacer.Report r = presentPacer.report();
         final String line = String.format(java.util.Locale.US,
                 "[VIPLE-FRUC-PACE] 10s: src=%d gap_p50=%.2f gap_p95=%.2f gap_max=%.2f late=%d slip=%d margin_ms=%.2f"
-                        + " held=%d offset_p50=%.2f offset_p95=%.2f",
-                r.src, r.gapP50Ms, r.gapP95Ms, r.gapMaxMs, r.late, r.slip, r.marginMs, r.held, r.offsetP50Ms, r.offsetP95Ms);
+                        + " held=%d offset_p50=%.2f offset_p95=%.2f skipped=%d stalled=%d tex_wait_ms=%d",
+                r.src, r.gapP50Ms, r.gapP95Ms, r.gapMaxMs, r.late, r.slip, r.marginMs, r.held, r.offsetP50Ms, r.offsetP95Ms,
+                r.skipped, realOnlyLate, texWaitNs / 1_000_000L);
+        realOnlyLate = 0;
+        texWaitNs = 0L;
         logToFile(line);
         presentPacer.clearReport();
     }
