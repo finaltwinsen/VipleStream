@@ -4537,9 +4537,10 @@ client：
 - `[VIPLE-FLAT-SYNTH] active: <w>x<h> grid=<gw>x<gh> path=yuv|rgb period=<ms>`：這一場第一次補成功。`path=yuv` 直接讀解碼器的
   影像畫（8-bit 4:2:0 SDR），`rgb` 先畫成整張 RGB 再補（HDR、10-bit）。之後停補與恢復各印一行 `stopped`／`resumed (state=…, reason=…)`；
   `<步驟> failed - flat synthesis off for this session` 是補幀資源建不起來，主機會改送完整幀率。
-- `[VIPLE-XR] 10s video` 行尾 `| flat synth vec=N static=N low=N none=N k=X`（只有這種場次有）：這 10 秒的真實影像各有幾張
-  帶可用的向量（會補）、主機說畫面靜止（不必補，重複真的那張）、向量不可信、沒有可用的向量；`k` 是最近一次往前推的比例，
-  主機照面板的一半送時是 0.5。
+- `[VIPLE-XR] 10s video` 行尾 `| flat synth vec=N static=N low=N none=N k=X hold=N slow=N`（只有這種場次有）：這 10 秒的真實影像各有幾張
+  帶可用的向量（會補）、主機說畫面靜止（不必補，重複真的那張）、向量不可信、沒有可用的向量；`k` 是一個顯示格推幾個向量
+  （內容跟主機一樣快時 0.5，60 fps 的內容用 72 送時約 0.42）；`hold` 是重複的影像接著上一張往前推的張數（退回原位會抖）；
+  `slow` 是內容太慢（約 43 fps 以下，例如影片）而不補的張數。
 
 ### 補幀 renderer（§SWAPCHAIN-WATCH、§FRUC-VIDEO-RECT）
 

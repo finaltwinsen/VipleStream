@@ -230,27 +230,81 @@ static void testToUv()
     }
 }
 
-static void testSlotK()
+// 照主機的節奏送影像，回傳每個顯示格畫面上的位置（以「內容的一張」為單位）。content＝內容 fps，host＝主機 fps，每張主機影像佔 2 格
+struct Shown { std::vector<double> pos; int synth = 0, real = 0; };
+static Shown play(xrflat::Cadence& c, double content, double host, int frames, double stopAt = 1e9)
 {
-    auto self = [](double a, double b, double c, float want, const char* what) {
-        const float got = xrflat::slotK(a, b, c);
-        char buf[160];
-        std::snprintf(buf, sizeof(buf), "%s: got %.6f want %.4f", what, static_cast<double>(got), static_cast<double>(want));
-        check(std::fabs(got - want) < 1e-6f, buf);
-    };
-    self(1250.0, 1.0, 625.0, 0.5f, "slotK: normal half-rate host");
-    self(2500.0, 2.0, 625.0, 0.5f, "slotK: client dropped one frame (pts and frame no both doubled)");
-    self(2000.0, 1.0, 625.0, 0.3125f, "slotK: host slow / missed frame extended pts");
-    self(5000.0, 1.0, 625.0, 0.125f, "slotK: clamped at min 0.125");
-    self(10000.0, 1.0, 625.0, 0.125f, "slotK: below min clamped to 0.125");
-    self(1000.0, 4.0, 1000.0, 0.5f, "slotK: above max clamped to 0.5");
-    self(1000.0, 8.0, 1000.0, 0.5f, "slotK: frameDelta 8 usable");
-    self(1000.0, 9.0, 1000.0, 0.5f, "slotK: frameDelta > 8 fallback 0.5");
-    self(0.0, 1.0, 625.0, 0.5f, "slotK: zero pts fallback");
-    self(-1000.0, 1.0, 625.0, 0.5f, "slotK: negative pts fallback");
-    self(1000.0, 0.0, 625.0, 0.5f, "slotK: frameDelta 0 fallback");
-    self(1000.0, 1.0, 0.0, 0.5f, "slotK: slot90 0 fallback");
-    self(std::numeric_limits<double>::quiet_NaN(), 1.0, 625.0, 0.5f, "slotK: NaN pts fallback");
+    Shown out;
+    int64_t prev = -1;
+    const double slot = 90000.0 / (2.0 * host);
+    for (int i = 0; i < frames; i++) {
+        const double t = std::min(i / host, stopAt);
+        const int64_t idx = static_cast<int64_t>(std::floor(t * content + 1e-6));
+        const auto kind = idx == prev ? xrflat::Kind::Still : xrflat::Kind::Moving;
+        prev = idx;
+        const xrflat::Plan p = c.onFrame(kind, static_cast<int64_t>(std::llround(i * 90000.0 / host)), true, static_cast<uint32_t>(i), i * 2, slot);
+        for (int s = 0; s < 2; s++) {
+            const double push = p.draw ? std::min<double>(xrflat::kMaxPush, p.k * (p.base + s)) : 0.0;
+            out.pos.push_back(static_cast<double>(idx) + push);
+        }
+        (p.draw ? out.synth : out.real)++;
+    }
+    return out;
+}
+static double worstBack(const std::vector<double>& v, size_t from)
+{
+    double w = 0.0;
+    for (size_t i = std::max<size_t>(from, 1); i < v.size(); i++) {
+        w = std::max(w, v[i - 1] - v[i]);
+    }
+    return w;
+}
+
+static void testCadence()
+{
+    {
+        xrflat::Cadence c;
+        const Shown r = play(c, 72, 72, 200);
+        bool even = true;
+        for (size_t i = 10; i < r.pos.size(); i++) {
+            even = even && std::fabs(r.pos[i] - r.pos[i - 1] - 0.5) < 1e-3;
+        }
+        check(even && r.real == 0, "cadence: 72 in 72 moves half a frame every slot");
+    }
+    for (double fps : {66.0, 60.0, 55.0, 50.0}) {
+        xrflat::Cadence c;
+        const Shown r = play(c, fps, 72, 400);
+        char b[96];
+        std::snprintf(b, sizeof(b), "cadence: %.0f in 72 never steps back (worst %.3f)", fps, worstBack(r.pos, 100));
+        check(worstBack(r.pos, 100) < 0.05 && r.real <= 4, b);
+    }
+    for (double fps : {40.0, 30.0, 24.0}) {
+        xrflat::Cadence c;
+        play(c, fps, 72, 100);
+        check(c.slow(), "cadence: slow content is recognised");
+        xrflat::Cadence c2;
+        const Shown r = play(c2, fps, 72, 400);
+        check(worstBack(r.pos, 60) == 0.0 && r.synth <= 16, "cadence: slow content is shown as it is");
+    }
+    {
+        // 停下來：平常沒有重複的內容，第一張重複就回到原畫面；60 fps 的最多多撐一張
+        xrflat::Cadence a, b;
+        const Shown ra = play(a, 72, 72, 120, 1.0), rb = play(b, 60, 72, 120, 1.0);
+        check(std::fabs(ra.pos.back() - std::floor(ra.pos.back())) < 1e-9 && ra.real >= 46, "cadence: settles on the real image after a stop (72)");
+        check(std::fabs(rb.pos.back() - std::floor(rb.pos.back())) < 1e-9 && rb.real >= 44, "cadence: settles on the real image after a stop (60)");
+        check(b.period() == 0.0, "cadence: a long stop clears the learned pace");
+    }
+    {
+        // 掉了幾張、不可信的向量：不接著推，也不把那一段算進週期
+        xrflat::Cadence c;
+        play(c, 60, 72, 100);
+        const double before = c.period();
+        check(!c.onFrame(xrflat::Kind::Other, 130000, true, 100, 200, 625).draw, "cadence: unusable vector is not drawn");
+        check(!c.onFrame(xrflat::Kind::Still, 131250, true, 101, 202, 625).draw, "cadence: no push after an unusable vector");
+        c.onFrame(xrflat::Kind::Moving, 160000, true, 130, 260, 625);
+        check(c.period() == before, "cadence: a lost stretch does not change the pace");
+        check(!c.onFrame(xrflat::Kind::Moving, -1, false, 0, 262, 0).base, "cadence: unknown time and number are safe");
+    }
 }
 
 static void testHalf()
@@ -270,7 +324,7 @@ int main()
 {
     testWantsSynth();
     testToUv();
-    testSlotK();
+    testCadence();
     testHalf();
     std::printf("%s (%d failed)\n", g_Fail == 0 ? "ALL PASS" : "FAILED", g_Fail);
     return g_Fail == 0 ? 0 : 1;

@@ -3063,22 +3063,18 @@ void XrVideo::dumpSynthInputs(const QString& prevPath, const QString& curPath, c
 // expected 為假就只把補幀要求關掉；否則取走這一張的向量、用上一張的結果向 FlatMv 狀態機問這一張要不要補。
 void XrVideo::flatBeginRealFrame(uint64_t t0, int64_t pts90, uint32_t frameNo, bool haveFrameNo, bool idle)
 {
-    m_FlatHaveField = false;
-    m_FlatField = FlatMv::Field{};
     m_FlatInterpolate = false;
     m_FlatMvUploaded = false;
     m_FlatFullValid = false;
-    m_FlatPtsDelta90 = 0.0;
-    m_FlatFrameDelta = 0.0;
-    m_FlatSlotK.store(0.5f, std::memory_order_relaxed);
+    m_FlatDraw = false;
+    m_FlatBase = 0;
     if (!FlatMv::expected()) {
         setSynthWanted(false);
         m_FlatLastRealStartUs = 0;
         m_FlatPrevSynthMs = 0.0;
         m_FlatPrevGotVector = false;
         m_FlatPrevUsedVector = false;
-        m_FlatHavePrevPts = false;
-        m_FlatHavePrevFrame = false;
+        m_FlatCadence.reset();
         return;
     }
     FlatMv::Field field;
@@ -3091,20 +3087,8 @@ void XrVideo::flatBeginRealFrame(uint64_t t0, int64_t pts90, uint32_t frameNo, b
         m_FlatPrevSynthMs = 0.0;
         m_FlatPrevGotVector = gotVec;
         m_FlatPrevUsedVector = false;
-        m_FlatHavePrevPts = false;
-        m_FlatHavePrevFrame = false;
+        m_FlatCadence.reset();
         return;
-    }
-    // slotK：上一張真實影像到這一張的 pts 差與幀號差，換回單張主機間隔
-    if (m_FlatHavePrevPts && m_FlatHavePrevFrame && haveFrameNo && pts90 != AV_NOPTS_VALUE) {
-        m_FlatPtsDelta90 = static_cast<double>(pts90 - m_FlatPrevPts90);
-        m_FlatFrameDelta = static_cast<double>(static_cast<int32_t>(frameNo - m_FlatPrevFrameNo));
-        const uint32_t periodUs = static_cast<uint32_t>(m_Grid.load(std::memory_order_relaxed) >> 32);
-        m_FlatSlotK.store(xrflat::slotK(m_FlatPtsDelta90, m_FlatFrameDelta, static_cast<double>(periodUs) * 0.09),
-                          std::memory_order_relaxed);
-    }
-    else {
-        m_FlatSlotK.store(xrflat::slotK(0.0, 0.0, 0.0), std::memory_order_relaxed);
     }
     FlatMv::FrameFacts facts;
     if (m_FlatLastRealStartUs != 0 && t0 > m_FlatLastRealStartUs) {
@@ -3162,16 +3146,24 @@ void XrVideo::flatBeginRealFrame(uint64_t t0, int64_t pts90, uint32_t frameNo, b
     m_FlatPrevSynthMs = 0.0;  // 這一張補成功時才設回去
     m_FlatPrevGotVector = gotVec;
     m_FlatPrevUsedVector = false;
-    m_FlatHavePrevPts = pts90 != AV_NOPTS_VALUE;
-    if (m_FlatHavePrevPts) {
-        m_FlatPrevPts90 = pts90;
+    // 節奏：沒在補的時候也照看，恢復時才接得上
+    if (m_FlatCadence == nullptr) {
+        m_FlatCadence = std::make_unique<xrflat::Cadence>();
     }
-    m_FlatHavePrevFrame = haveFrameNo;
-    if (haveFrameNo) {
-        m_FlatPrevFrameNo = frameNo;
+    const bool still = gotVec && (field.flags & flat_mv_wire::k_flag_static) != 0;
+    const bool moving = got && xrflat::wantsSynth(field);
+    const xrflat::Plan plan = m_FlatCadence->onFrame(
+        moving ? xrflat::Kind::Moving : still ? xrflat::Kind::Still : xrflat::Kind::Other,
+        pts90 != AV_NOPTS_VALUE ? pts90 : -1, haveFrameNo, frameNo, m_TlAt,
+        static_cast<double>(m_Grid.load(std::memory_order_relaxed) >> 32) * 0.09);
+    if (moving) {
+        m_FlatField = std::move(field);  // 重複的影像接著推時還要用
+        m_FlatSlotK.store(plan.k, std::memory_order_relaxed);
     }
-    m_FlatField = std::move(field);
-    m_FlatHaveField = got;
+    m_FlatDraw = plan.draw && d.interpolate;
+    m_FlatBase = m_FlatDraw ? plan.base : 0;
+    m_FlatHold.fetch_add(m_FlatBase > 0 ? 1 : 0, std::memory_order_relaxed);
+    m_FlatSlow.fetch_add(moving && m_FlatCadence->slow() ? 1 : 0, std::memory_order_relaxed);
 }
 
 bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
@@ -4036,7 +4028,14 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
         }
         else {
             // §VR-YUV-DIRECT：直接讀 YUV 一趟畫完；失敗就同一張用原本的路整張重畫
-            rendered = m_YuvUse && yuvReal(&mapped, &target, tex);
+            // §FLAT-SYNTH：重複的影像接在補過的後面時，真的這一格也要往前推，不然畫面會退回去
+            if (m_FlatBase > 0 && m_Config.flatSynth && m_Config.synth) {
+                bool okHeld = false;
+                VIPLE_VR_FRAME_META metaHeld = {};
+                m_SynthStep = 0;
+                rendered = renderFlatSynth(&mapped, &t1, tex, fw, frame->height, &okHeld, &metaHeld) && okHeld;
+            }
+            rendered = rendered || (m_YuvUse && yuvReal(&mapped, &target, tex));
             if (!rendered) {
                 rendered = drawVideo(&mapped, &t1);
             }
@@ -4142,8 +4141,7 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
     }
     const bool doSynth = m_Config.synth && mappedOk && rendered && held &&
                          xrsynth::synthThisPicture(block, blockIn.tiles, tiles, m_PendInset) &&
-                         (!m_Config.flatSynth ||
-                          (m_FlatInterpolate && m_FlatHaveField && xrflat::wantsSynth(m_FlatField)));
+                         (!m_Config.flatSynth || m_FlatDraw);
     if (doSynth && rightFrame != nullptr && !m_LoggedDualSynth) {
         m_LoggedDualSynth = true;
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
@@ -4161,8 +4159,7 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
     const uint32_t srvNoRefBefore = m_SrvNoRef.load(std::memory_order_relaxed);
     // §FLAT-SYNTH：不補的那一張走既有 !doSynth 路徑；原因用既有之分項（沒有向量／其他）
     uint8_t noSynthWhy = static_cast<uint8_t>(doSynth ? xrsynth::NoSynth::Pending : xrsynth::NoSynth::Other);
-    if (m_Config.flatSynth && !doSynth && m_FlatInterpolate &&
-        !(m_FlatHaveField && xrflat::wantsSynth(m_FlatField))) {
+    if (m_Config.flatSynth && !doSynth && m_FlatInterpolate && !m_FlatDraw) {
         noSynthWhy = static_cast<uint8_t>(xrsynth::NoSynth::Vectors);
     }
     m_NoSynthWhy.store(noSynthWhy, std::memory_order_relaxed);
@@ -4555,7 +4552,10 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
             const xrtl::Latch l = timelineLatch();
             const uint64_t now = nowUs();
             const int step = l.fresh(now) ? xrtl::nextStep(m_TlAt, done, l.wantAfter(now + m_SynthTypUs)) : 0;
-            if (step == 0) {
+            // §FLAT-SYNTH：已經推到下一張該在的位置，再畫也一樣
+            const bool pushed = m_Config.flatSynth &&
+                                m_FlatSlotK.load(std::memory_order_relaxed) * static_cast<float>(m_FlatBase + done) >= xrflat::kMaxPush;
+            if (step == 0 || pushed) {
                 break;
             }
             const uint64_t due = l.whenUs(m_TlAt + step);
@@ -7286,7 +7286,7 @@ bool XrVideo::renderSynth(pl_frame* mapped, const pl_frame* targetProto, pl_tex 
 }
 
 // §FLAT-SYNTH（2026-12-27）：平面桌面（頭盔虛擬螢幕）的補幀。主機向量已由 flatBeginRealFrame 取好，這裡：
-//   上傳向量貼圖（redraw 不重傳）→ k＝slotK × m_SynthStep →
+//   上傳向量貼圖（每張一次）→ k＝一格的比例 ×（m_FlatBase＋m_SynthStep）→
 //   m_YuvUse 時直接讀 YUV 畫（xryuv::drawSynth fast=true, mono=true）；否則 m_Full 走 RGB（kCombineFastBody 的 mono 版）。
 // 失敗時照 renderSynth：直接讀 YUV 那條失敗→yuvFail 退回 m_Full；再失敗→m_SynthFailed=true、把真的畫進目標、回 true 但 synthOk=false。
 // 不走 synthPair／m_Small／m_Flow。
@@ -7300,7 +7300,7 @@ bool XrVideo::renderFlatSynth(pl_frame* mapped, const pl_frame* targetProto, pl_
     const int oh = m_Sw.height;
     const float owf = static_cast<float>(ow);
     const float ohf = static_cast<float>(oh);
-    const float k = m_FlatSlotK.load(std::memory_order_relaxed) * static_cast<float>(m_SynthStep);
+    const float k = std::min(xrflat::kMaxPush, m_FlatSlotK.load(std::memory_order_relaxed) * static_cast<float>(m_FlatBase + m_SynthStep));
 
     const auto logActive = [&](const char* path) {
         if (m_FlatLoggedActive) {
@@ -7336,7 +7336,7 @@ bool XrVideo::renderFlatSynth(pl_frame* mapped, const pl_frame* targetProto, pl_
         markFailed("setup");
         return drawReal();
     }
-    if (!m_SynthRedraw) {
+    if (!m_FlatMvUploaded) {
         const int gw = m_FlatField.gridW;
         const int gh = m_FlatField.gridH;
         xrflat::toUv(m_FlatField, m_SrvMvStage);
@@ -7366,7 +7366,7 @@ bool XrVideo::renderFlatSynth(pl_frame* mapped, const pl_frame* targetProto, pl_
         }
         m_FlatMvUploaded = true;
     }
-    else if (!m_FlatMvUploaded || m_SrvMvTex == nullptr) {
+    else if (m_SrvMvTex == nullptr) {
         markFailed("vector texture missing on redraw");
         return drawReal();
     }
@@ -7395,7 +7395,7 @@ bool XrVideo::renderFlatSynth(pl_frame* mapped, const pl_frame* targetProto, pl_
         // 直接讀 YUV 那條失敗：退回 m_Full，和原本的非 direct 路徑一樣
     }
 
-    if (!m_SynthRedraw || !m_FlatFullValid) {
+    if (!m_FlatFullValid) {
         if (!ensureFull(fw, fh)) {
             markFailed("full texture");
             return drawReal();
@@ -9546,7 +9546,7 @@ std::function<std::string()> XrVideo::takeStatsDeferred()
         int ring = 0;
         bool synth = false, synthFailed = false, jitter = false, swapRing = false;
         bool flat = false;
-        uint32_t flatVec = 0, flatStatic = 0, flatLow = 0, flatNone = 0;
+        uint32_t flatVec = 0, flatStatic = 0, flatLow = 0, flatNone = 0, flatHold = 0, flatSlow = 0;
         float flatK = 0.5f;
         const char* mode = "";
         uint32_t w = 0, h = 0;
@@ -9591,6 +9591,8 @@ std::function<std::string()> XrVideo::takeStatsDeferred()
             snap->flatStatic = m_FlatStatic.exchange(0, std::memory_order_relaxed);
             snap->flatLow = m_FlatLow.exchange(0, std::memory_order_relaxed);
             snap->flatNone = m_FlatNone.exchange(0, std::memory_order_relaxed);
+            snap->flatHold = m_FlatHold.exchange(0, std::memory_order_relaxed);
+            snap->flatSlow = m_FlatSlow.exchange(0, std::memory_order_relaxed);
             snap->flatK = m_FlatSlotK.load(std::memory_order_relaxed);
         }
         snap->jitter = m_Jitter.enabled();
@@ -9722,10 +9724,10 @@ std::function<std::string()> XrVideo::takeStatsDeferred()
             out += QStringLiteral(" swapSwitch=%1 switchMissed=%2").arg(d.swapSwitch).arg(d.switchMissed).toStdString();
         }
         if (d.flat) {
-            // §FLAT-SYNTH：平面桌面補幀的 10 秒分項（有向量／靜止／低信心／沒有可用向量；k＝最近的 slotK）
-            out += QStringLiteral(" | flat synth vec=%1 static=%2 low=%3 none=%4 k=%5")
+            // §FLAT-SYNTH：平面桌面補幀的 10 秒分項（有向量／靜止／低信心／沒有可用向量；k＝一格推幾個向量、hold＝重複影像接著推、slow＝內容太慢不補）
+            out += QStringLiteral(" | flat synth vec=%1 static=%2 low=%3 none=%4 k=%5 hold=%6 slow=%7")
                        .arg(d.flatVec).arg(d.flatStatic).arg(d.flatLow).arg(d.flatNone)
-                       .arg(d.flatK, 0, 'f', 3).toStdString();
+                       .arg(d.flatK, 0, 'f', 3).arg(d.flatHold).arg(d.flatSlow).toStdString();
         }
         return out;
     };

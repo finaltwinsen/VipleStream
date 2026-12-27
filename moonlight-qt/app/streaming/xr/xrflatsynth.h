@@ -171,20 +171,109 @@ inline void toUv(const FlatMv::Field& f, std::vector<uint16_t>& half)
     }
 }
 
-// 往前推一個顯示格是幾個「向量涵蓋的間隔」＝ slot90 * frameDelta / ptsDelta90。
-// 主機的向量永遠只涵蓋相鄰兩張，所以 client 端掉了幾張不影響，但要用幀號差把 pts 差換回單張間隔。
-// 任一輸入不可用（≤0、第一張、frameDelta > 8）回 0.5；結果夾在 [0.125, 0.5]。
-inline float slotK(double ptsDelta90, double frameDelta, double slot90)
+// 內容的節奏。主機每秒固定送面板的一半，內容不一定那麼快：60 fps 的遊戲用 72 送，每 6 張就有 1 張是重複的（主機標 static）。
+// 只看「這一張有沒有向量」的話，有動的那張往前推了半步，下一張重複的又退回原位，畫面一直前進後退。這裡
+//   1) 用最近幾張真的有動的影像算內容的週期，每個顯示格推「一格佔內容週期的比例」，不是固定半步；
+//   2) 規律出現的重複影像接著上一張往前推（base＝已經過了幾格），不退回去；重複得比平常久＝真的停了，才顯示原畫面；
+//   3) 內容太慢（影片、30 fps 的遊戲）整段不補：推太遠，瑕疵比好處多。
+enum class Kind { Moving, Still, Other };  // 有可用向量／主機說畫面相同／不能用（掉了、不可信、重設）
+
+struct Plan {
+    bool draw = false;  // 這一張要補
+    int base = 0;       // > 0：重複的影像，從 base 格之前那一張有動的接著推（真的那一格也要推）
+    float k = 0.5f;     // 一個顯示格推幾個向量
+};
+
+constexpr float kMaxPush = 1.0f;  // 最多推到下一張該在的位置
+
+class Cadence
 {
-    if (!(ptsDelta90 > 0.0) || !(frameDelta > 0.0) || !(slot90 > 0.0) ||
-        !std::isfinite(ptsDelta90) || !std::isfinite(frameDelta) || !std::isfinite(slot90) || frameDelta > 8.0) {
-        return 0.5f;
+public:
+    // pts90：主機時戳（90 kHz，< 0＝不知道）；at：這一張在時間軸上的格；slot90：一個顯示格（<= 0＝不知道）
+    Plan onFrame(Kind kind, int64_t pts90, bool haveNo, uint32_t no, int64_t at, double slot90)
+    {
+        if (!haveNo || !m_HaveNo || no != m_No + 1u) {
+            m_Broken = true;  // 中間少了幾張，不知道裡面有沒有動
+        }
+        m_HaveNo = haveNo;
+        m_No = no;
+        Plan out;
+        if (kind == Kind::Other) {
+            m_CanHold = false;
+            m_Broken = true;
+            return out;
+        }
+        if (kind == Kind::Still) {
+            m_Run++;
+            if (m_Run > kStopRun) {
+                m_N = 0;  // 停了一陣子：之前的節奏不算數
+                m_Slow = false;
+            }
+            const int64_t base = at - m_MoveAt;
+            if (m_CanHold && !m_Broken && !m_Slow && m_N >= kLearn && m_Run <= maxRun() && base > 0 && base <= 16) {
+                out.draw = true;
+                out.base = static_cast<int>(base);
+                out.k = m_K;
+            }
+            else {
+                m_CanHold = false;
+            }
+            return out;
+        }
+        const double span = static_cast<double>(pts90 - m_MovePts);
+        if (!m_Broken && m_MovePts >= 0 && pts90 >= 0 && m_Run <= kStopRun && span > 0.0 && span < 45000.0) {
+            m_Span[m_Next] = span;
+            m_Runs[m_Next] = m_Run;
+            m_Next = (m_Next + 1) % kWin;
+            m_N = std::min(m_N + 1, kWin);
+        }
+        const double period = this->period();
+        m_K = period > 0.0 && slot90 > 0.0 ? static_cast<float>(std::clamp(slot90 / period, 0.125, 0.5)) : 0.5f;
+        if (m_N >= kLearn) {
+            const double limit = std::max(2.2 * slot90, kSlow90);
+            m_Slow = period > (m_Slow ? 0.92 * limit : limit);
+        }
+        m_MovePts = pts90;
+        m_MoveAt = at;
+        m_Run = 0;
+        m_Broken = !haveNo;
+        m_CanHold = true;
+        out.draw = !m_Slow;
+        out.k = m_K;
+        return out;
     }
-    const double k = slot90 * frameDelta / ptsDelta90;
-    if (!std::isfinite(k)) {
-        return 0.5f;
+    bool slow() const { return m_Slow; }
+    double period() const  // 內容的週期（90 kHz；0＝還不知道）
+    {
+        double sum = 0.0;
+        for (int i = 0; i < m_N; i++) {
+            sum += m_Span[(m_Next - 1 - i + kWin) % kWin];
+        }
+        return m_N > 0 ? sum / m_N : 0.0;
     }
-    return static_cast<float>(std::clamp(k, 0.125, 0.5));
-}
+
+private:
+    static constexpr int kWin = 12;
+    static constexpr int kLearn = 3;
+    static constexpr int kStopRun = 6;
+    static constexpr double kSlow90 = 2070.0;  // 23 ms（約 43 fps）
+
+    int maxRun() const
+    {
+        int r = 0;
+        for (int i = 0; i < m_N; i++) {
+            r = std::max(r, m_Runs[(m_Next - 1 - i + kWin) % kWin]);
+        }
+        return r;
+    }
+
+    double m_Span[kWin] = {};
+    int m_Runs[kWin] = {};
+    int m_N = 0, m_Next = 0, m_Run = 0;
+    int64_t m_MovePts = -1, m_MoveAt = 0;
+    uint32_t m_No = 0;
+    bool m_HaveNo = false, m_Broken = true, m_CanHold = false, m_Slow = false;
+    float m_K = 0.5f;
+};
 
 }  // namespace xrflat
