@@ -58,6 +58,12 @@ Client log 位置：`%TEMP%\VipleStream-*.log`（檔名的數字是啟動時的 
   跟得上整數幀率、不用送；`0.00 fps (exact refresh rate unknown)`＝查不到（Linux 走 XWayland 時從顯示卡目前輸出的模式找，兩台螢幕分不出來就當不知道）。
 - `[VIPLE-RES] auto fps (XR desktop): runtime X Hz, host max N Hz -> stream WxH@N (was M)` —— XR 桌面自動
   更新率在 XrContext bring-up 後（/launch 之前）換成 runtime 實際顯示更新率。
+- `[VIPLE-FLAT-SYNTH] plan: panel <hz> Hz, host max <hz>, user <fps|auto> -> host <fps> fps, full <fps> (interpolate=0|1)`
+  —— §FLAT-SYNTH（2026-12-27）：頭盔虛擬螢幕的平面補幀在 XrContext bring-up 後、`/launch` 之前決定幀率。`panel` 是量到的
+  頭盔面板更新率（量不到或 XR video 不可用時是 `0.00`）、`host max` 是主機可切換的最高更新率（`0`＝不知道）、`user` 是
+  手動幀率或 `auto`；`interpolate=1` 時 `host`＝一半、`full`＝面板，`0` 時改收完整幀率。無法量測時另有
+  `[VIPLE-FLAT-SYNTH] cannot measure the headset panel (xr=… video=…) - receiving the full frame rate` 或
+  `[VIPLE-FLAT-SYNTH] headset panel refresh rate unknown - receiving the full frame rate`。
 - server 端：`[VIPLE-RES] /serverinfo advertising switchable max of \\.\DISPLAYn: WxH @ NHz (K modes[, cached])`
   （開了 dd、`output_name` 對得到已啟用裝置；列舉結果快取 10 秒）或
   `[VIPLE-RES] /serverinfo advertising primary display current mode: WxH @ NHz`（原本行為）；目標裝置未啟用時先印
@@ -4503,6 +4509,7 @@ client：
 - `[VIPLE-FRUC-SRV] state A -> B (reason=<原因>, host fps N[ -> M, change #K])`（桌面 `flatmvstore.cpp`、Android `FrucRenderer.java`）：狀態改變時一行。
   狀態：`waiting` 等主機的向量、`running` 補幀中、`observing` 停一下看改收完整幀率後正不正常、`stopped_full` 這一場不補、收完整幀率、`stopped_half` 完整幀率也跟不上，退回一半直接顯示、`user_paused` 使用者按快速鍵關掉、`resuming` 再打開、等主機改回一半。
   原因：`host_unsupported`、`host_too_old`（2.1.27 以前）、`host_refused`、`yuv444`、`pyrowave`、`headset_desktop`、`client_platform`、`renderer_cannot`、`init_failed`、`no_vectors`、`vectors_missing`、`host_busy`、`warp_too_slow`、`render_slow`、`cannot_keep_up`。
+  `headset_desktop`（§FLAT-SYNTH）代表頭盔面板更新率不適合或量不到（低於 90 Hz、奇數、主機上限或手動幀率太低、XR video 不可用）；手動幀率太低時只改收完整幀率、不提示。
 - `[VIPLE-FRUC] not interpolating this session (reason=<原因>): asking the host for the full N fps`：開場前或解碼器建好後就知道補不了。
 - `[VIPLE-FRUC-SRV] the host did not accept flatFrucSrv (host reason: disabled|codec|capture|platform|vr|…)`：主機在 `/launch` 拒絕；接著改收完整幀率。
 - `[VIPLE-FRUC] renderer '<名稱>' cannot interpolate this stream (format 0x…, reason=<原因>)`：選到的渲染器沒有補幀那一段。
@@ -4519,6 +4526,20 @@ client：
 - host `[VIPLE-FRUC-SRV] frame interpolation not offered: the current encoder or capture gives no picture to the motion estimator (reason=capture)`：軟體編碼、NVFBC 給不出向量，能力裡就不報。
 - host `server motion field …, from a half-size picture`：內顯，或獨顯大於 2560×1440 時，縮一半再估。
 - `[VIPLE-RATIO10] mode=OFF` 也包含停補與暫停；`server_fps` 是主機現在應該送的幀率。
+
+### 頭盔平面補幀（§FLAT-SYNTH，2026-12-27）
+
+頭盔虛擬螢幕的平面場次（`DT_XR_DESKTOP`、非 Android、非 NetBench、非 `--vr-host-action`）走這條：主機只送面板更新率的一半
+（144→72），頭盔用 FlatMv 的動態向量由最新一張往前推補出中間那一格。一律兩倍，不用三倍與「較低延遲」，也不改寫使用者存的設定。
+開場的決定看上面的 `[VIPLE-FLAT-SYNTH] plan:`；不能補時是 `[VIPLE-FRUC] not interpolating this session (reason=headset_desktop)`。
+提示不是畫面疊層，而是 `[VIPLE-FRUC] showing the frame interpolation notice (reason=…)` 之後的頭盔 `showToast`（約 6 秒）。
+
+- `[VIPLE-FLAT-SYNTH] active: <w>x<h> grid=<gw>x<gh> path=yuv|rgb period=<ms>`：這一場第一次補成功。`path=yuv` 直接讀解碼器的
+  影像畫（8-bit 4:2:0 SDR），`rgb` 先畫成整張 RGB 再補（HDR、10-bit）。之後停補與恢復各印一行 `stopped`／`resumed (state=…, reason=…)`；
+  `<步驟> failed - flat synthesis off for this session` 是補幀資源建不起來，主機會改送完整幀率。
+- `[VIPLE-XR] 10s video` 行尾 `| flat synth vec=N static=N low=N none=N k=X`（只有這種場次有）：這 10 秒的真實影像各有幾張
+  帶可用的向量（會補）、主機說畫面靜止（不必補，重複真的那張）、向量不可信、沒有可用的向量；`k` 是最近一次往前推的比例，
+  主機照面板的一半送時是 0.5。
 
 ### 補幀 renderer（§SWAPCHAIN-WATCH、§FRUC-VIDEO-RECT）
 

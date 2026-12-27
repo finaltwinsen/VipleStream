@@ -1006,8 +1006,11 @@ VipleStream xr-probe --selftest-ray                                         # �
 解析度／更新率「自動」（§H.4-AUTO，2.0.0 起新安裝的預設值；CLI 用 `--resolution auto`、`--fps auto`）在
 xr-desktop 模式下：解析度固定 **2560x1440**；更新率在 XrContext bring-up 後（/launch 之前）取 **XR runtime
 實際顯示更新率**（與 `waitViews` 同規則：runtime 回報與量到的 predictedDisplayPeriod 不一致時以週期為準），再與
-host `<DisplayModeSwitchable>` 回報的最高 Hz 取小。FRUC 開著時不改 server fps。log 看
-`[VIPLE-RES] auto fps (XR desktop)`（見 `log_tags.md`）。明確帶 `--resolution WxH`／`--fps N` 時照舊用明確值。
+host `<DisplayModeSwitchable>` 回報的最高 Hz 取小。§FLAT-SYNTH 的頭盔平面補幀場次由 `applyXrDesktopAutoFps()` 在
+XrContext bring-up 後、`/launch` 之前一律量面板更新率（手動幀率也量），用 `planHeadsetFps()` 決定主機送面板的一半、
+頭盔收完整幀率；不成立時改收完整幀率並以 `headset_desktop` 放棄。其餘自動更新率場次照舊用 runtime 的實際顯示更新率，
+log 看 `[VIPLE-RES] auto fps (XR desktop)`；頭盔平面補幀場次另看 `[VIPLE-FLAT-SYNTH] plan: …`（見 `log_tags.md`）。
+明確帶 `--resolution WxH`／`--fps N` 時照舊用明確值。
 
 ### 8.3 模擬環境
 
