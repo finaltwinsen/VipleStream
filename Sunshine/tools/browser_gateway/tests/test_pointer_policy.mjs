@@ -43,7 +43,7 @@ globalThis.window = target();
 globalThis.document = Object.assign(target(), { pointerLockElement: null, hasFocus: () => true });
 
 const { HELD_MS, RETRY_MS, SHOWN_MS, ReleaseTimer, clickLocks, lockReason } = await import('../../../src_assets/common/assets/browser/pointer-policy.js');
-const { SurfaceInput, enterFullscreen } = await import('../../../src_assets/common/assets/browser/input.js');
+const { SurfaceInput, absMoveReady, absStep, enterFullscreen } = await import('../../../src_assets/common/assets/browser/input.js');
 
 let count = 0;
 const test = async (name, f) => {
@@ -53,13 +53,14 @@ const test = async (name, f) => {
 };
 
 function surface({ desktop = true } = {}) {
-  const env = { desktop, full: false, live: true, enabled: true, refuse: false, asked: 0, notes: [], sent: [] };
+  const env = { desktop, full: false, live: true, enabled: true, refuse: false, plain: false, asked: 0, notes: [], sent: [] };
   const el = Object.assign(target(), {
     setPointerCapture() {},
     getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 100 }),
-    requestPointerLock: async () => {
+    requestPointerLock: async (opts) => {
       env.asked++;
       if (env.refuse) throw Object.assign(new Error(), { name: 'SecurityError' });
+      if (opts?.unadjustedMovement && env.plain) throw Object.assign(new Error(), { name: 'NotSupportedError' });
       document.pointerLockElement = el;
       document.fire('pointerlockchange');
     },
@@ -94,6 +95,7 @@ function surface({ desktop = true } = {}) {
     await settle();
   };
   env.userEsc = () => document.exitPointerLock(); // 瀏覽器自己放開，頁面沒有先說
+  env.el = el;
   return { input, env };
 }
 
@@ -340,6 +342,98 @@ await test('全螢幕按 Esc 只送一次，視窗模式被放開時仍補送一
   await pass(100);
   assert.equal(escKeys(win.env.sent), 1);
   assert.equal(win.input.relock, true);
+});
+
+await test('絕對累積小函式：照內容大小換算並夾邊界，只在一般鎖定加游標顯示時成立', () => {
+  assert.deepEqual(absStep({ x: 0.5, y: 0.5 }, 20, -10, { x: 0, y: 0, w: 200, h: 100 }), { x: 0.6, y: 0.4 });
+  assert.deepEqual(absStep({ x: 0.95, y: 0.05 }, 100, -100, { x: 0, y: 0, w: 200, h: 100 }), { x: 1, y: 0 });
+  assert.equal(absStep(null, 10, 10, { w: 100, h: 100 }), null);
+  const pos = { x: 0.5, y: 0.5 };
+  assert.equal(absMoveReady({ locked: true, plain: true, cursor: 'shown', pos }), true);
+  assert.equal(absMoveReady({ locked: true, plain: false, cursor: 'shown', pos }), false);
+  assert.equal(absMoveReady({ locked: true, plain: true, cursor: 'hidden', pos }), false);
+  assert.equal(absMoveReady({ locked: true, plain: true, cursor: 'unknown', pos }), false);
+  assert.equal(absMoveReady({ locked: false, plain: true, cursor: 'shown', pos }), false);
+  assert.equal(absMoveReady({ locked: true, plain: true, cursor: 'shown', pos: null }), false);
+});
+
+await test('拿不到不加速位移且游標顯示時送絕對位置：位移不重複計算 Chrome 不加速路徑不變', async () => {
+  const kinds = (sent) => sent.map((b) => b[0]);
+  const absAt = (sent) => sent.filter((b) => b[0] === 0x11).map((b) => [b[1] + b[2] * 256, b[3] + b[4] * 256]);
+  const move = (env, dx, dy) => env.el.fire('pointerrawupdate', { pointerType: 'mouse', movementX: dx, movementY: dy, buttons: 0, button: -1 });
+
+  // Firefox（一般鎖定）：點擊位置是起點，之後照位移累積成絕對位置
+  const ff = surface({ desktop: false });
+  ff.env.plain = true;
+  ff.input.setCursor('shown');
+  await ff.env.click();
+  assert.equal(ff.input.locked, true);
+  assert.equal(ff.input.plainLock, true);
+  assert.deepEqual(ff.input.absPos, { x: 0.5, y: 0.5 });
+  ff.env.sent.length = 0;
+  move(ff.env, 10, -5);
+  await pass(10);
+  assert.deepEqual(kinds(ff.env.sent), [0x11]);
+  assert.deepEqual(absAt(ff.env.sent), [[Math.round(0.6 * 65535), Math.round(0.45 * 65535)]]);
+  move(ff.env, 1000, -1000);
+  await pass(10);
+  assert.deepEqual(absAt(ff.env.sent).at(-1), [65535, 0]); // 夾在邊界
+  assert.equal(kinds(ff.env.sent).includes(0x10), false);
+
+  // Chrome（拿得到不加速位移）：照舊送相對位移
+  const chrome = surface({ desktop: false });
+  chrome.input.setCursor('shown');
+  await chrome.env.click();
+  assert.equal(chrome.input.plainLock, false);
+  chrome.env.sent.length = 0;
+  move(chrome.env, 10, -5);
+  await pass(10);
+  assert.deepEqual(kinds(chrome.env.sent), [0x10]);
+  const rel = new DataView(chrome.env.sent[0].buffer);
+  assert.deepEqual([rel.getInt16(1, true), rel.getInt16(3, true)], [10, -5]);
+});
+
+await test('游標藏著或不知道時維持相對位移，hidden 變 shown 後等下一次點擊才改絕對', async () => {
+  const move = (env, dx, dy) => env.el.fire('pointerrawupdate', { pointerType: 'mouse', movementX: dx, movementY: dy, buttons: 0, button: -1 });
+  const kinds = (sent) => sent.map((b) => b[0]);
+
+  const hidden = surface({ desktop: false });
+  hidden.env.plain = true;
+  hidden.input.setCursor('hidden');
+  await hidden.env.click();
+  hidden.env.sent.length = 0;
+  move(hidden.env, 7, 0);
+  await pass(10);
+  assert.deepEqual(kinds(hidden.env.sent), [0x10]);
+
+  const unknown = surface({ desktop: false });
+  unknown.env.plain = true;
+  await unknown.env.click();
+  unknown.env.sent.length = 0;
+  move(unknown.env, 7, 0);
+  await pass(10);
+  assert.deepEqual(kinds(unknown.env.sent), [0x10]);
+
+  const flip = surface({ desktop: false });
+  flip.env.plain = true;
+  flip.input.setCursor('hidden');
+  await flip.env.click();
+  flip.env.sent.length = 0;
+  move(flip.env, 10, 0);
+  await pass(10);
+  assert.deepEqual(kinds(flip.env.sent), [0x10]);
+  flip.input.setCursor('shown'); // 主機游標出現：位置不知道，先繼續送相對位移
+  flip.env.sent.length = 0;
+  move(flip.env, 10, 0);
+  await pass(10);
+  assert.deepEqual(kinds(flip.env.sent), [0x10]);
+  flip.env.userEsc();
+  await flip.env.click(); // 未鎖定下的點擊重新給出已知位置（50, 50）
+  assert.equal(flip.input.locked, true);
+  flip.env.sent.length = 0;
+  move(flip.env, 10, 0);
+  await pass(10);
+  assert.deepEqual(kinds(flip.env.sent), [0x11]);
 });
 
 console.log(`${count} tests passed`);

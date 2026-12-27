@@ -34,6 +34,17 @@ const ESC = 0x1b;
 
 const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
 
+/** 鎖定中改送絕對位置的條件：一般鎖定（拿不到不加速位移）、游標顯示、且有已知位置 */
+export const absMoveReady = ({ locked, plain, cursor, pos }) => !!(locked && plain && cursor === 'shown' && pos);
+
+/** 已知位置加上這次的位移（位移照畫面內容大小換算），夾在畫面邊界裡；沒有已知位置就回傳原值 */
+export function absStep(pos, dx, dy, rect) {
+  if (!pos || !rect?.w || !rect?.h) return pos;
+  const x = Number.isFinite(dx) ? dx : 0;
+  const y = Number.isFinite(dy) ? dy : 0;
+  return { x: clamp01(pos.x + x / rect.w), y: clamp01(pos.y + y / rect.h) };
+}
+
 const MOVE_GAP_MS = 4; // 滑鼠與觸控板移動最密多久送一則；1000 Hz 的滑鼠也只送這麼多
 
 /** 觸控板手勢：一指移動、點一下左鍵、點兩下按住拖曳、兩指捲動／右鍵、三指中鍵 */
@@ -269,6 +280,10 @@ export class SurfaceInput {
     this.mouse = null; // {clientX, clientY}
     this.buttons = new Set();
     this.rel = { x: 0, y: 0 };
+    this.plainLock = false; // 這次是退回的一般鎖定（拿不到 unadjustedMovement）
+    this.absPos = null; // 鎖定中累積的絕對位置；一般鎖定且游標顯示時才有效
+    this.absPending = null; // 已累積還沒送的絕對位置
+    this.knownPos = null; // 未鎖定時最後送出的絕對位置，鎖定時的起點
     this.wheel = { x: 0, y: 0 };
     this.free = false; // 使用者按快速鍵放開的，點畫面不要再鎖回去
     this.unlocking = false;
@@ -309,6 +324,7 @@ export class SurfaceInput {
         this.checkRelease(); // 等瀏覽器鎖好的這段時間，游標可能已經出現
         return;
       }
+      this.absPos = null; // 已累積還沒送的絕對位置留著送完，目前位置從下一次未鎖定的移動或點擊重建
       this.#releaseButtons();
       // 視窗模式下，放開鎖定的那一下 Esc 被瀏覽器拿走了；遊戲在等它開選單，替使用者補送
       if (!this.unlocking && document.hasFocus() && performance.now() - this.escAt > 300) {
@@ -334,6 +350,7 @@ export class SurfaceInput {
     clearTimeout(this.retryTimer);
     if (this.locked || !this.el.requestPointerLock) return;
     this.reason = reason;
+    this.plainLock = false;
     try {
       await this.el.requestPointerLock({ unadjustedMovement: true });
     } catch (e) {
@@ -343,11 +360,14 @@ export class SurfaceInput {
       }
       try {
         await this.el.requestPointerLock();
+        this.plainLock = true; // 只有一般鎖定：位移已被本機桌面環境加速過
       } catch {
         if (again) this.#refused(reason);
         return;
       }
     }
+    // 起點用鎖定前最後送出的絕對位置（點擊鎖定時就是那一下點擊的位置）
+    this.absPos = this.locked && this.plainLock && this.cursor === 'shown' && this.knownPos ? { ...this.knownPos } : null;
     if (reason === 'cursor' && this.locked) this.o.note?.('mouse locked, the host cursor is hidden');
   }
 
@@ -363,7 +383,10 @@ export class SurfaceInput {
 
   /** 主機說游標變了 */
   setCursor(state) {
+    const prev = this.cursor;
     this.cursor = state === 'hidden' || state === 'shown' ? state : 'unknown';
+    // 游標狀態一變就不再相信累積的位置：hidden 變 shown 時主機游標在哪裡不知道，先送相對位移，等下一次未鎖定的移動或點擊給位置
+    if (prev !== this.cursor) this.absPos = null;
     this.release.cursor(this.cursor, performance.now());
     this.checkRelease();
   }
@@ -406,6 +429,8 @@ export class SurfaceInput {
     this.buttons.clear();
     this.mouse = null;
     this.rel.x = this.rel.y = 0;
+    this.absPending = null;
+    this.absPos = this.knownPos ? { ...this.knownPos } : null; // 還沒送的累積丟掉，位置回到最後送出的那一處
     this.pad.reset();
     this.keys.reset();
     this.onReset?.();
@@ -485,6 +510,16 @@ export class SurfaceInput {
 
   #track(e) {
     if (this.locked) {
+      // 拿不到不加速位移、游標又顯示時改累積絕對位置：送絕對位置就不會被主機再加速一次，速度等於本機桌面
+      if (absMoveReady({ locked: true, plain: this.plainLock, cursor: this.cursor, pos: this.absPos })) {
+        const v = this.o.video();
+        const c = contentRect(this.el.getBoundingClientRect(), v.w, v.h, v.fill);
+        if (c.w && c.h) {
+          this.absPos = absStep(this.absPos, e.movementX, e.movementY, c);
+          this.absPending = { ...this.absPos };
+          return;
+        }
+      }
       this.rel.x += e.movementX;
       this.rel.y += e.movementY;
     } else {
@@ -541,10 +576,18 @@ export class SurfaceInput {
       this.send(packMoveRel(dx, dy), true);
       this.sentAt = performance.now();
     }
+    if (this.absPending) {
+      const p = this.absPending;
+      this.absPending = null;
+      this.send(packMoveAbs(p.x, p.y), true);
+      this.sentAt = performance.now();
+      this.knownPos = { ...p };
+    }
     if (this.mouse) {
       const n = this.#norm(this.mouse);
       this.send(packMoveAbs(n.x, n.y), true);
       this.sentAt = performance.now();
+      this.knownPos = { x: n.x, y: n.y };
     }
     this.mouse = null;
   }
@@ -576,6 +619,7 @@ export class SurfaceInput {
       // 位置走不保序的通道，點擊走保序的，兩者可能對調；點之前在同一條再送一次位置
       const n = this.#norm(e);
       this.send(packMoveAbs(n.x, n.y));
+      this.knownPos = { x: n.x, y: n.y };
     }
     this.send(packButton(b, down));
   }
