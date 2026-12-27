@@ -59,7 +59,7 @@ Steam 的 `logs/console_log.txt`（Linux `~/.local/share/Steam/logs/`、Windows 
   <appname>Eleven Table Tennis</appname>
   <task>ShowEula</task>                <!-- 偵測到的 Steam 步驟名稱，原樣 -->
   <seconds>37</seconds>                <!-- HOLD 已經多久 -->
-  <nodialog>0</nodialog>              <!-- 1：主機桌面上沒有對話框可以回答（2.1.218 起） -->
+  <nodialog>0</nodialog>              <!-- 1：主機桌面上沒有對話框可以回答（2.1.219 起） -->
 </root>
 ```
 
