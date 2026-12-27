@@ -51,21 +51,71 @@ async function supported(codec, w, h, fps, accel) {
 }
 
 /**
- * 傳回照偏好排好的清單；空的代表這個瀏覽器完全不能用。
- * HEVC／AV1（比 1080p 大時連 H.264）只有硬體解得動才列：軟體解 1080p60 會吃掉整顆 CPU，畫面反而更卡。
+ * 部分瀏覽器對 isConfigSupported 的「prefer-hardware」回答得不老實（Firefox 對沒有硬體解碼的 AV1 也說支援）。
+ * decodingInfo 的 powerEfficient 是瀏覽器自己說這條路走不走硬體：三個旗標都成立才算這台真的解得動。
+ * 沒有這個 API 就略過這個訊號（worker 裡也不一定有），結果跟上面的查詢共用同一份快取。
  */
-export async function pickCodecs({ w, h, fps, saver, exclude = [] }) {
+async function mediaCapable(w, h, fps, codec) {
+  const caps = typeof navigator !== 'undefined' ? navigator.mediaCapabilities : null;
+  if (!caps?.decodingInfo) return true;
+  const cache = probeCache();
+  const key = `cap|${codec}|${w}x${h}@${fps}`;
+  let probe = cache.get(key);
+  if (!probe) {
+    probe = (async () => {
+      try {
+        const r = await caps.decodingInfo({
+          type: 'file',
+          video: {
+            contentType: `video/mp4; codecs="${codec}"`, width: w, height: h,
+            bitrate: Math.round(w * h * fps * 0.1), framerate: fps,
+          },
+        });
+        return !!(r?.supported && r?.smooth && r?.powerEfficient);
+      } catch {
+        cache.delete(key); // 問不到不是不支援，下次再問
+        return false;
+      }
+    })();
+    cache.set(key, probe);
+  }
+  return probe;
+}
+
+const RTC_MIME = { av1: 'video/av1', hevc: 'video/h265' };
+
+/** WebRTC 也收得了的格式。解得動、但 WebRTC 收不了的會讓直連用不上，改走 TCP 比 H.264 直連更差，所以不列；H.264 一定留著 */
+export function rtcCodecs(codecs) {
+  let list = [];
+  try {
+    list = RTCRtpReceiver.getCapabilities('video').codecs.map((c) => c.mimeType.toLowerCase());
+  } catch {
+    // 問不到就只用 H.264 走直連
+  }
+  return codecs.filter((c) => c === 'h264' || list.includes(RTC_MIME[c]));
+}
+
+/**
+ * 傳回照偏好排好的清單；空的代表這個瀏覽器完全不能用。
+ * 順序固定 AV1 → HEVC → H.264。AV1／HEVC 只有硬體解得動才列（isConfigSupported 要 prefer-hardware，
+ * decodingInfo 有的時候還要 smooth 且 powerEfficient）：軟體解 1080p60 會吃掉整顆 CPU，畫面反而更卡。
+ * 比 1080p 大時連 H.264 也只列硬體的。
+ */
+export async function pickCodecs({ w, h, fps, exclude = [] }) {
   if (typeof VideoDecoder === 'undefined') return [];
   const big = w * h > 1920 * 1088;
   const probe = fps > 60 || big ? FAST : PROBE;
   const test = async (name) => {
     if (exclude.includes(name)) return false;
-    for (const c of probe[name]) if (await supported(c, w, h, fps, 'prefer-hardware')) return true;
+    for (const c of probe[name]) {
+      if (!(await supported(c, w, h, fps, 'prefer-hardware'))) continue;
+      if (name === 'h264' || (await mediaCapable(w, h, fps, c))) return true;
+    }
     if (name !== 'h264' || big) return false;
     for (const c of probe[name]) if (await supported(c, w, h, fps, 'no-preference')) return true;
     return false;
   };
-  const order = saver ? ['av1', 'hevc', 'h264'] : ['h264', 'hevc', 'av1'];
+  const order = ['av1', 'hevc', 'h264'];
   const ok = await Promise.all(order.map((name) => within(test(name), ASK_MS).catch(() => false)));
   return order.filter((_, i) => ok[i]);
 }

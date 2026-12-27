@@ -70,8 +70,6 @@ export default {
   sAutoHint: 'Dobierana do stanu sieci, bez ustawiania. Wyłącz, aby ustawić własny limit.',
   sBlend: 'Generowanie klatek',
   sBlendHint: 'Host wysyła połowę klatek, a to urządzenie uzupełnia resztę. Wyraźniejszy obraz w wolnej sieci, około 0,02 s większe opóźnienie.',
-  sSaver: 'Oszczędzanie danych',
-  sSaverHint: 'Preferuje AV1 lub HEVC, które przy tej samej jakości obrazu zużywają mniej danych. Wymaga sprzętowego dekodowania w tej przeglądarce.',
   sTouch: 'Obsługa dotykiem',
   sTouchDirect: 'Dotyk bezpośredni',
   sTouchPad: 'Touchpad',

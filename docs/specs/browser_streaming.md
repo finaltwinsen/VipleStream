@@ -9,7 +9,7 @@
 | 條件 | 來源 | 對設計的影響 |
 |---|---|---|
 | WebRTC、WebCodecs、MediaStreamTrackProcessor、AudioWorklet、OffscreenCanvas、Gamepad 都有 | 實測（API 存在） | 兩種傳輸都做得到 |
-| H.264 1080p60 回報硬體解碼 | 實測（瀏覽器自報，沒有真的解過） | 預設 H.264；HEVC／AV1 由瀏覽器自己確認後才選 |
+| H.264 1080p60 回報硬體解碼 | 實測（瀏覽器自報，沒有真的解過） | 格式順序 AV1 → HEVC → H.264；AV1／HEVC 要瀏覽器確認硬體解得動才列 |
 | 經 HTTPS 通道的 WebSocket 來回中位數 87 ms、單次下載 4.2 Mbps | 實測（一次） | TCP 那條只當保底，碼率要自動調 |
 | STUN 拿得到 srflx/udp | 實測 | UDP 直連有機會，要試 |
 | 不能連原始 IP 與區網網段，要網域＋有效憑證 | 文獻 | 一定要有「網域 → 主機」的入口 |
@@ -121,8 +121,8 @@ HTTP 標頭上限 16 KB、本體 4 KB、一個要求總共 64 KB（含分塊傳�
 ### 5.1 控制（JSON，`t` 是種類）
 
 瀏覽器 → 閘道
-- `{"t":"start","app":123,"w":1280,"h":720,"fps":60,"kbps":5000,"direct":15000,"auto":true,"from":0,"fromDirect":0,"motion":false,"codecs":["h264","hevc","av1"],"transport":"auto|ws|rtc","takeover":false,"role":"view"}`
-  `codecs` 照偏好排、只列瀏覽器確認能解的。`auto`＝碼率自動調，`kbps` 是上限（自動時由前端照解析度算，不讓使用者設）；`direct`＝走 WebRTC（直連）時的上限，沒帶就跟 `kbps` 一樣；`from`＝上次這條線路撐得住的碼率，0 是不知道；`fromDirect`＝同上，走直連時的。
+- `{"t":"start","app":123,"w":1280,"h":720,"fps":60,"kbps":5000,"direct":15000,"auto":true,"from":0,"fromDirect":0,"motion":false,"codecs":["av1","hevc","h264"],"transport":"auto|ws|rtc","takeover":false,"role":"view"}`
+  `codecs` 固定 AV1 → HEVC → H.264 的順序，只列瀏覽器確認能解的：AV1／HEVC 除了 `isConfigSupported(prefer-hardware)`，有 `mediaCapabilities.decodingInfo` 時還要 `supported && smooth && powerEfficient`。`auto`＝碼率自動調，`kbps` 是上限（自動時由前端照解析度算，不讓使用者設）；`direct`＝走 WebRTC（直連）時的上限，沒帶就跟 `kbps` 一樣；`from`＝上次這條線路撐得住的碼率，0 是不知道；`fromDirect`＝同上，走直連時的。
   `motion`＝要自己補幀，請主機把動態向量附在每張影像後面。
 - `{"t":"join","role":"remote"}`：當遙控器，只送輸入（場次要已在進行）。
 - `{"t":"stop","quit":false}`：離開；`quit` 為 true 時連應用程式一起結束。
@@ -372,6 +372,8 @@ WebRTC 接通的前後，同一個鍵的按下與放開可能走不同的路而�
   - 主機中途改張數時，閘道送 `{"t":"fps"}`，節拍與緩衝都改用新的張數（`VideoPipe.setFps()`）。
 - 沒有畫面時（`recovery.js`，2.1.193 起）：解碼器的三種加速方式都失敗，先換別的格式，再降到 720p 把每種格式重試一次，5 分鐘內最多換 6 次；
   都不行再等 12 秒（WebRTC 用的是另一套解碼器，可能救得回來），還是沒有就停下串流，顯示原因與「離開」「重試」。主機說開始送了、30 秒都沒有畫面也一樣停下來，在背景的時間不算。
+- 解碼器自己解不完時（`DecodeWatch`，暖機 5 秒後看最近 6 秒的 `undecoded`／`stalls`）：目前是 AV1／HEVC、後面還有別的格式時，先排除它、用原本的張數與大小重連，
+  並把降過的張數／大小與補幀太慢的封鎖都重新來過；同一場每種格式最多排除一次。太慢的格式照「面積×張數」記在 `localStorage` 7 天，比紀錄輕的負載仍可再試。
 - 輸入的開關（`gate.js`，2.1.193 起）：線路靜止、重連、換設定、結束時，先送「全部放開」才停送；恢復時再送一次才收新的。中間還按著的鍵、滑鼠鍵、手把鍵與板機不補按，
   要放開重按；搖桿照送。切到背景與回來、視窗失焦與回來也各送一次。
 - 兩條路的先後：文字走 WebSocket、按鍵走 DataChannel。文字之後、以及按鍵第一次改走 DataChannel 時，用負數的 `ping` 確認前面的都處理完才放行（最多等 1.5 秒）；
@@ -401,11 +403,14 @@ WebRTC 接通的前後，同一個鍵的按下與放開可能走不同的路而�
   畫布用過 2D 就拿不到 WebGL，所以重新連線時由頁面換一張新的畫布給 worker。
 - 滑鼠移動（`input.js`，2.1.196 起）：用 `pointerrawupdate`，滑鼠一動就送，之後 4 ms 內（經過入口時 8 ms）的併成一則；`pointermove` 要等下一次螢幕更新才給，
   60 Hz 平均晚 11 ms。沒有這個事件（例如 Safari、不是 HTTPS 的頁面）或事件不帶位移時照舊用 `pointermove`。點擊前一定先把移動送完。
+  鎖定時拿不到不加速的位移（`requestPointerLock({unadjustedMovement:true})` 被拒絕而退回一般鎖定，如 Firefox 在 Linux）、而且主機游標是顯示時，
+  把位移累積成絕對位置送出（起點是鎖定那一下點擊的位置，照畫面縮放換算並夾在 0～1），速度就等於本機桌面、不會被主機再加速一次；
+  游標藏著（遊戲）或不知道時照舊送相對位移，游標由藏變顯示時先送相對位移，直到下一次沒鎖定的移動或點擊給出已知位置。拿得到不加速位移的瀏覽器不變。
 - 滑鼠鎖定（`input.js`，預設開）：不是桌面項目、或在全螢幕時，點畫面就鎖住游標、改送位移。Ctrl+Alt+Shift+Z 放開或鎖回。
   其他快速鍵跟桌面版一致（`app.js` 的 `shortcuts`，2.1.188 起）：Q 結束串流、S 狀態、X 全螢幕、V 打剪貼簿文字；左下角的提示與轉場畫面的隨機提示只在有滑鼠的裝置列鍵盤快速鍵。
   主機換版時早就開著的分頁會自己重新載入（`outdated()`，2.1.189 起）：回到清單或要開始串流時比對 `api/me` 的版本，重新載入後接著開剛才點的那一個。
   串流中關閉或重新整理頁面會先問一次（`beforeunload`），車機不擋，頁面卡住時才關得掉。
-  全螢幕時鍵盤也鎖住，Esc 直接到遊戲。視窗模式下 Esc 會被瀏覽器拿去放開游標，頁面替使用者補送一次 Esc，下一次按鍵或點擊再鎖回去。
+  全螢幕時鍵盤也鎖住，進全螢幕帶 `keyboardLock: 'browser'`（Firefox 151 起；不認得的瀏覽器忽略，選項被拒就退回不帶選項再試），單按 Esc 直接到遊戲、不補送第二次；視窗模式下 Esc 會被瀏覽器拿去放開游標，頁面替使用者補送一次 Esc，下一次按鍵或點擊再鎖回去。
   按住一個滑鼠鍵時再按別的鍵只有 `pointermove`，所以每個事件都對一次 `buttons`。
 - 從桌面項目開的遊戲（2.1.188 起，規則在 `pointer-policy.js`，只用在桌面項目、不是全螢幕時）：主機說游標被藏起來時，點畫面就鎖住；
   游標出現滿 0.4 秒就自動放開，閃一下不算，按著滑鼠鍵時等放開才解除。放開後要再點一次才會鎖，光是游標又藏起來不會。
@@ -436,7 +441,7 @@ WebRTC 接通的前後，同一個鍵的按下與放開可能走不同的路而�
 `boot.js` 看到沒有 `VideoDecoder` 就轉到 `compat.html`＋`compat.js`＋`compat.css`。協定不變，只要 H.264、聲音一律要 ADPCM；有可用的 `RTCPeerConnection` 時畫面可改走 WebRTC：有 MediaSource 時接不通就留在 WebSocket＋MSE，沒有 MediaSource 時只能直接走 WebRTC，接不通就顯示原因回清單。
 
 - 語法限 2017 年的瀏覽器：沒有模組、`?.`、`??`、`||=`、async；整支是 ES5（`var`／`function`，沒有箭頭函式、`const`、模板字串、解構、預設參數），CSS 不用 `gap` 用在 flex、`min()`／`clamp()`、`aspect-ratio`、`inset`、`env()`、`:focus-visible`。線路格式在 `compat.js` 自己寫一份，改 `protocol.js` 時要一起改。文字直接用 XHR 讀 `i18n.js` 與 `lang/*.js`，所以那些檔要維持一行一個 `key: '…',`。
-- 舊 API：不用 `fetch`，也不用 `Promise` 建構子；`AudioContext` 用 `window.AudioContext || window.webkitAudioContext`，ADPCM 自己解所以不呼叫 `decodeAudioData`，`resume` 不存在或狀態不明時略過，播放用 `start`、沒有才退回 `noteOn`；`localStorage` 每次存取都在 `try/catch` 裡。全螢幕與 Pointer Lock 依序試無前綴、`moz`、`webkit`（含 `webkitRequestFullScreen`、`webkitCancelFullScreen`、`webkitPointerLockElement`），都沒有就不顯示該工具列按鈕，結束時也不會呼叫不存在的退出函式；`requestFullscreen` 同步丟例外會被吞掉。`TouchEvent`／`ontouchstart` 與 `PointerEvent` 都先功能偵測，兩種都聽但只用先收到的那一種。
+- 舊 API：不用 `fetch`，也不用 `Promise` 建構子；`AudioContext` 用 `window.AudioContext || window.webkitAudioContext`，ADPCM 自己解所以不呼叫 `decodeAudioData`，`resume` 不存在或狀態不明時略過，播放用 `start`、沒有才退回 `noteOn`；`localStorage` 每次存取都在 `try/catch` 裡。全螢幕與 Pointer Lock 依序試無前綴、`moz`、`webkit`（含 `webkitRequestFullScreen`、`webkitCancelFullScreen`、`webkitPointerLockElement`），都沒有就不顯示該工具列按鈕，結束時也不會呼叫不存在的退出函式；標準版 `requestFullscreen` 帶 `keyboardLock: 'browser'`，同步丟例外或 Promise 被拒絕時退回不帶選項再試，真的丟例外才吞掉。`TouchEvent`／`ontouchstart` 與 `PointerEvent` 都先功能偵測，兩種都聽但只用先收到的那一種。
 - 遙控器：清單頁用方向鍵移動焦點、Enter 按下（`keyCode 13` 直接觸發 focused 的按鈕或連結）；串流中方向鍵照舊送主機，已有畫面時按返回鍵（LG webOS `461`、Samsung Tizen `10009`、Android `4`，或 `key` 是 `BrowserBack`／`GoBack`）會叫出工具列並把焦點放在第一顆按鈕，工具列內左右鍵移動、上鍵上一個、下鍵或 Esc 收起回畫面、Enter 觸發按鈕、返回鍵離開串流；連線中或重連中按返回直接離開。工具列有焦點時不會自動淡出。
 - 自動播放被擋：`play()` 被 `NotAllowedError`／`PermissionDeniedError`／`SecurityError` 拒絕，或呼叫後 1.5 秒影片仍暫停，就顯示「點一下開始」按鈕（`zh-TW`／`zh-CN` 之外的語言用英文）並讓它取得焦點；按下後先 `sound.resume()` 再 `play` 兩個 `<video>`，不會停在黑畫面。`AbortError` 不算。
 - 沒有 `MediaSource` 或不支援 H.264 MSE（例如 iPhone Safari 11～13）：清單頁橫幅與按下程式時的提示依功能偵測決定；有可用的 `RTCPeerConnection`（`ontrack`、`createAnswer`、`setRemoteDescription`、`setLocalDescription`、`MediaStream`、`<video>` 的 `srcObject`／`mozSrcObject`）時只顯示相容模式說明，按下程式直接走 WebRTC，不建 MediaSource、不開 MSE 解碼器；兩者都沒有才沿用 `compatNoDecoder`，不開場也不一直轉圈。沒有 MediaSource 時閘道在 `auto` 且直連還沒生效前照常送 WebSocket 影像，頁面不把那些包交給 MSE Player，收到 `offer` 就立刻建立連線（不等 3 秒）；第二個 `<video>` 有畫面就換到前面、停掉封面並開始回報 `via:rtc`。直連失敗沿用一般頁面的字串說明原因（`err_no_common_codec`／`err_connection_failed`／`err_connection_lost`／`err_no_video`），收掉串流回清單，不留在轉圈畫面。

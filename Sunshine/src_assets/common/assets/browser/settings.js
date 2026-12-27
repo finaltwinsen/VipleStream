@@ -12,7 +12,6 @@ const DEFAULTS = {
   kbps: 5000,
   auto: true, // 碼率完全自動；關掉才用 kbps
   blend: false, // 補幀：跟主機要一半的張數，另一半在這裡補
-  saver: false,
   touch: 'direct', // direct | pad
   fill: false,
   lock: true, // 遊戲或全螢幕時，點畫面就鎖住滑鼠
@@ -66,10 +65,10 @@ export const directLimit = (w, h, fps) => Math.round(Math.min(KBPS_MAX, Math.max
 const BLEND = 'viple.blend';
 
 /** 這台裝置補幀補不動，記幾天就好：瀏覽器更新或換了顯示卡之後要能再試 */
-export function blockBlend(why, { w, h, fps } = {}) {
+export function blockBlend(why, { w, h, fps, codec = '' } = {}) {
   try {
     // 瀏覽器不給 WebGL 時跟大小無關；太慢的話，之後選小一點或慢一點仍然可以試
-    localStorage.setItem(BLEND, JSON.stringify({ why, area: why === 'slow' ? w * h : 0, fps: why === 'slow' ? fps : 0, at: Date.now() }));
+    localStorage.setItem(BLEND, JSON.stringify({ why, area: why === 'slow' ? w * h : 0, fps: why === 'slow' ? fps : 0, codec, at: Date.now() }));
   } catch {
     // 存不了就每次開始時再量一次
   }
@@ -84,13 +83,44 @@ export function allowBlend() {
   }
 }
 
-/** 傳回停用的原因；空的＝可以補 */
-export function blendBlocked(area, fps) {
+/** 傳回停用的原因；空的＝可以補。太慢可能是當時那種格式解得慢：給了 codecs（這次會用的）而當時那種不在裡面，就再試一次 */
+export function blendBlocked(area, fps, codecs = null) {
   try {
     const r = JSON.parse(localStorage.getItem(BLEND));
-    return r && ['gl', 'slow'].includes(r.why) && Date.now() - r.at < RATE_DAYS * 864e5 && area >= r.area && fps >= r.fps ? r.why : '';
+    if (!r || !['gl', 'slow'].includes(r.why) || !(Date.now() - r.at < RATE_DAYS * 864e5)) return '';
+    if (r.why === 'slow' && codecs && r.codec && !codecs.includes(r.codec)) return '';
+    return area >= r.area && fps >= r.fps ? r.why : '';
   } catch {
     return '';
+  }
+}
+
+const CODEC_SLOW = 'viple.codecSlow';
+
+/** 這台裝置解不動某種格式：照格式記下當時的「面積×張數」，幾天後或負載輕一點就再試 */
+export function blockCodec(codec, { w, h, fps } = {}) {
+  if (!codec || !(w > 0) || !(h > 0) || !(fps > 0)) return;
+  try {
+    let r = {};
+    try {
+      r = JSON.parse(localStorage.getItem(CODEC_SLOW)) || {};
+    } catch {
+      // 舊紀錄壞掉就從這一種開始記
+    }
+    r[codec] = { load: w * h * fps, at: Date.now() };
+    localStorage.setItem(CODEC_SLOW, JSON.stringify(r));
+  } catch {
+    // 存不了就每次開始時再試一次
+  }
+}
+
+/** 這種格式在這個負載以上擋掉；比紀錄輕、換了格式或太舊的都不擋 */
+export function codecBlocked(codec, area, fps) {
+  try {
+    const r = JSON.parse(localStorage.getItem(CODEC_SLOW))?.[codec];
+    return !!r && r.load > 0 && Date.now() - r.at < RATE_DAYS * 864e5 && area * fps >= r.load;
+  } catch {
+    return false;
   }
 }
 

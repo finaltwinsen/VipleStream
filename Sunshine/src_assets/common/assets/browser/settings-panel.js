@@ -5,7 +5,7 @@ import { languageButton } from './lang-picker.js';
 import { KBPS_MAX, KBPS_MIN, allowBlend, fpsChoices, save, settings } from './settings.js';
 import { dialog, h, icon, segmented, toggle } from './ui.js';
 
-const RECONNECT = ['res', 'fps', 'kbps', 'auto', 'saver', 'blend'];
+const RECONNECT = ['res', 'fps', 'kbps', 'auto', 'blend'];
 
 /**
  * 影響編碼的設定要重新連線才生效，其他的立即生效。
@@ -72,8 +72,7 @@ export async function openSettings(o) {
       }),
       toggle(t('sAuto'), t('sAutoHint'), draft.auto, onAuto),
       rateRow,
-      warn,
-      toggle(t('sSaver'), t('sSaverHint'), draft.saver, set('saver'))),
+      warn),
     h('div.col', null,
       row(t('sTouch'), segmented([
         { value: 'direct', label: t('sTouchDirect') }, { value: 'pad', label: t('sTouchPad') },

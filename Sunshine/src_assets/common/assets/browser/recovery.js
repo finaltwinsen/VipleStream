@@ -65,6 +65,14 @@ const Q_HD = 1920 * 1080;
 const Q_720 = 1280 * 720;
 const Q_480 = 854 * 480;
 
+// 解碼跟不上時換一種格式就好，不必少張數，所以比上面早說。看的東西也更窄，只有解碼器自己來不及的才算：
+// 出畫面之後 D_WARMUP 秒不算（第一次建立 WebRTC 的那兩三秒在裡面），再看最近 D_WINDOW 秒。
+// 解不完的那一秒不一定丟很多張：每一兩秒積壓一次、等一張關鍵幀，畫面就一直在糊與清楚之間跳，所以積壓過也算。
+// 線路一陣一陣到、單張要 30 ms 但每秒照樣 60 張的硬體解碼器都不會有這兩種（見 video.js 的 slowBacklog）
+const D_WARMUP = 5;
+const D_WINDOW = 6;
+const D_NEED = 4; // 一秒算一分，丟掉一半以上的算兩分
+
 /** 下一個較小的畫面大小上限（總像素）；已經小的就回 0。留一點餘裕給對齊後的寬高 */
 export function nextArea(area) {
   for (const a of [Q_HD, Q_720, Q_480]) if (area > a * 1.02) return a;
@@ -122,6 +130,48 @@ export class QualityWatch {
     const frames = (s.fps > 0 ? s.fps : 0) + behind;
     this.slow = frames >= Math.max(10, s.target * 0.5) && behind > frames * Q_BEHIND ? this.slow + 1 : 0;
     if (this.slow < Q_STREAK) return false;
+    this.reset();
+    return true;
+  }
+}
+
+/**
+ * 解碼器自己解不完時（跟上面的「畫不完」分開）：這種換一種格式就可能好，不必先降張數。
+ * 每秒統計只看 undecoded（到了卻來不及解）與 stalls（積壓到丟佇列等關鍵幀的次數）：
+ * 線路一陣一陣到、單張解碼要 30 ms 但每秒照樣滿張的硬體解碼器這兩項都是 0，不會誤觸發。
+ * 出畫面後 D_WARMUP 秒不算，再看最近 D_WINDOW 秒的總分：一秒有解不完的算 1 分，丟掉一半以上的算 2 分。
+ */
+export class DecodeWatch {
+  constructor() {
+    this.reset();
+  }
+
+  reset() {
+    this.warm = 0;
+    this.source = '';
+    this.scores = [];
+  }
+
+  /**
+   * @param {{source: string, target: number, undecoded: number, stalls: number} | null} s
+   * @returns {boolean}
+   */
+  feed(s) {
+    if (!s || !(s.target > 0)) return false;
+    if (s.source !== this.source) {
+      this.source = s.source;
+      this.warm = 0;
+      this.scores = [];
+    }
+    if (this.warm < D_WARMUP) {
+      this.warm++;
+      return false;
+    }
+    const undecoded = s.undecoded > 0 ? s.undecoded : 0;
+    const pts = undecoded * 2 > s.target ? 2 : undecoded > 0 || s.stalls > 0 ? 1 : 0;
+    this.scores.push(pts);
+    if (this.scores.length > D_WINDOW) this.scores.shift();
+    if (this.scores.reduce((a, b) => a + b, 0) < D_NEED) return false;
     this.reset();
     return true;
   }

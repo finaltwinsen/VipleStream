@@ -70,8 +70,6 @@ export default {
   sAutoHint: 'Choisi selon l\'état du réseau, rien à régler. Désactivez pour fixer votre propre limite.',
   sBlend: 'Images intermédiaires',
   sBlendHint: 'L\'hôte envoie la moitié des images et cet appareil complète le reste. Plus net sur un réseau lent, environ 0,02 s de délai en plus.',
-  sSaver: 'Économiser les données',
-  sSaverHint: 'Privilégie AV1 ou HEVC, qui consomment moins de données à qualité égale. Nécessite le décodage matériel dans ce navigateur.',
   sTouch: 'Mode tactile',
   sTouchDirect: 'Tactile direct',
   sTouchPad: 'Pavé tactile',

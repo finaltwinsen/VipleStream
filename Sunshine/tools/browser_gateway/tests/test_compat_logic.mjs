@@ -537,6 +537,17 @@ test('全螢幕與 Pointer Lock 有前綴退路，沒有 API 也不丟例外', (
   const oldEl = { webkitRequestFullScreen() { calls.push('request'); } };
   rules.fullscreenRequest(oldEl);
   assert.deepEqual(calls, ['exit', 'request']);
+  const stdCalls = [];
+  rules.fullscreenRequest({ requestFullscreen(o) { stdCalls.push(o); } });
+  assert.equal(stdCalls[0]?.keyboardLock, 'browser'); // 標準版帶選項，前綴版不帶
+  rules.fullscreenRequest({
+    requestFullscreen(o) {
+      stdCalls.push(o);
+      if (o) throw new TypeError('bad option');
+    },
+  });
+  assert.equal(stdCalls.at(-2)?.keyboardLock, 'browser');
+  assert.equal(stdCalls.at(-1), undefined); // 同步被拒退回不帶選項
   assert.equal(rules.fullscreenRequest({}), null);
   assert.equal(rules.fullscreenExit({}), null);
   assert.equal(rules.fullscreenElement(null), null);
@@ -1679,6 +1690,19 @@ test('播放位置不前進時，密集關鍵幀把位置表擠滿後緩衝仍�
   assert.ok(removed > 0, '緩衝超過上限還是要移除舊範圍');
   assert.ok(player.keys.length <= 240, `關鍵幀位置不可以一直長：${player.keys.length}`);
   assert.ok(player.time / 1e6 - start <= 21, `緩衝要有上限：${(player.time / 1e6 - start).toFixed(1)} s`);
+});
+
+await testAsync('相容版全螢幕：選項被 Promise 拒絕時退回不帶選項', async () => {
+  const calls = [];
+  const el = {
+    requestFullscreen(o) {
+      calls.push(o);
+      return o ? Promise.reject(new TypeError('bad option')) : Promise.resolve('ok');
+    },
+  };
+  assert.equal(await rules.fullscreenRequest(el), 'ok');
+  assert.equal(calls[0]?.keyboardLock, 'browser');
+  assert.equal(calls[1], undefined);
 });
 
 console.log(`compat logic: ${done} tests passed`);

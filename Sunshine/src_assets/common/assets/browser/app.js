@@ -6,7 +6,7 @@ import { CODEC_LABEL, codecName } from './codecs.js';
 import { Gamepads } from './gamepad.js';
 import { InputGate } from './gate.js';
 import { errText, t } from './i18n.js';
-import { APPLE, SurfaceInput } from './input.js';
+import { APPLE, SurfaceInput, enterFullscreen } from './input.js';
 import { buildKeybar, buildTextbar } from './keybar.js';
 import { languageButton } from './lang-picker.js';
 import { LostTime } from './link.js';
@@ -798,7 +798,7 @@ class StreamView {
         await document.exitFullscreen();
         return;
       }
-      await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
+      await enterFullscreen(document.documentElement);
       // 全螢幕時才拿得到 Esc、Alt+Tab 這些鍵
       await navigator.keyboard?.lock?.();
     } catch {

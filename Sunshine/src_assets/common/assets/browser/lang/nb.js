@@ -70,8 +70,6 @@ export default {
   sAutoHint: 'Velges ut fra nettverket, ingenting å stille inn. Slå av for å sette din egen grense.',
   sBlend: 'Bildeinterpolering',
   sBlendHint: 'Verten sender halvparten av bildene, og denne enheten fyller inn resten. Klarere på trege nett, omtrent 0,02 s mer forsinkelse.',
-  sSaver: 'Spar data',
-  sSaverHint: 'Foretrekker AV1 eller HEVC, som bruker mindre data for samme bildekvalitet. Nettleseren må støtte maskinvaredekoding.',
   sTouch: 'Berøringsstyring',
   sTouchDirect: 'Direkte',
   sTouchPad: 'Styreflate',
