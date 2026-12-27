@@ -74,10 +74,10 @@
 - **帳號** — CachyOS 的 Steam 按 Real VR Fishing 與 All-In-One Sports VR 的授權；HITMAN 的隱私權政策；登入主機網頁看一次 VR 分頁並存設定。
 - **送出** — 向 Microsoft 送 Windows client 的誤判檔案（材料已備好）；log 收件端重新部署 `tools/logdrop/Code.gs`；GitHub 建 `bug` 與 `from-app` 標籤。
 - **主機托盤** — 傳小檔與 3 GB 檔給 client（電腦與 Android 各一次）、中途斷網要續傳；串流開始與結束的瞬間點圖示不可卡死。 傳 3 GB 時順便看 client log 的 `[VIPLE-XFER-IMPACT]`：延遲增加不到 5 ms 就不用做傳檔限速。
-- **MP-QUIC 影像在變窄的線路上塞住好幾秒** — 2026-12-27 手機在訊號滿格的 Wi-Fi 上，兩場各有約 50 秒只收到 15～25 張／秒（影像 RTT 2～3.3 秒、
-  在途 1.6～1.8 MB、碼率已在下限 2.1 Mbps）。限速 4 Mbps 重現到一半（RTT 300 ms、36～47 張）：下限加上 QUIC 的 4+2 補償超過線路，2.1.224
-  塞滿時先不附補償（§Q-PARITY-HOLD）。還沒重現的是在途量漲到 1.6 MB 那一半，要查 BBR 的 `max_inflight` 加上 `extra_acked`、而它的上限是當時的
-  cwnd（Wi-Fi 成批確認時互相推高），以及 pacing 下限 200 Mbps；改了要跑網路回歸。
+- **MP-QUIC 影像在一陣一陣的線路上塞住好幾秒（§BBR-DRAIN-STUCK）** — 原因是 BBR 停在 Drain 出不來，2.1.225 改成超過 2 秒就限制在途量。
+  模擬：畫面延遲中位 0.56 → 0.17 秒。差：真主機用 netem slot（4 Mbps／150～300 ms、20 Mbps／200～400 ms）各跑一場，再用手機的 Wi-Fi 跑一場。
+- **瀏覽器自動選格式、Esc、滑鼠速度（2.1.225）** — 差：CachyOS 的 Firefox 真的串一場（要選到 H.264、補幀不被停、滑鼠跟本機一樣快、全螢幕按 Esc 送到主機）；
+  Chrome 有硬解的機器走 WebRTC 用 AV1 跑一場、開補幀再跑一場。
 - **補幀場次主機螢幕開兩倍：Linux 主機** — Windows 已做（§FRUC-HOSTHZ），Linux 沒有量顯示卡使用率，兩倍場次仍維持一倍；NVIDIA 用 NVML、AMD 用 `gpu_busy_percent`。
 - **Android「偏好低延遲」不補幀時螢幕亮不滿 120** — Pixel 9 用 SurfaceFlinger 統計數實際亮的張數：以前 89 張（app 自己顯示 118），2.1.218 加 §ANDROID-VSYNC-SPACE 後 98 張、平均多 2 ms。再往上要等超過一格。差：在穩定的 Wi-Fi 各跑一場；量「平衡」模式亮幾張、延遲多少，夠好就在說明裡建議 120 Hz 手機用它。
 - **小米平板** — 裝最新版串兩場：勾「延展」看留白；補幀第二場直接 60 fps；接實體鍵盤按組合鍵切統計。
