@@ -517,6 +517,7 @@ static const char* reasonTextZh(FrucSession::Reason r)
     case Reason::Yuv444:          return u8"4:4:4 不能補幀";
     case Reason::PyroWave:        return u8"PyroWave 不能補幀";
     case Reason::HeadsetDesktop:  return u8"頭盔上的桌面串流不補幀";
+    case Reason::HostDisplaySlow: return u8"主機螢幕更新率太低";
     case Reason::ClientPlatform:  return u8"這個平台不支援";
     case Reason::HostRefused:     return u8"主機沒有接受";
     case Reason::RendererCannot:  return u8"目前的渲染器不能補幀";

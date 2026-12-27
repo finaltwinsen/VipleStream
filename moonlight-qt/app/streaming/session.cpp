@@ -4874,11 +4874,15 @@ void Session::applyXrDesktopAutoFps()
                 m_OriginalFps = plan.fullFps;
             }
             bool notify = true;
+            auto why = FrucSession::Reason::HeadsetDesktop;
             if (measured > 0.0f) {
                 const int panel = static_cast<int>(std::lround(measured));
                 const int half = panel / 2;
-                const bool panelOk = (panel % 2) == 0 && half >= 45 && (hostHz <= 0 || hostHz >= half);
-                if (panelOk && userFps > 0 && userFps < half) {
+                const bool panelOk = (panel % 2) == 0 && half >= 45;
+                if (panelOk && hostHz > 0 && hostHz < half) {
+                    why = FrucSession::Reason::HostDisplaySlow;  // 頭盔沒問題，不要叫使用者去改頭盔的更新率
+                }
+                else if (panelOk && userFps > 0 && userFps < half) {
                     notify = false;  // 手動幀率太低，不是頭盔面板的問題
                 }
             }
@@ -4892,7 +4896,7 @@ void Session::applyXrDesktopAutoFps()
                 SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                             "[VIPLE-FLAT-SYNTH] headset panel refresh rate unknown - receiving the full frame rate");
             }
-            dropInterpolation(FrucSession::Reason::HeadsetDesktop, notify);
+            dropInterpolation(why, notify);
         }
         return;
     }
@@ -5071,6 +5075,8 @@ static QString interpolationNotice(FrucSession::Reason reason)
         return Session::tr("This device cannot keep up. Frame interpolation is off for this session.");
     case Reason::HeadsetDesktop:
         return Session::tr("Frame interpolation needs a headset refresh rate of at least 90 Hz. Receiving the full frame rate instead.");
+    case Reason::HostDisplaySlow:
+        return Session::tr("The host display refresh rate is too low for frame interpolation. Receiving the full frame rate instead.");
     case Reason::NoReason:
     case Reason::UserPaused:
         break;

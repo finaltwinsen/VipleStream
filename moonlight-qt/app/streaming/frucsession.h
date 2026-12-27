@@ -39,6 +39,7 @@ enum class Reason : int {
     Yuv444,
     PyroWave,
     HeadsetDesktop,
+    HostDisplaySlow,   // 頭盔面板夠快，是主機螢幕的更新率連一半都不到
     ClientPlatform,
     // /launch 的回覆
     HostRefused,
@@ -106,6 +107,7 @@ inline const char* reasonCode(Reason r)
     case Reason::Yuv444:          return "yuv444";
     case Reason::PyroWave:        return "pyrowave";
     case Reason::HeadsetDesktop:  return "headset_desktop";
+    case Reason::HostDisplaySlow: return "host_display_slow";
     case Reason::ClientPlatform:  return "client_platform";
     case Reason::HostRefused:     return "host_refused";
     case Reason::RendererCannot:  return "renderer_cannot";

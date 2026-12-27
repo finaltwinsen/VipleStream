@@ -2415,6 +2415,11 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If y
         <source>Frame interpolation needs a headset refresh rate of at least 90 Hz. Receiving the full frame rate instead.</source>
         <translation>補幀需要頭盔更新率至少 90 Hz，改收完整幀率</translation>
     </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="5074"/>
+        <source>The host display refresh rate is too low for frame interpolation. Receiving the full frame rate instead.</source>
+        <translation>主機螢幕的更新率太低，無法補幀，改收完整幀率</translation>
+    </message>
 </context>
 <context>
     <name>SettingsView</name>

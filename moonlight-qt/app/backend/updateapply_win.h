@@ -82,6 +82,21 @@ constexpr const wchar_t* kRetiredFiles[] = {
     L"d3d11_warp_compute.fxc",
     L"d3d11_warp_performance.fxc",
     L"d3d11_warp_quality.fxc",
+    // 2.1.209 換 FFmpeg 9.1／libplacebo 387 之後的舊檔名與不再需要的相依檔，以及更早的補幀執行檔
+    L"avcodec-62.dll",
+    L"avutil-60.dll",
+    L"swscale-9.dll",
+    L"libplacebo-360.dll",
+    L"libdav1d-7.dll",
+    L"libiconv-2.dll",
+    L"libva.dll",
+    L"libva_win32.dll",
+    L"libwinpthread-1.dll",
+    L"zlib1.dll",
+    L"icuuc.dll",
+    L"ncnn.dll",
+    L"onnxruntime.dll",
+    L"vcomp140.dll",
 };
 constexpr const wchar_t* kUninstallerName = L"uninstall.exe";
 constexpr const wchar_t* kApplyFlag = L"--apply-update";
