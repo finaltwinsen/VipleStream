@@ -2398,6 +2398,11 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If y
         <source>This device cannot keep up. Frame interpolation is off for this session.</source>
         <translation>這台裝置跟不上，這次串流不補幀</translation>
     </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4966"/>
+        <source>Frame interpolation needs a headset refresh rate of at least 90 Hz. Receiving the full frame rate instead.</source>
+        <translation>補幀需要頭盔更新率至少 90 Hz，改收完整幀率</translation>
+    </message>
 </context>
 <context>
     <name>SettingsView</name>
@@ -3240,6 +3245,11 @@ Direct3D 11：明確鎖死 D3D11VA。跟「自動」目前行為相同，但保�
         <location filename="../gui/SettingsView.qml" line="1797"/>
         <source>The host sends half of the frame rate you set: with 120 FPS it sends 60 and you see 120. If the host cannot do this, you receive the full frame rate instead.</source>
         <translation>主機只送設定幀率的一半：設定 120 FPS 時主機送 60，畫面上是 120。主機做不到時，改收完整的幀率。</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1799"/>
+        <source>For flat games and the desktop on the virtual screen. The host sends half of the headset&apos;s refresh rate and the headset adds the frames in between: at 144 Hz it sends 72 and you see 144. Edges of fast-moving objects can look less clean. Needs a refresh rate of at least 90 Hz; PC VR games use the VR frame rate setting instead.</source>
+        <translation>平面遊戲與虛擬螢幕上的桌面。主機只送頭盔更新率的一半，頭盔在中間補上畫面：144 Hz 時主機送 72，畫面上是 144。快速移動的物體邊緣可能比較不乾淨。頭盔更新率至少要 90 Hz；PC VR 遊戲改用 VR 的「幀率」設定。</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="1817"/>

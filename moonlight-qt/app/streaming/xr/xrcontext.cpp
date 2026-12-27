@@ -902,15 +902,18 @@ bool XrContext::bringUp(int timeoutMs, QString* error)
         vc.dumpAfterFrames = m_Options.dumpAfterFrames;
         vc.testStallMs = m_Options.testStallMs;
         vc.requireMeta = m_Options.pcvr;  // M4a R4：PCVR 不發布無 render pose 的影像
-        vc.synth = m_Options.pcvr && m_Options.pcvrSynth;  // §VR-SYNTH
+        // §FLAT-SYNTH：平面桌面（非 PCVR、非播放器）也用同一套影像環與時間軸補幀；gameMv、buffer、passTimers 照舊關
+        vc.flatSynth = m_Options.flatSynth && !m_Options.pcvr && !m_Options.player;
+        vc.synth = (m_Options.pcvr && m_Options.pcvrSynth) || vc.flatSynth;  // §VR-SYNTH
         // §VR-SYNTH-AUTO：自動半速的場次中途才開（frame thread 經 setSynthWanted）；開場就選半速並補幀的不必
-        vc.synthAuto = m_Options.pcvr && m_Options.pcvrSynthAuto && !m_Options.pcvrSynth;
+        vc.synthAuto = (m_Options.pcvr && m_Options.pcvrSynthAuto && !m_Options.pcvrSynth) || vc.flatSynth;
         // §VR-GAME-MV（M-MV2）：只有補幀開著才需要外部 MV；關著時 XrVideo 連 ring 都不查（零成本）。
         // 這裡給的是「補幀開著時用不用」，XrVideo 在補幀關著的時候自己當成不用
-        vc.gameMv = (vc.synth || vc.synthAuto) && m_Options.pcvrGameMv;
-        vc.synthServerOnly = m_Options.pcvrSynthServerOnly;
+        vc.gameMv = !vc.flatSynth && (vc.synth || vc.synthAuto) && m_Options.pcvrGameMv;
+        vc.synthServerOnly = !vc.flatSynth && m_Options.pcvrSynthServerOnly;
         vc.gameMvDepth = m_Options.pcvrGameMvDepth;  // §VR-GAME-MV（M-MV3）
         vc.gameMvHold = m_Options.pcvrGameMvHold;    // §VR-GAMEMV-HOLD
+        vc.onFlatDecision = m_Options.onFlatDecision;
         // §VR-BUFFER：和補幀互斥（都用 swapchain 的配置）。這裡給「補幀關著時」的值，補幀開著的時候 XrVideo 自己當成 0
         //（§VR-SYNTH-AUTO：補幀會在場次中途開關；開場選了半速並補幀、半速卻不成立而關掉補幀時，緩衝也要回來）
         vc.buffer = m_Options.pcvr ? m_Options.pcvrBufferFrames : 0;
@@ -3894,6 +3897,12 @@ void XrContext::frameThreadMain()
             }
             std::lock_guard<std::mutex> lk(m_TimingMutex);
             m_DisplayTiming = dt;
+        }
+        if (!m_Options.pcvr && !m_Options.player && m_Options.flatSynth) {
+            // §FLAT-SYNTH：平面桌面補幀也要顯示格點（時間軸與 slotK 都要）；和 pcvrAfterWaitFrame 同一套算法
+            const uint64_t periodNs = fs.predictedDisplayPeriod > 0 ? static_cast<uint64_t>(fs.predictedDisplayPeriod) : 0ull;
+            const DisplayGridTiming dgt = calcDisplayGrid(fs.predictedDisplayTime, periodNs);
+            applyVideoDisplayGrid(dgt, periodNs);
         }
         if (m_Options.pcvr) {
             pcvrAfterWaitFrame(fs.predictedDisplayTime, static_cast<uint64_t>(fs.predictedDisplayPeriod));
@@ -7903,10 +7912,11 @@ void XrContext::pcvrFlightAfterFrame(bool latched, uint64_t seq)
 }
 #endif
 
-// frame thread：xrWaitFrame 之後。更新「預測顯示時間 − 現在」的估計，並 locate 一次 HMD（frameloop 模式樣本）
-void XrContext::pcvrAfterWaitFrame(XrTime predictedDisplayTime, uint64_t periodNs)
+// §FLAT-SYNTH（2026-12-27）：預測顯示時刻換算成 client steady 時鐘；pcvrAfterWaitFrame 與平面桌面顯示格點共用
+XrContext::DisplayGridTiming XrContext::calcDisplayGrid(XrTime predictedDisplayTime, uint64_t periodNs) const
 {
-    const uint64_t steadyNow = steadyNowNs();
+    DisplayGridTiming t;
+    t.steadyNow = steadyNowNs();
     XrTime xrNow = 0;
     int64_t ahead = static_cast<int64_t>(2 * periodNs);  // 沒有時間換算：約兩個顯示週期
     bool aheadExact = false;  // 這一格的 ahead 是換算出來的，不是上面那個估計值
@@ -7914,21 +7924,44 @@ void XrContext::pcvrAfterWaitFrame(XrTime predictedDisplayTime, uint64_t periodN
         ahead = static_cast<int64_t>(predictedDisplayTime - xrNow);
         aheadExact = true;
     }
-    // §VR-XRLOOP：這一格自己的值（下面的 m_PredictAheadNs 是平滑過的，runtime 偶爾多預測一格時看不出來）
-    m_LoopDiag.frameAheadNs = ahead;
-    m_LoopDiag.frameAheadExact = aheadExact;
-    // M4a R3：預測顯示時間換成 client steady 時鐘（MTP 用）。沒有時間換算擴充時 ahead 是估計值（≈2 週期）
-    m_PcvrTiming.predictedDisplayClientNs = steadyNow + static_cast<uint64_t>(ahead);
+    t.ahead = ahead;
+    t.exact = aheadExact;
+    return t;
+}
+
+// frame thread：把這一格的顯示格點交給 XrVideo（只量統計；PCVR 與平面桌面補幀共用）
+void XrContext::applyVideoDisplayGrid(const DisplayGridTiming& t, uint64_t periodNs)
+{
 #ifdef HAVE_XR_VIDEO
     if (m_Video != nullptr) {
         // §VR-XRLOOP：影像 render thread 把送出、GPU 做完的時刻換成相位用的顯示格點（和 [VIPLE-VR-LDIAG] 的相位同一個
         // 原點；只進統計）。這一格的預測顯示時刻是換算出來的才給：換算不出來（或沒有時間換算擴充）時上面那個值只是
         // 「返回後兩個週期」，不在顯示的格點上，拿它算的相位與「會不會撞上合成器」的比例都是錯的——那時把格點拿掉，
         // 這一格發布的影像不記相位（10s video 行尾印 -）。週期還沒有合理的值也一樣
-        const bool gridOk = aheadExact && periodNs >= 1000000ull && periodNs <= 100000000ull;
-        m_Video->setDisplayGrid(gridOk ? m_PcvrTiming.predictedDisplayClientNs / 1000ull : 0ull,
+        const bool gridOk = t.exact && periodNs >= 1000000ull && periodNs <= 100000000ull;
+        m_Video->setDisplayGrid(gridOk ? (t.steadyNow + static_cast<uint64_t>(t.ahead)) / 1000ull : 0ull,
                                 gridOk ? static_cast<uint32_t>(periodNs / 1000ull) : 0u);
     }
+#else
+    (void) t;
+    (void) periodNs;
+#endif
+}
+
+// frame thread：xrWaitFrame 之後。更新「預測顯示時間 − 現在」的估計，並 locate 一次 HMD（frameloop 模式樣本）
+void XrContext::pcvrAfterWaitFrame(XrTime predictedDisplayTime, uint64_t periodNs)
+{
+    const DisplayGridTiming grid = calcDisplayGrid(predictedDisplayTime, periodNs);
+    const uint64_t steadyNow = grid.steadyNow;
+    const int64_t ahead = grid.ahead;
+    const bool aheadExact = grid.exact;
+    // §VR-XRLOOP：這一格自己的值（下面的 m_PredictAheadNs 是平滑過的，runtime 偶爾多預測一格時看不出來）
+    m_LoopDiag.frameAheadNs = ahead;
+    m_LoopDiag.frameAheadExact = aheadExact;
+    // M4a R3：預測顯示時間換成 client steady 時鐘（MTP 用）。沒有時間換算擴充時 ahead 是估計值（≈2 週期）
+    m_PcvrTiming.predictedDisplayClientNs = steadyNow + static_cast<uint64_t>(ahead);
+#ifdef HAVE_XR_VIDEO
+    applyVideoDisplayGrid(grid, periodNs);
 #endif
     // §REVIEW-1119：aheadExact 為 false 時，上面的時刻只是「返回後約兩個週期」的估計，不在顯示格點上。
     // 影像路徑已經用 gridOk 排除；這裡漏掉的話，追蹤鎖相會跟著估計值走。

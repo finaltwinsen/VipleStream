@@ -254,8 +254,13 @@ bool quad = false;
 {
     vec2 tsz = vs_psz;
     vec2 fpx = 0.75 / vec2(textureSize(vs_flow, 0));
+#ifdef VS_MONO
+    float fmin = fpx.x;
+    float fmax = fmin + 1.0 - 2.0 * fpx.x;
+#else
     float fmin = (uv.x < 0.5 ? 0.0 : 0.5) + fpx.x;
     float fmax = fmin + 0.5 - 2.0 * fpx.x;
+#endif
 )GLSL";
 // 區塊比對與遊戲向量（m_FlowU）：後面接 xrvideo.cpp 的 kSynthMvSelect，和分塊、非分塊原本的合成共用同一份。
 // 標記用 quad 左上那個像素所在的格子讀，四個像素讀到的一定相同，vs_chromaq 才能放在分支裡
@@ -320,10 +325,19 @@ if (smv == vec2(0.0)) {
 } else {
     vec2 dsp = vs_k * smv * vs_psz;
     float dlen = length(dsp);
+#ifdef VS_MONO
+    // §FLAT-SYNTH：平面捲動／快速平移比 VR 的剩餘位移大，整張寬時放寬到 4％ 高
+    float dcap = 0.04 * vs_psz.y * max(1.0, 2.0 * vs_k);
+#else
     float dcap = 0.011 * vs_psz.y * max(1.0, 2.0 * vs_k);
+#endif
     if (dlen > dcap) { dsp *= dcap / dlen; }
+#ifdef VS_MONO
+    lp = clamp(px + dsp, vec2(0.5, 0.5), vec2(vs_psz.x - 0.5, vs_psz.y - 0.5)) + vs_off;
+#else
     float ex = px.x < 0.5 * vs_psz.x ? 0.0 : 0.5 * vs_psz.x;
     lp = clamp(px + dsp, vec2(ex + 0.5, 0.5), vec2(ex + 0.5 * vs_psz.x - 0.5, vs_psz.y - 0.5)) + vs_off;
+#endif
     yy = textureLod(vs_y, lp / vs_ysz, 0.0).r;
 #if VS_DEBLUR
     // §VR-SYNTH-DEBLUR（2026-12-27）：小數座標的雙線性會吃掉細節（位移剛好半個像素時最多，整數時沒有），真的與補的交替顯示就是
@@ -487,6 +501,7 @@ inline const char* drawFlowFlags(const Pass& p, pl_tex flow)
 struct Synth {
     pl_tex flow = nullptr;          // m_FlowU（drawFlowFlags 寫的），或 fast 時的主機向量
     bool fast = false;
+    bool mono = false;              // §FLAT-SYNTH：整張寬是一張影像（不分左右眼）
     float k = 0.0f;                 // 往前推幾個串流週期
     float zedge = 0.0f;             // 1＝物體邊緣看深度（§VR-GAME-MV M-MV3）
     const char* mvSelect = nullptr;  // xrvideo.cpp 的 kSynthMvSelect
@@ -508,7 +523,9 @@ inline const char* drawSynth(const Pass& p, const Src& s, int e, int n, int top,
     v.add(pl_var_float("vs_k"), &y.k);
     v.add(pl_var_float("vs_zedge"), &y.zedge);
     v.add(pl_var_float("vs_gate"), &kCornerGate);
-    const std::string body = std::string(y.deblur ? "#define VS_DEBLUR 1\n" : "#define VS_DEBLUR 0\n") + kSynthHead +
+    const std::string body = std::string(y.deblur ? "#define VS_DEBLUR 1\n" : "#define VS_DEBLUR 0\n") +
+                             (y.mono ? "#define VS_MONO 1\n" : "") +
+                             kSynthHead +
                              (y.fast ? std::string(kSynthFastSelect) : std::string(kSynthSelectHead) + y.mvSelect + kSynthSelectTail) + kSynthTail;
     pl_custom_shader cs = {};
     cs.description = "viple vr synth combine yuv";

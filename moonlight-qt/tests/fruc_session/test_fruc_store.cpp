@@ -433,6 +433,10 @@ void testPlannedFlags()
     FlatMv::setPlanned(false);
     FlatMv::setDropReason(Reason::NoReason);
     CHECK(!FlatMv::planned() && FlatMv::dropReason() == Reason::NoReason);
+    FlatMv::setHeadset(true);
+    CHECK(FlatMv::headset());
+    FlatMv::setHeadset(false);
+    CHECK(!FlatMv::headset());
 }
 }
 

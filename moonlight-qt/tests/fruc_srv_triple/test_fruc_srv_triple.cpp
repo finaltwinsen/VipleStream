@@ -297,6 +297,60 @@ int main()
         CHECK(launchRatio(120, 120) == 2 && launchRatio(120, 0) == 2);
     }
 
+    // 9. §FLAT-SYNTH planHeadsetFps：頭盔平面補幀（面板更新率的一半，至少 45 fps，偶數面板）
+    {
+        const auto p144 = planHeadsetFps(144, 0, 0);
+        CHECK(p144.interpolate && p144.hostFps == 72 && p144.fullFps == 144);
+        const auto p120 = planHeadsetFps(120, 0, 0);
+        CHECK(p120.interpolate && p120.hostFps == 60 && p120.fullFps == 120);
+        const auto p90 = planHeadsetFps(90, 0, 0);
+        CHECK(p90.interpolate && p90.hostFps == 45 && p90.fullFps == 90);
+
+        // 低於 90 Hz 或奇數面板：收完整幀率（72 Hz 的一半 36 太低）
+        const auto p80 = planHeadsetFps(80, 0, 0);
+        CHECK(!p80.interpolate && p80.hostFps == 80 && p80.fullFps == 80);
+        const auto p72 = planHeadsetFps(72, 0, 0);
+        CHECK(!p72.interpolate && p72.hostFps == 72 && p72.fullFps == 72);
+        const auto p60 = planHeadsetFps(60, 0, 0);
+        CHECK(!p60.interpolate && p60.hostFps == 60 && p60.fullFps == 60);
+        const auto p143 = planHeadsetFps(143, 0, 0);
+        CHECK(!p143.interpolate && p143.hostFps == 143 && p143.fullFps == 143);
+
+        // 量到的小數先四捨五入
+        const auto p1439 = planHeadsetFps(143.9, 0, 0);
+        CHECK(p1439.interpolate && p1439.hostFps == 72 && p1439.fullFps == 144);
+        const auto p899 = planHeadsetFps(89.9, 0, 0);
+        CHECK(p899.interpolate && p899.hostFps == 45 && p899.fullFps == 90);
+
+        // 量不到：兩個都 0，呼叫端維持原值
+        const auto p0 = planHeadsetFps(0, 0, 0);
+        CHECK(!p0.interpolate && p0.hostFps == 0 && p0.fullFps == 0);
+        const auto pNeg = planHeadsetFps(-1.0, 72, 120);
+        CHECK(!pNeg.interpolate && pNeg.hostFps == 0 && pNeg.fullFps == 0);
+
+        // 主機可切換的最高更新率
+        const auto pHost60 = planHeadsetFps(144, 60, 0);
+        CHECK(!pHost60.interpolate && pHost60.hostFps == 60 && pHost60.fullFps == 60);
+        const auto pHost72 = planHeadsetFps(144, 72, 0);
+        CHECK(pHost72.interpolate && pHost72.hostFps == 72 && pHost72.fullFps == 144);
+        const auto pHost72At120 = planHeadsetFps(120, 72, 0);
+        CHECK(pHost72At120.interpolate && pHost72At120.hostFps == 60 && pHost72At120.fullFps == 120);  // 72 >= 60
+
+        // 手動幀率：低於一半就不補（照 userFps 收完整幀率），等於或高於一半就照面板
+        const auto pUser60 = planHeadsetFps(144, 0, 60);
+        CHECK(!pUser60.interpolate && pUser60.hostFps == 60 && pUser60.fullFps == 60);
+        const auto pUser72 = planHeadsetFps(144, 0, 72);
+        CHECK(pUser72.interpolate && pUser72.hostFps == 72 && pUser72.fullFps == 144);
+        const auto pUser120 = planHeadsetFps(144, 0, 120);
+        CHECK(pUser120.interpolate && pUser120.hostFps == 72 && pUser120.fullFps == 144);
+        const auto pUser60At120 = planHeadsetFps(120, 0, 60);
+        CHECK(pUser60At120.interpolate && pUser60At120.hostFps == 60 && pUser60At120.fullFps == 120);  // 60 >= 60
+        const auto pUser60At72 = planHeadsetFps(72, 0, 60);
+        CHECK(!pUser60At72.interpolate && pUser60At72.hostFps == 60 && pUser60At72.fullFps == 60);
+        const auto pUser120At72 = planHeadsetFps(72, 0, 120);
+        CHECK(!pUser120At72.interpolate && pUser120At72.hostFps == 120 && pUser120At72.fullFps == 120);
+    }
+
     printf("%d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

@@ -55,9 +55,42 @@ uint64_t nowUs()
 XrRenderer::XrRenderer(XrContext* xr, IFFmpegRenderer* backendRenderer)
     : IFFmpegRenderer(RendererType::Vulkan), m_Xr(xr), m_Backend(backendRenderer)
 {
+    // §FLAT-SYNTH：換螢幕重建 frontend 時沿用使用者目前的暫停狀態（實際狀態在 XrVideo 的 atomic）
+    m_FRUCPaused.store(FlatMv::userPaused(), std::memory_order_relaxed);
 }
 
 XrRenderer::~XrRenderer() = default;
+
+bool XrRenderer::canInterpolate() const
+{
+    return m_Xr != nullptr && m_Xr->video() != nullptr && m_Xr->video()->flatSynthAvailable();
+}
+
+bool XrRenderer::isFRUCActive() const
+{
+    return canInterpolate() && FlatMv::expected();
+}
+
+const char* XrRenderer::getFRUCBackendName() const
+{
+    return canInterpolate() ? "Flat headset (host vectors)" : "None";
+}
+
+void XrRenderer::toggleFRUC()
+{
+    if (m_Xr == nullptr) {
+        return;
+    }
+    XrVideo* video = m_Xr->video();
+    if (video == nullptr) {
+        return;
+    }
+    // 只翻轉 XrVideo 的暫停旗標；請求主機改幀率、提示由下一張畫面的 FlatMv::evaluateFrame() 決定（§FRUC-SESSION）
+    const bool paused = video->toggleFlatUserPaused();
+    m_FRUCPaused.store(paused, std::memory_order_relaxed);
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-FLAT-SYNTH] interpolation %s via hotkey",
+                paused ? "PAUSED" : "RESUMED");
+}
 
 bool XrRenderer::available(XrContext* xr)
 {

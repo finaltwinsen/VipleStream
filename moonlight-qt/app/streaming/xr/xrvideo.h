@@ -37,6 +37,7 @@
 #include "xrflight.h"      // §VR-LATCH-FLIGHT：xrflight::GpuTyp（GPU 時間的典型值；header-only）
 #include "xrlatchstats.h"  // §VR-LDIAG：xrlatch::Jitter（dev 的到達抖動注入）
 #include "xrvideostats.h"  // §VR-XRLOOP／§VR-PASS：RenderDiag（10s video 行尾那幾欄）、PassStats（header-only）
+#include "streaming/video/flatmvstore.h"  // §FLAT-SYNTH：FlatMv::FrameDecision
 #include "streaming/video/ffmpeg-renderers/plvk_common.h"  // §SF-DMABUF-CACHE：DrmTexCache
 #include "streaming/vr/vrgamemv.h"  // §VR-GAME-MV：外部遊戲 MV 的環（vrgamemv::Frame）
 
@@ -133,6 +134,9 @@ public:
         int buffer = 0;
         // §VR-BUFFER-AUTO（2026-11-04）：buffer 是上限；實際深度從 1 起跳，重複幀多就加到上限，長時間用不到再退回 1
         bool bufferAuto = false;
+        // §FLAT-SYNTH（2026-12-27）：頭盔虛擬螢幕（平面桌面）用主機向量補幀；每張真實影像的決定交給 onFlatDecision
+        bool flatSynth = false;
+        std::function<void(const FlatMv::FrameDecision&)> onFlatDecision;
     };
 
     // §VR-LDIAG：每發布一張新影像記一筆（§VR-SYNTH 的第二次發布沿用同一個 seq，不另記）。時刻都是 steady 時鐘的微秒
@@ -285,6 +289,21 @@ public:
 
     // 影像路徑是否可用（XrRenderer 的 SW 格式測試 map 失敗時標成不可用，之後的 decoder 嘗試改走平面）
     bool usable() const { return m_Usable.load(std::memory_order_acquire); }
+    // §FLAT-SYNTH：這一場開了 flatSynth，而且補幀沒有失敗過（任何執行緒）
+    bool flatSynthAvailable() const
+    {
+        return m_Config.flatSynth && !m_SynthFailed.load(std::memory_order_relaxed) &&
+               !m_SynthUnavailable.load(std::memory_order_relaxed);
+    }
+    // §FLAT-SYNTH：使用者暫停補幀（快速鍵；XrRenderer::toggleFRUC）。任何執行緒；下一張 evaluateFrame 會看到
+    bool flatUserPaused() const { return m_FlatUserPaused.load(std::memory_order_relaxed); }
+    void setFlatUserPaused(bool paused) { m_FlatUserPaused.store(paused, std::memory_order_relaxed); }
+    bool toggleFlatUserPaused()
+    {
+        const bool paused = !m_FlatUserPaused.load(std::memory_order_relaxed);
+        m_FlatUserPaused.store(paused, std::memory_order_relaxed);
+        return paused;
+    }
     // §VR-RATE-CAUSE（2026-11-09）：解出來、交給這裡之後還沒發布的影格，最早那一張已經等了多久（µs，0＝沒有在等的）。
     // XR frame thread 在「預期外的重複格」讀：等超過一個顯示格＝頭盔端（轉換／算圖）跟不上，不是網路晚到
     uint64_t waitingAgeUs() const;
@@ -473,6 +492,11 @@ private:
     bool renderSynth(pl_frame* mapped, const pl_frame* targetProto, pl_tex swTex, int fw, int fh,
                      bool hasMeta, const VIPLE_VR_FRAME_META& meta, int64_t pts, bool* synthOk,
                      VIPLE_VR_FRAME_META* synthMeta, int holdN = 0, pl_tex realTarget = nullptr);
+    // §FLAT-SYNTH：平面桌面的補幀（主機 FlatMv 向量；mono shader）；和 renderSynth 共用 swapchain 與時間軸
+    bool renderFlatSynth(pl_frame* mapped, const pl_frame* targetProto, pl_tex swTex, int fw, int fh,
+                         bool* synthOk, VIPLE_VR_FRAME_META* synthMeta);
+    // §FLAT-SYNTH：真實影像開頭（renderNewFrame 最早、任何提早返回之前）：取向量、評決定、設定本張插補狀態
+    void flatBeginRealFrame(uint64_t t0, int64_t pts90, uint32_t frameNo, bool haveFrameNo, bool idle);
     // mboxUs＝這一幀在 mailbox 裡等了多久（只進統計）
     bool renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive);
     void bufferMaybeLog();  // §VR-BUFFER
@@ -672,11 +696,34 @@ private:
     // shader 或材質建立失敗過：這個 session 不再試。
     // §REVIEW-1119：takeStatsDeferred 在 m_StatsMutex 裡讀。寫入（都在失敗路徑）也拿同一把鎖；
     // 影像 render thread 自己每幀讀，和寫入同一條執行緒，不必為了讀去拿鎖。
-    bool m_SynthFailed = false;
+    std::atomic<bool> m_SynthFailed{false};
     // §VR-SYNTH-AUTO：m_SynthWant＝外面要不要補（任何執行緒設）；m_SynthOn＝補幀的配置是不是正在用（＝m_Config.synth，
     // 給別的執行緒讀；只有影像 render thread 在 applySynthMode 改）。m_Base*＝補幀關著時那幾欄要還原成的值（建構後不變）
     std::atomic<bool> m_SynthWant{false};
     std::atomic<bool> m_SynthOn{false};
+    // §FLAT-SYNTH：使用者暫停（初值 FlatMv::userPaused()；XrRenderer::toggleFRUC 翻轉）
+    std::atomic<bool> m_FlatUserPaused{false};
+    // §FLAT-SYNTH：影像 render thread 用；每張真實影像開頭由 flatBeginRealFrame 填
+    FlatMv::Field m_FlatField;
+    bool m_FlatHaveField = false;
+    bool m_FlatInterpolate = false;       // 這一張的 decision.interpolate
+    bool m_FlatMvUploaded = false;        // 這一張的向量貼圖已上傳（redraw 不重傳）
+    bool m_FlatFullValid = false;         // m_Full 是這一張畫的（redraw 不重畫）
+    double m_FlatPrevSynthMs = 0.0;       // 上一次補幀那一批的時間（ms；沒補就 0）
+    uint64_t m_FlatLastRealStartUs = 0;   // 上一張真實影像開始畫的時刻（0＝沒有或剛閒置）
+    int64_t m_FlatPrevPts90 = 0;
+    uint32_t m_FlatPrevFrameNo = 0;
+    bool m_FlatHavePrevPts = false;
+    bool m_FlatHavePrevFrame = false;
+    bool m_FlatPrevGotVector = false;
+    bool m_FlatPrevUsedVector = false;
+    double m_FlatPtsDelta90 = 0.0;
+    double m_FlatFrameDelta = 0.0;
+    std::atomic<float> m_FlatSlotK{0.5f};  // 最近的 slotK（10 秒統計行尾）
+    bool m_FlatActiveState = false;       // 最近一次決定的 interpolate（停補／恢復 log）
+    bool m_FlatLoggedActive = false;      // 開場第一次補成功印過 active 行
+    // §FLAT-SYNTH 10 秒視窗的分項（影像 render thread 寫、takeStatsDeferred 換走）
+    std::atomic<uint32_t> m_FlatVec{0}, m_FlatStatic{0}, m_FlatLow{0}, m_FlatNone{0};
     // §VR-SYNTH-DUAL：現在能不能補幀（xrsynth::SynthBlock；影像 render thread 寫）
     std::atomic<uint8_t> m_SynthBlock{0};
     std::atomic<bool> m_HostVectorsMissing{false};
@@ -685,7 +732,7 @@ private:
     xrsynth::TimeHist m_SynthTimes;
     xrsynth::DualSwitch m_DualSwitch;  // 上一張有沒有右眼（影像 render thread）：換了就不能拿上一張的縮圖來比
     bool m_LoggedDualSynth = false;
-    bool m_SynthUnavailable = false;  // pl_dispatch 建不起來：這一場開不了補幀（影像 render thread）
+    std::atomic<bool> m_SynthUnavailable{false};  // pl_dispatch 建不起來：這一場開不了補幀（影像 render thread）
     bool m_BaseAtomicPublish = false;
     bool m_BaseNotifyPublish = false;
     bool m_BaseBufferAuto = false;

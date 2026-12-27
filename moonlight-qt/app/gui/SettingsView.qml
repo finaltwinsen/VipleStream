@@ -1762,8 +1762,8 @@ Flickable {
 
                 CheckBox {
                     id: frameInterpolationCheck
-                    // 頭盔上的平面串流畫在虛擬螢幕，那條路不補幀（開場就收完整幀率），所以補幀的選項在頭盔上都不顯示
-                    visible: !VrLauncher.available
+                    // §FLAT-SYNTH（2026-12-27）：頭盔的虛擬螢幕平面串流也會補幀；Android 的頭盔還是不顯示
+                    visible: !VrLauncher.available || Qt.platform.os !== "android"
                     width: parent.width
                     text: qsTr("Frame interpolation")
                     font.pointSize: 12
@@ -1794,7 +1794,10 @@ Flickable {
                     ToolTip.delay: 1000
                     ToolTip.timeout: 10000
                     ToolTip.visible: hovered
-                    ToolTip.text: qsTr("The host works out the motion from the original frames and sends it with the video. This device uses it to add frames between the real ones, so motion looks smoother without sending more frames. Works on any graphics card.") + "\n\n" + qsTr("The host sends half of the frame rate you set: with 120 FPS it sends 60 and you see 120. If the host cannot do this, you receive the full frame rate instead.")
+                    ToolTip.text: qsTr("The host works out the motion from the original frames and sends it with the video. This device uses it to add frames between the real ones, so motion looks smoother without sending more frames. Works on any graphics card.") + "\n\n" +
+                                  ((VrLauncher.available && Qt.platform.os !== "android")
+                                   ? qsTr("For flat games and the desktop on the virtual screen. The host sends half of the headset's refresh rate and the headset adds the frames in between: at 144 Hz it sends 72 and you see 144. Edges of fast-moving objects can look less clean. Needs a refresh rate of at least 90 Hz; PC VR games use the VR frame rate setting instead.")
+                                   : qsTr("The host sends half of the frame rate you set: with 120 FPS it sends 60 and you see 120. If the host cannot do this, you receive the full frame rate instead."))
                 }
 
                 CheckBox {

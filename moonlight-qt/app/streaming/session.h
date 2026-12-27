@@ -285,8 +285,8 @@ private:
     // §RES-BITRATE：開場判定一次「碼率跟著預設值」（initialize 開頭、任何改寫之前）
     void decideBitrateFollowsDefault();
     // §FRUC-SESSION：這一場不補幀，改向主機要完整幀率（連同預設碼率）。只在幀率送給主機（RTSP）之前呼叫；
-    // 重複呼叫無害，以第一個原因為準
-    void dropInterpolation(FrucSession::Reason reason);
+    // 重複呼叫無害，以第一個原因為準。notify=false＝不提示使用者（手動幀率太低，不是頭盔面板的問題）
+    void dropInterpolation(FrucSession::Reason reason, bool notify = true);
     // §FLAT-FRUC-SRV：/launch、/resume 怎麼談補幀，直連與中繼共用。要求：接在後面的參數，這一場不打算補就是空字串；
     // 回覆：主機沒回（舊主機）或不是 1 都是拒絕，改收完整幀率（實際幀率在 RTSP 才送，還來得及）
     QString interpolationLaunchQuery() const;

@@ -485,7 +485,9 @@ static inline bool srvAssistWantsD3D11()
 #ifdef Q_OS_WIN32
     auto* prefs = StreamingPreferences::get(nullptr);
     // §FRUC-SRV-VK-WIN（2.1.95）：使用者選了 Vulkan 渲染器時留在 Vulkan，由 VkFrucRenderer 做主機協力（與 Linux 同一條路）
-    return FlatMv::planned() && prefs && prefs->rendererSelection != StreamingPreferences::RS_VULKAN;
+    // §FLAT-SYNTH：頭盔場次由 XrRenderer frontend 補幀，解碼後端照一般順序選；探測用的測試解碼器
+    // params->xr 是空的，所以同樣看 FlatMv::headset()
+    return FlatMv::planned() && !FlatMv::headset() && prefs && prefs->rendererSelection != StreamingPreferences::RS_VULKAN;
 #else
     return false;
 #endif
@@ -494,7 +496,7 @@ static inline bool srvAssistWantsD3D11()
 static inline bool srvAssistWantsVkFruc()
 {
 #if defined(HAVE_LIBPLACEBO_VULKAN) && !defined(Q_OS_ANDROID) && !defined(Q_OS_WIN32)
-    return FlatMv::planned();  // VR 場次不會是 true
+    return FlatMv::planned() && !FlatMv::headset();  // VR 場次不會是 true
 #else
     return false;
 #endif
@@ -1172,6 +1174,11 @@ FFmpegVideoDecoder::~FFmpegVideoDecoder()
 IFFmpegRenderer* FFmpegVideoDecoder::getBackendRenderer()
 {
     return m_BackendRenderer;
+}
+
+IFFmpegRenderer* FFmpegVideoDecoder::getFrontendRenderer()
+{
+    return m_FrontendRenderer;
 }
 
 // §VR-DEC-HANG（2026-12-23）：解碼器已知卡死時，關閉它（v4l2m2m 是對驅動停串流、放掉緩衝區）也可能不回來；在主執行緒上做
@@ -2847,7 +2854,7 @@ IFFmpegRenderer* FFmpegVideoDecoder::createHwAccelRenderer(const AVCodecHWConfig
             //  兩種情況都退純 VAAPIRenderer（= RS_AUTO 的 VAAPI 路徑，已實機確認可顯示，
             //  只是沒補幀），不再 crash／黑畫面。
             {
-                const bool frucOn  = FlatMv::planned();  // §FRUC-SESSION；VR 場次不會是 true
+                const bool frucOn  = FlatMv::planned() && !FlatMv::headset();  // §FRUC-SESSION／§FLAT-SYNTH；VR 場次不會是 true
                 const bool is10bit = (videoFormat & VIDEO_FORMAT_MASK_10BIT) != 0;
                 if (shouldUseVkFrucRendererForVulkanHwaccel() && !is10bit && frucOn &&
                     !m_VaapiVkCompositeFailed) {

@@ -2,6 +2,7 @@
 // 逐像素比對。跑的是正式的 shader：新的直接用那個 header，舊的從 xrvideo.cpp 把 R"GLSL( … )GLSL" 抽出來。
 // 需要一張有 Vulkan 的顯示卡（不開視窗、不連網）。建置與執行：tests/xr_yuv_direct/build.sh；加 --bench 另外印兩條路的 GPU 時間。
 #include "streaming/xr/xryuvdirect.h"
+#include "streaming/xr/xrflatsynth.h"  // §FLAT-SYNTH：half 轉換（mono 測試的向量貼圖）
 
 #include <libplacebo/log.h>
 #include <libplacebo/vulkan.h>
@@ -731,6 +732,119 @@ static void testDeblur(const Case& c, int w, int h, bool fast)
     }
 }
 
+// §FLAT-SYNTH（2026-12-27）：mono（整張寬是一張影像）補幀。一張整寬影像往右移動：mono 補出來的和理想位移相同、
+// 正中間 x=0.5 沒有接縫、位移跨過中線正確；靜止時和真的逐像素相同；沒有 mono 時仍照原本左右半分界（舊行為）。
+static void testMono()
+{
+    const int w = 384, h = 192;
+    // 灰階 NV12（CbCr=128）：亮度有平滑背景＋一道在中央左側的直條；往右移 4 像素後直條跨過中線
+    Nv12 n {w, h, std::vector<uint8_t>(static_cast<size_t>(w) * h), std::vector<uint8_t>(static_cast<size_t>(w / 2) * 2 * (h / 2), 128)};
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            float v = 0.48f + 0.20f * std::sin(x * 0.045f) + 0.10f * std::cos(y * 0.07f);
+            if (x >= w / 2 - 6 && x <= w / 2 - 1) {
+                v = 0.92f;  // 左半邊的直條：mono 往右 4 px 後變成 [w/2-2, w/2+3] 跨中線
+            }
+            n.y[static_cast<size_t>(y) * w + x] = static_cast<uint8_t>(std::clamp<long>(std::lround(16.0 + 219.0 * v), 16, 235));
+        }
+    }
+    Frame cur(n, 0, 0, w, h, PL_COLOR_SYSTEM_BT_709, PL_COLOR_LEVELS_LIMITED, PL_COLOR_TRC_BT_1886, PL_CHROMA_LEFT);
+    pl_tex real = makeTarget(w, h), out = makeTarget(w, h), outOld = makeTarget(w, h);
+    xryuv::Pass p;
+    p.dp = g_Dp;
+    p.dst = pl_color_space_srgb;
+    p.quad = false;
+    p.target = real;
+    const bool okReal = xryuv::drawReal(p, xryuv::makeSrc(&cur.f, w, h), 0, 0) == nullptr;
+    const uint16_t flowHalf[2] = {xrflat::floatToHalf(-8.0f / static_cast<float>(w)), xrflat::floatToHalf(0.0f)};
+    pl_tex flow = upload(1, 1, 2, flowHalf, PL_FMT_FLOAT, 16);
+    xryuv::Src src = xryuv::makeSrc(&cur.f, w, h);
+    // 向量＝上一張位置 − 這一張位置：內容往右移 8 px/向量間隔，k=0.5 要往右 4 px（整數）
+    xryuv::Synth y;
+    y.flow = flow;
+    y.fast = true;
+    y.k = 0.5f;
+    y.zedge = 0.0f;
+    y.deblur = false;
+    p.target = out;
+    y.mono = true;
+    const bool okMono = okReal && flow != nullptr && xryuv::drawSynth(p, src, 0, 1, 0, y) == nullptr;
+    check(okReal && flow != nullptr && okMono, "mono: real and mono synth passes ran");
+    if (okReal && flow != nullptr && okMono) {
+        const std::vector<uint8_t> rp = read(real), mp = read(out);
+        const int shift = 4;
+        // 理想：真的那一張往右平移 4 px（邊界夾住）
+        Diff d;
+        for (int y1 = 0; y1 < h; y1++) {
+            for (int x1 = 0; x1 < w; x1++) {
+                const int sx = std::clamp(x1 - shift, 0, w - 1);
+                const size_t di = (static_cast<size_t>(y1) * w + x1) * 4, si = (static_cast<size_t>(y1) * w + sx) * 4;
+                for (int c = 0; c < 3; c++) {
+                    d.add(std::abs(static_cast<int>(mp[di + c]) - static_cast<int>(rp[si + c])));
+                }
+            }
+        }
+        const std::string ds = d.str();
+        check(d.max <= 2 && d.mean < 0.25, "mono: synthesized matches ideal shift right 4px: " + ds);
+        // 正中間 x=0.5 附近沒有接縫：和理想位移的差與全圖同一水準，且直條真的跨到中線右側
+        const int mid = w / 2;
+        Diff dc;
+        for (int y1 = 0; y1 < h; y1++) {
+            for (int x1 = mid - 10; x1 <= mid + 10; x1++) {
+                const int sx = std::clamp(x1 - shift, 0, w - 1);
+                const size_t di = (static_cast<size_t>(y1) * w + x1) * 4, si = (static_cast<size_t>(y1) * w + sx) * 4;
+                for (int c = 0; c < 3; c++) {
+                    dc.add(std::abs(static_cast<int>(mp[di + c]) - static_cast<int>(rp[si + c])));
+                }
+            }
+        }
+        const std::string dcs = dc.str();
+        const int row = h / 2;
+        const int barX = mid + 2;  // 原直條 [mid-6, mid-1] 右移 4 → [mid-2, mid+3]
+        const int bgX = mid + 10;
+        const int monoBar = mp[(static_cast<size_t>(row) * w + barX) * 4 + 1];
+        const int monoBg = mp[(static_cast<size_t>(row) * w + bgX) * 4 + 1];
+        check(dc.max <= 2 && dc.mean < 0.25 && monoBar > monoBg + 60,
+              "mono: no seam at x=0.5, displacement crosses the midline: " + dcs);
+        // 沒有 mono：仍然照原本左右半分界，跨中線的直條不應該出現在右半（舊行為不變）
+        p.target = outOld;
+        y.mono = false;
+        const bool okOld = xryuv::drawSynth(p, src, 0, 1, 0, y) == nullptr;
+        check(okOld, "mono: non-mono shader still runs");
+        if (okOld) {
+            const std::vector<uint8_t> op = read(outOld);
+            const int oldBar = op[(static_cast<size_t>(row) * w + barX) * 4 + 1];
+            const int realAtMid = rp[(static_cast<size_t>(row) * w + mid) * 4 + 1];
+            // 舊的非 mono 路徑在右半把取樣夾在右半（x=mid+2 只能取到 x=mid 那一格），所以看不到從左半跨過來的直條
+            check(std::abs(oldBar - realAtMid) <= 2 && oldBar < monoBar - 40,
+                  "mono: without mono the old half-width boundary is unchanged (no crossing)");
+        }
+        // 靜止（零向量）：mono 輸出與真的那一張逐像素相同
+        const uint16_t zeroHalf[2] = {0, 0};
+        pl_tex zero = upload(1, 1, 2, zeroHalf, PL_FMT_FLOAT, 16);
+        p.target = out;
+        y.mono = true;
+        y.flow = zero;
+        const bool okStill = zero != nullptr && xryuv::drawSynth(p, src, 0, 1, 0, y) == nullptr;
+        check(okStill, "mono: still synth pass ran");
+        if (okStill) {
+            const std::vector<uint8_t> sp = read(out);
+            Diff sd = compare(rp, sp);
+            const std::string sds = sd.str();
+            check(sd.max == 0, "mono: still frame identical to the real frame: " + sds);
+        }
+        if (zero != nullptr) {
+            pl_tex_destroy(g_Gpu, &zero);
+        }
+    }
+    if (flow != nullptr) {
+        pl_tex_destroy(g_Gpu, &flow);
+    }
+    for (pl_tex* t : {&real, &out, &outOld}) {
+        pl_tex_destroy(g_Gpu, t);
+    }
+}
+
 int main(int argc, char** argv)
 {
     bool wantBench = false;
@@ -793,6 +907,7 @@ int main(int argc, char** argv)
         testDeblur(cases[0], 720, 720, fast);
         testDeblur(cases[7], 720, 720, fast);
     }
+    testMono();
     if (wantBench) {
         bench(2160, 2160);
     }

@@ -68,7 +68,8 @@ enum class State : int {
 // 開場前就看得出來能不能補。主機答不答應要等 /launch 的回覆
 struct LaunchFacts {
     bool platformCan = true;         // 這個平台有補幀後端
-    bool headsetDesktop = false;     // 畫面顯示在頭盔裡的虛擬螢幕（那條路沒有補幀）
+    bool headsetDesktop = false;     // 畫面顯示在頭盔裡的虛擬螢幕（那條路要 headsetCan 才會補）
+    bool headsetCan = false;         // 頭盔虛擬螢幕那條路會補（§FLAT-SYNTH）
     bool vipleHost = false;
     bool hostChangesRate = false;    // 主機能在串流中改幀率（HostOutdated::canChangeRateMidStream）
     bool hostOffersVectors = false;  // 主機的能力位元 VIPLE_VR_SERVER_CAP_FLAT_FRUC_SRV
@@ -82,7 +83,7 @@ inline Reason launchBlocker(const LaunchFacts& f)
     if (!f.platformCan) {
         return Reason::ClientPlatform;
     }
-    if (f.headsetDesktop) {
+    if (f.headsetDesktop && !f.headsetCan) {
         return Reason::HeadsetDesktop;
     }
     if (f.vipleHost && !f.hostChangesRate) {

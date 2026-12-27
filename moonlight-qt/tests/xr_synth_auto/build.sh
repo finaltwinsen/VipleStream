@@ -25,3 +25,7 @@ g++ -std=c++17 -O1 -Wall -Wextra -I"${APPDIR:-$HERE/../../app}" "$HERE/swap_ring
 OUT5="$(dirname "$OUT")/timeline_test.exe"
 g++ -std=c++17 -O1 -Wall -Wextra -I"${APPDIR:-$HERE/../../app}" "$HERE/timeline_test.cpp" -o "$OUT5"
 "$OUT5"
+# §FLAT-SYNTH：平面桌面補幀的向量純邏輯（xrflatsynth.h：wantsSynth、toUv、slotK）
+OUT6="$(dirname "$OUT")/flat_synth_test.exe"
+g++ -std=c++17 -O1 -Wall -Wextra -I"${APPDIR:-$HERE/../../app}" "$HERE/flat_synth_test.cpp" -o "$OUT6"
+"$OUT6"

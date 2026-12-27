@@ -754,6 +754,30 @@ void testLaunchBlocker()
     f.platformCan = false;
     CHECK(launchBlocker(f) == Reason::ClientPlatform);
 
+    // §FLAT-SYNTH：頭盔虛擬螢幕那條路會補（headsetCan）就不再被 HeadsetDesktop 擋下
+    LaunchFacts h;
+    h.vipleHost = h.hostChangesRate = h.hostOffersVectors = true;
+    h.headsetDesktop = true;
+    h.headsetCan = true;
+    CHECK(launchBlocker(h) == Reason::NoReason);
+    h.hostChangesRate = false;
+    CHECK(launchBlocker(h) == Reason::HostTooOld);
+    h.hostChangesRate = true;
+    h.hostOffersVectors = false;
+    CHECK(launchBlocker(h) == Reason::HostUnsupported);
+    h.hostOffersVectors = true;
+    h.yuv444 = true;
+    CHECK(launchBlocker(h) == Reason::Yuv444);
+    h.platformCan = false;
+    CHECK(launchBlocker(h) == Reason::ClientPlatform);
+    // headsetCan 只影響頭盔桌面那一條：其他場次傳 true 也不會改變原本判斷
+    LaunchFacts otherHeadset;
+    otherHeadset.vipleHost = otherHeadset.hostChangesRate = otherHeadset.hostOffersVectors = true;
+    otherHeadset.headsetCan = true;
+    CHECK(launchBlocker(otherHeadset) == Reason::NoReason);
+    otherHeadset.headsetDesktop = true;
+    CHECK(launchBlocker(otherHeadset) == Reason::NoReason);
+
     // 不是 VipleStream 的主機沒有版號，不能說它太舊
     LaunchFacts other;
     CHECK(launchBlocker(other) == Reason::HostUnsupported);

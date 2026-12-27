@@ -7,6 +7,7 @@
 #include "frucsrvtriple.h"  // §FRUC-SRV-3X
 #include "frucpresentpace.h"  // §REVIEW-1224 P6-1
 #include "video/flatmvstore.h"  // §FLAT-FRUC-SRV
+#include "settings/defaultbitrate.h"  // §FLAT-SYNTH：頭盔一律兩倍，不讀存的三倍
 #include "flatmlpolicy.h"        // §FLAT-ML／§FLAT-REPAIR-TS
 #include "displaymodepolicy.h"   // §STALL-MODESET
 #include "inputstallpolicy.h"    // §LOGFIX-1215 LD-040
@@ -1088,6 +1089,19 @@ void vrTestHzStop()
     }
 }
 }  // namespace
+
+// §FLAT-SYNTH（2026-12-27）：頭盔虛擬螢幕的平面串流（DT_XR_DESKTOP），這條路會補幀。
+// 不含 NetBench、--vr-host-action 的主機操作場次與 Android（Android 頭盔不補）。
+static bool isHeadsetDesktopSession(const StreamingPreferences* prefs)
+{
+#if defined(HAVE_OPENXR) && defined(HAVE_XR_VIDEO) && !defined(Q_OS_ANDROID)
+    return prefs->displayTarget == StreamingPreferences::DT_XR_DESKTOP &&
+           !NetBench::config().active() && !VrHostHold::childMode();
+#else
+    Q_UNUSED(prefs);
+    return false;
+#endif
+}
 
 // §VR-10BIT：要不要向 host 要 10-bit 的格式。一般串流看「HDR」設定；PCVR 沒有 HDR，10-bit 只是編碼精度，
 // 由自己的設定（vr10bit）決定——HDR 開著不會讓 PCVR 變成 10-bit，反過來也不會。
@@ -3008,6 +3022,9 @@ bool Session::initialize(QQuickWindow* qtWindow)
     FlatMv::setPlanned(false);
     FlatMv::setDropReason(FrucSession::Reason::NoReason);
     FlatMv::setExpected(false, -1);
+    // §FLAT-SYNTH：行程層級；其他場次一定要設回 false（上一場可能也是頭盔場次）
+    const bool headsetSession = isHeadsetDesktopSession(m_Preferences);
+    FlatMv::setHeadset(headsetSession);
     m_RelayOverWebSocket = false;
     m_BitrateVrKbps = 0;
     decideBitrateFollowsDefault();
@@ -3232,6 +3249,7 @@ bool Session::initialize(QQuickWindow* qtWindow)
         frucFacts.platformCan = false;  // Android（Quest）有 libplacebo，但沒有編會補幀的 vkfruc.cpp
 #endif
         frucFacts.headsetDesktop = m_Preferences->displayTarget == StreamingPreferences::DT_XR_DESKTOP;
+        frucFacts.headsetCan = headsetSession;  // §FLAT-SYNTH：頭盔虛擬螢幕這條路會補
         // §FRUC-444-FULLFPS（2026-11-12）：4:4:4 的畫面由 libplacebo 顯示，那條路沒有補幀。
         // §REVIEW-1215 R057：不修——這裡只看 host 有沒有任何一種 4:4:4，是刻意取捨（談不到 4:4:4 也維持全幀）；
         // 改成依實際談到的 codec 判斷要動 /launch 前的 fps 與碼率決定，沒有實測。
@@ -3252,8 +3270,11 @@ bool Session::initialize(QQuickWindow* qtWindow)
             // §FRUC-FPS-FLOOR（2026-12-13）：3 倍與 2 倍的下限都在 frucfpspolicy.h。2 倍會讓 host 低於 30 fps、
             // 螢幕又跟得上時，改請 host 送完整畫面 fps（補幀照樣每張真實畫面配一張內插，顯示加倍），
             // 不再要 15 fps（12-12 匿名 log 推論：設定 30 fps 加補幀時向 host 要的是 15 fps；未經原始 log 證實）
+            // §FLAT-SYNTH：頭盔場次一律兩倍（不讀使用者存的三倍）；真正的面板更新率要等 XrContext bring-up 後
+            // 由 applyXrDesktopAutoFps 量，這裡只是暫定的規劃
+            const bool tripleWanted = headsetSession ? false : m_Preferences->vkfrucEnableTriple;
             const FrucSrvTriple::SessionFpsPlan frucPlan =
-                FrucSrvTriple::planSessionFps(m_OriginalFps, displayHz, m_Preferences->vkfrucEnableTriple);
+                FrucSrvTriple::planSessionFps(m_OriginalFps, displayHz, tripleWanted);
             FlatMv::setPlanned(true);
             m_StreamConfig.fps = frucPlan.serverFps;
             // §RES-BITRATE（C08）：host 送完整幀率時預設碼率不砍半
@@ -3263,20 +3284,26 @@ bool Session::initialize(QQuickWindow* qtWindow)
                         "(UI %d fps target ÷ %dx FRUC, display=%dHz, reason: %s)",
                         m_StreamConfig.fps, m_OriginalFps, frucPlan.ratio,
                         displayHz, FrucFpsPolicy::reasonText(frucPlan.reason));
-            // §REVIEW-1224 P6-1：螢幕實際是 179.8 Hz、主機照整數 90 fps 送時，補幀後每秒多出 0.2 張沒有更新可用，
-            // 送出佇列慢慢填滿（多等好幾格更新），再由 Pacer 丟掉真實畫面。把實際能亮的速度告訴主機。
-            // 串流視窗還沒建立，用這時的螢幕；之後換到別的螢幕或模式，最多差 1%，等於主機少送一點點。
-            const double exactHz = StreamUtils::getExactDisplayRefreshRate(
-                testWindow, m_QtWindow != nullptr ? m_QtWindow->screen() : nullptr);
-            const int presentsPerFrame = frucPlan.tripleActive ? 3 : 2;  // 請主機送全幀時（ratio=1）仍是補成兩倍
-            m_StreamConfig.clientRefreshRateX100 =
-                FrucPresentPace::captureFpsX100(exactHz, presentsPerFrame, m_StreamConfig.fps);
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-FRUC] display %.3f Hz, %d presents per host frame -> capture rate hint %d.%02d fps%s",
-                        exactHz, presentsPerFrame,
-                        m_StreamConfig.clientRefreshRateX100 / 100, m_StreamConfig.clientRefreshRateX100 % 100,
-                        m_StreamConfig.clientRefreshRateX100 > 0 ? "" :
-                        (exactHz > 0.0 ? " (not needed)" : " (exact refresh rate unknown)"));
+            if (headsetSession) {
+                // §FLAT-SYNTH：面板更新率還沒量到，暫定值不送 capture rate hint
+                m_StreamConfig.clientRefreshRateX100 = 0;
+            }
+            else {
+                // §REVIEW-1224 P6-1：螢幕實際是 179.8 Hz、主機照整數 90 fps 送時，補幀後每秒多出 0.2 張沒有更新可用，
+                // 送出佇列慢慢填滿（多等好幾格更新），再由 Pacer 丟掉真實畫面。把實際能亮的速度告訴主機。
+                // 串流視窗還沒建立，用這時的螢幕；之後換到別的螢幕或模式，最多差 1%，等於主機少送一點點。
+                const double exactHz = StreamUtils::getExactDisplayRefreshRate(
+                    testWindow, m_QtWindow != nullptr ? m_QtWindow->screen() : nullptr);
+                const int presentsPerFrame = frucPlan.tripleActive ? 3 : 2;  // 請主機送全幀時（ratio=1）仍是補成兩倍
+                m_StreamConfig.clientRefreshRateX100 =
+                    FrucPresentPace::captureFpsX100(exactHz, presentsPerFrame, m_StreamConfig.fps);
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-FRUC] display %.3f Hz, %d presents per host frame -> capture rate hint %d.%02d fps%s",
+                            exactHz, presentsPerFrame,
+                            m_StreamConfig.clientRefreshRateX100 / 100, m_StreamConfig.clientRefreshRateX100 % 100,
+                            m_StreamConfig.clientRefreshRateX100 > 0 ? "" :
+                            (exactHz > 0.0 ? " (not needed)" : " (exact refresh rate unknown)"));
+            }
         }
     }
     // §REVIEW-1104：算出的 server fps <= 0 時（含主動補幀整除變 0 或被動／直通偏好本身 <= 0）拒絕開串流
@@ -3597,7 +3624,8 @@ bool Session::initialize(QQuickWindow* qtWindow)
     // PyroWave 的不拿：那種格式本來就不補幀，選到之後會改收完整幀率。
     {
         const int noUpload = VIDEO_FORMAT_MASK_10BIT & ~VIDEO_FORMAT_MASK_PYROWAVE;
-        if (FlatMv::planned() && (m_SupportedVideoFormats & noUpload)) {
+        // §FLAT-SYNTH：頭盔場次不套用（頭盔自己會先轉成 8-bit sRGB 再補）
+        if (FlatMv::planned() && !FlatMv::headset() && (m_SupportedVideoFormats & noUpload)) {
             m_SupportedVideoFormats.removeByMask(noUpload);
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-FRUC-SRV] Linux server-assisted backend uploads 8-bit frames; "
@@ -4776,13 +4804,94 @@ void Session::resolveAutoDisplayMode()
 }
 
 // §H.4-AUTO：XR 桌面自動更新率。XrContext 在 startConnectionAsync（/launch 之前）才 bring-up，
-// 所以更新率要在這裡、/launch 之前才換成 runtime 實際值。這一場真的在補幀（m_BitrateFruc）時不動
-// （server fps 已依 UI fps 折半）。偏好開著但 4:4:4 走全幀時不能早退。
+// 所以更新率要在這裡、/launch 之前才換成 runtime 實際值。
+// §FLAT-SYNTH（2026-12-27）：頭盔場次（FlatMv::planned()）連手動幀率也量，用 planHeadsetFps 重算；
+// 補不了就設回完整幀率再放棄。非補幀的自動流程行為不變。
 void Session::applyXrDesktopAutoFps()
 {
 #ifdef HAVE_OPENXR
-    if (m_Preferences->displayTarget != StreamingPreferences::DT_XR_DESKTOP || m_VrRequested ||
-        !m_Preferences->effectiveAutoFps() || m_XrContext == nullptr) {
+    if (m_Preferences->displayTarget != StreamingPreferences::DT_XR_DESKTOP || m_VrRequested) {
+        return;
+    }
+    const bool headsetPlan = FlatMv::planned();
+    if (!headsetPlan && (!m_Preferences->effectiveAutoFps() || m_XrContext == nullptr)) {
+        return;
+    }
+    if (headsetPlan) {
+        int hostHz = 0;
+        // §REVIEW-1215 R057：同 resolveAutoDisplayMode，能力旗標與 displayModes 一起在讀鎖內複製。
+        bool hostSwitchable = false;
+        QVector<NvDisplayMode> hostModesCopy;  // §REVIEW-1111（第二輪）：鎖內複製再走訪
+        {
+            QReadLocker computerLock(&m_Computer->lock);
+            hostSwitchable = !m_Computer->isNvidiaServerSoftware && m_Computer->displayModeSwitchable;
+            if (hostSwitchable) {
+                hostModesCopy = m_Computer->displayModes;
+            }
+        }
+        if (hostSwitchable) {
+            int hostW = 0, hostH = 0;
+            for (const NvDisplayMode &mode : std::as_const(hostModesCopy)) {
+                // §REVIEW-1119：同 resolveAutoDisplayMode，不採用細長模式與不合理的更新率。
+                if (!usableHostDisplayMode(mode.width, mode.height) ||
+                        mode.refreshRate < 20 || mode.refreshRate > 1000) {
+                    continue;
+                }
+                const long long area = (long long)mode.width * mode.height;
+                if (area > (long long)hostW * hostH || (area == (long long)hostW * hostH && mode.refreshRate > hostHz)) {
+                    hostW = mode.width;
+                    hostH = mode.height;
+                    hostHz = mode.refreshRate;
+                }
+            }
+        }
+        const int userFps = m_Preferences->effectiveAutoFps() ? 0 : m_Preferences->fps;
+        const bool canMeasure = m_XrContext != nullptr && m_XrContext->video() != nullptr;
+        const float measured = canMeasure ? m_XrContext->waitRefreshHz(3000) : 0.0f;
+        const FrucSrvTriple::HeadsetPlan plan = FrucSrvTriple::planHeadsetFps(measured, hostHz, userFps);
+        char userText[32];
+        if (userFps > 0) {
+            snprintf(userText, sizeof(userText), "%d", userFps);
+        }
+        else {
+            snprintf(userText, sizeof(userText), "auto");
+        }
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-FLAT-SYNTH] plan: panel %.2f Hz, host max %d, user %s -> host %d fps, full %d (interpolate=%d)",
+                    (double)measured, hostHz, userText, plan.hostFps, plan.fullFps, plan.interpolate ? 1 : 0);
+        if (plan.interpolate) {
+            m_OriginalFps = plan.fullFps;
+            m_StreamConfig.fps = plan.hostFps;
+            m_BitrateFruc = true;
+            m_StreamConfig.clientRefreshRateX100 = FrucPresentPace::captureFpsX100(measured, 2, plan.hostFps);
+            refreshSessionBitrate("XR desktop auto fps");
+        }
+        else {
+            // 不成立：先把畫面幀率設成完整幀率，再放棄補幀（dropInterpolation 會把 m_StreamConfig.fps 設成它）
+            if (plan.fullFps > 0) {
+                m_OriginalFps = plan.fullFps;
+            }
+            bool notify = true;
+            if (measured > 0.0f) {
+                const int panel = static_cast<int>(std::lround(measured));
+                const int half = panel / 2;
+                const bool panelOk = (panel % 2) == 0 && half >= 45 && (hostHz <= 0 || hostHz >= half);
+                if (panelOk && userFps > 0 && userFps < half) {
+                    notify = false;  // 手動幀率太低，不是頭盔面板的問題
+                }
+            }
+            if (!canMeasure) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-FLAT-SYNTH] cannot measure the headset panel (xr=%s video=%s) - receiving the full frame rate",
+                            m_XrContext != nullptr ? "ok" : "missing",
+                            m_XrContext != nullptr && m_XrContext->video() != nullptr ? "ok" : "missing");
+            }
+            else if (!(measured > 0.0f)) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-FLAT-SYNTH] headset panel refresh rate unknown - receiving the full frame rate");
+            }
+            dropInterpolation(FrucSession::Reason::HeadsetDesktop, notify);
+        }
         return;
     }
     const float measured = m_XrContext->waitRefreshHz(3000);
@@ -4821,15 +4930,6 @@ void Session::applyXrDesktopAutoFps()
         if (hostHz > 0 && fps > hostHz) {
             fps = hostHz;
         }
-    }
-    // 審查 11-21：早退看這一場是不是真的在補幀，不看偏好。4:4:4＋補幀偏好開著時 host 送的是全幀
-    // （m_BitrateFruc 為 false），暫定的 SDL 更新率仍要換成 runtime，否則頭盔 120 Hz 會停在 60。
-    // §REVIEW-1215 R057：不修——補幀開啟時依實測更新率重算 server fps 會改變送給 host 的 fps 與碼率，沒有頭盔實測
-    if (m_BitrateFruc) {
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-RES] auto fps (XR desktop): runtime %.2f Hz, FRUC on - keeping server fps %d",
-                    (double)measured, m_StreamConfig.fps);
-        return;
     }
     if (fps == m_StreamConfig.fps) {
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
@@ -4879,15 +4979,20 @@ void Session::decideBitrateFollowsDefault()
     const bool looksDefault = m_Preferences->bitrateLooksDefault();
     m_BitrateFollowsDefault = looksDefault;
     if (!looksDefault) {
+        // §FLAT-SYNTH：頭盔場次一律兩倍，這裡印的預設也不讀使用者存的三倍
+        const int shownDefault = FlatMv::headset()
+            ? DefaultBitrate::forSettings(m_Preferences->width, m_Preferences->height, m_Preferences->fps,
+                                          m_Preferences->enableYUV444, m_Preferences->enableFrameInterpolation, false)
+            : StreamingPreferences::getDefaultBitrate(m_Preferences->width, m_Preferences->height, m_Preferences->fps,
+                                                      m_Preferences->enableYUV444,
+                                                      m_Preferences->enableFrameInterpolation);
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-RES] bitrate: autoAdjustBitrate is on but the stored %d kbps is not the default of the saved mode "
                     "(%dx%d@%d yuv444=%d fruc=%d -> %d kbps) - keeping it as a user setting "
                     "(press \"Use Default\" in settings to follow the default again)",
                     m_Preferences->bitrateKbps, m_Preferences->width, m_Preferences->height, m_Preferences->fps,
                     (int)m_Preferences->enableYUV444, (int)m_Preferences->enableFrameInterpolation,
-                    StreamingPreferences::getDefaultBitrate(m_Preferences->width, m_Preferences->height, m_Preferences->fps,
-                                                            m_Preferences->enableYUV444,
-                                                            m_Preferences->enableFrameInterpolation));
+                    shownDefault);
     }
 }
 
@@ -4909,8 +5014,15 @@ void Session::refreshSessionBitrate(const char* why)
         source = "VR";
     }
     else if (m_BitrateFollowsDefault) {
-        kbps = StreamingPreferences::getDefaultBitrate(m_StreamConfig.width, m_StreamConfig.height, m_OriginalFps,
-                                                       m_BitrateYuv444, m_BitrateFruc);
+        if (FlatMv::headset()) {
+            // §FLAT-SYNTH：頭盔場次一律兩倍，不讀使用者存的三倍
+            kbps = DefaultBitrate::forSettings(m_StreamConfig.width, m_StreamConfig.height, m_OriginalFps,
+                                               m_BitrateYuv444, m_BitrateFruc, false);
+        }
+        else {
+            kbps = StreamingPreferences::getDefaultBitrate(m_StreamConfig.width, m_StreamConfig.height, m_OriginalFps,
+                                                           m_BitrateYuv444, m_BitrateFruc);
+        }
         source = "default";
     }
     else {
@@ -4955,9 +5067,10 @@ static QString interpolationNotice(FrucSession::Reason reason)
         return Session::tr("This device is too slow for frame interpolation. Receiving the full frame rate instead.");
     case Reason::CannotKeepUp:
         return Session::tr("This device cannot keep up. Frame interpolation is off for this session.");
+    case Reason::HeadsetDesktop:
+        return Session::tr("Frame interpolation needs a headset refresh rate of at least 90 Hz. Receiving the full frame rate instead.");
     case Reason::NoReason:
     case Reason::UserPaused:
-    case Reason::HeadsetDesktop:
         break;
     }
     return QString();
@@ -4987,11 +5100,18 @@ QByteArray Session::takeInterpolationNotice()
     }
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-FRUC] showing the frame interpolation notice (reason=%s)",
                 FrucSession::reasonCode(reason));
+#ifdef HAVE_OPENXR
+    // §FLAT-SYNTH：頭盔上看不到疊層，改用 XR 提示（主迴圈，和既有 showToast 用法一致）
+    if (FlatMv::headset() && m_XrContext != nullptr) {
+        m_XrContext->showToast(text, 6000);
+        return QByteArray();
+    }
+#endif
     return text.toUtf8();
 }
 
 // §FRUC-SESSION：4:4:4、PyroWave、不支援的主機、主機拒絕……補不了的場次一律收完整幀率，不留在半幀又沒有補。
-void Session::dropInterpolation(FrucSession::Reason reason)
+void Session::dropInterpolation(FrucSession::Reason reason, bool notify)
 {
     m_StreamConfig.fps = m_OriginalFps;
     m_StreamConfig.clientRefreshRateX100 = 0;  // 照補幀的幀率算的，完整幀率用不到
@@ -5006,7 +5126,9 @@ void Session::dropInterpolation(FrucSession::Reason reason)
                 "[VIPLE-FRUC] not interpolating this session (reason=%s): asking the host for the full %d fps",
                 FrucSession::reasonCode(reason), m_StreamConfig.fps);
     refreshSessionBitrate("no frame interpolation");
-    notifyInterpolation(reason);
+    if (notify) {
+        notifyInterpolation(reason);
+    }
 }
 
 // 向量包裝方式跟編碼有關（server 的 flatFrucSrvCodec：0＝H.264、1＝HEVC、2＝AV1，其他主機會拒絕）
@@ -5022,9 +5144,11 @@ QString Session::interpolationLaunchQuery() const
     if (!FlatMv::planned()) {
         return QString();
     }
+    // §FLAT-SYNTH：頭盔場次一律兩倍（不讀使用者存的三倍）
+    const int ratio = FlatMv::headset() ? 2 : FrucSrvTriple::launchRatio(m_OriginalFps, m_StreamConfig.fps);
     return QStringLiteral("&flatFrucSrv=1&flatFrucSrvCodec=%1&flatFrucSrvRatio=%2")
         .arg(flatFrucCodec(m_StreamConfig.supportedVideoFormats))
-        .arg(FrucSrvTriple::launchRatio(m_OriginalFps, m_StreamConfig.fps));
+        .arg(ratio);
 }
 
 void Session::applyInterpolationReply(const QString& response)
@@ -5737,7 +5861,9 @@ void Session::toggleFRUC()
     if (m_VideoDecoder) {
         auto* ffmpegDecoder = dynamic_cast<FFmpegVideoDecoder*>(m_VideoDecoder);
         if (ffmpegDecoder) {
-            auto* renderer = ffmpegDecoder->getBackendRenderer();
+            // §FLAT-SYNTH：頭盔場次的補幀在 frontend（XrRenderer），不是 backend
+            auto* renderer = FlatMv::headset() ? ffmpegDecoder->getFrontendRenderer()
+                                               : ffmpegDecoder->getBackendRenderer();
             if (renderer) {
                 renderer->toggleFRUC();
             }
@@ -5889,6 +6015,9 @@ bool Session::createXrContext(bool isRebuild, QString* error)
     Q_UNUSED(isRebuild)
     XrContext::Options xo;
     xo.pcvr = m_XrPcvr;  // M4a R1
+    // §FLAT-SYNTH（2026-12-27）：頭盔虛擬螢幕的平面串流補幀（PCVR 不走這條）
+    xo.flatSynth = !m_XrPcvr && FlatMv::planned() && FlatMv::headset();
+    xo.onFlatDecision = [this](const FlatMv::FrameDecision& d) { applyFrucDecision(d); };
     // M4a 收尾：PCVR 明確要求更新率（偏好 vrRefreshHz；0＝預設，取 runtime 列出的最高值，否則取最接近的）
     xo.preferredRefreshHz = !m_XrPcvr                         ? 0.0f
                             : m_Preferences->vrRefreshHz > 0 ? static_cast<float>(m_Preferences->vrRefreshHz)

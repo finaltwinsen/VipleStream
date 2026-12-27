@@ -62,6 +62,7 @@
 #include "xrexit.h"        // §XR-EXIT-PREP：結束前空幀與逾時的判斷（header-only，不依賴 OpenXR）
 #include "xrinput.h"
 #include "streaming/transitiontips.h"  // §TIPS：LoadingGate（載入畫面的提示什麼時候收掉）
+#include "streaming/video/flatmvstore.h"  // §FLAT-SYNTH：主機向量補幀的決定（FrameDecision）
 #include "xrintro.h"       // §VR-DUAL-INTRO：一卡一眼的過場畫面（header-only，只用 QImage／QPainter）
 #include "xrkbplace.h"     // §VR-KBD-REMEMBER：VR 串流虛擬鍵盤記住的位置（header-only，不依賴 OpenXR）
 #include "xrlatchstats.h"  // §VR-LDIAG：xrlatch::Classifier（header-only，不依賴 OpenXR）
@@ -169,6 +170,10 @@ public:
         bool pcvrTrackRelock = false;
         // 2026-10-08（§VR-SYNTH）：PCVR 半速串流時，沒有新影像的那一格顯示合成影像（見 XrVideo::renderSynth）
         bool pcvrSynth = false;
+        // §FLAT-SYNTH（2026-12-27）：頭盔虛擬螢幕（平面桌面）用主機向量補幀。非 PCVR／非播放器才成立（見 xrcontext.cpp）。
+        // onFlatDecision：FlatMv 狀態機每張真實影像的決定（要求主機改幀率、提示等）交給 Session。
+        bool flatSynth = false;
+        std::function<void(const FlatMv::FrameDecision&)> onFlatDecision;
         // §VR-SYNTH-AUTO（2026-12-05）：備妥——這一場是「自動」（全速、網路不穩時降半速，pcvrRateAuto），降到半速的那一段
         // 自動補出中間那一格、升回全速就停（xrrate::SynthGate，frame thread 在 pcvrRateSlot 判斷）。全速時什麼都不多做：
         // 影像的配置、緩衝、relatch、等待都和沒有這個選項時一樣。pcvrSynth（開場就選半速並補幀）開著時不用它
@@ -1074,6 +1079,14 @@ private:
     bool m_TimeConvQpc = false;
     bool nowXrTime(XrTime* out) const;
     void pcvrAfterWaitFrame(XrTime predictedDisplayTime, uint64_t periodNs);
+    // §FLAT-SYNTH：顯示格點（與 pcvrAfterWaitFrame 共用；PCVR 行為不變）
+    struct DisplayGridTiming {
+        uint64_t steadyNow = 0;
+        int64_t ahead = 0;
+        bool exact = false;
+    };
+    DisplayGridTiming calcDisplayGrid(XrTime predictedDisplayTime, uint64_t periodNs) const;
+    void applyVideoDisplayGrid(const DisplayGridTiming& t, uint64_t periodNs);
     void pcvrTrackPhaseStep(std::vector<uint32_t>& mtpUs, uint64_t periodNs);
     bool buildProjection(XrSwapchain swapchain, const XrRect2Di& rect, const float renderRot[4], const float renderPos[3],
                          uint32_t echoSampleId, XrCompositionLayerProjection* proj,

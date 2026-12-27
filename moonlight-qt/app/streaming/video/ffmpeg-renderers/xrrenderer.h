@@ -46,6 +46,11 @@ public:
     virtual bool testRenderFrame(AVFrame* frame) override;
     virtual bool isPixelFormatSupported(int videoFormat, AVPixelFormat pixelFormat) override;
     virtual int getRendererAttributes() override;
+    // §FLAT-SYNTH（2026-12-27）：頭盔虛擬螢幕的主機向量補幀（實際繪製在 XrVideo 的 render thread）
+    virtual bool isFRUCActive() const override;
+    virtual bool canInterpolate() const override;
+    virtual const char* getFRUCBackendName() const override;
+    virtual void toggleFRUC() override;
 
     // FFmpegVideoDecoder 用：這個 frontend 能否用（XrContext 有影像路徑且沒被標成不可用）
     static bool available(XrContext* xr);

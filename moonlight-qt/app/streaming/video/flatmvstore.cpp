@@ -45,6 +45,7 @@ uint32_t g_WinLowConf = 0;
 
 // §FRUC-SESSION：這一場的補幀狀態機。鎖保護 g_Machine、g_HostFpsChanges；狀態、原因另外存一份給不拿鎖的地方讀
 std::atomic<bool> g_Planned{false};
+std::atomic<bool> g_Headset{false};  // §FLAT-SYNTH：行程層級，這一場畫在頭盔虛擬螢幕
 std::atomic<int> g_DropReason{static_cast<int>(FrucSession::Reason::NoReason)};
 std::mutex g_SessionLock;
 FrucSession::Machine g_Machine;
@@ -146,6 +147,8 @@ void setExpected(bool expected, int codec)
 }
 
 bool expected() { return g_Expected.load(std::memory_order_relaxed); }
+void setHeadset(bool headset) { g_Headset.store(headset, std::memory_order_relaxed); }
+bool headset() { return g_Headset.load(std::memory_order_relaxed); }
 void noteFrucGpuMs(double ms)
 {
     if (ms > 0.0 && ms < 1000.0) {

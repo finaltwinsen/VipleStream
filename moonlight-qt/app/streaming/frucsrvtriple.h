@@ -2,6 +2,7 @@
 // 不依賴 Qt／SDL／Vulkan，單元測試在 moonlight-qt/tests/fruc_srv_triple。
 #pragma once
 
+#include <cmath>
 #include <cstdint>
 
 #include "frucfpspolicy.h"
@@ -116,6 +117,48 @@ struct HostRatioTracker {
         return target;
     }
 };
+
+// §FLAT-SYNTH（2026-12-27）：頭盔虛擬螢幕的平面串流。主機送面板更新率的一半並附動態向量，
+// 頭盔由最新一張往前推補出中間那一格。兩倍、panel/2 至少 45 fps（72 Hz 面板收完整幀率）。純邏輯，單元測試在 moonlight-qt/tests/fruc_srv_triple。
+struct HeadsetPlan {
+    bool interpolate = false;
+    int hostFps = 0;
+    int fullFps = 0;
+};
+
+// panelHz：量到的面板更新率（0＝量不到）；hostMaxHz：主機可切換的最高更新率（0＝不知道）；
+// userFps：手動幀率（0＝自動）。panelHz <= 0 回兩個 0，呼叫端維持原值。
+inline HeadsetPlan planHeadsetFps(double panelHz, int hostMaxHz, int userFps)
+{
+    HeadsetPlan out;
+    if (!(panelHz > 0.0)) {
+        return out;
+    }
+    const int panel = static_cast<int>(std::lround(panelHz));
+    if (panel <= 0) {
+        return out;
+    }
+    const int half = panel / 2;
+    const bool even = (panel % 2) == 0;
+    const bool hostOk = hostMaxHz <= 0 || hostMaxHz >= half;
+    const bool userOk = userFps <= 0 || userFps >= half;
+    if (even && half >= 45 && hostOk && userOk) {
+        out.interpolate = true;
+        out.hostFps = half;
+        out.fullFps = panel;
+        return out;
+    }
+    int full;
+    if (userFps > 0) {
+        full = userFps;
+    }
+    else {
+        full = (hostMaxHz > 0 && hostMaxHz < panel) ? hostMaxHz : panel;
+    }
+    out.hostFps = full;
+    out.fullFps = full;
+    return out;
+}
 
 struct WarpPass {
     float t = 0.5f;

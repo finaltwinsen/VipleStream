@@ -47,6 +47,8 @@ public:
     virtual bool notifyWindowChanged(PWINDOW_STATE_CHANGE_INFO info) override;
 
     virtual IFFmpegRenderer* getBackendRenderer();
+    // §FLAT-SYNTH：頭盔場次的補幀前端（XrRenderer）；切換補幀要叫它
+    virtual IFFmpegRenderer* getFrontendRenderer();
 
     // §DEC-NOMEM：主執行緒在刪掉這個實例之前讀。解碼執行緒寫。
     struct NomemFacts {

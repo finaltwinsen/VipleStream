@@ -42,6 +42,10 @@ struct Stats {
 void setExpected(bool expected, int codec);
 bool expected();
 
+// §FLAT-SYNTH：這一場畫在頭盔虛擬螢幕（行程層級，session 開始時設）
+void setHeadset(bool headset);
+bool headset();
+
 // 最近的每幀補幀 GPU 時間（ms，繪製執行緒寫、浮層讀）
 void noteFrucGpuMs(double ms);
 double frucGpuMs();
