@@ -372,20 +372,115 @@ namespace xrsynth {
         }
     };
 
-    // ---------------------------------------------------------------- §VR-SRVMV-PAUSE（2026-12-20）
+    // ---------------------------------------------------------------- §VR-SRVMV-AUTO（2026-12-27；接 §VR-SRVMV-PAUSE，2026-12-20）
     //
-    // 「自動」收過主機的向量之後就只用主機的，頭盔不再自己估（比較耗電）。但主機停用（停用標記，約 60 秒）、或向量不再來
-    // （標記掉了、主機的估計器開不起來）時，頭盔要改回自己估：原本單顯卡這時只剩轉頭重投影，60 秒裡手和球都沒有補幀。
-    // 雙顯卡 2.1.62 起就是這樣，單顯卡改成同一條規則。向量再來時馬上改回用主機的。
-    // 明確選 server 模式的不走這裡（XrVideo::serverMvOnly 先回 true），照舊只有重投影。
+    // 「自動」收過主機的向量之後就只用主機的，頭盔不再自己估（比較耗電）。主機停用（停用標記，約 60 秒）時不能等：
+    // XrVideo::serverMvOnly() 先看 m_SrvMvHostOff 立刻改自己估，停用標記本身不計入命中率，向量一回來就照舊用主機的。
+    // 原本「向量不再來」用時間判斷：距上次命中超過一段時間才改自己估。實測主機向量只到約兩成時不成立——零星的一張
+    // 不斷重置計時，整段期間都留在「只用主機的」，每一格都走 *skipLocal 不補（VR 半速 72 fps、面板 144 Hz、補幀「自動」：
+    // 每 10 秒該補的 720 格只補到 50～450 格；主機完全不送時反而馬上自己估、補滿 720 格）。改用幀命中率判斷：
+    // 下切看最近 kWindow 張新影像（72 fps 約 0.5 秒；開場至少 kMinSamples 張才判斷），命中率 < kDownPct 改自己估；
+    // 自己估期間要最近 kBackWindow 張（約 1 秒）命中率 ≥ kUpPct 且最後一張有命中才切回主機的（第一張主機幀才有前一張
+    // 向量可以核對，見 §VR-SYNTH-SRVREF）。70～95% 是滯後區間：用主機的不下切、自己估的不上切，避免來回切——每切一次，
+    // 頭盔自己估就缺一格上一張的縮圖、主機向量就缺一份可以核對（見 xrvideo.cpp 的結算與縮圖流程）。
+    // 開場第一次進主機模式（還沒進過時）只看最近 kWindow 張，避免向量正常時白等一秒才採用；
+    // 已經切下來過的要滿 kBackWindow 張 ≥ kUpPct 才回去。明確選 server 模式不走這裡（XrVideo::serverMvOnly 先回 true）。
+    class HostMvAutoSwitch {
+    public:
+        static constexpr int kWindow = 36;      ///< 下切判斷窗（72 fps 的 0.5 秒）：夠看出「零星到」是不是常態，又不用等太久
+        static constexpr int kMinSamples = 18;  ///< 開場最少樣本（72 fps 的 0.25 秒）：看太少就切會被開場的零星到誤判
+        static constexpr int kBackWindow = 72;  ///< 上切判斷窗（72 fps 的 1 秒）：樣本夠多才信「向量真的穩定回來了」
+        static constexpr int kDownPct = 70;     ///< 最近 kWindow 張命中率低於此值 → 改自己估（兩成命中時主機路補不到一半的格）
+        /// 切回主機的之後這麼多張以內（72 fps 的 30 秒）又切下來＝自己估時看起來都有到、真的要用時卻來不及：
+        /// 下一次等的張數加倍（上限 kMaxHold，約 1 分鐘），不要每一兩秒來回切
+        static constexpr uint32_t kFlapFrames = 2160;
+        static constexpr uint32_t kMaxHold = 4320;
+        static constexpr int kUpPct = 95;       ///< 命中率高於此值才改回用主機的（低於此值自己估的畫面連續得多）
+        enum class Mode : uint8_t { Local, HostOnly };
+        /// 一張新影像結算後的結果。Skip＝不計入（重送幀、主機停用標記、RESET；由呼叫端分類）
+        enum class Sample : uint8_t { Hit, Miss, Skip };
 
-    constexpr uint64_t kHostVectorsLostMs = 1000;  ///< 這麼久沒有任何一張帶向量＝不會再來了（半速 36 fps 也有 36 張）
+        /// 餵一張已結算的新影像幀（一張只餵一次）；回傳 true＝這次切換了模式
+        bool note(Sample s)
+        {
+            if (s == Sample::Skip) {
+                return false;
+            }
+            m_Ring[m_Count % kBackWindow] = s == Sample::Hit;
+            ++m_Count;
+            m_LastHit = s == Sample::Hit;
+            if (m_Mode == Mode::HostOnly) {
+                const int n = recentN(kWindow);
+                if (n >= kMinSamples && recentHits(n) * 100 < kDownPct * n) {
+                    m_Mode = Mode::Local;
+                    m_Hold = m_Count - m_SwitchAt < kFlapFrames ? std::min(m_Hold * 2u, kMaxHold)
+                                                                : static_cast<uint32_t>(kBackWindow);
+                    m_SwitchAt = m_Count;
+                    return true;
+                }
+                return false;
+            }
+            if (!m_LastHit) {
+                return false;  // 切回主機的第一張要有前一張的向量可核對：最後一張沒命中就先不切
+            }
+            const bool opening = !m_EverHost && m_Count < static_cast<uint32_t>(kBackWindow);
+            const int n = opening ? recentN(kWindow) : kBackWindow;
+            if (static_cast<uint32_t>(n) > m_Count || n < kMinSamples || (m_EverHost && m_Count - m_SwitchAt < m_Hold)) {
+                return false;
+            }
+            if (recentHits(n) * 100 >= kUpPct * n) {
+                m_Mode = Mode::HostOnly;
+                m_EverHost = true;
+                m_SwitchAt = m_Count;
+                return true;
+            }
+            return false;
+        }
+        Mode mode() const { return m_Mode; }
+        bool hostOnly() const { return m_Mode == Mode::HostOnly; }
+        uint32_t counted() const { return m_Count; }
+        /// 最近 window 張（至多 kBackWindow）的命中率（%）；沒有樣本回 0
+        int ratePct(int window) const
+        {
+            const int n = recentN(window);
+            return n > 0 ? recentHits(n) * 100 / n : 0;
+        }
+        void reset()
+        {
+            for (bool& b : m_Ring) {
+                b = false;
+            }
+            m_Count = 0;
+            m_Mode = Mode::Local;
+            m_LastHit = false;
+            m_EverHost = false;
+            m_Hold = static_cast<uint32_t>(kBackWindow);
+            m_SwitchAt = 0;
+        }
 
-    /// 收過主機的向量之後，這一張是不是還「只用主機的」。hostOff＝最後收到的是停用標記
-    inline bool onlyHostVectors(bool hostOff, uint64_t sinceHitMs)
-    {
-        return !hostOff && sinceHitMs <= kHostVectorsLostMs;
-    }
+    private:
+        int recentN(int window) const
+        {
+            const uint32_t w = window > 0 ? static_cast<uint32_t>(window) : 0u;
+            return static_cast<int>(std::min({w, m_Count, static_cast<uint32_t>(kBackWindow)}));
+        }
+        int recentHits(int n) const
+        {
+            const int cnt = recentN(n);
+            int hits = 0;
+            for (int i = 0; i < cnt; i++) {
+                hits += m_Ring[(m_Count - 1u - static_cast<uint32_t>(i)) % kBackWindow] ? 1 : 0;
+            }
+            return hits;
+        }
+        bool m_Ring[kBackWindow] = {};  ///< 最近 kBackWindow 張有沒有命中（環形；m_Count 只增不減，位置＝序號）
+        uint32_t m_Count = 0;           ///< 累計結算張數（Skip 不計）
+        Mode m_Mode = Mode::Local;      ///< 一開始還沒收過向量：自己估（同原本收過向量之前）
+        bool m_LastHit = false;         ///< 最後一張結算的（Skip 不動它）
+        uint32_t m_Hold = static_cast<uint32_t>(kBackWindow);  ///< 切下來之後至少幾張才可以切回去
+        uint32_t m_SwitchAt = 0;        ///< 上一次切換時的張數
+        bool m_EverHost = false;        ///< 進過主機模式沒有：開場快速採用只用在第一次
+    };
 
     // ---------------------------------------------------------------- §VR-SYNTH-SRVREF（2026-12-05 晚）
     //
