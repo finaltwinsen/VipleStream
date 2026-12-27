@@ -74,14 +74,25 @@ public:
     void reset() { *this = Clock(); }
 
     // 每次挑影像一次。predNs＝這一格的預測顯示時刻、periodNs＝顯示週期。漏掉的格照時間補上，不足一格的留到下一次（顯示迴圈跑得
-    // 比更新率快的 runtime，同一格會來兩次）；餘數慢慢放掉，預測時刻的小誤差才不會累積成多一格或少一格。更新率變了就從頭來
+    // 比更新率快的 runtime，同一格會來兩次）；餘數慢慢放掉，預測時刻的小誤差才不會累積成多一格或少一格。更新率變了就從頭來：
+    // 要連續 kOdd 次都是同一個新週期才算——漏掉一格的那一次，runtime 可能回報一個偏掉的週期，只憑一次就重來會把學到的 D 丟掉
     void onSlot(int64_t predNs, int64_t periodNs)
     {
         if (periodNs <= 0) {
             return;
         }
         if (m_Period != 0 && std::llabs(periodNs - m_Period) * 20 > m_Period) {
-            reset();
+            m_Odd = m_Odd > 0 && std::llabs(periodNs - m_OddPeriod) * 20 <= m_OddPeriod ? m_Odd + 1 : 1;
+            m_OddPeriod = periodNs;
+            if (m_Odd >= kOdd) {
+                reset();
+            }
+            else {
+                periodNs = m_Period;
+            }
+        }
+        else {
+            m_Odd = 0;
         }
         if (m_Pred != 0) {
             const double e = static_cast<double>(predNs - m_Pred) / static_cast<double>(periodNs) + m_Frac;
@@ -114,6 +125,7 @@ public:
     uint32_t downs() const { return m_Downs; }
 
 private:
+    static constexpr int kOdd = 4;         // 新週期要連續幾次才算換了更新率
     static constexpr int kWin = 144;       // 約 2 秒（72 fps）
     static constexpr int kEvery = 36;      // 約半秒看一次
     static constexpr int kRun = 2;         // 連續 2 張往同一邊走就調（原本要 14 張，追不上延遲慢慢漲落）
@@ -170,6 +182,8 @@ private:
 
     double m_Frac = 0.0;
     int64_t m_Pred = 0, m_Period = 0, m_Slot = 0, m_D = 0;
+    int64_t m_OddPeriod = 0;
+    int m_Odd = 0;
     bool m_Have = false;
     std::array<int64_t, kWin> m_Need{};
     uint64_t m_N = 0;
@@ -249,6 +263,9 @@ struct Cadence {
 
     void onShown(int64_t at, int stepShown, int64_t slot)
     {
+        if (slot < lastSlot) {
+            last = kNone;  // 時鐘從頭來過：重新起算，不然要等新的格號追過舊的才會再計數
+        }
         if (last != kNone) {
             const int64_t d = at - last, ds = slot - lastSlot;
             if (ds <= 0) {

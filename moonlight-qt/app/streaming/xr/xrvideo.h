@@ -992,7 +992,7 @@ private:
     int m_BurstKindOverride = -1;         // burstFlush 寫種類 6（續推幀的未續推版）時用
     void burstCheckFlag(bool fast);
     // dev（--vr-dump-slots，見 xrdevknobs.h）：render thread 專用。必須在 finishGpu 之前呼叫（要 libplacebo 仍持有影像）
-    struct SlotRec { int64_t pts; int step; VIPLE_VR_FRAME_META meta; };
+    struct SlotRec { int64_t pts; int step; VIPLE_VR_FRAME_META meta; float push = 0.0f; FlatMv::Field field; };
     std::vector<pl_tex> m_SlotTex;
     std::vector<SlotRec> m_SlotRecs;
     uint64_t m_SlotT0Us = 0;

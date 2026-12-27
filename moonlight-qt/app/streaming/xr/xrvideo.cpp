@@ -2889,7 +2889,7 @@ void XrVideo::slotCapture(pl_tex tex, int eyeH, int64_t pts, int step, const VIP
         return;
     }
     pl_gpu g = m_Vulkan->gpu;
-    const int ew = tex->params.w / 2;
+    const int ew = m_Config.flatSynth ? tex->params.w : tex->params.w / 2;  // 平面桌面沒有左右眼：整張
     if (m_SlotTex.empty()) {
         pl_tex_params tp = {};
         tp.w = ew / 2;
@@ -2920,25 +2920,42 @@ void XrVideo::slotCapture(pl_tex tex, int eyeH, int64_t pts, int step, const VIP
     bp.dst_rc = {0, 0, 0, bp.dst->params.w, bp.dst->params.h, 1};
     bp.sample_mode = PL_TEX_SAMPLE_LINEAR;
     pl_tex_blit(g, &bp);
-    m_SlotRecs.push_back({pts, step, meta});
+    SlotRec rec = {pts, step, meta};
+    if (m_Config.flatSynth) {
+        const bool pushed = step > 0 || m_FlatBase > 0 || m_FlatLead > 0.02f;
+        rec.push = pushed ? xrflat::pushAt(m_FlatLead, m_FlatSlotK.load(std::memory_order_relaxed), m_FlatBase + step) : 0.0f;
+        if (step == 0) {
+            rec.field = m_FlatField;
+        }
+    }
+    m_SlotRecs.push_back(std::move(rec));
 }
 
-// <路徑>.raw＝RGB888 接在一起；<路徑>.txt 每張一行：寬 高 pts 步數 方向（x y z w）位置（x y z）
+// <路徑>.raw＝RGB888 接在一起；<路徑>.txt 每張一行：寬 高 pts 步數 方向（x y z w）位置（x y z）。平面桌面每行最後多一欄＝往前推了
+// 幾個向量，另存 <路徑>.mv：每張真的影像一筆，int32 的 第幾張、格數寬、高、每格像素、影像寬、高，接著 float32 的位移（同 FlatMv::Field::xy）
 void XrVideo::slotFlush()
 {
     m_SlotDone = true;
     const QString base = QString::fromStdString(xrdev::slotDumpPath);
     QFile raw(base + QLatin1String(".raw")), idx(base + QLatin1String(".txt"));
-    const bool ok = raw.open(QIODevice::WriteOnly) && idx.open(QIODevice::WriteOnly | QIODevice::Text);
+    QFile mvs(base + QLatin1String(".mv"));
+    const bool ok = raw.open(QIODevice::WriteOnly) && idx.open(QIODevice::WriteOnly | QIODevice::Text) &&
+                    (!m_Config.flatSynth || mvs.open(QIODevice::WriteOnly));
     for (size_t i = 0; ok && i < m_SlotRecs.size(); i++) {
         const QImage img = readbackTexture(m_SlotTex[i], false, 0).convertToFormat(QImage::Format_RGB888);
         const SlotRec& r = m_SlotRecs[i];
         for (int y = 0; y < img.height(); y++) {
             raw.write(reinterpret_cast<const char*>(img.constScanLine(y)), static_cast<qint64>(img.width()) * 3);
         }
-        idx.write(QString::asprintf("%d %d %lld %d %.7f %.7f %.7f %.7f %.5f %.5f %.5f\n", img.width(), img.height(),
+        idx.write(QString::asprintf("%d %d %lld %d %.7f %.7f %.7f %.7f %.5f %.5f %.5f", img.width(), img.height(),
                                     static_cast<long long>(r.pts), r.step, r.meta.renderRot[0], r.meta.renderRot[1], r.meta.renderRot[2],
                                     r.meta.renderRot[3], r.meta.renderPos[0], r.meta.renderPos[1], r.meta.renderPos[2]).toLatin1());
+        idx.write(m_Config.flatSynth ? QString::asprintf(" %.4f\n", static_cast<double>(r.push)).toLatin1() : QByteArray("\n"));
+        if (!r.field.xy.empty()) {
+            const int32_t head[6] = {static_cast<int32_t>(i), r.field.gridW, r.field.gridH, r.field.cell, r.field.srcW, r.field.srcH};
+            mvs.write(reinterpret_cast<const char*>(head), sizeof(head));
+            mvs.write(reinterpret_cast<const char*>(r.field.xy.data()), static_cast<qint64>(r.field.xy.size() * sizeof(float)));
+        }
     }
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR] slot dump: %s, %d images", ok ? "done" : "cannot write", static_cast<int>(m_SlotRecs.size()));
     for (pl_tex& t : m_SlotTex) {

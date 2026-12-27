@@ -280,7 +280,16 @@ int main()
         c.onSlot(1000000 + 21000000, 7000000); CHECK(c.slot() == s0 + 3);
         CHECK(c.want() == kNone);
         c.onArrival(100, 0, 2); CHECK(c.want() == 100);
-        c.onSlot(5, 8333333); CHECK(c.want() == kNone);
+        // 漏一格時 runtime 回報的週期偏掉一次：照原本的週期算格數，學到的 D 與格號都留著
+        c.onSlot(1000000 + 35000000, 14000000); CHECK(c.slot() == s0 + 5); CHECK(c.want() == 102);
+        c.onSlot(1000000 + 42000000, 7000000); CHECK(c.slot() == s0 + 6); CHECK(c.want() == 103);
+        // 更新率真的換了（連續幾次都是新的週期）：從頭來；統計要跟著重新起算，不可以停在舊的格號
+        Cadence cad; cad.onShown(102, 0, c.slot() - 1); cad.onShown(103, 0, c.slot()); CHECK(cad.total == 1 && cad.even == 1);
+        int64_t p = 1000000 + 42000000;
+        for (int i = 0; i < 3; i++) { c.onSlot(p += 8333333, 8333333); CHECK(c.want() != kNone); }
+        c.onSlot(p += 8333333, 8333333); CHECK(c.want() == kNone); CHECK(c.slot() == 0);
+        cad.onShown(200, 0, c.slot());
+        c.onSlot(p += 8333333, 8333333); cad.onShown(201, 0, c.slot()); CHECK(cad.total == 2 && cad.even == 2);
         Clock f; int64_t q = 1000000; for (int i = 0; i < 2360; i++) f.onSlot(q += 4237288, 6944444);  // 迴圈每秒 236 次、更新率 144
         CHECK(f.slot() > 1420 && f.slot() < 1460);
         Clock v; q = 1000000; for (int i = 0; i < 20000; i++) v.onSlot((q += 6944900) + (i % 2) * 900000, 6944444);  // 時刻抖 ±0.9 ms
