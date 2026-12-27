@@ -17,6 +17,9 @@ export async function enterFullscreen(el) {
   }
 }
 
+/** 全螢幕時才拿得到 Esc、Alt+Tab、Win 這些鍵；Android 的 Chrome 也有（實測 Android 17），之後長按 Esc 才離開全螢幕 */
+export const lockKeys = async () => navigator.keyboard?.lock?.();
+
 /** 畫面內容在元素裡的實際位置：等比縮放時四周會有黑邊，座標要扣掉 */
 export function contentRect(r, vw, vh, fill) {
   if (fill || !vw || !vh) return { x: r.left, y: r.top, w: r.width, h: r.height };

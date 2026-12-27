@@ -143,4 +143,5 @@ export default {
   rNone: 'Zurzeit läuft kein Stream. Starten Sie ihn auf dem anderen Gerät und kehren Sie dann hierher zurück.',
   rBack: 'Zurück zu den Apps',
   rRotate: 'Drehen Sie das Smartphone quer, dann hat das Gamepad mehr Platz',
+  rKeysFull: 'Tastatur am Smartphone? Tippen Sie oben rechts auf Vollbild, damit Esc, Alt+Tab und Win an den Host gehen. Esc gedrückt halten, um das Vollbild zu verlassen.',
 };

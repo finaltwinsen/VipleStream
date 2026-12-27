@@ -143,4 +143,5 @@ export default {
   rNone: 'Nenhum streaming em andamento. Inicie no outro dispositivo e depois volte aqui.',
   rBack: 'Voltar aos aplicativos',
   rRotate: 'Vire o celular na horizontal para ter um controle mais espaçoso',
+  rKeysFull: 'Está usando um teclado com este celular? Toque em tela cheia no canto superior direito para que Esc, Alt+Tab e Win cheguem ao host. Mantenha Esc pressionado para sair da tela cheia.',
 };

@@ -143,4 +143,5 @@ export default {
   rNone: 'Obecnie nic nie jest przesyłane. Rozpocznij na drugim urządzeniu, a potem wróć tutaj.',
   rBack: 'Wróć do aplikacji',
   rRotate: 'Obróć telefon poziomo, aby kontroler był wygodniejszy',
+  rKeysFull: 'Używasz klawiatury z tym telefonem? Dotknij pełnego ekranu w prawym górnym rogu, aby Esc, Alt+Tab i Win trafiały do hosta. Przytrzymaj Esc, aby wyjść z pełnego ekranu.',
 };

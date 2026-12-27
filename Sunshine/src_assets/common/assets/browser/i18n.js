@@ -144,6 +144,7 @@ const ZH = {
   rNone: '目前沒有進行中的串流。先在另一台裝置開始，再回來這裡。',
   rBack: '回到應用程式',
   rRotate: '把手機橫過來，手把會比較好按',
+  rKeysFull: '手機接了鍵盤時，按右上角的全螢幕，Esc、Alt+Tab、Win 才會送到主機。長按 Esc 離開全螢幕。',
 };
 
 const EN = {
@@ -290,6 +291,7 @@ const EN = {
   rNone: 'Nothing is streaming right now. Start on the other device, then come back here.',
   rBack: 'Back to apps',
   rRotate: 'Turn the phone sideways for a roomier gamepad',
+  rKeysFull: 'Using a keyboard with this phone? Tap full screen at the top right so Esc, Alt+Tab and Win go to the host. Hold Esc to leave full screen.',
 };
 
 // 其他語言一種一個檔（lang/<id>.js），用到才載入；名稱寫在這裡，語言選單才不必全部載一遍。

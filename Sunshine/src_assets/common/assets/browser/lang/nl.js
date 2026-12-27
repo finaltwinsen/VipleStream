@@ -143,4 +143,5 @@ export default {
   rNone: 'Er wordt nu niets gestreamd. Start op het andere apparaat en kom dan hier terug.',
   rBack: 'Terug naar apps',
   rRotate: 'Draai je telefoon een kwartslag voor een ruimere gamepad',
+  rKeysFull: 'Gebruikt u een toetsenbord met deze telefoon? Tik rechtsboven op volledig scherm, zodat Esc, Alt+Tab en Win naar de host gaan. Houd Esc ingedrukt om volledig scherm te verlaten.',
 };

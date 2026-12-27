@@ -6,7 +6,7 @@ import { CODEC_LABEL, codecName } from './codecs.js';
 import { Gamepads } from './gamepad.js';
 import { InputGate } from './gate.js';
 import { errText, t } from './i18n.js';
-import { APPLE, SurfaceInput, enterFullscreen } from './input.js';
+import { APPLE, SurfaceInput, enterFullscreen, lockKeys } from './input.js';
 import { buildKeybar, buildTextbar } from './keybar.js';
 import { languageButton } from './lang-picker.js';
 import { LostTime } from './link.js';
@@ -208,6 +208,12 @@ function outdated(me, app) {
 }
 const NEXT = 'viple.next';
 
+// 車機剛開頁時視窗大小還沒定，只在畫清單的當下判斷會漏掉全螢幕按鈕（2.1.232 實車回報：進桌面再退出才出現）
+addEventListener('resize', () => {
+  const b = document.querySelector('.carfull');
+  if (b) b.hidden = !barVisible(metrics());
+});
+
 async function appsView() {
   loadingView();
   let list;
@@ -228,8 +234,8 @@ async function appsView() {
         h('div.who', null, icon('logo'), h('div', null, h('h1', null, host.host?.name || t('appTitle')),
           h('small', null, t('apps')))),
         h('nav', null,
-          barVisible(metrics())
-            ? h('button.btn.ghost', { type: 'button', onclick: () => location.assign(fullPageUrl(location)) }, icon('full'), t('tbFull')) : null,
+          h('button.btn.ghost.carfull', { type: 'button', hidden: !barVisible(metrics()), onclick: () => location.assign(fullPageUrl(location)) },
+            icon('full'), t('tbFull')),
           h('a.btn.ghost', { href: 'remote.html' }, icon('remote'), t('remote')),
           h('button.btn.ghost', { type: 'button', onclick: () => openSettings({ streaming: false, onLang: () => view() }) },
             icon('settings'), t('settings')),
@@ -799,8 +805,7 @@ class StreamView {
         return;
       }
       await enterFullscreen(document.documentElement);
-      // 全螢幕時才拿得到 Esc、Alt+Tab 這些鍵
-      await navigator.keyboard?.lock?.();
+      await lockKeys();
     } catch {
       // 使用者或系統拒絕
     }

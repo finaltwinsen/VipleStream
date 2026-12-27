@@ -143,4 +143,5 @@ export default {
   rNone: 'Teď se nic nestreamuje. Spusťte stream na druhém zařízení a pak se sem vraťte.',
   rBack: 'Zpět na aplikace',
   rRotate: 'Otočte telefon na šířku, gamepad bude pohodlnější',
+  rKeysFull: 'Používáte s telefonem klávesnici? Klepněte vpravo nahoře na celou obrazovku, aby Esc, Alt+Tab a Win šly do hostitele. Celou obrazovku ukončíte podržením Esc.',
 };

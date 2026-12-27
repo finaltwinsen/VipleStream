@@ -143,4 +143,5 @@ export default {
   rNone: 'Ingen strömning pågår just nu. Starta på den andra enheten och kom sedan tillbaka hit.',
   rBack: 'Tillbaka till apparna',
   rRotate: 'Vrid telefonen till liggande läge för att få mer plats för handkontrollen',
+  rKeysFull: 'Använder du ett tangentbord med telefonen? Tryck på helskärm uppe till höger så skickas Esc, Alt+Tab och Win till värden. Håll ned Esc för att lämna helskärm.',
 };

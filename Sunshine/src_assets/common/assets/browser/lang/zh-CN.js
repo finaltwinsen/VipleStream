@@ -143,4 +143,5 @@ export default {
   rNone: '当前没有正在进行的串流。请先在另一台设备上开始，再回到这里。',
   rBack: '返回应用列表',
   rRotate: '将手机横过来，手柄按键更宽敞',
+  rKeysFull: '手机接了键盘时，点右上角的全屏，Esc、Alt+Tab、Win 才会发送到主机。长按 Esc 退出全屏。',
 };

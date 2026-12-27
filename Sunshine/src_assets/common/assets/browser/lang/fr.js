@@ -143,4 +143,5 @@ export default {
   rNone: 'Aucun streaming en cours. Lancez-en un sur l’autre appareil, puis revenez ici.',
   rBack: 'Retour aux applications',
   rRotate: 'Tournez le téléphone à l’horizontale pour une manette plus confortable',
+  rKeysFull: 'Vous utilisez un clavier avec ce téléphone ? Touchez plein écran en haut à droite pour qu’Échap, Alt+Tab et Win soient envoyés à l’hôte. Maintenez Échap pour quitter le plein écran.',
 };

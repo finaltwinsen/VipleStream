@@ -143,4 +143,5 @@ export default {
   rNone: 'Hiện không có phiên phát nào. Hãy bắt đầu trên thiết bị kia rồi quay lại đây.',
   rBack: 'Quay lại ứng dụng',
   rRotate: 'Xoay ngang điện thoại để dùng tay cầm thoải mái hơn',
+  rKeysFull: 'Bạn dùng bàn phím với điện thoại này? Chạm vào toàn màn hình ở góc trên bên phải để Esc, Alt+Tab và Win được gửi tới máy chủ. Giữ Esc để thoát toàn màn hình.',
 };

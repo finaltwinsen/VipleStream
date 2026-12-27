@@ -143,4 +143,5 @@ export default {
   rNone: 'Şu anda akış yok. Diğer cihazda başlatıp buraya dönün.',
   rBack: 'Uygulamalara dön',
   rRotate: 'Oyun kolunu daha rahat kullanmak için telefonu yan çevirin',
+  rKeysFull: 'Bu telefonla klavye mi kullanıyorsunuz? Esc, Alt+Tab ve Win tuşlarının ana bilgisayara gitmesi için sağ üstteki tam ekrana dokunun. Tam ekrandan çıkmak için Esc tuşunu basılı tutun.',
 };

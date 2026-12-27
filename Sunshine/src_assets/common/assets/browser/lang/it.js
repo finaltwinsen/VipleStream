@@ -143,4 +143,5 @@ export default {
   rNone: 'Nessuno streaming in corso. Avvialo sull’altro dispositivo, poi torna qui.',
   rBack: 'Torna alle app',
   rRotate: 'Ruota il telefono in orizzontale per avere un controller più comodo',
+  rKeysFull: 'Usi una tastiera con questo telefono? Tocca schermo intero in alto a destra per inviare Esc, Alt+Tab e Win all’host. Tieni premuto Esc per uscire dallo schermo intero.',
 };

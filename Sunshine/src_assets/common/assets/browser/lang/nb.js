@@ -143,4 +143,5 @@ export default {
   rNone: 'Ingenting strømmes akkurat nå. Start på den andre enheten, og kom tilbake hit.',
   rBack: 'Tilbake til appene',
   rRotate: 'Snu telefonen på siden for å få bedre plass til kontrolleren',
+  rKeysFull: 'Bruker du tastatur med telefonen? Trykk på fullskjerm øverst til høyre, så sendes Esc, Alt+Tab og Win til verten. Hold inne Esc for å gå ut av fullskjerm.',
 };

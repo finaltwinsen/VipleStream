@@ -143,4 +143,5 @@ export default {
   rNone: 'Não há nenhuma transmissão em curso. Inicie-a no outro dispositivo e depois volte aqui.',
   rBack: 'Voltar às aplicações',
   rRotate: 'Rode o telemóvel para a horizontal para ter um comando mais espaçoso',
+  rKeysFull: 'Usa um teclado com este telemóvel? Toque em ecrã inteiro no canto superior direito para que Esc, Alt+Tab e Win sejam enviados para o anfitrião. Mantenha Esc premido para sair do ecrã inteiro.',
 };

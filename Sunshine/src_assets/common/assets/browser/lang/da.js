@@ -143,4 +143,5 @@ export default {
   rNone: 'Der streames ikke noget lige nu. Start på den anden enhed, og kom så tilbage hertil.',
   rBack: 'Tilbage til apps',
   rRotate: 'Vend telefonen vandret for at få en større gamepad',
+  rKeysFull: 'Bruger du et tastatur med telefonen? Tryk på fuld skærm øverst til højre, så Esc, Alt+Tab og Win sendes til værten. Hold Esc nede for at forlade fuld skærm.',
 };

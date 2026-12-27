@@ -143,4 +143,5 @@ export default {
   rNone: 'Jelenleg nincs aktív stream. Indítsd el a másik eszközön, majd térj vissza ide.',
   rBack: 'Vissza az alkalmazásokhoz',
   rRotate: 'Fordítsd el a telefont, hogy a kontroller kényelmesebben elférjen',
+  rKeysFull: 'Billentyűzetet használ ezzel a telefonnal? Koppintson jobb felül a teljes képernyőre, hogy az Esc, az Alt+Tab és a Win a gazdagépre jusson. Kilépés: tartsa lenyomva az Esc billentyűt.',
 };

@@ -4,12 +4,12 @@ import * as api from './api.js';
 import { Gamepads, neutral } from './gamepad.js';
 import { InputGate } from './gate.js';
 import { errText, t } from './i18n.js';
-import { Trackpad, Keys, isCompatMouse, mouseButton } from './input.js';
+import { Trackpad, Keys, enterFullscreen, isCompatMouse, lockKeys, mouseButton } from './input.js';
 import { buildKeybar, buildTextbar } from './keybar.js';
 import { Link, wsUrl } from './link.js';
 import { MOUSE, PAD, codeToVk, packReleaseAll } from './protocol.js';
 import { settings } from './settings.js';
-import { h, icon } from './ui.js';
+import { h, icon, toast } from './ui.js';
 
 const root = document.getElementById('app');
 
@@ -44,6 +44,10 @@ class Remote {
     addEventListener('blur', () => this.releaseAll());
     addEventListener('focus', () => {
       if (!this.keys.down.size && !this.pad.pts.size && !this.pad.held.size && !this.state.buttons) this.releaseAll();
+    });
+    document.addEventListener('fullscreenchange', () => {
+      this.releaseAll(); // 離開全螢幕的那次長按 Esc 不會有放開事件
+      this.paintFull();
     });
     document.addEventListener('visibilitychange', () => {
       this.releaseAll();
@@ -98,7 +102,35 @@ class Remote {
   onKey(e, down) {
     if (e.target instanceof HTMLInputElement || e.isComposing || e.keyCode === 229) return;
     this.keys.hardware(e, down);
+    this.hintFull(e);
     if (codeToVk(e.code)) e.preventDefault(); // F5、Ctrl+S 這些也是要給主機的
+  }
+
+  /** 手機接實體鍵盤：沒有全螢幕時 Alt+Tab、Win 會被手機拿走，部分手機連 Esc 也是。第一次按到這些鍵時講一次 */
+  hintFull(e) {
+    if (this.hinted || document.fullscreenElement || !document.fullscreenEnabled || !navigator.keyboard?.lock) return;
+    if (!/^(Alt|Meta|Escape)/.test(e.code)) return;
+    this.hinted = true;
+    toast(t('rKeysFull'), 6000);
+  }
+
+  async toggleFull() {
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+        return;
+      }
+      await enterFullscreen(document.documentElement);
+      await lockKeys();
+    } catch {
+      // 使用者或系統拒絕
+    }
+  }
+
+  paintFull() {
+    const full = !!document.fullscreenElement;
+    this.full.replaceChildren(icon(full ? 'fullexit' : 'full'));
+    this.full.setAttribute('aria-label', t(full ? 'tbFullExit' : 'tbFull'));
   }
 
   async lockScreen() {
@@ -122,10 +154,12 @@ class Remote {
     this.dot = h('span.dot', { role: 'status' }, t('rConnecting'));
     const tab = (id, ic, label) => h('button', { type: 'button', role: 'tab', onclick: () => this.openTab(id) }, icon(ic), label);
     this.tabs = { pad: tab('pad', 'trackpad', t('rPad')), keys: tab('keys', 'keyboard', t('rKeys')), game: tab('game', 'gamepad', t('rGame')) };
+    this.full = h('button.iconbtn', { type: 'button', hidden: !document.fullscreenEnabled, onclick: () => this.toggleFull() });
+    this.paintFull();
     this.body = h('div.rbody');
     root.replaceChildren(h('main.rmain', null,
       h('header', null, h('a.iconbtn', { href: './', 'aria-label': t('rBack') }, icon('back')),
-        h('div.tabs', { role: 'tablist' }, Object.values(this.tabs)), this.dot),
+        h('div.tabs', { role: 'tablist' }, Object.values(this.tabs)), this.dot, this.full),
       this.body));
     this.showTab(this.tab);
   }

@@ -143,4 +143,5 @@ export default {
   rNone: 'No hay ninguna transmisión en curso. Iníciala en el otro dispositivo y vuelve aquí.',
   rBack: 'Volver a las aplicaciones',
   rRotate: 'Gira el teléfono en horizontal para que el mando sea más cómodo',
+  rKeysFull: '¿Usa un teclado con este teléfono? Toque pantalla completa arriba a la derecha para que Esc, Alt+Tab y Win lleguen al host. Mantenga pulsado Esc para salir de la pantalla completa.',
 };
