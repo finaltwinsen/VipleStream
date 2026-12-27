@@ -6310,6 +6310,18 @@ void XrContext::pcvrRateSlot(bool newFrame, uint64_t nowUs, uint32_t periodUs, u
         // 都數，長停頓裡 bareRep 只數前幾格，所以兩個數字不會完全相同
         m_ModesBareBy.add(static_cast<xrsynth::NoSynth>(m_RateNoSynthWhy));
     }
+    // §VR-RATE-GAMEHALF：這一場補幀在半速時可不可用（自動場次才會走到這裡，pcvrRateAuto 在上面擋）：
+    // 補幀設定是自動（pcvrSynthAuto）、雙卡整場補不了時不成立（和模式表的 Caps.synth 同一條 synthInLadder）、
+    // 面板沒有切換中。模式表接手的場次裡 AutoRate 自己不做決定，這個旗標只給沒有模式表的那一條路（舊 host、
+    // 更新率階梯停用）用；模式表那一邊用表上有沒有半速＋補幀那一列判斷，同一場不會兩邊同時決定
+#ifdef HAVE_XR_VIDEO
+    const bool gameHalfSynth = m_Options.pcvrSynthAuto &&
+                               (m_Video == nullptr || xrsynth::synthInLadder(VrDualEye::active(), m_Video->synthBlock())) &&
+                               m_RateHz.state() == xrrate::HzLadder::State::Idle;
+#else
+    const bool gameHalfSynth = false;
+#endif
+    m_RateAuto.setGameHalfSynth(gameHalfSynth);
     m_RateAuto.onSlot(newFrame, nowUs, headsetLate, repairReleased, hostSlots, bareCounts, bare && !bareCounts);
     // §VR-RATE-CAUSE-HOST：host 持續沒出畫格的那一段，開始與結束各印一行（不降半速，只記錄）。
     // 開始：最近 15 秒 host 的格數達到降速門檻、而且佔預期外重複的七成以上；結束：降到門檻的一半以下（遲滯）
@@ -6348,6 +6360,10 @@ void XrContext::pcvrRateSlot(bool newFrame, uint64_t nowUs, uint32_t periodUs, u
                         : r.reason == xrrate::AutoRate::Reason::ProbeFail ? "full rate did not hold, back to half"
                         // 數的是「影像到了、但趕不上自己那一格顯示」，解碼之後卡住也算（12-04：量測場次存圖就被算進來）
                         : r.reason == xrrate::AutoRate::Reason::HeadsetDown ? "headset cannot keep up (frames arrive but are shown late)"
+                        // §VR-RATE-GAMEHALF：送給 host 的 reason 欄位照舊是 AUTO_DOWN（host 的 rate_guard 只看這一值，
+                        // 遊戲畫面正常時不會被忽略；讀取畫面／等待畫面期間被忽略是既有行為，client 收到維持全速的回覆後重設視窗）
+                        : r.reason == xrrate::AutoRate::Reason::GameHalf ? "the game itself is running at half the panel rate (stable new frames at 42-58% for 10 s, mostly 2 slots apart), synthesizing the missing slots"
+                        : r.reason == xrrate::AutoRate::Reason::GameHalfProbeFail ? "full rate is still at half the panel rate, back to half with synthesis (retry waits longer each time)"
                                                                             : "network unstable";
         // §PERF-1113（A33）：pcvrRateSlot 在 frame thread 每個顯示格都跑；這一行交給 log 執行緒印
         m_AsyncLog.postf(

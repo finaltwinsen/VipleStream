@@ -182,6 +182,9 @@ namespace xrrate {
         static constexpr uint64_t kDownDwellPanelUs = 30000000ull;
         static constexpr uint64_t kUpDwellCheapUs = 60000000ull;
         static constexpr uint64_t kUpDwellPanelUs = 120000000ull;
+        // §VR-RATE-GAMEHALF：遊戲穩定跑一半的試升等待（30 秒起、試升失敗加倍、上限 4 分鐘，和 AutoRate 同一組數）
+        static constexpr uint64_t kGameHalfDwellStartUs = 30000000ull;
+        static constexpr uint64_t kGameHalfDwellMaxUs = 240000000ull;
         static constexpr uint64_t kHeadsetBackoffUs = AutoRate::kUpDwellHeadsetUs;
         static constexpr uint64_t kBackoffMaxUs = 600000000ull;
         static constexpr uint64_t kProbeCheapUs = 30000000ull;
@@ -192,8 +195,9 @@ namespace xrrate {
         static constexpr int kHist = 8;
 
         // Stall＝補幀的模式撐不住（看得到的停頓）；QualityBack＝畫質往下之後 QP 沒有變好，回原本的模式。
+        // GameHalf＝遊戲自己穩定跑在面板的一半（§VR-RATE-GAMEHALF，見 xrrateauto.h）：直接到同更新率的半速＋補幀。
         // 加在最後，前面的值不動
-        enum class Cause : uint8_t { None = 0, Quality, Repeat, Headset, ProbeFail, Up, Dev, Adopt, Stall, QualityBack };
+        enum class Cause : uint8_t { None = 0, Quality, Repeat, Headset, ProbeFail, Up, Dev, Adopt, Stall, QualityBack, GameHalf };
 
         struct Caps {
             float startHz = 0.0f;                    // 開場的更新率
@@ -392,6 +396,7 @@ namespace xrrate {
             const Mode old = m_Tgt;
             m_Caps = caps;
             m_N = buildChain(m_Table, m_Rows, m_Caps, m_Chain);
+            clearGameHalf();  // §VR-RATE-GAMEHALF：表重建了，下面記的模式位置不能用
             if (m_N <= 0) {
                 m_Configured = false;
                 return true;
@@ -442,6 +447,12 @@ namespace xrrate {
             x.bare = w.bareRep;
             x.bareReuse = w.bareReuse;
             x.qpX10 = m_QpCount >= static_cast<uint32_t>(kMinQpSamples) ? static_cast<int>(m_QpSum / m_QpCount) : 0;
+            // §VR-RATE-GAMEHALF：這一窗是不是「遊戲穩定跑面板一半」（判定在 AutoRate，只有全速窗落入範圍）
+            x.stableHalf = AutoRate::stableHalfWindow(w);
+            x.newFrames = w.newFrames;
+            x.slotCount = w.slotCount;
+            x.gaps = w.gaps;
+            x.gapsTwo = w.gapsTwo;
             m_QpSum = 0;
             m_QpCount = 0;
             if (m_InFlight) {
@@ -530,6 +541,7 @@ namespace xrrate {
                 m_ProbeUntilUs = 0;
                 m_SkipWindows = kPanelSettleWindows;
                 m_QCheckUntilUs = 0;
+                clearGameHalf();  // §VR-RATE-GAMEHALF：面板更新率被別人換了，舊的配對不能用
             }
         }
 
@@ -546,6 +558,7 @@ namespace xrrate {
             m_ProbeOriginRow = -1;
             m_QCheckUntilUs = 0;
             m_QCheckArmed = false;
+            clearGameHalf();  // §VR-RATE-GAMEHALF：host 重設回全速，配對從頭來
             clearWindows();
             adopt(nowUs);
         }
@@ -563,6 +576,7 @@ namespace xrrate {
                 m_ProbeOriginRow = -1;
                 m_QCheckUntilUs = 0;
                 m_QCheckArmed = false;
+                clearGameHalf();  // §VR-RATE-GAMEHALF：降半速被忽略（重啟／等待畫面）後從頭評估，不立刻重送
                 clearWindows();
                 adopt(nowUs);
             }
@@ -642,6 +656,7 @@ namespace xrrate {
                 case Cause::Dev: return "dev schedule";
                 case Cause::Adopt: return "following the actual state";
                 case Cause::QualityBack: return "stepping down did not improve the picture, back to the previous mode";
+                case Cause::GameHalf: return "the game itself is running at half the panel rate, synthesizing the missing slots";
             }
             return "?";
         }
@@ -665,6 +680,10 @@ namespace xrrate {
         uint32_t panelSkips() const { return m_PanelSkips; }          // 面板換過之後沒拿來判斷的視窗數
         uint32_t qualityReverts() const { return m_QualityReverts; }  // 畫質往下沒有用、回原模式的次數
         bool qualityDownOff() const { return m_QualityOff; }          // 這一場不再因畫質往下
+        uint32_t gameHalfDowns() const { return m_GameHalfDowns; }            // §VR-RATE-GAMEHALF
+        uint32_t gameHalfProbeFails() const { return m_GameHalfProbeFails; }  // 試升回去又穩定跑一半的次數
+        bool gameHalfActive() const { return m_GameHalfActive; }
+        uint64_t gameHalfDwellUs() const { return m_GameHalfDwellUs; }
         bool qualityCheckPending() const { return m_QCheckUntilUs != 0 || m_QCheckArmed; }
         uint32_t lastSwitchMs() const { return m_LastSwitchMs; }
         int lastWindowQpX10() const { return m_HistN > 0 ? hist(0).qpX10 : 0; }
@@ -712,6 +731,9 @@ namespace xrrate {
             uint32_t shortRep = 0, stalls = 0, headsetRep = 0, holds = 0, bare = 0;
             uint32_t bareReuse = 0;  // §VR-SWAP-REUSE 自己決定不補的格：只印在 log，任何判斷都不看
             int qpX10 = 0;
+            // §VR-RATE-GAMEHALF：log 與判斷用（stableHalf 是 AutoRate::stableHalfWindow 的結果）
+            bool stableHalf = false;
+            uint32_t newFrames = 0, slotCount = 0, gaps = 0, gapsTwo = 0;
         };
         struct Fail {
             Cause cause = Cause::None;
@@ -770,6 +792,35 @@ namespace xrrate {
             m_HistN = 0;
             m_QpSum = 0;
             m_QpCount = 0;
+        }
+
+        // §VR-RATE-GAMEHALF：結束「遊戲跑一半」這一組（撐過試升、模式表重建、host 重設、面板被換掉…）。
+        // 等待回到 30 秒起算——下一組的加倍從頭來
+        void clearGameHalf()
+        {
+            m_GameHalfActive = false;
+            m_GameHalfProbe = false;
+            m_GameHalfOriginIdx = -1;
+            m_GameHalfSynthIdx = -1;
+            m_GameHalfDwellUs = kGameHalfDwellStartUs;
+        }
+
+        // §VR-RATE-GAMEHALF：同一個面板更新率的半速＋補幀模式在表上的位置（−1＝沒有：補幀不可用、或這一場的
+        // 表沒有這一列）。不要求在目前模式之後：表是照串流幀率遞減排的，同更新率半速的幀率是現在的一半，
+        // 有這一列的話它本來就在後面
+        int gameHalfSynthIdx() const
+        {
+            if (m_Idx < 0 || m_Idx >= m_N) {
+                return -1;
+            }
+            const float hz = m_Chain[static_cast<size_t>(m_Idx)].hz;
+            for (int i = 0; i < m_N; ++i) {
+                const Mode& m = m_Chain[static_cast<size_t>(i)];
+                if (m.div == 2 && m.synth && sameHz(m.hz, hz)) {
+                    return i;
+                }
+            }
+            return -1;
         }
 
         // 以實際的狀態為準：它在表上就留在那裡；不在（例如某一步被拒絕後卡在表外的組合）就走到串流幀率不比它高的第一個模式
@@ -1010,6 +1061,15 @@ namespace xrrate {
                 if (cur.row >= 0) {
                     m_Fail[static_cast<size_t>(cur.row)] = Fail();
                 }
+                if (m_GameHalfProbe) {
+                    // §VR-RATE-GAMEHALF：遊戲跑回全速並撐過試升——配對結束，等待回到 30 秒起算
+                    clearGameHalf();
+                }
+            }
+            // §VR-RATE-GAMEHALF：配對還在、卻已經不在配對的兩個模式上（被別的原因降到更下面、adopt 換了位置…）：
+            // 配對作廢，照原本的模式表規則走，不留著舊的 index 硬升回去
+            if (m_GameHalfActive && !m_GameHalfProbe && m_Idx != m_GameHalfSynthIdx) {
+                clearGameHalf();
             }
             const bool probe = m_ProbeUntilUs != 0;
             const uint64_t since = nowUs - m_SwitchUs;
@@ -1059,6 +1119,51 @@ namespace xrrate {
             // 往下的最短停留：上一次切換換過面板、或下一步要換面板，都是 30 秒；兩邊都不換面板才是 10 秒
             const bool nextCheap = m_Idx + 1 < m_N && cheap(cur, m_Chain[static_cast<size_t>(m_Idx + 1)]);
             const uint64_t downDwell = (m_LastCheap && (nextCheap || m_Idx >= m_N - 1)) ? kDownDwellCheapUs : kDownDwellPanelUs;
+
+            // §VR-RATE-GAMEHALF 試升失敗：試升回原模式後的視窗又穩定跑面板的一半（第一個窗就判，不等試升期滿）。
+            // 直接回半速＋補幀，等待加倍（上限 4 分鐘——保證升得回全速，也不會每 30 秒試一次一直頓）。
+            // lateHost 不算網路問題：stableHalf 本來就要求 shortRep 很低、沒有斷流
+            if (probe && m_GameHalfProbe && m_GameHalfActive && m_HistN >= 1 && hist(0).stableHalf) {
+                const Mode dst = m_Chain[static_cast<size_t>(m_GameHalfSynthIdx)];
+                ++m_Downs;
+                ++m_ProbeFails;
+                ++m_GameHalfProbeFails;
+                m_GameHalfDwellUs = (std::min)(m_GameHalfDwellUs * 2, kGameHalfDwellMaxUs);
+                say("%s -> %s (%s, during the trial of the higher mode: straight back): last 5 s new frames %u of %u slots, "
+                    "%u of %u gaps exactly 2 slots; the game is still running at half the panel rate; %s not retried for %llu s",
+                    name(cur).s, name(dst).s, causeName(Cause::GameHalf), hist(0).newFrames, hist(0).slotCount, hist(0).gapsTwo,
+                    hist(0).gaps, name(cur).s, static_cast<unsigned long long>(m_GameHalfDwellUs / 1000000ull));
+                m_GameHalfProbe = false;
+                m_ProbeUntilUs = 0;
+                m_ProbeOriginRow = -1;
+                m_Idx = m_GameHalfSynthIdx;
+                begin(dst, Cause::GameHalf, true, nowUs);
+                return;
+            }
+
+            // §VR-RATE-GAMEHALF 降：現在是 1:1、最近 2 個視窗（約 10 秒）都穩定跑面板的一半、表上有同更新率的
+            // 半速＋補幀 → 直接到那個模式（跳過中間只換面板的模式：遊戲少掉的張數降面板換不回來）。
+            // 60%～95% 的遊戲、讀取畫面落在 stableHalf 外，不會進來；切換中／面板切換中 decide 開頭就 return 了
+            if (!probe && !m_GameHalfActive && since >= downDwell && cur.div == 1 && !cur.synth && m_HistN >= 2 &&
+                hist(0).stableHalf && hist(1).stableHalf) {
+                const int synthIdx = gameHalfSynthIdx();
+                if (synthIdx >= 0) {
+                    const Mode dst = m_Chain[static_cast<size_t>(synthIdx)];
+                    m_GameHalfActive = true;
+                    m_GameHalfOriginIdx = m_Idx;
+                    m_GameHalfSynthIdx = synthIdx;
+                    ++m_Downs;
+                    ++m_GameHalfDowns;
+                    say("%s -> %s (%s): last 10 s new frames %u+%u of %u+%u slots, %u+%u of %u+%u gaps exactly 2 slots, no long "
+                        "gaps, no network/headset trouble; the stream was already only sending half the frames it could, so this "
+                        "costs the host nothing; no panel change",
+                        name(cur).s, name(dst).s, causeName(Cause::GameHalf), hist(0).newFrames, hist(1).newFrames,
+                        hist(0).slotCount, hist(1).slotCount, hist(0).gapsTwo, hist(1).gapsTwo, hist(0).gaps, hist(1).gaps);
+                    m_Idx = synthIdx;
+                    begin(dst, Cause::GameHalf, true, nowUs);
+                    return;
+                }
+            }
 
             // 1. 往下
             Cause c = Cause::None;
@@ -1118,6 +1223,9 @@ namespace xrrate {
                 m_ProbeFails += probeFail ? 1u : 0u;
                 m_ProbeUntilUs = 0;
                 m_ProbeOriginRow = -1;
+                if (probeFail) {
+                    m_GameHalfProbe = false;  // §VR-RATE-GAMEHALF：一般試升失敗（網路）結束配對試升，配對本身還在
+                }
                 say("%s -> %s (%s%s): %s, %s; %s; %s not retried for %llu s", name(cur).s, name(dst).s, causeName(c),
                     probeFail ? ", during the trial of the higher mode: straight back" : "", signalText(cur).s, qpText(qpNow, cur, dst).s,
                     cheap(cur, dst) ? "no panel change" : "panel changes", name(cur).s,
@@ -1136,6 +1244,31 @@ namespace xrrate {
             }
             if (probe) {
                 return;  // 試升期間不再往上
+            }
+
+            // §VR-RATE-GAMEHALF 升回：直接回配對的原模式（不照表往上一個一個走——中間的模式是只換面板的，
+            // 試升它的面板成本白花）。等待用遊戲跑一半那一組（30 秒起、失敗加倍、上限 4 分鐘），之後升得回全速。
+            // 畫質預估不擋這一步：擋住的話永遠升不回全速；升上去畫質不夠，原本的畫質規則會再往下
+            if (m_GameHalfActive && m_Idx == m_GameHalfSynthIdx && cur.synth) {
+                if (since < m_GameHalfDwellUs) {
+                    return;
+                }
+                if (!calm(cur)) {
+                    return;
+                }
+                const Mode origin = m_Chain[static_cast<size_t>(m_GameHalfOriginIdx)];
+                if (origin.row >= 0 && nowUs < m_Fail[static_cast<size_t>(origin.row)].untilUs) {
+                    return;  // 一般原因（網路）試升失敗的那一組等待還適用，見下面 tail 的 probeFail
+                }
+                ++m_Ups;
+                m_GameHalfProbe = true;
+                m_ProbeOriginRow = cur.row;
+                say("%s -> %s (%s): last 30 s calm while synthesizing (%s); the stream was at half rate, so the game's true "
+                    "rate is checked by this trial; straight back to %s if the first windows are still at half the panel rate",
+                    name(cur).s, name(origin).s, causeName(Cause::Up), signalText(cur).s, name(cur).s);
+                m_Idx = m_GameHalfOriginIdx;
+                begin(origin, Cause::Up, false, nowUs);
+                return;
             }
 
             // 2. 往上：一次一個模式
@@ -1203,6 +1336,13 @@ namespace xrrate {
         uint64_t m_SwitchUs = 0;
         uint64_t m_QpSettleUntilUs = 0;
         uint64_t m_ProbeUntilUs = 0;
+        // §VR-RATE-GAMEHALF：遊戲跑一半配對（原模式 ↔ 同更新率半速＋補幀）。升回直接回原模式，不經過表中間的模式
+        bool m_GameHalfActive = false;
+        bool m_GameHalfProbe = false;   // 正在試升回原模式（第一個窗又穩定跑一半就退回）
+        int m_GameHalfOriginIdx = -1;
+        int m_GameHalfSynthIdx = -1;
+        uint64_t m_GameHalfDwellUs = kGameHalfDwellStartUs;
+        uint32_t m_GameHalfDowns = 0, m_GameHalfProbeFails = 0;
         uint64_t m_BottomLogUs = 0;
         int m_ProbeOriginRow = -1;
         int m_SkipWindows = 0;           // 面板換過之後還要略過幾個視窗

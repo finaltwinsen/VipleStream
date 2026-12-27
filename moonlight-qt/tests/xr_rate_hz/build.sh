@@ -24,3 +24,6 @@ g++ -std=c++17 -O1 -Wall -Wextra -I"$APP" "$HERE/rateup_1214_test.cpp" -o "$OUTD
 # T42：重啟空檔不觸發自動半速、忽略降速回覆、主機重設回全速、ModeLadder calm() 零星斷流升回
 g++ -std=c++17 -O1 -Wall -Wextra -I"$APP" -I"$COMMONC" -I"$SUNSHINE" "$HERE/rate_relaunch_test.cpp" -o "$OUTDIR/rate_relaunch_test.exe"
 "$OUTDIR/rate_relaunch_test.exe"
+# §VR-RATE-GAMEHALF：遊戲穩定跑面板一半時半速＋補幀的降／升回、試升加倍退避、補幀不可用不降
+g++ -std=c++17 -O1 -Wall -Wextra -I"$APP" "$HERE/gamehalf_test.cpp" -o "$OUTDIR/gamehalf_test.exe"
+"$OUTDIR/gamehalf_test.exe"

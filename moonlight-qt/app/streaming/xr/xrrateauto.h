@@ -33,6 +33,13 @@
 //   時戳不是 Present，另外處理（§RATE-CAUSE-HOST-REPEAT，見 HostCadence）。
 //   一段預期外的重複在結束它的那張新影像到的時候結算：先扣掉 host 少出的格數（記進 hostRep），剩下的才照原本的規則
 //   分短重複／補包／斷流、分頭盔端／網路。decide() 的式子沒有改——shortRep 本來就只剩網路＋頭盔端。
+//
+// §VR-RATE-GAMEHALF（2026-12-28）：遊戲自己穩定跑在面板的一半（144 Hz 面板只有 72 fps、持續兩分多鐘）時，少的格全是 host
+// 沒出畫格（lateHost），依上面不降速、每張顯示兩次、也沒有補幀。這一種降半速合理：host 本來就只送一半的張數、不用多做事，
+// 頭盔把中間那格補出來就是 72 張真的＋72 張補的。條件在 stableHalfWindow()：連續兩個 5 秒窗的新影像都在面板的
+// 42%～58%、間隔大多數恰好 2 格（穩定跑一半，不是讀取或忽快忽慢）、沒有長空窗、也沒有網路／頭盔端的短重複或斷流，
+// 而且至少一半少掉的格歸因給 host。只在補幀可用、自動模式、模式表有半速＋補幀時成立（呼叫端判斷，見 setGameHalfSynth 與
+// ModeLadder 的同一條規則）；60%～95% 的遊戲不動。
 #pragma once
 
 #include <algorithm>
@@ -54,6 +61,12 @@ namespace xrrate {
         // 同樣是沒有補幀可顯示的格，但原因是 §VR-SWAP-REUSE 自己決定不補（xrsynth::NoSynth::Reuse）：不在 bareRep 裡、
         // 不進任何判斷，只給 log
         uint32_t bareReuse = 0;
+        // §VR-RATE-GAMEHALF：這一窗真的換上的新影像與間隔（遊戲自己跑多快）。間隔以「結算到這一窗的那張」為準：
+        // gap＝與上一張新影像差幾格（N . N 是 2、N N 是 1）
+        uint32_t newFrames = 0;
+        uint32_t gaps = 0;
+        uint32_t gapsTwo = 0;    // 間隔恰好 2 格
+        uint32_t gapsLong = 0;   // 間隔 > 4 格（長空窗：讀取畫面、停頓）
     };
 
     // §VR-RATE-CAUSE-HOST：從每一張解出來的影像（依解碼順序，被跳過沒顯示的也要給）算「host 累計少出了幾個顯示格」。
@@ -273,6 +286,11 @@ namespace xrrate {
         static constexpr uint64_t kUpDwellStartUs = 60000000ull;
         static constexpr uint64_t kUpDwellMaxUs = 600000000ull;
         static constexpr uint64_t kUpDwellHeadsetUs = 300000000ull;  // §VR-RATE-CAUSE：頭盔端降速後 5 分鐘才試升
+        // §VR-RATE-GAMEHALF：遊戲穩定跑一半時降半速的試升等待。半速時看不到遊戲實際多快（現有訊息裡沒有主機回報的遊戲
+        // 幀率：S2C_HZ 只有更新率／分頻／QP，STATS 也沒有），只能試升後看第一個視窗：30 秒起、失敗加倍、上限 4 分鐘。
+        // 比照一般降速的 60 秒／10 分鐘短，因為這個模式撐不過就只是回到原來的「每張顯示兩次」，更重要的是保證升得回全速
+        static constexpr uint64_t kGameHalfDwellStartUs = 30000000ull;
+        static constexpr uint64_t kGameHalfDwellMaxUs = 240000000ull;
         static constexpr double kHeadsetShare = 0.7;
         // §VR-RATE-HOST-DOMINANT：最近 3 個視窗 host 沒出的格數 ≥ 短重複的這個倍數就不降（瓶頸在 host）
         static constexpr double kHostDominant = 2.0;
@@ -303,7 +321,8 @@ namespace xrrate {
         static constexpr int kMaxRetries = 3;
         static constexpr int kHist = 8;
 
-        enum class Reason : uint8_t { None = 0, Down = 1, Up = 2, ProbeFail = 3, HeadsetDown = 4 };
+        // GameHalf／GameHalfProbeFail 只在這個類別裡分（送給 host 時仍是 VIPLE_VR_RATE_REASON_AUTO_DOWN，見 xrcontext.cpp）
+        enum class Reason : uint8_t { None = 0, Down = 1, Up = 2, ProbeFail = 3, HeadsetDown = 4, GameHalf = 5, GameHalfProbeFail = 6 };
 
         // §RATE-UP-WHY-1214：半速時這一刻為什麼還沒試升（log 用；decide() 也用它判斷）。之前 log 只看得到 short15s，
         // 看不出是哪一條擋住
@@ -362,6 +381,19 @@ namespace xrrate {
                 reset(nowUs);
             }
             if (newFrame) {
+                // §VR-RATE-GAMEHALF：這張與上一張新影像的間隔（m_SinceNew 是中間經過的非新影像格數，＋1 才是格差）
+                if (m_HavePrevNew) {
+                    const uint32_t gap = m_SinceNew + 1;
+                    ++m_Cur.gaps;
+                    if (gap == 2) {
+                        ++m_Cur.gapsTwo;
+                    }
+                    if (gap > 4) {
+                        ++m_Cur.gapsLong;
+                    }
+                }
+                m_HavePrevNew = true;
+                ++m_Cur.newFrames;
                 closeRun(repairReleased, hostSlots);
                 m_SinceNew = 0;
             }
@@ -454,6 +486,8 @@ namespace xrrate {
                 m_RunUnexpected = 0;
                 m_RunHeadset = 0;
                 m_HostCredit = 0;
+                m_HavePrevNew = false;  // §VR-RATE-GAMEHALF：視窗從頭量，間隔也從頭量
+                m_GameHalfProbe = false;
                 m_SettleUntilUs = (std::max)(m_SettleUntilUs, nowUs + kSwitchSettleUs);
                 m_HistN = 0;
                 m_Cur = Window();
@@ -468,6 +502,10 @@ namespace xrrate {
                 m_RunUnexpected = 0;
                 m_RunHeadset = 0;
                 m_HostCredit = 0;
+                m_HavePrevNew = false;  // §VR-RATE-GAMEHALF
+                m_GameHalfHalf = false;
+                m_GameHalfProbe = false;
+                m_GameHalfDwellUs = kGameHalfDwellStartUs;
                 m_SwitchUs = nowUs;
                 m_SettleUntilUs = (std::max)(m_SettleUntilUs, nowUs + kSwitchSettleUs);
                 m_HistN = 0;
@@ -524,6 +562,12 @@ namespace xrrate {
         }
         bool external() const { return m_External; }
 
+        // §VR-RATE-GAMEHALF：補幀在半速時可不可用、且這一場是自動模式（呼叫端在 pcvrRateSlot 每格判斷：
+        // 補幀備妥、雙卡整場補不了時不成立、面板沒有切換中）。模式表接手的場次不看這個——那裡由 Caps.synth 與模式表
+        // 有沒有半速＋補幀那一列決定。使用者關掉自動幀率時 pcvrRateSlot 整段不跑，這裡也不會被設成 true
+        void setGameHalfSynth(bool on) { m_GameHalfSynth = on; }
+        bool gameHalfSynth() const { return m_GameHalfSynth; }
+
         // §VR-MODES：直接升回全速（模式表的決定）。回傳有沒有排進去
         bool forceUp()
         {
@@ -565,6 +609,7 @@ namespace xrrate {
             m_RunHeadset = 0;
             m_HostCredit = 0;  // §RATE-HOST-CREDIT-1214
             m_SinceNew = 0;
+            m_HavePrevNew = false;  // §VR-RATE-GAMEHALF：更新率換了，間隔從頭量（視窗下面清掉）
             m_SettleUntilUs = (std::max)(m_SettleUntilUs, nowUs + kSwitchSettleUs);
             m_HistN = 0;
             m_Cur = Window();
@@ -593,8 +638,16 @@ namespace xrrate {
             if (reason == Reason::ProbeFail) {
                 return (std::min)(m_UpDwellUs * 2, kUpDwellMaxUs);
             }
+            if (reason == Reason::GameHalf) {
+                return m_GameHalfDwellUs;
+            }
+            if (reason == Reason::GameHalfProbeFail) {
+                return (std::min)(m_GameHalfDwellUs * 2, kGameHalfDwellMaxUs);
+            }
             return m_UpDwellUs;
         }
+        // 現在半速時要等多久才試升（遊戲跑一半造成的半速用它自己的等待，其餘照原本的）
+        uint64_t effectiveUpDwellUs() const { return m_GameHalfHalf ? m_GameHalfDwellUs : m_UpDwellUs; }
         uint32_t downs() const { return m_Downs; }
         uint32_t ups() const { return m_Ups; }
         uint32_t probeFails() const { return m_ProbeFails; }
@@ -617,6 +670,10 @@ namespace xrrate {
             return sum;
         }
         uint32_t headsetDowns() const { return m_HeadsetDowns; }
+        uint32_t gameHalfDowns() const { return m_GameHalfDowns; }            // §VR-RATE-GAMEHALF
+        uint32_t gameHalfProbeFails() const { return m_GameHalfProbeFails; }  // 試升後又穩定跑一半的次數
+        uint64_t gameHalfDwellUs() const { return m_GameHalfDwellUs; }
+        bool gameHalfHalf() const { return m_GameHalfHalf; }  // 現在的半速是遊戲跑一半造成的
         // §RATE-UP-WHY-1214：最近一次結算視窗時，半速為什麼沒有試升（全速時是 NotHalf）
         UpBlock lastUpBlock() const { return m_LastUpBlock; }
 
@@ -632,7 +689,7 @@ namespace xrrate {
             if (m_PendingDiv != 0 || m_Decision.div != 0) {
                 return UpBlock::Busy;
             }
-            if (nowUs - m_SwitchUs < m_UpDwellUs) {
+            if (nowUs - m_SwitchUs < effectiveUpDwellUs()) {
                 return UpBlock::Dwell;
             }
             if (m_HistN < kUpWindows) {
@@ -738,6 +795,7 @@ namespace xrrate {
             const int before = m_Div;
             m_Div = div;
             m_SinceNew = 0;
+            m_HavePrevNew = false;  // §VR-RATE-GAMEHALF：分頻換了，間隔從頭量
             // §REVIEW-1120 第三輪 C48：進行中的那一段先算進整場累計（分不出是不是 host，照網路／頭盔端），再歸零。
             // 歷史視窗照舊清掉（舊分頻量到的不能拿來判斷新分頻）；「host 沒出畫格」那一行的結束判斷看 hostHistoryReady()
             addTotals(m_RunUnexpected, m_RunHeadset);
@@ -752,21 +810,42 @@ namespace xrrate {
             m_WinStartUs = nowUs;
             if (div == 2 && before == 1) {
                 ++m_Downs;
+                if (m_PendingCause == Reason::GameHalf) {
+                    ++m_GameHalfDowns;
+                    m_GameHalfHalf = true;
+                }
+                if (m_PendingCause == Reason::GameHalfProbeFail) {
+                    // §VR-RATE-GAMEHALF：試升後又穩定跑一半——等待加倍（上限 4 分鐘，見檔頭）
+                    ++m_ProbeFails;
+                    ++m_GameHalfProbeFails;
+                    m_GameHalfDwellUs = (std::min)(m_GameHalfDwellUs * 2, kGameHalfDwellMaxUs);
+                    m_GameHalfHalf = true;
+                }
                 // §REVIEW-1119：回覆的往返若跨過試升截止，單看 nowUs 已經不在試升期，退避不會加倍，60 秒後又試一次。
                 // 送出當下的原因還在 m_PendingCause。
-                if (m_PendingCause == Reason::ProbeFail || (m_ProbeUntilUs != 0 && nowUs < m_ProbeUntilUs)) {
+                else if (m_PendingCause == Reason::ProbeFail || (m_ProbeUntilUs != 0 && nowUs < m_ProbeUntilUs)) {
                     ++m_ProbeFails;
                     m_UpDwellUs = (std::min)(m_UpDwellUs * 2, kUpDwellMaxUs);
+                    if (m_GameHalfProbe) {
+                        // 試升是因網路（不是遊戲仍跑一半）失敗的：留在半速，升回的等待照原本一般降速的加倍
+                        m_GameHalfHalf = true;
+                    }
                 }
                 if (m_PendingCause == Reason::HeadsetDown) {
                     // §VR-RATE-CAUSE：頭盔端跟不上不會自己變好，試升至少等 5 分鐘
                     ++m_HeadsetDowns;
                     m_UpDwellUs = (std::max)(m_UpDwellUs, kUpDwellHeadsetUs);
                 }
+                m_GameHalfProbe = false;
                 m_ProbeUntilUs = 0;
             }
             else if (div == 1 && before == 2) {
                 ++m_Ups;
+                if (m_GameHalfHalf) {
+                    // §VR-RATE-GAMEHALF：這次試升是「遊戲是不是已經跑回全速」的那一種，要用第一個視窗判失敗
+                    m_GameHalfHalf = false;
+                    m_GameHalfProbe = !m_External;
+                }
                 m_ProbeUntilUs = m_External ? 0 : nowUs + kProbeUs;
             }
         }
@@ -812,6 +891,12 @@ namespace xrrate {
                 const uint64_t fromNet = (std::min)(static_cast<uint64_t>(moved), m_TotNetSlots);
                 m_TotNetSlots -= fromNet;
             }
+            // §VR-RATE-GAMEHALF：試升後結算的第一個視窗就穩定跑一半＝試升失敗（第一個窗落在切換後的穩定期裡、
+            // 平時會被略過，所以要在略過之前判）。lateHost 照 §VR-RATE-CAUSE-HOST 不算網路問題：
+            // stableHalfWindow 本來就要求 shortRep（網路＋頭盔端）很低、斷流為零
+            if (m_GameHalfProbe && m_Div == 1 && m_PendingDiv == 0 && m_Decision.div == 0 && stableHalfWindow(m_Cur)) {
+                m_Decision = Request {2, Reason::GameHalfProbeFail, false};
+            }
             const bool settling = m_WinStartUs < m_SettleUntilUs;
             if (!settling && m_Cur.slotCount > 0) {
                 m_Hist[m_HistHead] = m_Cur;
@@ -840,6 +925,24 @@ namespace xrrate {
         // §VR-RATE-QUEST：縮放後的降速門檻（給呼叫端判斷 host 沒出畫格的那一段用）
         uint32_t downSumThreshold() const { return scaledSlotThreshold(kDownSum); }
 
+        // §VR-RATE-GAMEHALF：這一個 5 秒窗是不是「遊戲穩定跑在面板的一半」——全速（div=1）才有意義，呼叫端自己先確認：
+        //   新影像佔顯示格的 42%～58%；連續新影像的間隔大多數恰好 2 格（忽快忽慢的平均值也會落在這裡，但間隔不是 2 格）；
+        //   沒有 > 4 格的長空窗（讀取畫面）；沒有斷流、網路／頭盔端的短重複很少（≤ kUpMax，和升回全速的門檻同一條）；
+        //   少掉的格至少一半歸因給 host（分不出是誰少出來的窗不算）。60%～95% 的遊戲落在第一條之外，不會進來。
+        static bool stableHalfWindow(const Window& w)
+        {
+            if (w.slotCount < 100 || w.newFrames == 0 || w.gapsLong != 0 || w.stalls != 0 || w.shortRep > kUpMax) {
+                return false;
+            }
+            if (w.newFrames * 100u < 42u * w.slotCount || w.newFrames * 100u > 58u * w.slotCount) {
+                return false;
+            }
+            if (w.gaps < 50 || w.gapsTwo * 100u < 60u * w.gaps) {
+                return false;
+            }
+            return w.hostRep * 2u >= w.slotCount - w.newFrames;
+        }
+
     private:
         void decide(uint64_t nowUs)
         {
@@ -852,6 +955,7 @@ namespace xrrate {
                     // §REVIEW-1111（第二輪）：host 已經拒絕過降速，這一場不會再要求——試升也到此為止。
                     // 原本這裡不看 m_DownRefused：試升期間每個視窗都重送一次降速要求（30 秒內最多 6 次）。
                     m_ProbeUntilUs = 0;
+                    m_GameHalfProbe = false;  // §VR-RATE-GAMEHALF：試升到此為止，不留著等下一個窗誤判
                 }
                 m_LastUpBlock = UpBlock::NotHalf;
                 if (m_ProbeUntilUs != 0) {
@@ -874,6 +978,19 @@ namespace xrrate {
                     }
                     m_ProbeUntilUs = 0;
                     m_UpDwellUs = kUpDwellStartUs;  // 撐過試升：下次從頭等
+                    if (m_GameHalfProbe) {
+                        // §VR-RATE-GAMEHALF：遊戲跑回全速並撐過試升——下一次遊戲再跑一半，等待重新從 30 秒起算
+                        m_GameHalfProbe = false;
+                        m_GameHalfDwellUs = kGameHalfDwellStartUs;
+                    }
+                }
+                // §VR-RATE-GAMEHALF：遊戲穩定跑在面板的一半、補幀可用 → 半速＋補幀（見 stableHalfWindow）。
+                // 與一般降速互斥（那要 shortRep 合計 ≥ kDownSum，這裡每個窗 ≤ kUpMax），順序不影響結果。
+                // 最近 2 個視窗（約 10 秒）都要成立；第 1 個視窗若落在開場穩定期會被略過（rollWindow），不會湊數。
+                if (m_GameHalfSynth && !m_DownRefused && m_HistN >= 2 && stableHalfWindow(hist(0)) &&
+                    stableHalfWindow(hist(1))) {
+                    m_Decision = Request {2, Reason::GameHalf, false};
+                    return;
                 }
                 if (m_DownRefused || m_HistN < 3) {
                     return;
@@ -950,6 +1067,13 @@ namespace xrrate {
         uint64_t m_TotHostSlots = 0;  // §VR-RATE-CAUSE-HOST
         uint32_t m_HeadsetDowns = 0;
         UpBlock m_LastUpBlock = UpBlock::NotHalf;  // §RATE-UP-WHY-1214
+        // §VR-RATE-GAMEHALF
+        bool m_GameHalfSynth = false;
+        bool m_GameHalfHalf = false;    // 現在的半速是遊戲跑一半造成的（試升等待用 gameHalf 的那一組）
+        bool m_GameHalfProbe = false;   // 正在試升回全速（遊戲跑一半那一組試升）
+        bool m_HavePrevNew = false;     // 已經有過一張新影像，可以量與下一張的間隔
+        uint64_t m_GameHalfDwellUs = kGameHalfDwellStartUs;
+        uint32_t m_GameHalfDowns = 0, m_GameHalfProbeFails = 0;
     };
 
     // §VR-SYNTH-AUTO（2026-12-05）：自動半速的那一段要不要補出中間那一格（§VR-SYNTH）。補幀原本開場就定死、只看
