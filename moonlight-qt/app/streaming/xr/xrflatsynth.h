@@ -97,6 +97,21 @@ inline bool wantsSynth(const FlatMv::Field& f)
     return false;
 }
 
+// §FLAT-OCCLUDE：畫面大半都在動＝鏡頭在轉或在走，這時不動的是前景（第三人稱的角色、介面）；反過來，只有一小部分在動時，
+// 動的才是前景（視窗、2D 角色）。兩個門檻隔開，才不會在邊界上每張換一次（was＝上一張的結果）
+inline bool backgroundMoves(const FlatMv::Field& f, bool was)
+{
+    if (!gridOk(f)) {
+        return false;
+    }
+    size_t moving = 0;
+    for (size_t i = 0; i + 1 < f.xy.size(); i += 2) {
+        const float m2 = f.xy[i] * f.xy[i] + f.xy[i + 1] * f.xy[i + 1];
+        moving += std::isfinite(m2) && m2 > 4.0f ? 1u : 0u;
+    }
+    return static_cast<double>(moving) > (was ? 0.5 : 0.6) * static_cast<double>(f.xy.size() / 2u);
+}
+
 // 轉成 RG16F（每格位移除以 srcW／srcH，整張影像的 UV；符號不變：上一張的位置 − 這一張的位置）。
 // 網格覆蓋的 cell*gridW／cell*gridH 可能大於 srcW／srcH（1080/16→68 格、覆蓋 1088）：shader 直接用影像 uv 取向量貼圖，
 // 所以先在 CPU 雙線性重取樣成同樣格數，讓第 i 格中心對到影像 uv (i+0.5)/gridW（座標換算同 srv_warp.comp 的 p/gridCell−0.5）。

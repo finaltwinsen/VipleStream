@@ -329,6 +329,25 @@ static void testCadence()
     }
 }
 
+static void testBackgroundMoves()
+{
+    const auto field = [](int movingPct, float dx) {
+        FlatMv::Field f;
+        f.gridW = 20; f.gridH = 10; f.cell = 16; f.srcW = 320; f.srcH = 160;
+        f.xy.assign(400u, 0.0f);
+        for (int i = 0; i < 2 * movingPct; i++) {
+            f.xy[static_cast<size_t>(i) * 2u] = dx;
+        }
+        return f;
+    };
+    check(xrflat::backgroundMoves(field(85, 40.0f), false), "background: camera turn (85% moves)");
+    check(!xrflat::backgroundMoves(field(20, 40.0f), false), "background: a moving window on a still desktop");
+    check(!xrflat::backgroundMoves(field(55, 40.0f), false) && xrflat::backgroundMoves(field(55, 40.0f), true), "background: keeps its last answer in between");
+    check(!xrflat::backgroundMoves(field(100, 1.0f), false), "background: drift below 2 px does not count");
+    check(!xrflat::backgroundMoves(field(100, std::numeric_limits<float>::quiet_NaN()), true), "background: NaN is not motion");
+    check(!xrflat::backgroundMoves(FlatMv::Field(), true), "background: no field");
+}
+
 static void testHalf()
 {
     check(xrflat::floatToHalf(0.0f) == 0x0000u, "half: 0");
@@ -347,6 +366,7 @@ int main()
     testWantsSynth();
     testToUv();
     testCadence();
+    testBackgroundMoves();
     testHalf();
     std::printf("%s (%d failed)\n", g_Fail == 0 ? "ALL PASS" : "FAILED", g_Fail);
     return g_Fail == 0 ? 0 : 1;

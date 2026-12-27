@@ -301,7 +301,8 @@ inline const char* const kSynthFastSelect = R"GLSL(
             }
         }
         mv *= 0.25;
-        if (maxD2 > 0.0 && length(mvMax * tsz) > 1.5 * length(mv * tsz) + 1.0) {
+        bool edge = maxD2 > 0.0 && length(mvMax * tsz) > 1.5 * length(mv * tsz) + 1.0;
+        if (edge) {
             vec2 sq = vec2(clamp(uv.x + vs_k * mvMax.x, fmin, fmax), clamp(uv.y + vs_k * mvMax.y, fpx.y, 1.0 - fpx.y));
             vec2 cq = vec2(clamp(uv.x, fmin, fmax), clamp(uv.y, fpx.y, 1.0 - fpx.y));
             vec2 ms = textureLod(vs_flow, sq, 0.0).xy;
@@ -310,6 +311,29 @@ inline const char* const kSynthFastSelect = R"GLSL(
             bool small = length(mvMax * tsz) <= 12.8;  // §VR-SYNTH-LINE
             mv = onObj ? (small ? mv : mvMax) : (small ? mc : vec2(0.0));
         }
+#ifdef VS_MONO
+        // §FLAT-OCCLUDE（2026-12-27）：上面的規則當「動得多的是前景」。第三人稱遊戲轉鏡頭時相反：背景整片在動，角色與介面不動。
+        // 結果背景蓋掉角色的邊緣，另一側把角色的碎片拖進背景。背景在動的時候（vs_zedge，見 xrflat::backgroundMoves）：這一點不動就
+        // 留著；往回取樣的那一點不動＝被擋住的背景，縮短到離開它為止。真實遊戲畫面離線比：角色邊緣的誤差少一半以上
+        // 同一條規則有兩份（這裡、xrvideo.cpp 的 kCombineFastBody），要一起改
+        float dl = length(mv * tsz);
+        if (vs_zedge > 0.5 && dl > 6.0) {
+            vec2 hq = vec2(clamp(uv.x, fmin, fmax), clamp(uv.y, fpx.y, 1.0 - fpx.y));
+            float here = length(textureLod(vs_flow, hq, 0.0).xy * tsz);
+            if (edge && here < 0.35 * dl) {
+                mv = vec2(0.0);
+            } else if (here > 0.6 * dl) {
+                float t = 1.0;
+                for (int n = 0; n < 4; n++) {
+                    vec2 bq = uv + vs_k * t * mv;
+                    bq = vec2(clamp(bq.x, fmin, fmax), clamp(bq.y, fpx.y, 1.0 - fpx.y));
+                    if (length(textureLod(vs_flow, bq, 0.0).xy * tsz) >= 0.35 * dl) { break; }
+                    t -= 0.25;
+                }
+                mv *= t;
+            }
+        }
+#endif
         smv = mv;
     }
 }
@@ -503,7 +527,7 @@ struct Synth {
     bool fast = false;
     bool mono = false;              // §FLAT-SYNTH：整張寬是一張影像（不分左右眼）
     float k = 0.0f;                 // 往前推幾個串流週期
-    float zedge = 0.0f;             // 1＝物體邊緣看深度（§VR-GAME-MV M-MV3）
+    float zedge = 0.0f;             // 1＝物體邊緣看深度（§VR-GAME-MV M-MV3）；mono 時：1＝背景整片在動（§FLAT-OCCLUDE）
     const char* mvSelect = nullptr;  // xrvideo.cpp 的 kSynthMvSelect
     bool deblur = true;             // §VR-SYNTH-DEBLUR；false 只給 A/B（--vr-sharpen blurry-synth）與測試
 };

@@ -713,6 +713,7 @@ private:
     uint64_t m_FlatLastRealStartUs = 0;   // 上一張真實影像開始畫的時刻（0＝沒有或剛閒置）
     bool m_FlatPrevGotVector = false;
     bool m_FlatPrevUsedVector = false;
+    bool m_FlatBgMoves = false;  // §FLAT-OCCLUDE：背景整片在動（鏡頭在轉），不動的是前景
     std::unique_ptr<xrflat::Cadence> m_FlatCadence;  // 內容的節奏（xrflatsynth.h）
     bool m_FlatDraw = false;               // 這一張要補
     int m_FlatBase = 0;                    // > 0：重複的影像，接著上一張有動的往前推

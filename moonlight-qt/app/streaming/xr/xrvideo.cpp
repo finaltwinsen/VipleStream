@@ -3175,6 +3175,7 @@ void XrVideo::flatBeginRealFrame(uint64_t t0, int64_t pts90, uint32_t frameNo, b
         pts90 != AV_NOPTS_VALUE ? pts90 : -1, haveFrameNo, frameNo, m_TlAt,
         static_cast<double>(m_Grid.load(std::memory_order_relaxed) >> 32) * 0.09);
     if (moving) {
+        m_FlatBgMoves = xrflat::backgroundMoves(field, m_FlatBgMoves);  // §FLAT-OCCLUDE
         m_FlatField = std::move(field);  // 重複的影像接著推時還要用
         m_FlatSlotK.store(plan.k, std::memory_order_relaxed);
     }
@@ -5598,7 +5599,8 @@ if (!bottom && !(vs_k0 > 0.0)) {
         }
     }
     mv *= 0.25;
-    if (maxD2 > 0.0 && length(mvMax * vs_osz) > 1.5 * length(mv * vs_osz) + 1.0) {
+    bool edge = maxD2 > 0.0 && length(mvMax * vs_osz) > 1.5 * length(mv * vs_osz) + 1.0;
+    if (edge) {
         vec2 sq = vec2(clamp(po.x + k * mvMax.x, fmin, fmax), clamp(po.y + k * mvMax.y, fpx.y, 1.0 - fpx.y));
         vec2 cq = vec2(clamp(po.x, fmin, fmax), clamp(po.y, fpx.y, 1.0 - fpx.y));
         vec2 ms = texture(vs_flow, sq).xy;
@@ -5608,6 +5610,24 @@ if (!bottom && !(vs_k0 > 0.0)) {
         mv = onObj ? (small ? mv : mvMax) : (small ? mc : vec2(0.0));
     }
 #ifdef VS_MONO
+    // §FLAT-OCCLUDE：背景整片在動時，不動的是前景（說明見 xryuvdirect.h 的 kSynthFastSelect，兩份要一起改）
+    float dl = length(mv * vs_osz);
+    if (vs_zedge > 0.5 && dl > 6.0) {
+        vec2 hq = vec2(clamp(po.x, fmin, fmax), clamp(po.y, fpx.y, 1.0 - fpx.y));
+        float here = length(texture(vs_flow, hq).xy * vs_osz);
+        if (edge && here < 0.35 * dl) {
+            mv = vec2(0.0);
+        } else if (here > 0.6 * dl) {
+            float t = 1.0;
+            for (int n = 0; n < 4; n++) {
+                vec2 bq = po + k * t * mv;
+                bq = vec2(clamp(bq.x, fmin, fmax), clamp(bq.y, fpx.y, 1.0 - fpx.y));
+                if (length(texture(vs_flow, bq).xy * vs_osz) >= 0.35 * dl) { break; }
+                t -= 0.25;
+            }
+            mv *= t;
+        }
+    }
     float xmin = 0.5 / tsz.x;
     float pmin = 0.0;
 #else
@@ -7418,7 +7438,7 @@ bool XrVideo::renderFlatSynth(pl_frame* mapped, const pl_frame* targetProto, pl_
         y.fast = true;
         y.mono = true;
         y.k = k;
-        y.zedge = 0.0f;
+        y.zedge = m_FlatBgMoves ? 1.0f : 0.0f;
         y.deblur = readSharpenMode() != 3;
         const char* why = xryuv::drawSynth(yp, s, 0, 1, 0, y);
         if (why == nullptr) {
@@ -7456,7 +7476,7 @@ bool XrVideo::renderFlatSynth(pl_frame* mapped, const pl_frame* targetProto, pl_
     float kk = k;
     float k0 = 0.0f;
     float side = 1.0f;
-    float zedge = 0.0f;
+    float zedge = m_FlatBgMoves ? 1.0f : 0.0f;  // §FLAT-OCCLUDE
     pl_shader sh = pl_dispatch_begin(m_Dp);
     pl_shader_desc dd[2] = {sampledTex("vs_full", m_Full), sampledTex("vs_flow", m_SrvMvTex)};
     pl_shader_var kv[8] = {};
@@ -7486,7 +7506,6 @@ bool XrVideo::renderFlatSynth(pl_frame* mapped, const pl_frame* targetProto, pl_
     kv[7].dynamic = true;
     const std::string header = std::string(readSharpenMode() != 3 ? "#define VS_DEBLUR 1\n" : "") + kFovHeader + kFovSlopeHeader;
     const std::string body = std::string("#define VS_MONO 1\n") + kCombineFastBody;
-    (void) zedge;
     pl_custom_shader cs = {};
     cs.description = "viple vr synth combine";
     cs.header = header.c_str();
