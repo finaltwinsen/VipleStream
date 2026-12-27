@@ -6061,6 +6061,12 @@ void XrVideo::settleSrvAutoSample(uint64_t nowUs)
         return;
     }
     m_SrvAutoPending = false;
+    if (srvAutoLocal()) {
+        // 主機的向量在影像之後才送；自己估的期間沒有人等它，這一張最後一次查的時候常常還沒到。換到下一張才結算，
+        // 這裡再查一次才知道主機到底有沒有送到（不查的話主機恢復正常也永遠切不回去）。用主機的期間不可以補查：
+        // 那時「來不及用」就是沒有
+        extMvTryLookup();
+    }
     using Sample = xrsynth::HostMvAutoSwitch::Sample;
     Sample sample = Sample::Miss;
     if (m_CurIsRepeat) {

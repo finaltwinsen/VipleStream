@@ -391,6 +391,10 @@ namespace xrsynth {
         static constexpr int kMinSamples = 18;  ///< 開場最少樣本（72 fps 的 0.25 秒）：看太少就切會被開場的零星到誤判
         static constexpr int kBackWindow = 72;  ///< 上切判斷窗（72 fps 的 1 秒）：樣本夠多才信「向量真的穩定回來了」
         static constexpr int kDownPct = 70;     ///< 最近 kWindow 張命中率低於此值 → 改自己估（兩成命中時主機路補不到一半的格）
+        /// 切回主機的之後這麼多張以內（72 fps 的 30 秒）又切下來＝自己估時看起來都有到、真的要用時卻來不及：
+        /// 下一次等的張數加倍（上限 kMaxHold，約 1 分鐘），不要每一兩秒來回切
+        static constexpr uint32_t kFlapFrames = 2160;
+        static constexpr uint32_t kMaxHold = 4320;
         static constexpr int kUpPct = 95;       ///< 命中率高於此值才改回用主機的（低於此值自己估的畫面連續得多）
         enum class Mode : uint8_t { Local, HostOnly };
         /// 一張新影像結算後的結果。Skip＝不計入（重送幀、主機停用標記、RESET；由呼叫端分類）
@@ -409,6 +413,9 @@ namespace xrsynth {
                 const int n = recentN(kWindow);
                 if (n >= kMinSamples && recentHits(n) * 100 < kDownPct * n) {
                     m_Mode = Mode::Local;
+                    m_Hold = m_Count - m_SwitchAt < kFlapFrames ? std::min(m_Hold * 2u, kMaxHold)
+                                                                : static_cast<uint32_t>(kBackWindow);
+                    m_SwitchAt = m_Count;
                     return true;
                 }
                 return false;
@@ -418,12 +425,13 @@ namespace xrsynth {
             }
             const bool opening = !m_EverHost && m_Count < static_cast<uint32_t>(kBackWindow);
             const int n = opening ? recentN(kWindow) : kBackWindow;
-            if (static_cast<uint32_t>(n) > m_Count || n < kMinSamples) {
+            if (static_cast<uint32_t>(n) > m_Count || n < kMinSamples || (m_EverHost && m_Count - m_SwitchAt < m_Hold)) {
                 return false;
             }
             if (recentHits(n) * 100 >= kUpPct * n) {
                 m_Mode = Mode::HostOnly;
                 m_EverHost = true;
+                m_SwitchAt = m_Count;
                 return true;
             }
             return false;
@@ -446,6 +454,8 @@ namespace xrsynth {
             m_Mode = Mode::Local;
             m_LastHit = false;
             m_EverHost = false;
+            m_Hold = static_cast<uint32_t>(kBackWindow);
+            m_SwitchAt = 0;
         }
 
     private:
@@ -467,6 +477,8 @@ namespace xrsynth {
         uint32_t m_Count = 0;           ///< 累計結算張數（Skip 不計）
         Mode m_Mode = Mode::Local;      ///< 一開始還沒收過向量：自己估（同原本收過向量之前）
         bool m_LastHit = false;         ///< 最後一張結算的（Skip 不動它）
+        uint32_t m_Hold = static_cast<uint32_t>(kBackWindow);  ///< 切下來之後至少幾張才可以切回去
+        uint32_t m_SwitchAt = 0;        ///< 上一次切換時的張數
         bool m_EverHost = false;        ///< 進過主機模式沒有：開場快速採用只用在第一次
     };
 

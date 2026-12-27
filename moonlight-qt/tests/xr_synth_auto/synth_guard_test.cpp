@@ -453,6 +453,35 @@ int main()
             }
             return sw;
         };
+        {   // 切回去沒多久又切下來（自己估時看起來都有到、要用時來不及）：下一次等的時間加倍
+            Auto a;
+            hits(a, 72);
+            CHECK(a.hostOnly(), "steady vectors are used");
+            int wait = 0;
+            int last = 0;
+            for (int round = 0; round < 4; round++) {
+                while (a.hostOnly()) {
+                    a.note(Sample::Miss);
+                }
+                wait = 0;
+                while (!a.hostOnly() && wait < 10000) {
+                    a.note(Sample::Hit);
+                    wait++;
+                }
+                CHECK(wait > last && wait <= static_cast<int>(Auto::kMaxHold), "each quick relapse waits longer");
+                last = wait;
+            }
+            hits(a, static_cast<int>(Auto::kFlapFrames) + 1);  // 穩定用了半分鐘以上：等待回到原本的長度
+            while (a.hostOnly()) {
+                a.note(Sample::Miss);
+            }
+            wait = 0;
+            while (!a.hostOnly() && wait < 10000) {
+                a.note(Sample::Hit);
+                wait++;
+            }
+            CHECK(wait <= 2 * Auto::kBackWindow, "a long stable stretch clears the penalty");
+        }
         const auto pattern = [](Auto& a, const bool* p, int len, int cycles) {
             int sw = 0;
             for (int c = 0; c < cycles; c++) {
@@ -545,8 +574,9 @@ int main()
             CHECK(misses(a, 10) == 0 && a.hostOnly(), "hysteresis: 26/36 in the last window still stays");
             CHECK(misses(a, 1) == 1 && !a.hostOnly(), "hysteresis: 25/36 drops to estimating itself");
             CHECK(hits(a, 36) == 0 && !a.hostOnly(), "hysteresis: 36 straight hits are not enough to return");
-            int sw = hits(a, 36);
-            CHECK(sw == 1 && a.hostOnly(), "hysteresis: returns once the 1-second window is clean");
+            CHECK(hits(a, 36) == 0 && !a.hostOnly(), "hysteresis: a quick relapse doubles the 1-second wait");
+            int sw = hits(a, 72);
+            CHECK(sw == 1 && a.hostOnly(), "hysteresis: returns once the doubled wait is over");
             CHECK(pattern(a, p90, 10, 20) == 0 && a.hostOnly(), "hysteresis: 90% after returning does not drop again");
         }
         // 上切門檻精確值：窗內 68/72（94%）還不回、69/72（≥95%）回（最後一張必須命中才切，避免第一張主機幀沒得核對）
