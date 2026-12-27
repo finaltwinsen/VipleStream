@@ -396,6 +396,14 @@ namespace vr::host_action {
       return {};
     }
 
+    /// §VR-HOLD-OLD-PROMPT：這次啟動被先前沒人回答的對話框擋住（blocker_t）。當成已回報的等待：使用者回答後照樣回
+    /// user_responded；Steam 改用新的 ActionID 開這款遊戲也算
+    event_t adopt(const std::string &task, uint32_t action, int64_t now_ms) {
+      step_.reset();
+      pending_ = pending_t {action, task, now_ms, true, false, {}};
+      return {event_t::kind_e::needs_user, task, action};
+    }
+
     /// 目前有沒有一個已回報、還沒結束的等待
     bool waiting_reported() const {
       return pending_ && pending_->reported;
@@ -454,6 +462,107 @@ namespace vr::host_action {
     const size_t at = line.find(k_mark);
     return at != std::string_view::npos && (at == 0 || (line.front() == '[' && line.substr(0, at).find("] ") + 2 == at));
   }
+
+  /// §VR-HOLD-OLD-PROMPT：Steam 收到啟動網址之後這麼久沒有任何動作，才算被舊的對話框擋住（正常不到 1 秒就有第一行）
+  constexpr int64_t k_blocked_ms = 6000;
+  /// 開場往回讀多少 console_log 找還沒回答的對話框
+  constexpr std::streamoff k_blocker_seed_bytes = 1024 * 1024;
+
+  /**
+   * @brief §VR-HOLD-OLD-PROMPT（2026-12-27）：先前某一次啟動的對話框還開在主機桌面上沒人回答時，Steam 對之後的啟動
+   *        只寫 `ExecuteSteamURL`，不寫任何 GameAction，也不開遊戲。只從送出啟動之後讀起就看不到原因：SteamVR 路徑停在
+   *        等待畫面、一卡一眼路徑等滿 90 秒（實例：KickingOtherSession，同一個帳號正在別台裝置上玩）。
+   *
+   * 使用者在對話框按取消時 Steam 什麼都不寫，光看 log 分不出「還開著」與「取消了」；所以要三件事同時成立才算擋住：
+   * 有沒回答的對話框、Steam 收到了這一次的網址、之後 k_blocked_ms 內沒有任何 GameAction。
+   */
+  class blocker_t {
+  public:
+    struct prompt_t {
+      uint32_t appid = 0;
+      uint32_t action = 0;
+      std::string task;
+    };
+
+    /// 啟動之前已經寫在 log 裡的行
+    void feed_old(std::string_view line) {
+      track(line);
+    }
+
+    /// 送出啟動之後新寫入的行
+    void feed(std::string_view line, uint32_t launch_appid, int64_t now_ms) {
+      if (track(line)) {
+        url_ms_.reset();  // Steam 有在處理啟動：沒有被擋住
+      } else if (is_launch_url(line, launch_appid)) {
+        url_ms_ = now_ms;
+      }
+    }
+
+    /// 被擋住了就回那個對話框；一次啟動只回一次
+    std::optional<prompt_t> tick(int64_t now_ms) {
+      if (told_ || !prompt_ || !url_ms_ || now_ms - *url_ms_ < k_blocked_ms) {
+        return std::nullopt;
+      }
+      told_ = true;
+      return prompt_;
+    }
+
+    const std::optional<prompt_t> &prompt() const {
+      return prompt_;
+    }
+
+    void seed(const std::filesystem::path &path) {
+      std::ifstream f(path, std::ios::binary);
+      if (!f) {
+        return;
+      }
+      f.seekg(0, std::ios::end);
+      const std::streamoff size = f.tellg();
+      f.seekg(size > k_blocker_seed_bytes ? size - k_blocker_seed_bytes : 0);
+      for (std::string line; std::getline(f, line);) {
+        feed_old(line);
+      }
+    }
+
+    /// `ExecuteSteamURL: "steam://launch/<appid>/VR"` 或 `steam://rungameid/<appid>`
+    static bool is_launch_url(std::string_view line, uint32_t appid) {
+      size_t pos = line.find("ExecuteSteamURL");
+      if (pos == std::string_view::npos) {
+        return false;
+      }
+      for (const std::string_view key : {std::string_view("steam://launch/"), std::string_view("steam://rungameid/")}) {
+        if (const size_t at = line.find(key, pos); at != std::string_view::npos) {
+          size_t p = at + key.size();
+          uint32_t id = 0;
+          return detail::read_u32(line, p, id) && id == appid;
+        }
+      }
+      return false;
+    }
+
+  private:
+    /// 回 true＝這一行是啟動的 GameAction
+    bool track(std::string_view line) {
+      const auto a = parse_line(line);
+      if (!a) {
+        if (is_steam_start_line(line)) {
+          prompt_.reset();  // Steam 重開過，對話框跟著沒了
+        }
+        return false;
+      }
+      if (a->kind == line_kind_e::waiting && !(is_auto_task(a->task) && a->detail.empty())) {
+        prompt_ = prompt_t {a->appid, a->action, a->detail.empty() || !is_auto_task(a->task) ? a->task : a->task + "_" + a->detail};
+      } else {
+        // 同一次啟動往下走了，或 Steam 開始處理另一次啟動（舊的那個已經不擋路）
+        prompt_.reset();
+      }
+      return true;
+    }
+
+    std::optional<prompt_t> prompt_;
+    std::optional<int64_t> url_ms_;
+    bool told_ = false;
+  };
 
   enum class launch_state_e : uint8_t {
     none,  ///< 還沒看過這款遊戲的任何 LaunchApp 行

@@ -4083,6 +4083,13 @@ NvEnc: created encoder HEVC <preset> ... refs=<5..7> rfi ...
 - `kind=1`：Steam 正在更新遊戲（`Downloading`／`Preallocating`／`Verifying`／`Updating`，但 `UpdatingAppTicket` 除外）。`kind=2`：其他啟動前準備工作（`Processing` 著色器、`RunningInstallScript`、`Synchronizing` 等）。
 - 超過寬限（2 秒）即送一次 `VIPLE_VR_NOTICE_STEAM_BUSY`（10），忙的期間每 30 秒再送一次，忙完就停；等待上限沿用 20 分鐘（`k_steam_busy_max`）。
 
+**§VR-HOLD-OLD-PROMPT（Windows、Linux host，2026-12-27）**
+```
+[VIPLE-VR-HOLD] Steam ignored this launch: a dialog from an earlier launch is still open on the host (task=<Task> appid=<id>)
+```
+- Steam 的對話框沒人回答時，之後的啟動它只寫 `ExecuteSteamURL`、不寫任何 GameAction。開場往回讀 1 MB 的 `console_log.txt` 找還沒回答的對話框；Steam 收到網址後 6 秒內沒有任何 GameAction 才印這行，並照「要使用者在主機上處理」走（STATE code 24）。按「取消」Steam 不寫 log，所以有反應就不算擋住。
+- Windows 一卡一眼路徑若已經記著上一場放棄的對話框，照舊由下面的 §VR-HOLD-STALE 處理。
+
 **§VR-HOLD-STALE（Windows host，2026-12-21）**
 ```
 [VIPLE-VR-HOLD] the Steam client was restarted since the unanswered dialog (<task>) - nothing to recover
@@ -4093,7 +4100,7 @@ NvEnc: created encoder HEVC <preset> ... refs=<5..7> rfi ...
 [VIPLE-VR-HOLD] restarted Steam client did not report ready within 45 s - resending launch URL anyway
 [VIPLE-VR-HOLD] resent <url> after restarting Steam (ok=<0|1>)
 ```
-- 設記憶的時機：Windows runtime 路徑在「等對話框時被取消（停止）」或「等待 runtime 逾時（`host_action_required`）」、以及 SteamVR 路徑在「HOLD 逾時或取消（遊戲尚未接上）」時，都會記下對話框種類與當時主控台 `steam.exe` 的 PID 與行程建立時刻（查不到 Steam 行程就不留記憶）；記憶年齡上限為 12 小時，超過就當作沒有。
+- 設記憶的時機：Windows runtime 路徑在「等對話框時被取消（停止）」或「等待 runtime 逾時（`host_action_required`）」、以及 SteamVR 路徑在離開 ACTIVE 時對話框還沒回答、遊戲也沒接上（逾時、取消、主機上關掉 SteamVR 都算，2.1.213 起）時，都會記下對話框種類與當時主控台 `steam.exe` 的 PID 與行程建立時刻（查不到 Steam 行程就不留記憶）；記憶年齡上限為 12 小時，超過就當作沒有。
 - 觸發條件（Windows runtime 路徑）：同時成立「記著未過期的未回應對話框（`<task>`）」、「送出啟動網址後 20 秒內 `console_log.txt` 沒有出現這個 appid 的任何 `GameAction` 行，也沒有看到遊戲或 runtime 行程」。
 - 重啟前核對：若 Steam 沒在跑、或 PID／建立時刻與記憶不同（期間曾重啟過），清記憶、不重啟並印 `nothing to recover`；若讀到主控台使用者的 `RunningAppID` 且 `Apps\<id>\Running` 非 0（主機上有別的遊戲在跑），不重啟並照舊走 90 秒逾時。
 - 單次嘗試最多重啟 Steam 一次，優雅關閉等待 15 秒；送出關閉後若中途收到 stop，先等舊行程退出（最多 5 秒，還在就強制結束）再呼叫 `start_steam_silent()` 才跳出，避免 Steam 留在關閉狀態。觸發重啟即清除記憶並重送一次啟動網址、計時重新起算；沒有這筆記憶時絕不因 Steam 慢而重啟。重啟後若再次跳出對話框，照既有流程以 code=24 結束、不再重啟。

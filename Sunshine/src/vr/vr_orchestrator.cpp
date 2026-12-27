@@ -770,8 +770,11 @@ namespace vr::orchestrator {
       uint8_t busy_kind = 0;  ///< §VR-STEAM-BUSY：目前通知頭盔的忙碌種類（1＝更新中，2＝其他準備；0＝無）
       std::string busy_task;
       steady::time_point last_busy_notice {};
+      host_action::blocker_t blocker;  ///< §VR-HOLD-OLD-PROMPT：先前沒人回答、擋住這一次啟動的對話框
 
       void begin(const std::filesystem::path &log, uint32_t app) {
+        blocker = {};
+        blocker.seed(log);
         tail = host_action::tail_reader_t(log);
         tail.open_at_end();
         ui_tail = host_action::tail_reader_t(log.parent_path() / "webhelper_js.txt");
@@ -853,6 +856,7 @@ namespace vr::orchestrator {
           } else if (!ga && host_action::is_steam_start_line(line)) {
             track.note_steam_restart();
           }
+          blocker.feed(line, appid, t);
           auto ev = det->feed(line, t);
           if (ev.kind != host_action::event_t::kind_e::none) {
             out.push_back(std::move(ev));
@@ -864,6 +868,11 @@ namespace vr::orchestrator {
         auto ev = det->tick(t);
         if (ev.kind != host_action::event_t::kind_e::none) {
           out.push_back(std::move(ev));
+        }
+        if (const auto b = blocker.tick(t)) {
+          BOOST_LOG(warning) << "[VIPLE-VR-HOLD] Steam ignored this launch: a dialog from an earlier launch is still open on the host (task="
+                             << b->task << " appid=" << b->appid << ")";
+          out.push_back(det->adopt(b->task, b->action, t));
         }
         // §VR-STEAM-BUSY：初次偵測到忙碌就立刻推一次；忙的期間每 30 秒再推一次，忙完就清掉停止重送
         bool pushed_busy = false;
@@ -3192,6 +3201,9 @@ namespace vr::orchestrator {
               }
             }
           } else if (ev.kind == host_action::event_t::kind_e::needs_user) {
+            if (!watch.app_seen && g_abandoned_dialog) {
+              continue;  // §VR-HOLD-OLD-PROMPT：是上一場放棄的那個對話框，留給下面的 §VR-HOLD-STALE 重啟 Steam 再送一次
+            }
             seen_dialog = ev.task;
             BOOST_LOG(warning) << "[VIPLE-VR-HOLD] Steam appears to be waiting for user response (" << ev.task << ") appid=" << appid;
           } else if (ev.kind == host_action::event_t::kind_e::user_responded) {
@@ -5344,7 +5356,13 @@ namespace vr::orchestrator {
       bool hold_ready_exit = false;  // 遊戲接上了：結束這一場（disarm），HOLD 留給頭盔回來接
       uint32_t hold_last_scene = 0;
 #ifdef _WIN32
-      std::string steamvr_seen_dialog;  // §VR-HOLD-STALE：記錄尚未回應的對話框，HOLD 逾時或取消時記下
+      std::string steamvr_seen_dialog;  // §VR-HOLD-STALE：記錄尚未回應的對話框，離開 ACTIVE 時還沒回答就記下
+      // 不只逾時與取消：主機上關掉 SteamVR（driver 斷線）等任何一條離開的路，對話框都還留在主機桌面上
+      const auto note_unanswered = util::fail_guard([&]() {
+        if (!steamvr_game_connected && !steamvr_seen_dialog.empty()) {
+          record_abandoned_dialog(steamvr_seen_dialog, compat_appid);
+        }
+      });
 #endif
       bool launcht_logged = !app_launch_sent;  // §VR-LAUNCHT：這一場有送 steam:// 才記啟動分段
       uint32_t launcht_checked_pid = 0;
@@ -5500,12 +5518,6 @@ namespace vr::orchestrator {
           if (holding) {
             const auto h = hold_tick();
             if (h.end != host_action::hold_end_e::none) {
-#ifdef _WIN32
-              if (!steamvr_game_connected && !steamvr_seen_dialog.empty() &&
-                  (h.end == host_action::hold_end_e::timeout || h.end == host_action::hold_end_e::cancelled)) {
-                record_abandoned_dialog(steamvr_seen_dialog, compat_appid);
-              }
-#endif
               BOOST_LOG(info) << "[VIPLE-VR-HOLD] " << host_action::end_name(h.end) << " - ending the session like a normal stop";
               g_hold_release_now.store(true);
               break;
