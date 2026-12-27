@@ -1,5 +1,6 @@
 // 一個串流場次：worker、聲音、WebRTC 的接線與狀態。介面在 app.js。
 
+import { needsPacing } from './hz.js';
 import { AudioOut, dropAudio, prewarmAudio, resumeAudio } from './audio.js';
 import { barVisible, metrics } from './car.js';
 import { codecName, pickCodecs, rtcCodecs } from './codecs.js';
@@ -7,7 +8,7 @@ import { wsUrl } from './link.js';
 import { DecodeRecovery, DecodeWatch, QualityWatch, SMALL_AREA, qualityStep } from './recovery.js';
 import { Rtc, bufferEarly, rtcMode } from './rtc.js';
 import {
-  HD_AREA, allowBlend, autoLimit, blendBlocked, blockBlend, blockCodec, codecBlocked, directLimit, fitSize, fpsForScreen, lastRate, measuredHz, rememberRate, settings, streamSize, visits,
+  HD_AREA, allowBlend, blendBlocked, blockBlend, blockCodec, codecBlocked, directLimit, entryLimit, fitSize, lastRate, measuredHz, rememberRate, shownFps as screenFps, settings, streamSize, visits,
 } from './settings.js';
 import { Trace } from './trace.js';
 import { splitText } from './typing.js';
@@ -44,7 +45,7 @@ export function prewarm() {
         if (e.data?.k === 'caps') {
           item.caps = e.data.caps;
           warmPending = false;
-        }
+        } else if (e.data?.k === 'hz') item.hz = e.data.hz;
       };
       item.worker.onerror = () => {
         item.dead = true;
@@ -245,7 +246,7 @@ export class Session {
     if (this.auto.area) ({ w, h } = fitSize(w, h, this.auto.area));
     if (this.recovery.small) ({ w, h } = fitSize(w, h, SMALL_AREA));
     // 查太慢紀錄用這次真的會送的張數：auto.fps 可能已經把顯示張數降下來，用設定值會拿更高的張數去比、永遠擋住
-    const shownFps = Math.min(fpsForScreen(settings.fps, measuredHz()), this.auto.fps || Infinity);
+    const shownFps = Math.min(screenFps(settings.fps), this.auto.fps || Infinity);
     const motionFps = Math.max(30, shownFps / 2);
     this.info.blendOff = settings.blend ? this.blendOff || blendBlocked(w * h, motionFps) : '';
     let motion = settings.blend && !this.info.blendOff;
@@ -275,7 +276,7 @@ export class Session {
     }
     this.want = { w, h, fps, shownFps, motion };
     return {
-      t: 'start', app: this.app, w, h, fps, kbps: settings.auto ? autoLimit(w, h, fps) : settings.kbps, direct: settings.auto ? directLimit(w, h, fps) : settings.kbps, auto: settings.auto, from: settings.auto ? lastRate() : 0, fromDirect: settings.auto ? lastRate(true) : 0, motion, codecs,
+      t: 'start', app: this.app, w, h, fps, kbps: settings.auto ? entryLimit(w, h, fps, globalThis.location?.hostname) : settings.kbps, direct: settings.auto ? directLimit(w, h, fps) : settings.kbps, auto: settings.auto, from: settings.auto ? lastRate() : 0, fromDirect: settings.auto ? lastRate(true) : 0, motion, codecs,
       transport: rtc ? settings.transport : 'ws', takeover: !!takeover, role: 'view',
     };
   }
@@ -395,6 +396,8 @@ export class Session {
         this.caps = warm.caps;
         this.workerUp = true;
       }
+      this.workerHz = warm.hz || 0;
+      this.#pace();
       this.mode = this.#rtcMode();
       worker.onmessage = (e) => this.fromWorker(e.data);
       worker.onerror = (e) => {
@@ -413,6 +416,19 @@ export class Session {
       this.on.end({ code: 'error', msg: '' });
     };
     return worker;
+  }
+
+  /** worker 一秒畫不到螢幕那麼多次的瀏覽器（Linux 的 Firefox 固定 60 次）：由這裡送節拍過去，見 VideoPipe.pace */
+  #pace() {
+    if (this.pacing || !needsPacing(measuredHz(), this.workerHz)) return;
+    this.pacing = true;
+    this.note(`page paces the picture, screen=${measuredHz()} worker=${this.workerHz}`);
+    const step = (t) => {
+      if (this.closed) return;
+      this.worker?.postMessage({ k: 'pace', at: performance.timeOrigin + t });
+      requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
   }
 
   /** 換設定後重新連線。takeover 只有使用者剛按了「接手」才帶，不沿用上一次的 */
@@ -654,6 +670,10 @@ export class Session {
         clearTimeout(this.capsTimer);
         this.capsTimer = 0;
         this.gotCaps?.(d.caps);
+        break;
+      case 'hz':
+        this.workerHz = d.hz;
+        this.#pace();
         break;
       case 'trackFail': this.rtc.trackFailed(d.id, d.why); break;
       case 'quiet': this.on.quiet(d.on); break;

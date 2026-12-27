@@ -1,6 +1,7 @@
 // 使用者設定，存在 localStorage（車機可能不給存，讀寫都要容錯）。
 
 import { linuxTouch, metrics } from './car.js';
+import { sampleHz, screenHz } from './hz.js';
 
 const KEY = 'viple.settings';
 export const KBPS_MIN = 2000;
@@ -61,6 +62,16 @@ export const autoLimit = (w, h, fps) => Math.round(Math.min(20000, Math.max(6000
 
 /** 直連時的上限。家裡的網路撐得住，快速轉鏡頭時看得出差別；撐不住時閘道會自己降。張數少一半（補幀）時跟上面一樣，每張多給三成 */
 export const directLimit = (w, h, fps) => Math.round(Math.min(KBPS_MAX, Math.max(15000, (w * h * Math.max(fps, Math.min(60, fps * 1.3)) * 0.25) / 1000)));
+
+/** 網址就是家裡的私有位址（或 .local）：中間沒有外網入口 */
+export function lanHost(host) {
+  const m = /^(\d+)\.(\d+)\.\d+\.\d+$/.exec(host || '');
+  if (m) return +m[1] === 10 || (+m[1] === 192 && +m[2] === 168) || (+m[1] === 172 && +m[2] >= 16 && +m[2] < 32);
+  return /^\[f[cd][0-9a-f]{2}:/i.test(host || '') || /\.local$/i.test(host || '');
+}
+
+/** 走 WebSocket 時的上限。autoLimit 是給經過外網入口的；家裡直接連的網路撐得住更多，撐不住時閘道一樣會自己降 */
+export const entryLimit = (w, h, fps, host) => (lanHost(host) ? Math.min(30000, directLimit(w, h, fps)) : autoLimit(w, h, fps));
 
 const BLEND = 'viple.blend';
 /** 「太慢」量測方法版本的紀錄：第 2 版起量測含 blend.js 的 copyTo 上傳，舊版量出來的結果不算數 */
@@ -134,29 +145,15 @@ export function codecBlocked(codec, area, fps) {
 }
 
 let hz = 60;
-const HZ_MIN_SAMPLES = 20;
-const HZ_SAMPLES = 40;
-
-/** 螢幕一秒更新幾次；樣本不夠回 0。取較快的那一群：慢的電視偶爾畫不及，間隔會變成兩三倍，不可以當成更新率低 */
-export function screenHz(gaps) {
-  if (gaps.length < HZ_MIN_SAMPLES) return 0;
-  const d = gaps.slice().sort((a, b) => a - b);
-  return Math.round(1000 / Math.max(1, d[Math.floor(d.length / 5)]));
-}
+let hzKnown = false;
+export { screenHz };
 
 /** 量這個螢幕每秒更新幾次。背景分頁量不到，就當作 60 */
 export function measureHz() {
-  const at = [];
-  const step = (t) => {
-    at.push(t);
-    if (at.length < HZ_SAMPLES) {
-      requestAnimationFrame(step);
-      return;
-    }
-    const h = screenHz(at.slice(1).map((v, i) => v - at[i]));
-    if (h) hz = h;
-  };
-  requestAnimationFrame(step);
+  sampleHz((h) => {
+    hz = h;
+    hzKnown = true;
+  });
 }
 
 /** 這次量到的螢幕更新率；還沒量到是 60 */
@@ -164,6 +161,16 @@ export const measuredHz = () => hz;
 
 /** 螢幕顯示不出來的張數不要跟主機要：只會白費解碼。50 Hz 的電視照舊 */
 export const fpsForScreen = (want, h) => (!h || h >= 45 ? want : Math.min(want, h >= 27 ? 30 : 24));
+
+/**
+ * 這次要顯示幾張：真的量到螢幕顯示不出設定的張數時，降到它顯示得出來的那一級（設定可能是在另一台螢幕選的）。
+ * 不降的話一半的張數解了又丟，十幾秒後還會被當成裝置太慢而重新連線。沒量到就照設定
+ */
+export function shownFps(want, h = hz, known = hzKnown) {
+  const v = fpsForScreen(want, h);
+  if (!known || h < 45 || v <= 60 || v <= h * 1.04) return v;
+  return [120, 90, 60].find((f) => f < v && f <= h * 1.04) || 60;
+}
 
 /** 螢幕顯示得出來的張數才列 */
 export const fpsChoices = () => [30, 60, 90, 120].filter((f) => f <= 60 || f <= hz * 1.04 || f === settings.fps);

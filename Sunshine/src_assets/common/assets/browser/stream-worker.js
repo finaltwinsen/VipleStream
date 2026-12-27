@@ -4,6 +4,7 @@ import { Link } from './link.js';
 import { VideoPipe, passVideoWithMotion, encodedRtpTime } from './video.js';
 import { AudioPipe } from './audio-pipe.js';
 import { Unread } from './playout.js';
+import { sampleHz } from './hz.js';
 
 const FB_MS = 250;
 
@@ -288,6 +289,9 @@ self.onmessage = (ev) => {
       hidden = d.on;
       video.setHidden(d.on);
       break;
+    case 'pace':
+      video.pace(d.at - performance.timeOrigin);
+      break;
     case 'retry':
       link?.retryNow();
       break;
@@ -319,6 +323,9 @@ self.onmessage = (ev) => {
       break;
   }
 };
+
+// 這裡一秒能畫幾次。比頁面少很多的話，頁面會改送節拍過來（見 VideoPipe.pace）
+if (self.requestAnimationFrame) sampleHz((hz) => post({ k: 'hz', hz }));
 
 // 主執行緒要先知道這裡開不開得了影像軌，才決定要不要跟閘道說能走 WebRTC。
 // rtpTime＝畫面帶不帶 RTP 時間；沒有的話（Safari）補幀用的向量對不回畫面

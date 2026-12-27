@@ -33,6 +33,7 @@ const COPY_BYTES = 64 << 20; // 複製出來的最多佔這麼多記憶體：108
 // 第一次不計入：著色器編譯與第一次的紋理配置都算在那一次裡，會把好的裝置判成太慢（見 blendVerdict）
 const TRIALS = 15;
 const EARLY_TRIALS = 5; // 計入的前 5 次中位數就超標：弱 GPU 不必等滿 15 次才停用
+const PACED_MS = 60; // 頁面的節拍停這麼久就改用 worker 自己的
 const RTP_TIME_TRIES = 3; // 連續幾張 WebRTC 的畫面沒有 RTP 時間才算這個瀏覽器不給
 const BLEND_MAX_MS = 15; // 30 張補成 60 時；張數更多時照比例收緊
 
@@ -220,7 +221,14 @@ export class VideoPipe {
     this.ack = null;
     this.pkt = { key: false, frame: 0, ptsUs: 0, sendMs: 0, data: null };
     this.chunkInit = { type: 'delta', timestamp: 0, data: null };
-    this.onTick = (t) => this.#tick(t);
+    this.rafPending = false; // 已經向瀏覽器要了下一次螢幕更新
+    this.pacedAt = -1e9; // 上一次由頁面送來的節拍（見 pace()）
+    this.onTick = (t) => {
+      this.rafPending = false;
+      if (!this.drawPending) return;
+      if (performance.now() - this.pacedAt < PACED_MS) this.#nextFrame();
+      else this.#tick(t);
+    };
     // 累計值，由 stats() 換成每秒
     this.count = { drawn: 0, decoded: 0, read: 0, dropped: 0, received: 0, behind: 0, undecoded: 0, stalls: 0, empty: 0, blended: 0, lost: 0, gap: 0, unsure: 0, still: 0 };
     this.decodeMs = 0;
@@ -802,9 +810,25 @@ export class VideoPipe {
   #schedule() {
     if (this.drawPending) return;
     this.drawPending = true;
+    this.#nextFrame();
+  }
+
+  #nextFrame() {
+    if (this.rafPending) return;
+    this.rafPending = true;
     // 對齊螢幕更新才畫：照到達時間畫會讓間隔在一格與兩格之間跳，看起來就是頓
     if (self.requestAnimationFrame) self.requestAnimationFrame(this.onTick);
     else setTimeout(this.onTick, 0);
+  }
+
+  /**
+   * 頁面那邊的螢幕更新。有的瀏覽器（Linux 的 Firefox）worker 的 requestAnimationFrame 不管螢幕多快都只有 60 次，
+   * 120 張就有一半畫不出來；頁面自己的是對的，所以由頁面送過來。頁面忙到停了 PACED_MS 就退回 worker 自己的。
+   * @param {number} at 這個執行緒的 performance.now() 時間
+   */
+  pace(at) {
+    this.pacedAt = performance.now();
+    if (this.drawPending) this.#tick(at);
   }
 
   /** 影像每張隔多久 */

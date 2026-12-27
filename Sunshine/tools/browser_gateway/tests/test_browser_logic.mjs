@@ -608,7 +608,8 @@ await test('走直連時只列 WebRTC 也收得了的格式，H.264 一定留著
   assert.deepEqual(rtcCodecs(['hevc']), []);
   if (old) globalThis.RTCRtpReceiver = old;
 });
-const { BLEND_VERSION, allowBlend, blendBlocked, blockBlend, blockCodec, codecBlocked, fpsForScreen, lastRate, screenHz } = await load('settings.js');
+const { BLEND_VERSION, allowBlend, blendBlocked, blockBlend, blockCodec, codecBlocked, entryLimit, fpsForScreen, lanHost, lastRate, screenHz, shownFps } = await load('settings.js');
+const { needsPacing } = await load('hz.js');
 const RELEASE = kinds([packReleaseAll()])[0];
 
 // ── 影像 ──
@@ -703,16 +704,16 @@ await test('補幀量測：第一次不計入，計入的前 5 次就明顯太�
 await test('YUV 版面與轉 RGB 係數：奇數寬高進位、601／709 與 limited／full、沒有色彩資訊用 709 limited', async () => {
   const { yuvLayout, yuvCoeffs } = await load('blend.js');
   const i420 = yuvLayout('I420', 1920, 1080);
-  assert.deepEqual(i420.planes.map((p) => [p.w, p.h, p.offset, p.size]), [
-    [1920, 1080, 0, 1920 * 1080],
-    [960, 540, 1920 * 1080, 960 * 540],
-    [960, 540, 1920 * 1080 + 960 * 540, 960 * 540],
+  assert.deepEqual(i420.planes.map((p) => [p.w, p.h, p.stride, p.offset, p.size]), [
+    [1920, 1080, 1920, 0, 1920 * 1080],
+    [960, 540, 960, 1920 * 1080, 960 * 540],
+    [960, 540, 960, 1920 * 1080 + 960 * 540, 960 * 540],
   ]);
   assert.equal(i420.total, 1920 * 1080 * 3 / 2);
   const nv12 = yuvLayout('NV12', 1920, 1080);
-  assert.deepEqual(nv12.planes.map((p) => [p.w, p.h, p.offset, p.size]), [
-    [1920, 1080, 0, 1920 * 1080],
-    [960, 540, 1920 * 1080, 960 * 540 * 2],
+  assert.deepEqual(nv12.planes.map((p) => [p.w, p.h, p.stride, p.offset, p.size]), [
+    [1920, 1080, 1920, 0, 1920 * 1080],
+    [960, 540, 1920, 1920 * 1080, 960 * 540 * 2],
   ]);
   assert.equal(nv12.total, i420.total);
   const odd = yuvLayout('I420', 853, 481);
@@ -723,17 +724,23 @@ await test('YUV 版面與轉 RGB 係數：奇數寬高進位、601／709 與 lim
 
   const apply = (c, s) => c.rows.map((r, i) => r[0] * s[0] + r[1] * s[1] + r[2] * s[2] + c.add[i]);
   const near = (a, b) => a.forEach((v, i) => assert.ok(Math.abs(v - b[i]) < 1e-6, `${a} != ${b}`));
-  const lim709 = yuvCoeffs({ primaries: 'BT709', matrix: 'BT709', range: 'limited' });
+  const lim709 = yuvCoeffs({ primaries: 'bt709', matrix: 'bt709', fullRange: false });
   near(apply(lim709, [16 / 255, 128 / 255, 128 / 255]), [0, 0, 0]);
   near(apply(lim709, [235 / 255, 128 / 255, 128 / 255]), [1, 1, 1]);
   assert.ok(Math.abs(lim709.rows[0][2] - 1.5748 * 255 / 224) < 1e-9);
   assert.ok(Math.abs(lim709.rows[2][1] - 1.8556 * 255 / 224) < 1e-9);
-  const full601 = yuvCoeffs({ matrix: 'BT601', range: 'full' });
+  const full601 = yuvCoeffs({ matrix: 'smpte170m', fullRange: true });
   near(apply(full601, [0.5, 0.5, 0.5]), [0.5, 0.5, 0.5]);
-  assert.deepEqual(full601.rows, [[1, 0, 1.596], [1, -0.813, -0.391], [1, 2.018, 0]]);
-  assert.deepEqual(yuvCoeffs({ primaries: 'BT601', range: 'full' }).rows, full601.rows);
+  assert.deepEqual(full601.rows, [[1, 0, 1.402], [1, -0.344136, -0.714136], [1, 1.772, 0]]);
+  assert.deepEqual(yuvCoeffs({ matrix: 'bt470bg', fullRange: true }), full601);
+  // 純紅的 601 limited（Y=81、U=90、V=240）要還原成紅色
+  yuvCoeffs({ matrix: 'smpte170m', fullRange: false }).rows.forEach((r, i) => {
+    const c = yuvCoeffs({ matrix: 'smpte170m', fullRange: false });
+    const v = r[0] * 81 / 255 + r[1] * 90 / 255 + r[2] * 240 / 255 + c.add[i];
+    assert.ok(Math.abs(v - (i === 0 ? 1 : 0)) < 0.01, `${i} ${v}`);
+  });
   assert.deepEqual(yuvCoeffs(null), lim709); // 沒有色彩資訊：1080p 用 709 limited
-  assert.deepEqual(yuvCoeffs({ range: 'limited' }), lim709);
+  assert.deepEqual(yuvCoeffs({ matrix: null, fullRange: null }), lim709);
 });
 
 await test('處理器畫面的上傳：拷好走 R8／RG8 平面，拷不到與硬體畫面退回 texImage2D', async () => {
@@ -768,9 +775,9 @@ await test('處理器畫面的上傳：拷好走 R8／RG8 平面，拷不到與�
   });
 
   // I420 拷好：Y、U、V 三次 R8 上傳，alignment 在上傳期間是 1，沒有拿整張畫面走 texImage2D
-  const f1 = cpuFrame('I420', { matrix: 'BT709', range: 'limited' });
+  const f1 = cpuFrame('I420', { matrix: 'bt709', fullRange: false });
   b.prepare(f1);
-  assert.deepEqual(f1.opts, { layout: 'planar' });
+  assert.deepEqual(f1.opts, { layout: [{ offset: 0, stride: 4 }, { offset: 8, stride: 2 }, { offset: 10, stride: 2 }] });
   await settle();
   assert.equal(b.prepared.get(f1).ready, true);
   texImages.length = texSubs.length = stores.length = 0;
@@ -783,7 +790,7 @@ await test('處理器畫面的上傳：拷好走 R8／RG8 平面，拷不到與�
   assert.ok(b.pool.includes(f1.buf)); // 緩衝還回池子
 
   // NV12 拷好：Y 一次 R8、UV 一次 RG8，緩衝是同一顆重複用
-  const f2 = cpuFrame('NV12', { matrix: 'BT601', range: 'full' });
+  const f2 = cpuFrame('NV12', { matrix: 'smpte170m', fullRange: true });
   b.prepare(f2);
   assert.equal(f2.buf, f1.buf);
   await settle();
@@ -822,6 +829,35 @@ await test('處理器畫面的上傳：拷好走 R8／RG8 平面，拷不到與�
   b.release(f6);
   assert.equal(b.prepared.get(f6), undefined);
   assert.ok(b.pool.includes(f6.buf));
+});
+
+await test('頁面送來的節拍：接手畫圖、worker 自己的更新不重複畫，頁面停了就換回來', async () => {
+  const v = new VideoPipe({ requestKey() {}, onFirst() {}, onSize() {}, onCanvasLost() {}, onBlendOff() {}, onNoRtpTime() {}, onFatal() {}, onEvent() {} });
+  const old = [self.requestAnimationFrame, performance.now];
+  const raf = [];
+  let now = 1000;
+  self.requestAnimationFrame = (f) => raf.push(f);
+  performance.now = () => now;
+  try {
+    v.pace(now); // 沒有東西要畫時什麼都不做
+    assert.equal(v.drawPending, false);
+    v.drewAt = now;
+    v.drawPending = true;
+    v.onTick(now); // worker 自己的更新：頁面剛送過，讓給頁面，只再排一次
+    assert.equal(v.drawPending, true);
+    assert.equal(raf.length, 1);
+    const ticks = v.tickAt;
+    now += 5;
+    v.pace(now);
+    assert.notEqual(v.tickAt, ticks); // 真的跑了一格
+    now += 100; // 頁面停了
+    v.drawPending = true;
+    v.drewAt = now;
+    raf.pop()(now);
+    assert.equal(v.tickAt, now);
+  } finally {
+    [self.requestAnimationFrame, performance.now] = old;
+  }
 });
 
 await test('影像 transform 的解析：向量缺、截斷、沒有 RTP 時間都不套，完整的才存', () => {
@@ -879,6 +915,15 @@ await test('量到的螢幕更新率太低就少要張數；50 Hz 以上照原�
   assert.equal(fpsForScreen(60, 50), 60);
   assert.equal(fpsForScreen(60, 60), 60);
   assert.equal(fpsForScreen(120, 0), 120);
+  const ip = (...n) => n.join('.');
+  // 真的量到才降；沒量到（預設 60）照設定
+  assert.deepEqual([shownFps(120, 60, true), shownFps(120, 60, false), shownFps(120, 120, true), shownFps(120, 119, true)], [60, 120, 120, 120]);
+  assert.deepEqual([shownFps(120, 100, true), shownFps(120, 180, true), shownFps(90, 60, true), shownFps(60, 50, true), shownFps(60, 30, true)], [90, 120, 60, 60, 30]);
+  assert.deepEqual([needsPacing(180, 60), needsPacing(120, 60), needsPacing(60, 60), needsPacing(75, 60), needsPacing(180, 0), needsPacing(60, 180)], [true, true, false, false, false, false]);
+  assert.deepEqual([ip(192, 168, 1, 2), ip(10, 0, 0, 1), ip(172, 16, 0, 1), 'pc.local', '[fd00::1]'].map(lanHost), [true, true, true, true, true]);
+  assert.deepEqual([ip(100, 64, 0, 1), ip(172, 32, 0, 1), ip(8, 8, 8, 8), 'play.example.com', '', undefined].map(lanHost), [false, false, false, false, false, false]);
+  assert.equal(entryLimit(1920, 1080, 60, 'play.example.com'), 12442);
+  assert.equal(entryLimit(1920, 1080, 60, ip(192, 168, 1, 2)), 30000);
 });
 
 // ── 輸入的開關（M1） ──
