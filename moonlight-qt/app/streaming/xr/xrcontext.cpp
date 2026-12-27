@@ -6358,6 +6358,10 @@ void XrContext::pcvrRateSlot(bool newFrame, uint64_t nowUs, uint32_t periodUs, u
                     static_cast<unsigned long long>(m_RateAuto.upDwellAfter(r.reason) / 1000000ull),
                     rc == 0 ? "" : " - send failed");
     }
+    if (!m_RateAuto.disabled() && m_RateDisabledLogged) {
+        m_RateDisabledLogged = false;
+        m_AsyncLog.postf("[VIPLE-VR-RATE] the host answered after all (stream div=%d) - automatic frame rate is back on", m_RateAuto.div());
+    }
     if (m_RateAuto.disabled() && !m_RateDisabledLogged) {
         m_RateDisabledLogged = true;
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-RATE] host did not answer the rate request - automatic frame rate is off for this session (host too old?)");

@@ -433,6 +433,10 @@ namespace xrrate {
         {
             const int pendingBefore = m_PendingDiv;
             m_PendingDiv = 0;
+            // §VR-RATE-LATE（2026-12-28）：host 要等遊戲交出下一張影像才套用並回覆；遊戲在讀取畫面卡住十幾秒時，等不到回覆而
+            // 停用之後回覆才到。有回覆就是支援，恢復自動切換——不恢復的話 host 已經是半速，這一場再也升不回全速
+            m_Disabled = false;
+            m_Retries = 0;
             if (!accepted) {
                 // 被拒（例如串流率太低）：這一場不再要求降速
                 if (div == 1) {

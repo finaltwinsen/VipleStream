@@ -126,6 +126,36 @@ static void testAutoRateIgnoredDown()
     CHECK(req2.div == 2);
 }
 
+// §VR-RATE-LATE：遊戲讀取畫面卡住十幾秒，host 等到下一張影像才套用並回覆；那時 client 已經因為等不到而停用
+static void testAutoRateLateAnswer()
+{
+    AutoRate ar;
+    uint64_t t = 1000;
+    ar.reset(t);
+    t += AutoRate::kStartSettleUs + 100000;
+    for (int i = 0; i < 4; ++i) {
+        feedWindow(ar, t, 18);
+    }
+    CHECK(ar.poll(t).div == 2);
+    for (int i = 0; i < 6 && !ar.disabled(); ++i) {
+        t += AutoRate::kReplyTimeoutUs;
+        ar.poll(t);
+    }
+    CHECK(ar.disabled() && ar.div() == 1);
+
+    // 回覆晚到：host 已經是半速 → 跟上，而且恢復自動切換
+    t += 5000000ull;
+    ar.onApplied(2, true, t, ar.seq());
+    CHECK(!ar.disabled() && !ar.pending() && ar.div() == 2);
+    // 之後穩定 → 還升得回全速，送得出要求
+    AutoRate::Request up;
+    for (int i = 0; i < 60 && up.div == 0; ++i) {
+        feedWindow(ar, t, 0);
+        up = ar.poll(t);
+    }
+    CHECK(up.div == 1);
+}
+
 static void testAutoRateHostReset()
 {
     AutoRate ar;
@@ -251,6 +281,7 @@ int main()
 {
     testHostGuard();
     testAutoRateIgnoredDown();
+    testAutoRateLateAnswer();
     testAutoRateHostReset();
     testModeLadderCalmAndReset();
     std::printf("%s: %d checks, %d failure(s)\n", g_Fail ? "FAILED" : "PASSED", g_Checks, g_Fail);
