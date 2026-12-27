@@ -178,7 +178,7 @@ public class FrucPresentPacerTest {
         final long source = 16_000_000L;
         FrucPresentPacer pacer = new FrucPresentPacer();
         pacer.onFrame(T0, period, 2, true);
-        for (int i = 1; i <= 600; i++) {
+        for (int i = 1; i < FrucPresentPacer.CALM_AFTER_FRAMES; i++) {
             // 每 50 張有一張剛好準時，其他都提早 5 ms：那是抖動，不是白等
             final long now = T0 + i * source - (i % 50 == 0 ? 0 : 5_000_000L);
             Assert.assertEquals(T0 + i * source, pacer.onFrame(now, period, 2, false));
@@ -410,5 +410,47 @@ public class FrucPresentPacerTest {
         Assert.assertTrue(FrucPresentPacer.skipInterpolation(false, true, 2));
         Assert.assertTrue(FrucPresentPacer.skipInterpolation(true, false, 0));
         Assert.assertFalse(FrucPresentPacer.skipInterpolation(false, false, 1));
+    }
+
+    /** 每 60 張有 lateCount 張準時，其他都提早 6 ms；回傳最後 60 張平均多等多久。 */
+    private static long averageWait(FrucPresentPacer pacer, int lateCount, int lostEvery) {
+        final long period = 8_000_000L;
+        final long source = 16_000_000L;
+        pacer.onFrame(T0, period, 2, true);
+        long sum = 0;
+        for (int i = 1; i <= 1200; i++) {
+            final long now = T0 + i * source - (i % 60 < lateCount * 20 && i % 20 == 0 ? 0 : 6_000_000L);
+            final long wait = Math.max(0, pacer.onFrame(now, period, 2, false, i % lostEvery == 0 ? 1 : 0) - now);
+            sum += i > 1140 ? wait : 0;
+        }
+        return sum / 60;
+    }
+
+    @Test
+    public void calmLineStopsWaitingForTheRareLateFrame() {
+        FrucPresentPacer pacer = new FrucPresentPacer();
+        final long wait = averageWait(pacer, 2, 100_000);
+        Assert.assertTrue("wait " + wait, wait < 1_000_000L);
+        Assert.assertEquals(0, pacer.report().slip);  // 晚到的那兩張不動節拍
+        Assert.assertEquals(0, pacer.marginNs());     // 也不為它們加緩衝
+    }
+
+    @Test
+    public void frequentLateFramesKeepTheFullWait() {
+        // 60 張有 3 張晚：超過容許量
+        Assert.assertTrue(averageWait(new FrucPresentPacer(), 3, 100_000) >= 5_000_000L);
+    }
+
+    @Test
+    public void lossEndsTheTolerance() {
+        FrucPresentPacer pacer = new FrucPresentPacer();
+        averageWait(pacer, 2, 100_000);
+        final long period = 8_000_000L;
+        long now = pacer.cadenceNs() + 16_000_000L;
+        pacer.onFrame(now + 16_000_000L, period, 2, false, 1);
+        now = pacer.cadenceNs() + 16_000_000L + 3_000_000L;  // 晚 3 ms：不再容許，節拍移到現在
+        Assert.assertEquals(now, pacer.onFrame(now, period, 2, false));
+        Assert.assertFalse(pacer.held());
+        Assert.assertEquals(now, pacer.cadenceNs() + pacer.marginNs());
     }
 }

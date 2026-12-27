@@ -19,6 +19,10 @@ package com.limelight.binding.video;
  * （{@link #skipSlots()}），真實畫面收到就顯示，下一張回到原來的時刻。slip 之後多等的時間由
  * 最近一段的最小提早量收回：以前每張只收 0.2 ms，一張晚 30 ms 之後，每張都多等，要好幾秒才回得來。
  * 路上真的少掉的張數（主機的幀號跳過去）要一起算進節拍，不然會先被當成偶爾晚到、下一張又晚一格。</p>
+ *
+ * <p>§FRUC-CALM：照最近 60 張裡最晚的那張排，等於為了那一張讓每一張都多等。線路平穩一陣子之後，60 張裡容許
+ * {@link #CALM_LATE_FRAMES} 張趕不上（那一組過期的格子不送，節拍不動），其餘的就能早點顯示；一少掉畫面或晚到變多，
+ * 就回到不容許。差的線路上也容許的話，螢幕每秒會少亮好幾張（用實機錄下的到達時間重播比過）。</p>
  */
 public final class FrucPresentPacer {
     /** 10 秒視窗。 */
@@ -38,6 +42,12 @@ public final class FrucPresentPacer {
     static final int LATE_LIMIT_PER_WINDOW = 3;
     /** 連續這麼多個 10 秒視窗（30 秒）late＝0 就減半格緩衝。 */
     static final int ZERO_LATE_WINDOWS_TO_SHRINK = 3;
+    /** 線路平穩時，最近 EARLY_WINDOW_FRAMES 張裡容許幾張趕不上。 */
+    static final int CALM_LATE_FRAMES = 2;
+    /** 最近 EARLY_WINDOW_FRAMES 張裡晚到這麼多張就不算平穩。比容許量多：節拍本來就停在容許量的邊上，偶爾多一張只要往後移一點。 */
+    static final int CALM_BREAK_FRAMES = 8;
+    /** 這麼多張沒有少掉畫面、晚到也不多，才算平穩。 */
+    static final int CALM_AFTER_FRAMES = 300;
     /** 固定大小的間隔陣列；10 秒內 240 fps 也只有 2400 張。 */
     static final int GAP_CAPACITY = 4096;
 
@@ -124,6 +134,10 @@ public final class FrucPresentPacer {
     private final long[] earlyNs = new long[EARLY_WINDOW_FRAMES];
     private int earlyCount;
     private int earlyIdx;
+    private final long[] earlySorted = new long[EARLY_WINDOW_FRAMES];
+    private int calmFrames;
+    /** 每次晚到之後過了幾張，最近的在前面；節拍移動時也不清掉。 */
+    private final int[] sinceLate = new int[CALM_BREAK_FRAMES - 1];
 
     private boolean hasLastArrival;
     private long lastArrivalNs;
@@ -199,6 +213,9 @@ public final class FrucPresentPacer {
             // 照張數全加會把這一張排到很久以後（Pixel 9 實測少 11 張就停住 190 ms），之後每張也跟著多等
             cadenceNs = Math.max(cadenceNs + sourceIntervalNs, Math.min(cadenceNs + stepNs, nowNs + sourceIntervalNs));
             final long behindNs = nowNs - (cadenceNs + marginNs);
+            final int lateRecent = lateRecent();
+            noteCalm(behindNs > 0, lostFrames > 0);
+            final boolean tolerated = behindNs > 0 && lateRecent < lateAllowed();
             if (behindNs > 0) {
                 aheadRun = 0;
             }
@@ -206,7 +223,7 @@ public final class FrucPresentPacer {
                 noteLate();
                 // 補到中：上一張也是這樣留下來的，而且這一張來得比來源間隔快（晚的量正在縮小）
                 final boolean catchingUp = lastHeld && gap * 10L < stepNs * 9L;
-                lastHeld = behindNs > outputPeriodNs && (framesSinceLate >= ISOLATED_FRAMES || catchingUp);
+                lastHeld = tolerated || (behindNs > outputPeriodNs && (framesSinceLate >= ISOLATED_FRAMES || catchingUp));
                 framesSinceLate = 0;
                 lastLate = true;
             } else {
@@ -214,13 +231,14 @@ public final class FrucPresentPacer {
                     framesSinceLate++;
                 }
                 lastLate = false;
-                lastHeld = false;
+                lastHeld = tolerated;
             }
             if (lastHeld) {
                 // 節拍不動：過期的格子不送，下一張回到原來的時刻
                 windowHeldCount++;
-                skipSlots = (int) Math.min(ratio - 1L, (behindNs - halfSlotNs + outputPeriodNs - 1L) / outputPeriodNs);
+                skipSlots = (int) Math.min(ratio - 1L, Math.max(0L, (behindNs - halfSlotNs + outputPeriodNs - 1L) / outputPeriodNs));
                 windowSkippedCount += skipSlots;
+                noteEarly(cadenceNs - nowNs);
                 presentBaseNs = cadenceNs + marginNs;
             } else if (behindNs > 0) {
                 // 來不及：算一次 slip，節拍重設到現在（扣掉緩衝），不累積延遲。
@@ -286,17 +304,57 @@ public final class FrucPresentPacer {
         earlyIdx = 0;
     }
 
-    /** 記下這一張提早多少；最近一段每一張都提早的那個量是白等的，收回一點。 */
-    private void pullBackWait(long early) {
+    /** 最近 EARLY_WINDOW_FRAMES 張裡現在容許幾張趕不上。 */
+    private int lateAllowed() {
+        return calmFrames >= CALM_AFTER_FRAMES ? CALM_LATE_FRAMES : 0;
+    }
+
+    private void noteCalm(boolean late, boolean lost) {
+        calmFrames++;
+        for (int i = 0; i < sinceLate.length; i++) {
+            sinceLate[i]++;
+        }
+        if (late) {
+            if (sinceLate[sinceLate.length - 1] < EARLY_WINDOW_FRAMES) {
+                calmFrames = 0;
+            }
+            System.arraycopy(sinceLate, 0, sinceLate, 1, sinceLate.length - 1);
+            sinceLate[0] = 0;
+        }
+        if (lost) {
+            calmFrames = 0;
+        }
+    }
+
+    /** 這一張之前的 EARLY_WINDOW_FRAMES − 1 張裡有幾張趕不上。 */
+    private int lateRecent() {
+        int n = 0;
+        for (int i = 0; i < earlyCount; i++) {
+            final boolean oldest = earlyCount == EARLY_WINDOW_FRAMES && i == earlyIdx;
+            if (!oldest && earlyNs[i] + marginNs < 0) {
+                n++;
+            }
+        }
+        return n;
+    }
+
+    private void noteEarly(long early) {
         earlyNs[earlyIdx] = early;
         earlyIdx = (earlyIdx + 1) % EARLY_WINDOW_FRAMES;
-        if (earlyCount < EARLY_WINDOW_FRAMES && ++earlyCount < EARLY_WINDOW_FRAMES) {
+        if (earlyCount < EARLY_WINDOW_FRAMES) {
+            earlyCount++;
+        }
+    }
+
+    /** 記下這一張提早多少；最近一段（扣掉容許趕不上的那幾張）每一張都提早的那個量是白等的，收回一點。 */
+    private void pullBackWait(long early) {
+        noteEarly(early);
+        if (earlyCount < EARLY_WINDOW_FRAMES) {
             return;
         }
-        long least = Long.MAX_VALUE;
-        for (int i = 0; i < EARLY_WINDOW_FRAMES; i++) {
-            least = Math.min(least, earlyNs[i]);
-        }
+        System.arraycopy(earlyNs, 0, earlySorted, 0, EARLY_WINDOW_FRAMES);
+        java.util.Arrays.sort(earlySorted);
+        final long least = earlySorted[lateAllowed()];
         if (least <= EARLY_KEEP_NS) {
             return;
         }
@@ -350,10 +408,12 @@ public final class FrucPresentPacer {
         final int late = windowLateCount;
         final int slip = windowSlipCount;
         final long halfSlotNs = outputPeriodNs / 2;
-        if (windowLateEvents > LATE_LIMIT_PER_WINDOW) {
+        // 容許的晚到不算數，不然緩衝會為了它們加回來
+        final int allowed = windowSrcCount * lateAllowed() / EARLY_WINDOW_FRAMES;
+        if (windowLateEvents > Math.max(LATE_LIMIT_PER_WINDOW, allowed)) {
             marginNs = Math.min(outputPeriodNs, marginNs + halfSlotNs);
             zeroLateWindows = 0;
-        } else if (late == 0) {
+        } else if (windowLateEvents <= allowed) {
             zeroLateWindows++;
             if (zeroLateWindows >= ZERO_LATE_WINDOWS_TO_SHRINK) {
                 marginNs = Math.max(0, marginNs - halfSlotNs);
