@@ -74,6 +74,7 @@
 - **帳號** — CachyOS 的 Steam 按 Real VR Fishing 與 All-In-One Sports VR 的授權；HITMAN 的隱私權政策；登入主機網頁看一次 VR 分頁並存設定。
 - **送出** — 向 Microsoft 送 Windows client 的誤判檔案（材料已備好）；log 收件端重新部署 `tools/logdrop/Code.gs`；GitHub 建 `bug` 與 `from-app` 標籤。
 - **主機托盤** — 傳小檔與 3 GB 檔給 client（電腦與 Android 各一次）、中途斷網要續傳；串流開始與結束的瞬間點圖示不可卡死。 傳 3 GB 時順便看 client log 的 `[VIPLE-XFER-IMPACT]`：延遲增加不到 5 ms 就不用做傳檔限速。
+- **Android 在抖動大的線路上少畫幾張** — Pixel 9 走外地線路（沒串流時 ping 的 p50 34 ms、p95 109 ms），2.1.214 的 120 Hz 收 119 張、畫 110～113 張；2.1.215 開補幀每 10 秒顯示 950～1065 張（應為 1200）。「最低延遲」模式在兩張同時解好時丟較舊的一張。差：在穩定的區網跑同樣兩場，還是掉才是程式問題。
 - **小米平板** — 裝最新版串兩場：勾「延展」看留白；補幀第二場直接 60 fps；接實體鍵盤按組合鍵切統計。
 - **實體 Steam Controller** — 短按、震動、睡著時叫醒、不經接收器直連、接在 Android 上。
 - **匿名 log 整場錄製** — 同意後開「自動傳送匿名 log」串一場（會真的上傳一份）。
