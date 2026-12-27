@@ -2381,7 +2381,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                                         }
                                         else {
                                             if ((vsyncSpacerFrames++ & 255) == 0) {
-                                                vsyncSpacer.setRates(activity.getWindowManager().getDefaultDisplay().getRefreshRate(), refreshRate);
+                                                final android.view.Display panel = activity.getWindowManager().getDefaultDisplay();
+                                                vsyncSpacer.setRates(panel.getRefreshRate(), refreshRate, panel.getPresentationDeadlineNanos());
                                             }
                                             releaseOutputBufferSync(lastIndex, vsyncSpacer.next(System.nanoTime()));
                                         }
