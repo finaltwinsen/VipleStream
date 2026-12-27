@@ -60,7 +60,7 @@ namespace viple_xr {
     uint32_t hz_mhz;  // 要求的更新率（mHz）；0＝照協商的值
     int32_t base_ppm;  // 週期修正（正＝變長），±350
     int32_t burst_ppm;  // burst_until_ns 之前改用這個值，±5000
-    uint32_t pad;
+    uint32_t stride;  // §VR-HALF-STRIDE：每幾格放行一次 xrWaitFrame。0/1＝每格照舊（舊 server 在這裡寫 0）、2＝每兩格一次（半速場次讓遊戲照送出的節拍跑）。大小與位移不變：舊 runtime 不讀它、新 runtime 讀到 0 就照舊
     int64_t burst_until_ns;
     uint64_t writes;  // 寫這一筆時的 TrackShm::writes。對不上＝之後是不認得這一段的舊 server 在寫，這裡是殘值
   };

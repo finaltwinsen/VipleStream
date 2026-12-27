@@ -366,6 +366,14 @@ namespace vr::bridge {
   /// §VR-RATE-HZ：driver 最近一次回報已套用的更新率（mHz）；0＝這條連線還沒回報過（或剛送出新的要求、還沒回）
   uint32_t live_refresh_mhz();
 
+  /**
+   * @brief §VR-HALF-STRIDE：給我們自己 OpenXR runtime 的 xrWaitFrame 每幾格放行一次（0/1＝每格照舊、2＝每兩格一次）。
+   *        走 SteamVR driver 的場次沒有這個 runtime，不動作；Linux 全部、Windows 的 runtime 路徑由 platf::linux_vr::pace_set_stride 收。
+   *        值沒變時不重寫共享區，所以呼叫端可以每張影像用目前想要的值呼叫（遊戲重新開始時 pace_open 清掉的值會在下一張補寫）。
+   * @return 此刻共享區已是這個值為 true；沒有場次在跑、或走 SteamVR driver 為 false
+   */
+  bool set_pace_stride(uint32_t stride);
+
   /// 登入／登出／解鎖／換人：立刻重查主控台使用者並以 SetSecurityInfo 換掉 pipe 的使用者 ACE（平時每 5／30 s 輪詢）
   void on_user_session_changed();
 

@@ -82,6 +82,9 @@ namespace platf::linux_vr {
   bool pace_request_refresh(uint32_t mhz);
   /// 這一場接上過認得指令的 runtime（遊戲還沒接上、或是舊的 runtime 時是 false）。遊戲卡在讀取時仍是 true：恢復後一定照做
   bool pace_runtime_ready();
+  /// 每幾格放行一次 xrWaitFrame（0/1＝每格照舊、2＝每兩格一次）。值沒變就不重寫共享區（呼叫端可以每張影像用目前想要的值呼叫）；
+  /// 場次中途 pace_open 清掉的值也會在下一張補寫。@return 此刻共享區已是這個值為 true；沒有場次在跑為 false
+  bool pace_set_stride(uint32_t stride);
   /// 目前寫給 runtime 的更新率要求（mHz）；0＝這一次 set_tracking_open(true) 之後沒有要求過
   uint32_t pace_requested_mhz();
   /// runtime 回報已經套用的更新率（mHz）；0＝還沒套用最新的要求，或這一場沒有要求過

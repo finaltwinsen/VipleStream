@@ -61,6 +61,7 @@ extern "C" {
 #include "vr/vr_loss_idr_gate.h"
 #include "vr/vr_bridge.h"
 #include "vr/vr_game_mv_job.h"
+#include "vr/vr_half_stride.h"  // §VR-HALF-STRIDE
 #include "vr/vr_probe_store.h"
 #include "vr/vr_session.h"
 #if defined(__linux__)
@@ -3865,6 +3866,10 @@ namespace video {
     // 以及最近一次交給估計器的分頻（0＝這一張不估、不送；見 vr/vr_mv_half.h）
     const bool vr_mv_half_only = vr_state && vr_state->negotiated().mv_half;
     int vr_mv_div = 1;
+    // §VR-HALF-STRIDE：半速場次讓遊戲照送出的節拍跑的判斷（vr/vr_half_stride.h）。只有編碼執行緒碰，
+    // 跟著 encoder 生命期走：encoder 重建就重新量；離開時由下面的 guard 把 stride 寫回 0
+    ::vr::half_stride::controller_t vr_half_stride;
+    uint32_t vr_half_stride_prev = 0;  // 上一次算出的 stride（變了才印一行）
     if (vr_state) {
       vr_state->set_next_frame((uint32_t) frame_nr);
       vr_refresh_events = mail->event<int>(mail::vr_refresh);
@@ -3878,6 +3883,7 @@ namespace video {
     auto vr_rate_pub_guard = util::fail_guard([]() {
       vr_rate_pub_div.store(1, std::memory_order_relaxed);
       vr_rate_pub_last_sent_ns.store(0, std::memory_order_relaxed);
+      ::vr::bridge::set_pace_stride(0);  // §VR-HALF-STRIDE：場次（含 encoder）結束歸零（沒有 runtime 場次時不動作）
     });
 
     // 第一張編碼失敗時（Linux 換編碼裝置重試）要重新轉換的影像：佔位圖，或沿用的那張。編完第一張就放掉
@@ -4842,6 +4848,21 @@ namespace video {
                               << " kbps) from f=" << frame_nr;
             }
             const bool vr_rate_skip = vr_state->rate_skip_image((uint32_t) frame_nr, vr_rate_applied, vr_img_ns, vr_cap_period_ns);
+            // §VR-HALF-STRIDE：這張新影像餵給半速節拍判斷（分頻取 rate_skip_image 套用後的值）。stride=2 之後遊戲只會每兩格
+            // 產一張，送出間隔回到平均兩格——rate_skip_image 的門檻是「距上一張送出不到 (2·div−1)/2 個週期就丟」
+            //（div=2 時 1.5 格），平均間隔兩格不會誤丟，所以跳幀規則不用改。指令由 bridge 寫 PaceCmd（值沒變不重寫共享區，
+            // 遊戲重新開始時 pace_open 清掉的值也會在下一張補寫）；走 SteamVR driver 的場次 bridge 不動作。
+            {
+              const uint32_t stride_want = vr_half_stride.on_image(vr_state->rate_div(), vr_img_ns, vr_live_hz);
+              (void) ::vr::bridge::set_pace_stride(stride_want);
+              if (stride_want != vr_half_stride_prev) {
+                BOOST_LOG(info) << "[VIPLE-VR-RT-PACE] half-rate stride -> " << stride_want << " (game "
+                                << std::format("{:.1f}", vr_half_stride.measured_fps()) << " fps, panel " << vr_live_hz << " Hz, div "
+                                << vr_state->rate_div() << ")"
+                                << (stride_want == 2 ? " releasing xrWaitFrame every 2 panel periods" : " back to every panel period");
+                vr_half_stride_prev = stride_want;
+              }
+            }
             // §PERF-1113：把這次的結果發布給擷取端（display_vr_t::capture 在複製之前先用同一條規則判斷）。
             // 先寫時間、再寫分頻：擷取端看到新的分頻時，時間一定已經是「套用當下那一張」或更新的值；
             // 讀到較舊的時間只會讓它少丟（照舊交到這裡判斷），不會多丟。
