@@ -6,6 +6,7 @@ import com.limelight.computers.ComputerDatabaseManager;
 import com.limelight.computers.ComputerManagerService;
 import com.limelight.binding.audio.AndroidAudioRenderer;
 import com.limelight.binding.input.ControllerHandler;
+import com.limelight.binding.input.KeyboardBackPolicy;
 import com.limelight.binding.input.KeyboardTranslator;
 import com.limelight.binding.input.capture.InputCaptureManager;
 import com.limelight.binding.input.capture.InputCaptureProvider;
@@ -1493,7 +1494,55 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     private static boolean semWindowManagerMissingLogged;
 
+    // §KEY-CAPTURE：Android 16 QPR2（36.1）起的正式做法。沒開時 Alt+Tab、Win 會被系統拿走，畫面還會切走（實測 Android 17）；
+    // 開了就全部交給這個視窗，返回手勢與螢幕上的導覽鍵不受影響。
+    private void setSystemKeyCapture(boolean enabled) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.BAKLAVA || Build.VERSION.SDK_INT_FULL < Build.VERSION_CODES_FULL.BAKLAVA_1) {
+            return;
+        }
+        WindowManager.LayoutParams params = getWindow().getAttributes();
+        if (params.hasKeyboardCapture() == enabled) {
+            return;
+        }
+        try {
+            params.setKeyboardCaptureEnabled(enabled);
+            getWindow().setAttributes(params);
+        } catch (SecurityException e) {
+            // 廠商改過的系統可能不給這個權限：快速鍵照舊由系統處理，不可以讓串流跟著當掉
+            params.setKeyboardCaptureEnabled(false);
+            LimeLog.warning("[VIPLE-INPUT] system key capture refused: " + e.getClass().getSimpleName());
+            return;
+        }
+        LimeLog.info("[VIPLE-INPUT] system key capture=" + (enabled ? 1 : 0));
+    }
+
+    private boolean keyboardBackLogged;
+
+    // §KEY-BACK-ESC：見 KeyboardBackPolicy。其餘欄位照原事件，放開事件才對得起來
+    private KeyEvent keyboardBackToEscape(KeyEvent event) {
+        if (event.getKeyCode() != KeyEvent.KEYCODE_BACK) {
+            return event;
+        }
+        InputDevice device = event.getDevice();
+        boolean fullKeyboard = device != null && !device.isVirtual()
+                && device.getKeyboardType() == InputDevice.KEYBOARD_TYPE_ALPHABETIC
+                && !ControllerHandler.isGameControllerDevice(device);
+        if (!KeyboardBackPolicy.isEscape(fullKeyboard, (event.getFlags() & KeyEvent.FLAG_VIRTUAL_HARD_KEY) != 0,
+                event.getScanCode(), grabbedInput && prefConfig.captureSystemKeys,
+                getPackageManager().hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN))) {
+            return event;
+        }
+        if (!keyboardBackLogged) {
+            keyboardBackLogged = true;
+            LimeLog.info("[VIPLE-INPUT] keyboard sends Back (scan=" + event.getScanCode() + "); forwarding it as Esc");
+        }
+        return new KeyEvent(event.getDownTime(), event.getEventTime(), event.getAction(), KeyEvent.KEYCODE_ESCAPE,
+                event.getRepeatCount(), event.getMetaState(), event.getDeviceId(), event.getScanCode(), event.getFlags(), event.getSource());
+    }
+
     public void setMetaKeyCaptureState(boolean enabled) {
+        setSystemKeyCapture(enabled);
+
         // This uses custom APIs present on some Samsung devices to allow capture of
         // meta key events while streaming.
         try {
@@ -3067,7 +3116,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
 
         // Grab/ungrab system keyboard shortcuts
-        setMetaKeyCaptureState(grab);
+        setMetaKeyCaptureState(grab && prefConfig.captureSystemKeys);
 
         grabbedInput = grab;
     }
@@ -3329,6 +3378,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
 
         boolean handled = false;
+        event = keyboardBackToEscape(event);
 
         if (controllerHandler != null && ControllerHandler.isGameControllerDevice(event.getDevice())) {
             // Always try the controller handler first, unless it's an alphanumeric keyboard device.
@@ -3410,6 +3460,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
 
         boolean handled = false;
+        event = keyboardBackToEscape(event);
         if (controllerHandler != null && ControllerHandler.isGameControllerDevice(event.getDevice())) {
             // Always try the controller handler first, unless it's an alphanumeric keyboard device.
             // Otherwise, controller handler will eat keyboard d-pad events.

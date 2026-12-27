@@ -12,6 +12,8 @@
     <!-- §REVIEW-1104：開多路徑時串流期間要求系統讓行動網路保持待命（requestNetwork）；一般權限，安裝時自動授予 -->
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- §KEY-CAPTURE：Android 16 QPR2 起串流時把 Alt+Tab、Win 這些系統快速鍵交給主機；一般權限，安裝時就有 -->
+    <uses-permission android:name="android.permission.CAPTURE_KEYBOARD" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- §PAIR-BG：配對期間的前景服務（Android 14 起 shortService）與顯示 PIN 的通知 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
