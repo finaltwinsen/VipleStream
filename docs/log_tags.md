@@ -5178,6 +5178,8 @@ client：
 
 ### `[VIPLE-FRUC-PACE]` —— Android 補幀呈現節拍與到達間隔（Android `FrucRenderer.java`／`FrucPresentPacer.java`，§D3，2026-12-22 起）
 
+診斷用的逐張到達紀錄：`adb shell setprop log.tag.VIPLE_PACE DEBUG` 之後開的場次每 60 張印一行 `[VIPLE-FRUC-TRACE] slot_us=<輸出間隔> ratio=<倍率> gap_us=<離上一張的微秒數[/前面少掉的張數],…>`，平常不印。
+
 logcat tag 為 `FRUC`，每 10 秒一行，只有在補幀執行中才會出現：
 
 ```

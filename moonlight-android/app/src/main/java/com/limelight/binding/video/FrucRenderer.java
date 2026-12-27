@@ -205,6 +205,10 @@ public class FrucRenderer {
 
     // §D3：呈現節拍（平滑時鐘）＋來源到達間隔量測。每幀不配置物件。
     private final FrucPresentPacer presentPacer = new FrucPresentPacer();
+    /** 診斷：adb shell setprop log.tag.VIPLE_PACE DEBUG 之後開的場次，每 60 張印一行到達間隔（離線比較節拍規則用） */
+    private final StringBuilder paceTrace = Log.isLoggable("VIPLE_PACE", Log.DEBUG) ? new StringBuilder(512) : null;
+    private int paceTraceCount;
+    private long paceTraceLastNs;
     private boolean paceResetRequested = true;
     private int paceWidth = -1, paceHeight = -1;
     // §D3：overlay 標示用——正在用主機的向量補（還在等第一張向量、或已經停補時為 false）。
@@ -792,6 +796,9 @@ public class FrucRenderer {
             }
         }
 
+        if (paceTrace != null) {
+            tracePace(frameArrivalNs, lostFrames, srvTripleThisFrame ? 3 : 2);
+        }
         // §D3：改用平滑節拍時鐘，不再直接跟著這一張的到達時刻跑。
         final long paceBaseNs = presentPacer.onFrame(frameArrivalNs, vsyncPeriodNs,
                 srvTripleThisFrame ? 3 : 2, consumePaceReset(), lostFrames);
@@ -1603,6 +1610,25 @@ public class FrucRenderer {
             EGL14.eglTerminate(eglDisplay);
         }
         initialized = false;
+    }
+
+    /** 一張一個數字：離上一張多少微秒；前面少掉 n 張時接 /n */
+    private void tracePace(long arrivalNs, int lostFrames, int ratio) {
+        if (paceTraceCount == 0) {
+            paceTrace.setLength(0);
+            paceTrace.append("[VIPLE-FRUC-TRACE] slot_us=").append(vsyncPeriodNs / 1000L).append(" ratio=").append(ratio).append(" gap_us=");
+        } else {
+            paceTrace.append(',');
+        }
+        paceTrace.append(paceTraceLastNs == 0 ? 0L : (arrivalNs - paceTraceLastNs) / 1000L);
+        if (lostFrames > 0) {
+            paceTrace.append('/').append(lostFrames);
+        }
+        paceTraceLastNs = arrivalNs;
+        if (++paceTraceCount >= 60) {
+            paceTraceCount = 0;
+            Log.i(TAG, paceTrace.toString());
+        }
     }
 
     private void logToFile(String msg) {
