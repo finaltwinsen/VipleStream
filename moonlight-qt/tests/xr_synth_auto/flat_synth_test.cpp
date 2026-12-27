@@ -242,9 +242,13 @@ static Shown play(xrflat::Cadence& c, double content, double host, int frames, d
         const int64_t idx = static_cast<int64_t>(std::floor(t * content + 1e-6));
         const auto kind = idx == prev ? xrflat::Kind::Still : xrflat::Kind::Moving;
         prev = idx;
-        const xrflat::Plan p = c.onFrame(kind, static_cast<int64_t>(std::llround(i * 90000.0 / host)), true, static_cast<uint32_t>(i), i * 2, slot);
+        // 主機的時戳是內容出現的時刻；格長的估計會微微抖動
+        const int64_t pts = 500000 + static_cast<int64_t>(std::llround((kind == xrflat::Kind::Still ? t : idx / content) * 90000.0));
+        const double est = slot * (1.0 + 0.0002 * ((i % 3) - 1));
+        c.stamp(pts, true, static_cast<uint32_t>(i + 5000), est);
+        const xrflat::Plan p = c.onFrame(kind, pts, true, static_cast<uint32_t>(i + 5000), i * 2, est);
         for (int s = 0; s < 2; s++) {
-            const double push = p.draw ? std::min<double>(xrflat::kMaxPush, p.k * (p.base + s)) : 0.0;
+            const double push = p.draw ? xrflat::pushAt(p.lead, p.k, p.base + s) : 0.0;
             out.pos.push_back(static_cast<double>(idx) + push);
         }
         (p.draw ? out.synth : out.real)++;
@@ -277,6 +281,12 @@ static void testCadence()
         char b[96];
         std::snprintf(b, sizeof(b), "cadence: %.0f in 72 never steps back (worst %.3f)", fps, worstBack(r.pos, 100));
         check(worstBack(r.pos, 100) < 0.05 && r.real <= 4, b);
+        double off = 0.0;
+        for (size_t j = 200; j < r.pos.size(); j++) {
+            off = std::max(off, std::fabs(r.pos[j] - r.pos[j - 1] - fps / 144.0));
+        }
+        std::snprintf(b, sizeof(b), "cadence: %.0f in 72 moves the same amount every slot (worst off by %.3f)", fps, off);
+        check(off < 0.13, b);  // 66 fps 有一格碰到 kMaxPush
     }
     for (double fps : {40.0, 30.0, 24.0}) {
         xrflat::Cadence c;
@@ -290,8 +300,8 @@ static void testCadence()
         // 時間軸：60 fps 用 72 送時，時戳忽快忽慢，換成主機的節拍後每張固定兩格，少收一張也對得上；72 fps 照用主機的時戳
         xrflat::Cadence c;
         play(c, 60, 72, 100);
-        check(c.repeats() && c.stamp(125000, true, 100, 625.0) == -1, "stamp: first one after a switch is not compared");
-        const int64_t a = c.stamp(125378, true, 101, 625.0), b = c.stamp(129000, true, 103, 625.0);
+        check(c.repeats() && c.stamp(125003, true, 5100, 625.0) != 125003, "stamp: repeats are paced by the host's ticks");
+        const int64_t a = c.stamp(125378, true, 5101, 625.0), b = c.stamp(129000, true, 5103, 625.0);
         check(b - a == 2500, "stamp: ticks follow the frame number");
         check(c.stamp(129500, false, 0, 625.0) == -1 && c.stamp(130000, false, 0, 625.0) == 130000, "stamp: no frame number falls back to the host time");
         xrflat::Cadence d;
@@ -311,9 +321,9 @@ static void testCadence()
         xrflat::Cadence c;
         play(c, 60, 72, 100);
         const double before = c.period();
-        check(!c.onFrame(xrflat::Kind::Other, 130000, true, 100, 200, 625).draw, "cadence: unusable vector is not drawn");
-        check(!c.onFrame(xrflat::Kind::Still, 131250, true, 101, 202, 625).draw, "cadence: no push after an unusable vector");
-        c.onFrame(xrflat::Kind::Moving, 160000, true, 130, 260, 625);
+        check(!c.onFrame(xrflat::Kind::Other, 630000, true, 5100, 200, 625).draw, "cadence: unusable vector is not drawn");
+        check(!c.onFrame(xrflat::Kind::Still, 631250, true, 5101, 202, 625).draw, "cadence: no push after an unusable vector");
+        c.onFrame(xrflat::Kind::Moving, 660000, true, 5130, 260, 625);
         check(c.period() == before, "cadence: a lost stretch does not change the pace");
         check(!c.onFrame(xrflat::Kind::Moving, -1, false, 0, 262, 0).base, "cadence: unknown time and number are safe");
     }

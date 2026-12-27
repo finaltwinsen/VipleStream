@@ -182,9 +182,13 @@ struct Plan {
     bool draw = false;  // 這一張要補
     int base = 0;       // > 0：重複的影像，從 base 格之前那一張有動的接著推（真的那一格也要推）
     float k = 0.5f;     // 一個顯示格推幾個向量
+    float lead = 0.0f;  // 真的那一格就要先推幾個向量（內容比主機慢時，主機送出這一張時它已經過了多久）
 };
 
-constexpr float kMaxPush = 1.0f;  // 最多推到下一張該在的位置
+constexpr float kMaxPush = 1.25f;  // 60 fps 用 72 送時，重複那一張的後半格正好在 1.25
+
+// 這一張顯示後第 slots 格要推幾個向量
+inline float pushAt(float lead, float k, int slots) { return std::min(kMaxPush, lead + k * static_cast<float>(slots)); }
 
 class Cadence
 {
@@ -214,6 +218,7 @@ public:
                 out.draw = true;
                 out.base = static_cast<int>(base);
                 out.k = m_K;
+                out.lead = m_Lead;
             }
             else {
                 m_CanHold = false;
@@ -233,6 +238,7 @@ public:
             const double limit = std::max(2.2 * slot90, kSlow90);
             m_Slow = period > (m_Slow ? 0.92 * limit : limit);
         }
+        m_Lead = leadOf(pts90, period);
         m_MovePts = pts90;
         m_MoveAt = at;
         m_Run = 0;
@@ -240,19 +246,31 @@ public:
         m_CanHold = true;
         out.draw = !m_Slow;
         out.k = m_K;
+        out.lead = out.draw ? m_Lead : 0.0f;
         return out;
     }
     bool slow() const { return m_Slow; }
     // 內容比主機慢，中間夾著重複的影像。這時主機的時戳忽快忽慢（最多差兩格），時間軸要改用主機的節拍，見 stamp()
     bool repeats() const { return m_N >= kLearn && maxRun() > 0; }
-    // 給時間軸的時戳。每張新內容都到得了時用主機的時戳；有重複時用幀號（每張固定兩格），內容的位置由推進的比例補上。
+    // 給時間軸的時戳（每張都要叫，在 onFrame 之前）。每張新內容都到得了時用主機的時戳；有重複時用主機的節拍（每張固定兩格），
+    // 內容和節拍差多少由 Plan::lead 補上。逐張累加：直接用幀號乘格長的話，格長微調一點就會跳好幾格。
     // 回傳 -1＝剛換一種，這一張不要和上一張比
     int64_t stamp(int64_t pts90, bool haveNo, uint32_t no, double slot90)
     {
-        const bool ticks = repeats() && haveNo && slot90 > 1.0;
+        const uint32_t gap = no - m_TickNo;
+        if (!haveNo || slot90 <= 1.0 || !m_HaveTick || gap == 0 || gap > 72) {
+            m_Tick = 0.0;
+            m_AgeN = m_AgeNext = 0;
+        }
+        else {
+            m_Tick += gap * 2.0 * slot90;
+        }
+        m_HaveTick = haveNo && slot90 > 1.0;
+        m_TickNo = no;
+        const bool ticks = repeats() && m_HaveTick;
         const bool switched = ticks != m_Ticks;
         m_Ticks = ticks;
-        return switched ? -1 : ticks ? static_cast<int64_t>(std::llround(no * 2.0 * slot90)) : pts90;
+        return switched ? -1 : ticks ? static_cast<int64_t>(std::llround(m_Tick)) : pts90;
     }
     double period() const  // 內容的週期（90 kHz；0＝還不知道）
     {
@@ -269,6 +287,25 @@ private:
     static constexpr int kStopRun = 6;
     static constexpr double kSlow90 = 2070.0;  // 23 ms（約 43 fps）
 
+    // 主機在節拍上送出這一張時，內容已經過了幾個週期。時鐘的差不知道，拿最近最小的當 0（取第三小，免得被一張怪的帶走）
+    float leadOf(int64_t pts90, double period)
+    {
+        if (!m_HaveTick || pts90 < 0) {
+            return 0.0f;
+        }
+        const double age = m_Tick - static_cast<double>(pts90);
+        m_Age[m_AgeNext] = age;
+        m_AgeNext = (m_AgeNext + 1) % kAges;
+        m_AgeN = std::min(m_AgeN + 1, kAges);
+        if (!m_Ticks || m_AgeN < 12 || period <= 0.0) {
+            return 0.0f;
+        }
+        double low[kAges];
+        std::copy(m_Age, m_Age + m_AgeN, low);
+        std::nth_element(low, low + 2, low + m_AgeN);
+        return static_cast<float>(std::clamp((age - low[2]) / period, 0.0, 0.9));
+    }
+
     int maxRun() const
     {
         int r = 0;
@@ -283,7 +320,13 @@ private:
     int m_N = 0, m_Next = 0, m_Run = 0;
     int64_t m_MovePts = -1, m_MoveAt = 0;
     uint32_t m_No = 0;
-    bool m_Ticks = false;
+    static constexpr int kAges = 32;
+    double m_Age[kAges] = {};
+    int m_AgeN = 0, m_AgeNext = 0;
+    double m_Tick = 0.0;
+    uint32_t m_TickNo = 0;
+    float m_Lead = 0.0f;
+    bool m_Ticks = false, m_HaveTick = false;
     bool m_HaveNo = false, m_Broken = true, m_CanHold = false, m_Slow = false;
     float m_K = 0.5f;
 };

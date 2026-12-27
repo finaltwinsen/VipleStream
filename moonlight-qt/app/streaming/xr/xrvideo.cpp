@@ -3068,6 +3068,7 @@ void XrVideo::flatBeginRealFrame(uint64_t t0, int64_t pts90, uint32_t frameNo, b
     m_FlatFullValid = false;
     m_FlatDraw = false;
     m_FlatBase = 0;
+    m_FlatLead = 0.0f;
     if (!FlatMv::expected()) {
         setSynthWanted(false);
         m_FlatLastRealStartUs = 0;
@@ -3162,6 +3163,7 @@ void XrVideo::flatBeginRealFrame(uint64_t t0, int64_t pts90, uint32_t frameNo, b
     }
     m_FlatDraw = plan.draw && d.interpolate;
     m_FlatBase = m_FlatDraw ? plan.base : 0;
+    m_FlatLead = m_FlatDraw ? plan.lead : 0.0f;
     m_FlatHold.fetch_add(m_FlatBase > 0 ? 1 : 0, std::memory_order_relaxed);
     m_FlatSlow.fetch_add(moving && m_FlatCadence->slow() ? 1 : 0, std::memory_order_relaxed);
 }
@@ -4032,8 +4034,8 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
         }
         else {
             // §VR-YUV-DIRECT：直接讀 YUV 一趟畫完；失敗就同一張用原本的路整張重畫
-            // §FLAT-SYNTH：重複的影像接在補過的後面時，真的這一格也要往前推，不然畫面會退回去
-            if (m_FlatBase > 0 && m_Config.flatSynth && m_Config.synth) {
+            // §FLAT-SYNTH：重複的影像接在補過的後面、或內容比節拍早時，真的這一格也要往前推，不然畫面會退回去或忽快忽慢
+            if ((m_FlatBase > 0 || m_FlatLead > 0.02f) && m_Config.flatSynth && m_Config.synth) {
                 bool okHeld = false;
                 VIPLE_VR_FRAME_META metaHeld = {};
                 m_SynthStep = 0;
@@ -4563,7 +4565,7 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
             const int step = l.fresh(now) ? xrtl::nextStep(m_TlAt, done, l.wantAfter(now + m_SynthTypUs)) : 0;
             // §FLAT-SYNTH：已經推到下一張該在的位置，再畫也一樣
             const bool pushed = m_Config.flatSynth &&
-                                m_FlatSlotK.load(std::memory_order_relaxed) * static_cast<float>(m_FlatBase + done) >= xrflat::kMaxPush;
+                                xrflat::pushAt(m_FlatLead, m_FlatSlotK.load(std::memory_order_relaxed), m_FlatBase + done - 1) >= xrflat::kMaxPush;
             if (step == 0 || pushed) {
                 break;
             }
@@ -7302,7 +7304,7 @@ bool XrVideo::renderSynth(pl_frame* mapped, const pl_frame* targetProto, pl_tex 
 }
 
 // §FLAT-SYNTH（2026-12-27）：平面桌面（頭盔虛擬螢幕）的補幀。主機向量已由 flatBeginRealFrame 取好，這裡：
-//   上傳向量貼圖（每張一次）→ k＝一格的比例 ×（m_FlatBase＋m_SynthStep）→
+//   上傳向量貼圖（每張一次）→ k＝m_FlatLead＋一格的比例 ×（m_FlatBase＋m_SynthStep）→
 //   m_YuvUse 時直接讀 YUV 畫（xryuv::drawSynth fast=true, mono=true）；否則 m_Full 走 RGB（kCombineFastBody 的 mono 版）。
 // 失敗時照 renderSynth：直接讀 YUV 那條失敗→yuvFail 退回 m_Full；再失敗→m_SynthFailed=true、把真的畫進目標、回 true 但 synthOk=false。
 // 不走 synthPair／m_Small／m_Flow。
@@ -7316,7 +7318,7 @@ bool XrVideo::renderFlatSynth(pl_frame* mapped, const pl_frame* targetProto, pl_
     const int oh = m_Sw.height;
     const float owf = static_cast<float>(ow);
     const float ohf = static_cast<float>(oh);
-    const float k = std::min(xrflat::kMaxPush, m_FlatSlotK.load(std::memory_order_relaxed) * static_cast<float>(m_FlatBase + m_SynthStep));
+    const float k = xrflat::pushAt(m_FlatLead, m_FlatSlotK.load(std::memory_order_relaxed), m_FlatBase + m_SynthStep);
 
     const auto logActive = [&](const char* path) {
         if (m_FlatLoggedActive) {

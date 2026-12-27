@@ -716,6 +716,7 @@ private:
     std::unique_ptr<xrflat::Cadence> m_FlatCadence;  // 內容的節奏（xrflatsynth.h）
     bool m_FlatDraw = false;               // 這一張要補
     int m_FlatBase = 0;                    // > 0：重複的影像，接著上一張有動的往前推
+    float m_FlatLead = 0.0f;               // 真的那一格就要先推幾個向量
     std::atomic<float> m_FlatSlotK{0.5f};  // 一個顯示格推幾個向量（10 秒統計行尾也讀）
     bool m_FlatActiveState = false;       // 最近一次決定的 interpolate（停補／恢復 log）
     bool m_FlatLoggedActive = false;      // 開場第一次補成功印過 active 行
