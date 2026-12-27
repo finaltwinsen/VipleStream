@@ -685,18 +685,143 @@ await test('RTCRtpScriptTransform：先送影像再解析，解析出錯也一�
   assert.equal(written.at(-1).id, 9);
 });
 
-await test('補幀量測：前 5 次就明顯太慢提早停用；差的樣本不影響快裝置', () => {
+await test('補幀量測：第一次不計入，計入的前 5 次就明顯太慢提早停用；差的樣本不影響快裝置', () => {
   const list = (...x) => x.map((v) => [v, 1]);
-  assert.equal(blendVerdict(list(1, 2, 3, 4), 30), null); // 不夠
-  assert.equal(blendVerdict(list(20, 20, 20, 20, 20), 30).slow, true); // 5 次就停
-  assert.equal(blendVerdict(list(20, 2, 2, 2, 2), 30), null); // 一次冷啟動慢不算
-  assert.equal(blendVerdict(list(20, 20, 2, 2, 2), 30), null);
-  assert.equal(blendVerdict(list(...Array(8).fill(20), ...Array(7).fill(1)), 30).slow, true); // 15 次中位數
-  assert.equal(blendVerdict(list(...Array(7).fill(20), ...Array(8).fill(1)), 30).slow, false);
-  assert.equal(blendVerdict(list(20, 20, 20, 20, 20), 60).slow, true); // 60 張時上限是 10 ms
-  const v = blendVerdict(list(20, 20, 20, 20, 25), 30);
+  assert.equal(blendVerdict(list(999, 1, 2, 3), 30), null); // 計入的只有 3 次，不夠
+  assert.equal(blendVerdict(list(999, 20, 20, 20, 20), 30), null); // 第一次不計：計入 4 次還不到提早判的時候
+  assert.equal(blendVerdict(list(999, 20, 20, 20, 20, 20), 30).slow, true); // 計入 5 次就停
+  assert.equal(blendVerdict(list(999, 2, 2, 2, 2, 2), 30), null); // 一次冷啟動慢（999）不算
+  assert.equal(blendVerdict(list(999, 20, 2, 2, 2, 2), 30), null);
+  assert.equal(blendVerdict(list(999, ...Array(8).fill(20), ...Array(7).fill(1)), 30).slow, true); // 計入 15 次中位數
+  assert.equal(blendVerdict(list(1, ...Array(7).fill(20), ...Array(8).fill(1)), 30).slow, false); // 第一次是多少不影響計入樣本的中位數
+  assert.equal(blendVerdict(list(999, 20, 20, 20, 20, 20), 60).slow, true); // 60 張時上限是 10 ms
+  const v = blendVerdict(list(999, 20, 20, 20, 20, 25), 30);
   assert.equal(v.ms, 20);
   assert.equal(v.upload, 1);
+});
+
+await test('YUV 版面與轉 RGB 係數：奇數寬高進位、601／709 與 limited／full、沒有色彩資訊用 709 limited', async () => {
+  const { yuvLayout, yuvCoeffs } = await load('blend.js');
+  const i420 = yuvLayout('I420', 1920, 1080);
+  assert.deepEqual(i420.planes.map((p) => [p.w, p.h, p.offset, p.size]), [
+    [1920, 1080, 0, 1920 * 1080],
+    [960, 540, 1920 * 1080, 960 * 540],
+    [960, 540, 1920 * 1080 + 960 * 540, 960 * 540],
+  ]);
+  assert.equal(i420.total, 1920 * 1080 * 3 / 2);
+  const nv12 = yuvLayout('NV12', 1920, 1080);
+  assert.deepEqual(nv12.planes.map((p) => [p.w, p.h, p.offset, p.size]), [
+    [1920, 1080, 0, 1920 * 1080],
+    [960, 540, 1920 * 1080, 960 * 540 * 2],
+  ]);
+  assert.equal(nv12.total, i420.total);
+  const odd = yuvLayout('I420', 853, 481);
+  assert.deepEqual([odd.cw, odd.ch], [427, 241]);
+  assert.equal(odd.total, 853 * 481 + 427 * 241 * 2);
+  assert.equal(yuvLayout('RGB', 16, 16), null);
+  assert.equal(yuvLayout('I420', 0, 16), null);
+
+  const apply = (c, s) => c.rows.map((r, i) => r[0] * s[0] + r[1] * s[1] + r[2] * s[2] + c.add[i]);
+  const near = (a, b) => a.forEach((v, i) => assert.ok(Math.abs(v - b[i]) < 1e-6, `${a} != ${b}`));
+  const lim709 = yuvCoeffs({ primaries: 'BT709', matrix: 'BT709', range: 'limited' });
+  near(apply(lim709, [16 / 255, 128 / 255, 128 / 255]), [0, 0, 0]);
+  near(apply(lim709, [235 / 255, 128 / 255, 128 / 255]), [1, 1, 1]);
+  assert.ok(Math.abs(lim709.rows[0][2] - 1.5748 * 255 / 224) < 1e-9);
+  assert.ok(Math.abs(lim709.rows[2][1] - 1.8556 * 255 / 224) < 1e-9);
+  const full601 = yuvCoeffs({ matrix: 'BT601', range: 'full' });
+  near(apply(full601, [0.5, 0.5, 0.5]), [0.5, 0.5, 0.5]);
+  assert.deepEqual(full601.rows, [[1, 0, 1.596], [1, -0.813, -0.391], [1, 2.018, 0]]);
+  assert.deepEqual(yuvCoeffs({ primaries: 'BT601', range: 'full' }).rows, full601.rows);
+  assert.deepEqual(yuvCoeffs(null), lim709); // 沒有色彩資訊：1080p 用 709 limited
+  assert.deepEqual(yuvCoeffs({ range: 'limited' }), lim709);
+});
+
+await test('處理器畫面的上傳：拷好走 R8／RG8 平面，拷不到與硬體畫面退回 texImage2D', async () => {
+  const { Blender } = await load('blend.js');
+  const texImages = [];
+  const texSubs = [];
+  const stores = [];
+  let tn = 0;
+  const gl = {
+    VERTEX_SHADER: 1, FRAGMENT_SHADER: 2, LINK_STATUS: 3, COMPILE_STATUS: 4,
+    TEXTURE_2D: 10, TEXTURE_MIN_FILTER: 11, TEXTURE_MAG_FILTER: 12, TEXTURE_WRAP_S: 13, TEXTURE_WRAP_T: 14,
+    LINEAR: 20, NEAREST: 21, CLAMP_TO_EDGE: 22,
+    RGBA8: 30, RGBA: 31, UNSIGNED_BYTE: 32, RG32F: 33, RG: 34, FLOAT: 35, TRIANGLES: 36,
+    FRAMEBUFFER: 40, COLOR_ATTACHMENT0: 41, FRAMEBUFFER_COMPLETE: 'complete', UNPACK_ALIGNMENT: 42,
+    RED: 50, RG8: 51, R8: 52,
+    TEXTURE0: 100, TEXTURE1: 101, TEXTURE2: 102, TEXTURE3: 103, TEXTURE4: 104, TEXTURE5: 105,
+    createProgram: () => ({}), createShader: () => ({}), shaderSource() {}, compileShader() {}, attachShader() {}, linkProgram() {},
+    getProgramParameter: () => true, useProgram() {}, getUniformLocation: () => ({}),
+    createVertexArray: () => ({}), bindVertexArray() {}, createTexture: () => ({ id: ++tn }), bindTexture() {}, texParameteri() {},
+    createFramebuffer: () => ({}), bindFramebuffer() {}, framebufferTexture2D() {}, checkFramebufferStatus: () => 'complete',
+    pixelStorei: (k, v) => stores.push([k, v]), activeTexture() {}, viewport() {}, drawArrays() {},
+    uniform1i() {}, uniform2f() {}, uniform3f() {},
+    texImage2D: (...a) => texImages.push(a), texSubImage2D: (...a) => texSubs.push(a),
+  };
+  const b = new Blender({ width: 0, height: 0, addEventListener() {} }, gl);
+  const subsInfo = () => texSubs.map((a) => [a[4], a[5], a[6], a[8].byteOffset, a[8].byteLength]);
+  const usedFrameTex = (f) => texImages.some((a) => a.at(-1) === f);
+  const cpuFrame = (format, cs, copyTo) => ({
+    format, displayWidth: 4, displayHeight: 2, colorSpace: cs, buf: null,
+    copyTo(buf, opts) { this.buf = buf; this.opts = opts; return copyTo ? copyTo(buf) : (new Uint8Array(buf).fill(90), Promise.resolve()); },
+    close() {},
+  });
+
+  // I420 拷好：Y、U、V 三次 R8 上傳，alignment 在上傳期間是 1，沒有拿整張畫面走 texImage2D
+  const f1 = cpuFrame('I420', { matrix: 'BT709', range: 'limited' });
+  b.prepare(f1);
+  assert.deepEqual(f1.opts, { layout: 'planar' });
+  await settle();
+  assert.equal(b.prepared.get(f1).ready, true);
+  texImages.length = texSubs.length = stores.length = 0;
+  b.push(f1);
+  assert.deepEqual(subsInfo(), [[4, 2, gl.RED, 0, 8], [2, 1, gl.RED, 8, 2], [2, 1, gl.RED, 10, 2]]);
+  assert.equal(usedFrameTex(f1), false);
+  assert.deepEqual(stores[0], [gl.UNPACK_ALIGNMENT, 1]);
+  assert.deepEqual(stores.at(-1), [gl.UNPACK_ALIGNMENT, 4]);
+  assert.equal(b.prepared.get(f1), undefined);
+  assert.ok(b.pool.includes(f1.buf)); // 緩衝還回池子
+
+  // NV12 拷好：Y 一次 R8、UV 一次 RG8，緩衝是同一顆重複用
+  const f2 = cpuFrame('NV12', { matrix: 'BT601', range: 'full' });
+  b.prepare(f2);
+  assert.equal(f2.buf, f1.buf);
+  await settle();
+  texSubs.length = 0;
+  b.push(f2);
+  assert.deepEqual(subsInfo(), [[4, 2, gl.RED, 0, 8], [2, 1, gl.RG, 8, 4]]);
+
+  // 硬體解碼的畫面（format 是 null）照舊 texImage2D，prepare 不碰 copyTo
+  const f3 = cpuFrame(null, null, () => { throw new Error('should not copy'); });
+  b.prepare(f3);
+  texImages.length = texSubs.length = 0;
+  b.push(f3);
+  assert.equal(usedFrameTex(f3), true);
+  assert.equal(texSubs.length, 0);
+
+  // copyTo 失敗：退回 texImage2D
+  const f4 = cpuFrame('I420', null, () => Promise.reject(new Error('no copy')));
+  b.prepare(f4);
+  await settle();
+  texImages.length = 0;
+  b.push(f4);
+  assert.equal(usedFrameTex(f4), true);
+
+  // copyTo 還沒拷好就到了畫的時候：先退回 texImage2D，不等它、不重複送
+  const f5 = cpuFrame('I420', null, () => new Promise(() => {}));
+  b.prepare(f5);
+  texImages.length = 0;
+  b.push(f5);
+  assert.equal(usedFrameTex(f5), true);
+  assert.equal(b.prepared.get(f5), undefined);
+
+  // 還沒畫就被丟掉的畫面：release 把緩衝還回池子
+  const f6 = cpuFrame('I420', null);
+  b.prepare(f6);
+  await settle();
+  b.release(f6);
+  assert.equal(b.prepared.get(f6), undefined);
+  assert.ok(b.pool.includes(f6.buf));
 });
 
 await test('影像 transform 的解析：向量缺、截斷、沒有 RTP 時間都不套，完整的才存', () => {

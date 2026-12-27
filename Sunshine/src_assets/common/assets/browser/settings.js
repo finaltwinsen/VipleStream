@@ -63,8 +63,8 @@ export const autoLimit = (w, h, fps) => Math.round(Math.min(20000, Math.max(6000
 export const directLimit = (w, h, fps) => Math.round(Math.min(KBPS_MAX, Math.max(15000, (w * h * Math.max(fps, Math.min(60, fps * 1.3)) * 0.25) / 1000)));
 
 const BLEND = 'viple.blend';
-/** 「太慢」量測方法版本的紀錄：上傳方式改版就加一，舊版量出來的結果不算數（見 blend.js 的上傳） */
-export const BLEND_VERSION = 1;
+/** 「太慢」量測方法版本的紀錄：第 2 版起量測含 blend.js 的 copyTo 上傳，舊版量出來的結果不算數 */
+export const BLEND_VERSION = 2;
 const BLEND_SLOW_DAYS = 1; // 太慢的紀錄只記一天：瀏覽器更新或換了顯示卡之後要能再試
 
 /** 這台裝置補幀補不動，記幾天就好：瀏覽器更新或換了顯示卡之後要能再試 */

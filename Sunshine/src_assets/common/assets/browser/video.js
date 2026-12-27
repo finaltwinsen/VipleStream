@@ -29,9 +29,10 @@ const PAUSE_MS = 150; // 隔這麼久才來的，當作主機這段時間沒有�
 // WebRTC 也一樣）。每個平台不一樣，所以只留 4 張，再多的先複製一份、馬上還回去。
 const RAW = 4;
 const COPY_BYTES = 64 << 20; // 複製出來的最多佔這麼多記憶體：1080p 是 7 張
-// 補幀：前幾張先量這張顯示卡要多久，太慢就不補。兩張影像之間有 33 ms，做一次；量的時候每一步都等它畫完，比平常慢
+// 補幀：前幾張先量這張顯示卡要多久，太慢就不補。兩張影像之間有 33 ms，做一次；量的時候每一步都等它畫完，比平常慢。
+// 第一次不計入：著色器編譯與第一次的紋理配置都算在那一次裡，會把好的裝置判成太慢（見 blendVerdict）
 const TRIALS = 15;
-const EARLY_TRIALS = 5; // 前 5 次的中位數就超標：弱 GPU 不必等滿 15 次才停用
+const EARLY_TRIALS = 5; // 計入的前 5 次中位數就超標：弱 GPU 不必等滿 15 次才停用
 const RTP_TIME_TRIES = 3; // 連續幾張 WebRTC 的畫面沒有 RTP 時間才算這個瀏覽器不給
 const BLEND_MAX_MS = 15; // 30 張補成 60 時；張數更多時照比例收緊
 
@@ -121,23 +122,25 @@ export function encodedRtpTime(frame) {
 }
 
 /**
- * 補幀的量測結果：前 EARLY_TRIALS 次的中位數就太慢就提早判，否則等 TRIALS 次。不夠回 null
+ * 補幀的量測結果：第一次不計入（著色器編譯與第一次配置算在裡面），計入的樣本到 EARLY_TRIALS 就看中位數太慢就提早判，
+ * 否則等 TRIALS 次。不夠回 null
  * @param {Array<[number, number]>} trials [整張畫完毫秒, 上傳毫秒]
  * @param {number} fps 主機送出的張數（補幀時是顯示張數的一半）
  * @returns {{slow: boolean, ms: number, upload: number} | null}
  */
 export function blendVerdict(trials, fps) {
   const limit = Math.min(BLEND_MAX_MS, 600 / fps);
+  const samples = trials.slice(1);
   const median = (list) => {
     const pair = list.slice().sort((a, b) => a[0] - b[0])[list.length >> 1];
     return { ms: pair[0], upload: pair[1] };
   };
-  if (trials.length === EARLY_TRIALS) {
-    const m = median(trials);
+  if (samples.length === EARLY_TRIALS) {
+    const m = median(samples);
     if (m.ms > limit) return { slow: true, ...m };
   }
-  if (trials.length < TRIALS) return null;
-  const m = median(trials);
+  if (samples.length < TRIALS) return null;
+  const m = median(samples);
   return { slow: m.ms > limit, ...m };
 }
 
@@ -319,7 +322,10 @@ export class VideoPipe {
 
   /** 還沒畫的全部不要 */
   #drop() {
-    for (const e of this.ready.splice(0)) if (!e.mid) e.f.close();
+    for (const e of this.ready.splice(0)) if (!e.mid) {
+      this.blender?.release?.(e.f);
+      e.f.close();
+    }
     this.#free();
     this.play.reset();
   }
@@ -729,6 +735,9 @@ export class VideoPipe {
         this.cb.onBlendOff('data');
       }
     }
+    // 處理器解出來的畫面在解碼輸出時就先啟動拷貝，畫的時候多半已經拷好；拷不到時 push 會退回 texImage2D。
+    // 在 #copy 之後才叫：那條已經換成自己的畫布、不需要拷，原始畫面在那裡就已經關掉了
+    if (this.blender) this.blender.prepare?.(frame);
     this.#entries(frame, m, key, c, now, timed, this.ready);
     if (!this.first) {
       this.first = true;
@@ -782,6 +791,7 @@ export class VideoPipe {
   #skip() {
     const e = this.ready.shift();
     if (e.mid) return false;
+    this.blender?.release?.(e.f);
     e.f.close();
     this.count.dropped++;
     // 到了卻來不及畫。螢幕更新得夠快時，擠在一起是因為線路一次送來一批，不算裝置太慢
@@ -912,7 +922,10 @@ export class VideoPipe {
     const b = this.blender;
     if (b.lost) {
       // 手機把頁面放到背景時可能收走 WebGL，之後怎麼畫都是黑的：要換一張新的畫布
-      if (!mid) f.close();
+      if (!mid) {
+        b.release?.(f);
+        f.close();
+      }
       if (!this.lostTold) {
         this.lostTold = true;
         this.cb.onCanvasLost();
@@ -954,7 +967,7 @@ export class VideoPipe {
     f.close();
   }
 
-  /** 前幾次等顯示卡真的畫完，看趕不趕得上；前 5 次就明顯太慢可以提早停 */
+  /** 前幾次等顯示卡真的畫完，看趕不趕得上；第一次不計入（編譯與配置），計入的前 5 次明顯太慢就提早停 */
   #judge(b, began, upload) {
     b.finish();
     this.trials.push([performance.now() - began, upload]);
