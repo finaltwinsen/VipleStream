@@ -148,6 +148,52 @@ namespace quic_video_backlog {
   };
 
   /**
+   * §Q-PARITY-HOLD：每 4 個影像封包附 2 個補償封包，要不要先不附。
+   *
+   * 自動碼率降到下限（設定值的 8%，約 2.1 Mbps）之後，加上補償與標頭要 3.4 Mbps 以上；線路只有 4 Mbps 時佇列一直排不完，
+   * 主機接著丟的是整段影像，補償也救不回來（2026-12-27 限速重現：30 秒 RTT 停在 300 ms、剩 36～47 張）。
+   * 主機最近因為佇列塞滿而丟過影像、線路本身又幾乎沒有掉封包時就不附；真的在掉封包的線路照附。
+   *
+   * 只有 IO 執行緒會碰，不加鎖。
+   */
+  class parity_hold_t {
+  public:
+    static constexpr std::uint64_t HOLD_US = 10'000'000;  ///< 最後一次丟影像之後這麼久才恢復：馬上恢復會再塞住，來回擺盪
+    static constexpr std::uint64_t WINDOW_US = 1'000'000;
+    static constexpr std::uint64_t LOSSY_US = 5'000'000;  ///< 量到掉封包之後這麼久都照附
+    static constexpr std::uint64_t MIN_PACKETS = 50;  ///< 這一段送得太少就看不出來，沿用先前的結論
+
+    /**
+     * @param last_drop_us 主機上次因為佇列塞滿而丟影像的時刻，0＝沒有
+     * @param sent 這條連線累計送出的封包數
+     * @param lost 累計判定遺失、扣掉事後發現是誤判的
+     * @return 現在不要附補償封包
+     */
+    bool update(std::uint64_t last_drop_us, std::uint64_t sent, std::uint64_t lost, std::uint64_t now_us) {
+      if (_start_us == 0 || now_us < _start_us || sent < _sent) {
+        _start_us = now_us;
+        _sent = sent;
+        _lost = lost;
+      } else if (now_us - _start_us >= WINDOW_US && sent - _sent >= MIN_PACKETS) {
+        // 誤判是事後才扣掉的，累計值可能變小
+        if (lost > _lost && (lost - _lost) * 200 >= sent - _sent) {
+          _lossy_until_us = now_us + LOSSY_US;
+        }
+        _start_us = now_us;
+        _sent = sent;
+        _lost = lost;
+      }
+      return last_drop_us != 0 && now_us - std::min(now_us, last_drop_us) < HOLD_US && now_us >= _lossy_until_us;
+    }
+
+  private:
+    std::uint64_t _start_us = 0;
+    std::uint64_t _sent = 0;
+    std::uint64_t _lost = 0;
+    std::uint64_t _lossy_until_us = 0;
+  };
+
+  /**
    * §Q-AUDIO-FIRST：剛排到佇列最後面的那一個（音訊）移到第一個影像之前。
    *
    * 音訊跟影像共用一條先進先出的佇列，線路塞住時音訊排在幾百到幾萬個影像後面，還沒輪到就被當成過期修掉

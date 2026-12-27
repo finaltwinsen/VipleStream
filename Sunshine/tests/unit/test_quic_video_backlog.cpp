@@ -150,3 +150,37 @@ TEST(QuicVideoBacklogTest, OnlyALargeDropAsksForAKeyFrame) {
   now += broken_t::RETRY_US;
   EXPECT_EQ(drop(broken_t::DROPS), 1);
 }
+
+TEST(QuicVideoBacklogTest, RepairPacketsPauseOnAFullLineOnly) {
+  using quic_video_backlog::parity_hold_t;
+  parity_hold_t p;
+  std::uint64_t now = 5000000, sent = 0, lost = 0, drop = 0;
+  bool held = false;
+  const auto run = [&](int seconds, int lost_per_second) {
+    for (int i = 0; i < seconds; ++i) {
+      now += 1000000;
+      sent += 400;
+      lost += lost_per_second;
+      held = p.update(drop, sent, lost, now);
+    }
+  };
+  run(3, 0);
+  EXPECT_FALSE(held);  // 沒有丟過影像
+  drop = now;
+  run(1, 1);  // 0.25%：當成沒有掉
+  EXPECT_TRUE(held);
+  run(8, 0);
+  EXPECT_TRUE(held);
+  run(1, 0);
+  EXPECT_FALSE(held);  // 最後一次丟影像之後 10 秒
+  drop = now;
+  run(1, 8);  // 2%：線路真的在掉封包
+  EXPECT_FALSE(held);
+  run(4, 0);
+  EXPECT_FALSE(held);
+  run(1, 0);
+  EXPECT_TRUE(held);
+  lost -= 5;  // 事後發現是誤判，累計值變小
+  run(1, 0);
+  EXPECT_TRUE(held);
+}

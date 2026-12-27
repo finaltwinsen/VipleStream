@@ -446,6 +446,8 @@ namespace quic_server {
     quic_video_backlog::delivery_rate_t _deliveryRate;  // 只有 IO 執行緒會碰
     std::atomic<int> _deliveredKbps{0};
     std::atomic<bool> _videoBrokenFlag{false};  // §Q-SELF-IDR
+    std::atomic<bool> _parityHeld{false};  // §Q-PARITY-HOLD：IO 執行緒寫、送出執行緒讀
+    quic_video_backlog::parity_hold_t _parityHold;  // 只有 IO 執行緒會碰
     quic_video_backlog::broken_t _videoBroken;  // §Q-SELF-IDR（只有 IO 執行緒會碰）
     quic_video_backlog::limits_t _videoBacklog;  // 只有 IO 執行緒會碰
 

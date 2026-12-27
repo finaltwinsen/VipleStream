@@ -261,7 +261,9 @@ namespace quic_server {
       }
 
       if (++g.count == FEC_DATA_SHARDS) {
-        flushFecParity(scheduler);
+        if (!_parityHeld.load(std::memory_order_relaxed)) {
+          flushFecParity(scheduler);
+        }
         static bool fec_once = false;
         if (!fec_once) {
           BOOST_LOG(info) << "[VIPLE-MPQUIC] §5b FEC: first group encoded OK"
@@ -630,6 +632,14 @@ namespace quic_server {
       _acctPqRecv.store(_cnx->nb_packets_received, std::memory_order_relaxed);
       _acctRetx.store(_cnx->nb_retransmission_total, std::memory_order_relaxed);
       _acctSpurious.store(_cnx->nb_spurious, std::memory_order_relaxed);
+
+      // §Q-PARITY-HOLD：線路窄到連最低碼率都塞住時，先不附補償封包
+      const uint64_t lost = _cnx->nb_retransmission_total > _cnx->nb_spurious ? _cnx->nb_retransmission_total - _cnx->nb_spurious : 0;
+      const bool hold = _parityHold.update(_lastStaleDropUs.load(std::memory_order_relaxed), _cnx->nb_packets_sent, lost, picoquic_current_time());
+      if (_parityHeld.exchange(hold, std::memory_order_relaxed) != hold) {
+        BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-PARITY-HOLD: repair packets " << (hold ? "paused - the line is full, not lossy" : "back on")
+                        << " (sent=" << _cnx->nb_packets_sent << " lost=" << lost << ')';
+      }
     }
 
     if (batch.empty())
