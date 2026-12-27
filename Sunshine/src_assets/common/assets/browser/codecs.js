@@ -50,14 +50,10 @@ async function supported(codec, w, h, fps, accel) {
   return probe;
 }
 
-/**
- * 部分瀏覽器對 isConfigSupported 的「prefer-hardware」回答得不老實（Firefox 對沒有硬體解碼的 AV1 也說支援）。
- * decodingInfo 的 powerEfficient 是瀏覽器自己說這條路走不走硬體：三個旗標都成立才算這台真的解得動。
- * 沒有這個 API 就略過這個訊號（worker 裡也不一定有），結果跟上面的查詢共用同一份快取。
- */
-async function mediaCapable(w, h, fps, codec) {
+/** decodingInfo 的詳細結果；沒有這個 API 或問不到回 null，跟上面共用同一份快取 */
+async function capDetail(codec, w, h, fps) {
   const caps = typeof navigator !== 'undefined' ? navigator.mediaCapabilities : null;
-  if (!caps?.decodingInfo) return true;
+  if (!caps?.decodingInfo) return null;
   const cache = probeCache();
   const key = `cap|${codec}|${w}x${h}@${fps}`;
   let probe = cache.get(key);
@@ -71,16 +67,51 @@ async function mediaCapable(w, h, fps, codec) {
             bitrate: Math.round(w * h * fps * 0.1), framerate: fps,
           },
         });
-        return !!(r?.supported && r?.smooth && r?.powerEfficient);
+        return { supported: !!r?.supported, smooth: !!r?.smooth, powerEfficient: !!r?.powerEfficient };
       } catch {
         cache.delete(key); // 問不到不是不支援，下次再問
-        return false;
+        return null;
       }
     })();
     cache.set(key, probe);
   }
   return probe;
 }
+
+/**
+ * 部分瀏覽器對 isConfigSupported 的「prefer-hardware」回答得不老實（Firefox 對沒有硬體解碼的 AV1 也說支援）。
+ * decodingInfo 的 powerEfficient 是瀏覽器自己說這條路走不走硬體：三個旗標都成立才算這台真的解得動。
+ * 沒有這個 API 就略過這個訊號（worker 裡也不一定有），結果跟上面的查詢共用同一份快取。
+ */
+async function mediaCapable(w, h, fps, codec) {
+  const caps = typeof navigator !== 'undefined' ? navigator.mediaCapabilities : null;
+  if (!caps?.decodingInfo) return true;
+  const d = await capDetail(codec, w, h, fps);
+  return !!(d?.supported && d?.smooth && d?.powerEfficient);
+}
+
+/**
+ * 硬體解碼完全不能用時，處理器解 AV1 值不值得列的規則（純邏輯，參數都由呼叫端給，方便測）：
+ * AV1 與 H.264 的 powerEfficient 都是 false 表示這台本來就只能用處理器解（H.264 也是），這時同碼率 AV1
+ * 反而清楚；但核心數、畫面大小、張數不夠，或不是用精準指標的裝置（手機、電視）就不可以改用軟體 AV1。
+ * decodingInfo 不存在或問不到（結果是 null）不列。
+ */
+export function softwareAv1Ok({ av1, h264, cores, fine, w, h, fps }) {
+  return !!(
+    av1?.supported && av1.smooth && av1.powerEfficient === false &&
+    h264?.powerEfficient === false &&
+    cores >= 8 && fine &&
+    w * h <= 1920 * 1088 && fps > 0 && fps <= 60
+  );
+}
+
+const finePointer = () => {
+  try {
+    return typeof matchMedia !== 'undefined' && !!matchMedia('(pointer: fine)').matches;
+  } catch {
+    return false;
+  }
+};
 
 const RTC_MIME = { av1: 'video/av1', hevc: 'video/h265' };
 
@@ -99,18 +130,29 @@ export function rtcCodecs(codecs) {
  * 傳回照偏好排好的清單；空的代表這個瀏覽器完全不能用。
  * 順序固定 AV1 → HEVC → H.264。AV1／HEVC 只有硬體解得動才列（isConfigSupported 要 prefer-hardware，
  * decodingInfo 有的時候還要 smooth 且 powerEfficient）：軟體解 1080p60 會吃掉整顆 CPU，畫面反而更卡。
- * 比 1080p 大時連 H.264 也只列硬體的。
+ * 例外：兩種的 powerEfficient 都是 false（硬體解碼完全不能用、H.264 本來就是處理器解）且核心數等條件
+ * 都成立時也列 AV1，見 softwareAv1Ok。比 1080p 大時連 H.264 也只列硬體的。
  */
-export async function pickCodecs({ w, h, fps, exclude = [] }) {
+export async function pickCodecs({ w, h, fps, exclude = [], cores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency : undefined, fine = finePointer() }) {
   if (typeof VideoDecoder === 'undefined') return [];
   const big = w * h > 1920 * 1088;
   const probe = fps > 60 || big ? FAST : PROBE;
+  const softwareAv1 = async () => {
+    if (big || fps > 60 || !(cores >= 8) || !fine) return false;
+    const h264 = capDetail(probe.h264[0], w, h, fps);
+    for (const c of probe.av1) {
+      if (!softwareAv1Ok({ av1: await capDetail(c, w, h, fps), h264: await h264, cores, fine, w, h, fps })) continue;
+      if ((await supported(c, w, h, fps, 'prefer-hardware')) || (await supported(c, w, h, fps, 'no-preference'))) return true;
+    }
+    return false;
+  };
   const test = async (name) => {
     if (exclude.includes(name)) return false;
     for (const c of probe[name]) {
       if (!(await supported(c, w, h, fps, 'prefer-hardware'))) continue;
       if (name === 'h264' || (await mediaCapable(w, h, fps, c))) return true;
     }
+    if (name === 'av1' && (await softwareAv1())) return true;
     if (name !== 'h264' || big) return false;
     for (const c of probe[name]) if (await supported(c, w, h, fps, 'no-preference')) return true;
     return false;

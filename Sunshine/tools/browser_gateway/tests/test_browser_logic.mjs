@@ -1950,6 +1950,116 @@ await test('格式判讀：AV1 固定優先，decodingInfo 要 supported、smoot
   }
 });
 
+await test('軟體 AV1 的規則：兩個 powerEfficient 都是 false、核心與指標與大小張數都成立才列', async () => {
+  const { pickCodecs, softwareAv1Ok } = await load('codecs.js');
+  const av1 = { supported: true, smooth: true, powerEfficient: false };
+  const h264 = { supported: true, smooth: true, powerEfficient: false };
+  const base = { av1, h264, cores: 12, fine: true, w: 1920, h: 1080, fps: 60 };
+  assert.equal(softwareAv1Ok(base), true);
+  assert.equal(softwareAv1Ok({ ...base, av1: { ...av1, powerEfficient: true } }), false); // 硬體解得到時走原本那條
+  assert.equal(softwareAv1Ok({ ...base, h264: { ...h264, powerEfficient: true } }), false); // H.264 有硬體解就不必用軟體 AV1
+  assert.equal(softwareAv1Ok({ ...base, av1: { ...av1, smooth: false } }), false);
+  assert.equal(softwareAv1Ok({ ...base, av1: null }), false); // decodingInfo 不存在或問不到
+  assert.equal(softwareAv1Ok({ ...base, h264: null }), false);
+  assert.equal(softwareAv1Ok({ ...base, cores: 7 }), false);
+  assert.equal(softwareAv1Ok({ ...base, fine: false }), false); // 手機、電視不可以因此改用軟體 AV1
+  assert.equal(softwareAv1Ok({ ...base, w: 2560, h: 1440 }), false);
+  assert.equal(softwareAv1Ok({ ...base, fps: 61 }), false);
+  assert.equal(softwareAv1Ok({ ...base, fps: 30 }), true); // 補幀時主機送一半張數也算
+
+  // Linux Firefox 的實測回答：HEVC 不支援，AV1 與 H.264 都只有處理器解
+  const linuxFirefox = (h264Pe) => {
+    globalThis.VideoDecoder = { isConfigSupported: async (c) => ({ supported: !/(hev|hvc)/.test(c.codec) }) };
+    navigator.mediaCapabilities = {
+      decodingInfo: async (cfg) => {
+        const ct = cfg.video.contentType;
+        if (ct.includes('av01')) return { supported: true, smooth: true, powerEfficient: false };
+        if (/hev1|hvc1/.test(ct)) return { supported: false, smooth: false, powerEfficient: false };
+        return { supported: true, smooth: true, powerEfficient: h264Pe };
+      },
+    };
+  };
+  try {
+    linuxFirefox(false);
+    assert.deepEqual(await pickCodecs({ w: 1920, h: 1080, fps: 60, cores: 12, fine: true }), ['av1', 'h264']);
+    linuxFirefox(true);
+    assert.deepEqual(await pickCodecs({ w: 1920, h: 1080, fps: 60, cores: 12, fine: true }), ['h264']);
+    linuxFirefox(false);
+    assert.deepEqual(await pickCodecs({ w: 1920, h: 1080, fps: 60, cores: 4, fine: true }), ['h264']);
+    linuxFirefox(false);
+    assert.deepEqual(await pickCodecs({ w: 1920, h: 1080, fps: 60, cores: 12, fine: false }), ['h264']);
+    linuxFirefox(false);
+    assert.deepEqual(await pickCodecs({ w: 1920, h: 1080, fps: 120, cores: 12, fine: true }), ['h264']);
+    linuxFirefox(false);
+    assert.deepEqual(await pickCodecs({ w: 2560, h: 1440, fps: 60, cores: 12, fine: true }), ['h264']);
+    // decodingInfo 問不到（AV1 出錯）時軟體這條不列；硬體那條已因問不到而不列
+    globalThis.VideoDecoder = { isConfigSupported: async (c) => ({ supported: !/(hev|hvc)/.test(c.codec) }) };
+    navigator.mediaCapabilities = {
+      decodingInfo: async (cfg) => {
+        if (cfg.video.contentType.includes('av01')) throw new TypeError('bad config');
+        return { supported: true, smooth: true, powerEfficient: false };
+      },
+    };
+    assert.deepEqual(await pickCodecs({ w: 1920, h: 1080, fps: 60, cores: 12, fine: true }), ['h264']);
+  } finally {
+    delete navigator.mediaCapabilities;
+    delete globalThis.VideoDecoder;
+  }
+});
+
+await test('軟體 AV1 太慢時：既有的解碼看門狗記下並換回 H.264，不降張數與大小', async () => {
+  const kept = { res: settings.res, fps: settings.fps, blend: settings.blend, auto: settings.auto };
+  const oldVD = globalThis.VideoDecoder;
+  const oldInfo = console.info;
+  const notes = [];
+  console.info = (...a) => notes.push(a.join(' '));
+  allowBlend();
+  localStorage.removeItem('viple.codecSlow');
+  Object.assign(settings, { res: '1080', fps: 60, blend: false, auto: false });
+  navigator.hardwareConcurrency = 12;
+  globalThis.VideoDecoder = { isConfigSupported: async (c) => ({ supported: !/(hev|hvc)/.test(c.codec) }) };
+  navigator.mediaCapabilities = {
+    decodingInfo: async (cfg) => {
+      const ct = cfg.video.contentType;
+      if (/hev1|hvc1/.test(ct)) return { supported: false, smooth: false, powerEfficient: false };
+      return { supported: true, smooth: true, powerEfficient: false };
+    },
+  };
+  const { s, sent } = session();
+  const restarts = () => sent.filter((x) => x[0] === 'restart');
+  try {
+    s.mode = Promise.resolve('0');
+    s.linkState = 'open';
+    await s.restart();
+    assert.deepEqual(restarts().at(-1)[1].codecs, ['av1', 'h264']); // 軟體 AV1 是這時候被列進來的
+    s.fromWorker(video('av01.0.09M.08', 1920, 1080));
+    sent.length = 0;
+    const slow = (target, undecoded) => s.fromWorker({ k: 'stats', source: 'ws', fps: undecoded, decoded: undecoded, behind: target - undecoded, undecoded, stalls: 1, target });
+    for (let i = 0; i < 5; i++) slow(60, 20); // 暖機
+    slow(60, 40);
+    await settle();
+    assert.equal(restarts().length, 0);
+    slow(60, 40);
+    await settle();
+    await settle();
+    assert.ok(notes.some((n) => n.includes('codec slow av1 -> h264')), notes.join('\n'));
+    assert.deepEqual(s.exclude, ['av1']);
+    assert.equal(codecBlocked('av1', 1920 * 1080, 60), true); // 記下來了，同負載以上下次不列
+    assert.equal(codecBlocked('av1', 1280 * 720, 60), false); // 輕一點的負載還可以再試
+    const first = restarts().at(-1)[1];
+    assert.deepEqual([first.w, first.h, first.fps, first.codecs], [1920, 1080, 60, ['h264']]); // 原本大小與張數換格式
+  } finally {
+    console.info = oldInfo;
+    Object.assign(settings, kept);
+    allowBlend();
+    localStorage.removeItem('viple.codecSlow');
+    delete navigator.mediaCapabilities;
+    delete navigator.hardwareConcurrency;
+    if (oldVD === undefined) delete globalThis.VideoDecoder;
+    else globalThis.VideoDecoder = oldVD;
+  }
+});
+
 await test('舊的省流量設定存過的值會被忽略，設定檔沒有 saver 欄位', async () => {
   assert.equal('saver' in settings, false);
   localStorage.setItem('viple.settings', JSON.stringify({ saver: true, res: '900', fps: 30 }));
