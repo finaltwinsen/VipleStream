@@ -187,8 +187,8 @@ struct Plan {
 
 constexpr float kMaxPush = 1.25f;  // 60 fps 用 72 送時，重複那一張的後半格正好在 1.25
 
-// 這一張顯示後第 slots 格要推幾個向量
-inline float pushAt(float lead, float k, int slots) { return std::min(kMaxPush, lead + k * static_cast<float>(slots)); }
+// 這一張顯示後第 step 格要推幾個向量
+inline float pushAt(float lead, float k, int step) { return std::min(kMaxPush, lead + k * static_cast<float>(step)); }
 
 class Cadence
 {
