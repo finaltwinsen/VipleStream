@@ -603,10 +603,16 @@ private:
     Config m_Config;
     std::atomic<bool> m_SrvMvAgreed{true};  // §VR-FRUC-SRV-COMPAT（見 setServerMvAgreed）
     std::atomic<bool> m_SrvMvNeedsHit{false};
-    // 「只用 server／遊戲向量、不退回本地補幀」是否成立：模式允許、host 同意送，而且（auto 模式）真的收過向量。
-    // 收到過任何一筆（含停用標記）就算。影像 render thread 呼叫。
-    // §VR-SRVMV-PAUSE：auto 模式在主機停用或向量不再來時改由頭盔自己估（規則在 xrsynth::onlyHostVectors）；server 模式照舊只留時間扭曲。
+    // 「只用 server／遊戲向量、不退回本地補幀」是否成立：模式允許、host 同意送，而且（auto 模式）最近的新影像幀
+    // 夠多數有拿到主機向量（§VR-SRVMV-AUTO，規則在 xrsynth::HostMvAutoSwitch）；主機停用標記期間一律不成立。
+    // 明確選 server 模式（m_SrvMvNeedsHit＝false）照舊直接成立，只留時間扭曲。影像 render thread 呼叫。
     bool serverMvOnly() const;
+    // §VR-SRVMV-AUTO：auto 模式現在是否在自己估的期間（模式允許、host 同意、自動模式、且 serverMvOnly 不成立）。
+    // 主機停用期間也回 true，但呼叫端在停用標記／RESET 分支之後才採用（見 tryFastServerMv／synthFlowForFrame）。影像 render thread 呼叫。
+    bool srvAutoLocal() const;
+    // §VR-SRVMV-AUTO：換下一張影像之前結算上一張（extMvTryLookup 一張會查很多次，向量可能在第一次之後才到；
+    // 一張只在這裡記一次最後的結果）。切換時印一行 [VIPLE-VR-FRUC-SRV]（EventGate 每秒最多一筆）。影像 render thread 呼叫。
+    void settleSrvAutoSample(uint64_t nowUs);
     std::atomic<bool> m_Usable{false};
 
     pl_log m_Log = nullptr;
@@ -639,6 +645,11 @@ private:
     uint64_t m_ExtMvLastHitMs = 0;        // 上一次查到外部 MV 的時刻（SDL_GetTicks64）
     bool m_DualSeen = false;              // §VR-DUAL-MV：這一場畫過兩眼分開的影像（只給 log）
     bool m_SrvMvHostOff = false;          // §VR-SRVMV-PAUSE：最後收到的是主機的停用標記（之後有一張帶向量就清掉）
+    // §VR-SRVMV-AUTO（都只在影像 render thread 用）：最近新影像幀拿到主機向量的命中率與「只用主機／自己估」模式、
+    // 上一張等結算的旗標（renderNewFrame 開頭結算、每張新影像開始時設定）、切換 log 的頻率閘門
+    xrsynth::HostMvAutoSwitch m_SrvAuto;
+    bool m_SrvAutoPending = false;
+    xrsynth::EventGate m_SrvAutoEv;
     uint32_t m_SrvMvLostRun = 0;          // §VR-DUAL-MV：向量不再來、改由頭盔自己估的連續張數（只給 log）
     uint32_t m_ExtMvRun = 0;              // 連續可用的張數（§8.3 穩定期：滿 30 才採用）
     uint16_t m_ExtMvGridW = 0, m_ExtMvGridH = 0;  // 上一次的網格（變了＝重新等穩定期）

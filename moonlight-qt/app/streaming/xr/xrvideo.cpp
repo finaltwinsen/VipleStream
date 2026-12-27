@@ -3284,10 +3284,17 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
     if (!m_SlotTex.empty() && m_SlotRecs.size() >= m_SlotTex.size()) {
         slotFlush();  // dev（--vr-dump-slots）
     }
+    // §VR-SRVMV-AUTO：先結算上一張（m_CurExtMv 還是上一張的）再重置。這一張只在模式上需要時才等結算：
+    // 平面補幀（flatSynth）、全景（immersive）、補幀關著或沒有幀號時不計——那些路徑不走 serverMvOnly 也不查主機向量；
+    // 沒有 meta 被丟掉的張在上面就回去了、不會進來結算也不會被排上，上一張的結算留到下一張進來時做（結果還是上一張的）。
+    settleSrvAutoSample(t0);
     m_CurExtMv.reset();
     m_CurIsRepeat = false;
     m_ExtMvFrameIndex = mvFrameIndex;
     m_HaveExtMvFrameIndex = haveMvFrameIndex;
+    m_SrvAutoPending = m_Config.gameMv && m_Config.synth && !m_Config.flatSynth && !immersive && haveMvFrameIndex &&
+                       m_Config.synthServerOnly && m_SrvMvAgreed.load(std::memory_order_relaxed) &&
+                       m_SrvMvNeedsHit.load(std::memory_order_relaxed);
     extMvTryLookup();
     if (m_Config.gameMv) {
         vrgamemv::Ring::instance().logIfDue(t0);
@@ -6028,9 +6035,78 @@ bool XrVideo::serverMvOnly() const
         return false;
     }
     if (!m_SrvMvNeedsHit.load(std::memory_order_relaxed)) {
-        return true;  // 明確選了 server 模式
+        return true;  // 明確選了 server 模式：行為照舊（主機不送就只剩時間扭曲）
     }
-    return m_ExtMvLastHitMs != 0 && xrsynth::onlyHostVectors(m_SrvMvHostOff, SDL_GetTicks64() - m_ExtMvLastHitMs);
+    // §VR-SRVMV-AUTO：auto 模式改看最近新影像幀的命中率，不再靠距上次命中的時間——零星到的向量會一直重置時間，
+    // 實測兩成命中時整段不補幀。停用標記期間照 §VR-SRVMV-PAUSE 立刻改自己估；還沒命中過時模式留在 Local。
+    if (m_SrvMvHostOff || m_ExtMvLastHitMs == 0) {
+        return false;
+    }
+    return m_SrvAuto.hostOnly();
+}
+
+bool XrVideo::srvAutoLocal() const
+{
+    return m_Config.synthServerOnly && m_SrvMvAgreed.load(std::memory_order_relaxed) &&
+           m_SrvMvNeedsHit.load(std::memory_order_relaxed) && !serverMvOnly();
+}
+
+// §VR-SRVMV-AUTO：結算上一張新影像幀。呼叫時 m_CurExtMv／m_CurIsRepeat／m_ExtMvFrameIndex 還是上一張的
+//（renderNewFrame 在重置它們之前呼叫），所以分類用的是「這一張最後一次查詢的結果」，一張只記一次。
+// 重送標記、停用標記、RESET 不計入。自己估期間有命中時把這一張向量留成 m_SrvPrev*：切回主機的第一張
+// 由 uploadServerMv 用它核對（序號相鄰時），不必只靠收包環裡還查得到上一張。
+void XrVideo::settleSrvAutoSample(uint64_t nowUs)
+{
+    if (!m_SrvAutoPending) {
+        return;
+    }
+    m_SrvAutoPending = false;
+    using Sample = xrsynth::HostMvAutoSwitch::Sample;
+    Sample sample = Sample::Miss;
+    if (m_CurIsRepeat) {
+        sample = Sample::Skip;
+    }
+    else if (!m_CurExtMv) {
+        sample = Sample::Miss;
+    }
+    else if (m_CurExtMv->hostOffMarker || m_CurExtMv->reset()) {
+        sample = Sample::Skip;
+    }
+    else {
+        sample = Sample::Hit;
+    }
+    if (sample == Sample::Hit && srvAutoLocal()) {
+        const vrgamemv::Frame& f = *m_CurExtMv;
+        const int gw = f.gridW, gh = f.gridH;
+        const size_t cells = static_cast<size_t>(gw > 0 ? gw : 0) * static_cast<size_t>(gh > 0 ? gh : 0);
+        if (f.serverAssist && f.headRotSubtracted && !f.hasDepth && gw >= 2 && gh >= 1 && f.vx.size() >= cells &&
+            f.vy.size() >= cells) {
+            m_SrvPrevVx.assign(f.vx.begin(), f.vx.begin() + static_cast<std::ptrdiff_t>(cells));
+            m_SrvPrevVy.assign(f.vy.begin(), f.vy.begin() + static_cast<std::ptrdiff_t>(cells));
+            m_SrvPrevW = gw;
+            m_SrvPrevH = gh;
+            m_SrvPrevUnit = (1.0f / static_cast<float>(1u << vrgamemv::kUvScaleLog2)) *
+                            static_cast<float>(std::clamp<int>(f.frameStep, 1, 4));
+            m_SrvPrevIndex = m_ExtMvFrameIndex;
+            m_SrvPrevValid = m_HaveExtMvFrameIndex;
+        }
+    }
+    if (!m_SrvAuto.note(sample)) {
+        return;
+    }
+    uint32_t skipped = 0;
+    if (!m_SrvAutoEv.due(nowUs, &skipped)) {
+        return;
+    }
+    const bool toHost = m_SrvAuto.hostOnly();
+    const int win = toHost && m_SrvAuto.counted() >= static_cast<uint32_t>(xrsynth::HostMvAutoSwitch::kBackWindow)
+                        ? xrsynth::HostMvAutoSwitch::kBackWindow
+                        : xrsynth::HostMvAutoSwitch::kWindow;
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                "[VIPLE-VR-FRUC-SRV] %s: host vectors %s (hit %d%% over last %d new frames%s) - %s",
+                m_DualSeen ? "dual" : "single",  // 準時到的向量在 map 右眼之前就查到了，這裡不能看 m_DualRight
+                toHost ? "stable again" : "sparse", m_SrvAuto.ratePct(win), win,
+                skipped > 0 ? " (+skipped logs)" : "", toHost ? "using host vectors" : "the headset estimates motion itself");
 }
 
 // §VR-GAME-MV（M-MV2）：查這一張的外部 MV。renderNewFrame 一次、合成之前再一次（server 的 MV 是影像封包送完
@@ -6352,6 +6428,12 @@ bool XrVideo::synthFlowForFrame(bool smallOk, bool hasMeta, const VIPLE_VR_FRAME
         m_PrevThumbsGray = grayThumbs;
         return false;
     }
+    // §VR-SRVMV-AUTO：自己估的期間不採用零星到的主機向量（tryFastServerMv 已退回，這裡不走外部 MV 路線；
+    // 停用標記與 RESET 在上面先處理，不受影響）。改走頭盔區塊比對，縮圖由 renderSynth／renderTilesSynth 已畫好這一張的。
+    if (srvAutoLocal() && m_CurExtMv->serverAssist) {
+        stats.noteFallback(vrgamemv::Fallback::NoData);
+        return synthFlow(smallOk, hasMeta, meta, pts, fv, fvCyR, fvU0, grayThumbs);
+    }
     if (!m_CurExtMv->serverAssist && m_ExtMvRun < kExtMvWarmup) {
         stats.noteFallback(vrgamemv::Fallback::Warmup);
         if (serverMvOnly()) {
@@ -6596,6 +6678,13 @@ bool XrVideo::tryFastServerMv(bool hasMeta, const VIPLE_VR_FRAME_META& meta, int
         if (serverMvOnly()) {
             *skipLocal = true;
         }
+        return false;
+    }
+    // §VR-SRVMV-AUTO：自己估的期間零星到的主機向量一律不拿來用。直接退回（*skipLocal 維持 false）讓後面的
+    // synthFlowForFrame 走頭盔區塊比對：不走下面的 RESET／配對／uploadServerMv(xrsynth::srvPlan noRef) 分支，
+    // 那些分支會設 *skipLocal，畫面就會斷一格——而且縮圖不畫的話下一張自己估也沒了上一張可比（見 synthFlow）。
+    // synthFlowForFrame 同步擋下 serverAssist 向量的外部 MV 採用，命中率仍由 settleSrvAutoSample 繼續統計。
+    if (srvAutoLocal()) {
         return false;
     }
     if (!m_CurExtMv->serverAssist || !m_CurExtMv->headRotSubtracted || m_CurExtMv->hasDepth) {

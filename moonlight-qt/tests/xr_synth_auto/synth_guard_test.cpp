@@ -435,12 +435,157 @@ int main()
         CHECK(!g.update(false, t0), "clock went backwards: wait again");
         CHECK(g.update(false, t0 + xrsynth::ManualGate::kReOnMinUs), "and then back on");
     }
-    // ---- §VR-SRVMV-PAUSE：收過主機的向量之後，什麼時候還「只用主機的」
+    // ---- §VR-SRVMV-AUTO：最近新影像幀的命中率決定只用主機的／自己估（HostMvAutoSwitch）
     {
-        using xrsynth::onlyHostVectors;
-        CHECK(onlyHostVectors(false, 0) && onlyHostVectors(false, xrsynth::kHostVectorsLostMs), "a late picture is not a stop");
-        CHECK(!onlyHostVectors(true, 0), "the host paused itself");
-        CHECK(!onlyHostVectors(false, xrsynth::kHostVectorsLostMs + 1), "vectors stopped arriving (marker lost)");
+        using Auto = xrsynth::HostMvAutoSwitch;
+        using Sample = Auto::Sample;
+        const auto hits = [](Auto& a, int n) {
+            int sw = 0;
+            for (int i = 0; i < n; i++) {
+                sw += a.note(Sample::Hit) ? 1 : 0;
+            }
+            return sw;
+        };
+        const auto misses = [](Auto& a, int n) {
+            int sw = 0;
+            for (int i = 0; i < n; i++) {
+                sw += a.note(Sample::Miss) ? 1 : 0;
+            }
+            return sw;
+        };
+        const auto pattern = [](Auto& a, const bool* p, int len, int cycles) {
+            int sw = 0;
+            for (int c = 0; c < cycles; c++) {
+                for (int i = 0; i < len; i++) {
+                    sw += a.note(p[i] ? Sample::Hit : Sample::Miss) ? 1 : 0;
+                }
+            }
+            return sw;
+        };
+        const bool p20[] = {true, false, false, false, false};                    // 兩成
+        const bool p50[] = {true, false};                                         // 五成
+        const bool p90[] = {true, true, true, true, true, true, true, true, true, false};  // 九成
+
+        // 全到：開場不到 18 張不切，第 18 張命中採用主機向量，之後保持
+        {
+            Auto a;
+            CHECK(a.mode() == Auto::Mode::Local && a.counted() == 0 && a.ratePct(36) == 0, "starts estimating itself");
+            CHECK(hits(a, 17) == 0 && !a.hostOnly(), "opening: 17 hits are not judged yet");
+            CHECK(a.note(Sample::Hit) && a.hostOnly(), "opening: the 18th hit adopts host vectors");
+            CHECK(hits(a, 200) == 0 && a.hostOnly() && a.ratePct(36) == 100, "all hit: stays on host vectors");
+        }
+        // 全不到：永遠自己估
+        {
+            Auto a;
+            CHECK(misses(a, 500) == 0 && !a.hostOnly(), "all miss: never adopts host vectors");
+        }
+        // 兩成：自己估時不上切；用主機向量時在一個判斷窗內掉下來，之後不再切上來
+        {
+            Auto a;
+            CHECK(pattern(a, p20, 5, 100) == 0 && !a.hostOnly(), "20%: estimating itself never switches up");
+        }
+        {
+            Auto a;
+            hits(a, 18);
+            CHECK(a.hostOnly(), "20%: precondition is host vectors");
+            int downAt = -1;
+            for (int i = 0; i < 36 && downAt < 0; i++) {
+                if (a.note(p20[i % 5] ? Sample::Hit : Sample::Miss)) {
+                    downAt = i;
+                }
+            }
+            CHECK(downAt >= 0 && !a.hostOnly(), "20%: drops to estimating itself within one window");
+            CHECK(pattern(a, p20, 5, 40) == 0 && !a.hostOnly(), "20%: stays estimating itself");
+        }
+        // 五成：兩邊一樣——上不去（<95%）、下來（<70%）
+        {
+            Auto a;
+            CHECK(pattern(a, p50, 2, 250) == 0 && !a.hostOnly(), "50%: estimating itself never switches up");
+        }
+        {
+            Auto a;
+            hits(a, 18);
+            int sw = 0;
+            for (int i = 0; i < 500 && a.hostOnly(); i++) {
+                sw += a.note(p50[i % 2] ? Sample::Hit : Sample::Miss) ? 1 : 0;
+            }
+            CHECK(sw == 1 && !a.hostOnly(), "50%: host vectors drop to estimating itself once");
+        }
+        // 九成在滯後區間（70～95）：兩邊都不切換
+        {
+            Auto a;
+            CHECK(pattern(a, p90, 10, 50) == 0 && !a.hostOnly(), "90%: estimating itself stays (below the 95% return bar)");
+        }
+        {
+            Auto a;
+            hits(a, 18);
+            CHECK(pattern(a, p90, 10, 50) == 0 && a.hostOnly(), "90%: host vectors stay (above the 70% drop bar)");
+        }
+        // 剛開場：不到 18 張不判斷命中率；採用後下切也要等窗夠大（18 命中後連續 7 張不到、8 張到才第 8 張下來）
+        {
+            Auto a;
+            int sw = 0;
+            for (int i = 0; i < 17; i++) {
+                sw += a.note(i % 2 == 0 ? Sample::Hit : Sample::Miss) ? 1 : 0;
+            }
+            CHECK(sw == 0 && !a.hostOnly() && a.counted() == 17, "opening: 17 alternating frames are not judged yet");
+        }
+        {
+            Auto a;
+            hits(a, 18);
+            CHECK(a.hostOnly(), "opening drop: precondition is host vectors");
+            CHECK(misses(a, 7) == 0 && a.hostOnly() && a.ratePct(36) == 72, "opening drop: 18/25 still above the bar");
+            CHECK(misses(a, 1) == 1 && !a.hostOnly() && a.ratePct(36) == 69, "opening drop: 18/26 falls below the bar");
+        }
+        // 來回切換的滯後：穩態用主機（滿 72 張）→ 11 張不到才掉下來 → 36 張全命中還不切回（上切要 1 秒窗 ≥95%）
+        {
+            Auto a;
+            hits(a, 72);
+            CHECK(a.hostOnly() && a.counted() == 72, "hysteresis: steady host vectors");
+            CHECK(misses(a, 10) == 0 && a.hostOnly(), "hysteresis: 26/36 in the last window still stays");
+            CHECK(misses(a, 1) == 1 && !a.hostOnly(), "hysteresis: 25/36 drops to estimating itself");
+            CHECK(hits(a, 36) == 0 && !a.hostOnly(), "hysteresis: 36 straight hits are not enough to return");
+            int sw = hits(a, 36);
+            CHECK(sw == 1 && a.hostOnly(), "hysteresis: returns once the 1-second window is clean");
+            CHECK(pattern(a, p90, 10, 20) == 0 && a.hostOnly(), "hysteresis: 90% after returning does not drop again");
+        }
+        // 上切門檻精確值：窗內 68/72（94%）還不回、69/72（≥95%）回（最後一張必須命中才切，避免第一張主機幀沒得核對）
+        {
+            Auto a;
+            misses(a, 200);
+            CHECK(hits(a, 68) == 0 && !a.hostOnly() && a.ratePct(72) == 94, "return bar: 68/72 is still estimating itself");
+            CHECK(hits(a, 1) == 1 && a.hostOnly() && a.ratePct(72) == 95, "return bar: 69/72 returns to host vectors");
+        }
+        // 不計的不要稀釋窗：重送幀／停用標記／RESET（呼叫端分類成 Skip）不改變模式、計數與命中率
+        {
+            Auto a;
+            int sw = 0;
+            for (int i = 0; i < 100; i++) {
+                sw += a.note(Sample::Skip) ? 1 : 0;
+            }
+            CHECK(sw == 0 && a.counted() == 0 && !a.hostOnly(), "skip: repeats/pauses/resets alone count nothing");
+            hits(a, 17);
+            for (int i = 0; i < 50; i++) {
+                a.note(Sample::Skip);
+            }
+            CHECK(!a.hostOnly() && a.counted() == 17, "skip: does not dilute the opening window");
+            CHECK(a.note(Sample::Hit) && a.hostOnly(), "skip: the 18th counted hit still adopts");
+            for (int i = 0; i < 1000; i++) {
+                a.note(Sample::Skip);
+            }
+            CHECK(a.hostOnly() && a.counted() == 18 && a.ratePct(36) == 100, "skip: steady host mode is untouched");
+            a.reset();
+            CHECK(!a.hostOnly() && a.counted() == 0, "skip: reset starts over");
+        }
+        {
+            Auto a;
+            hits(a, 18);
+            for (int i = 0; i < 100; i++) {
+                a.note(Sample::Skip);
+            }
+            CHECK(misses(a, 7) == 0 && a.hostOnly(), "skip: misses after skipped frames count normally");
+            CHECK(misses(a, 1) == 1 && !a.hostOnly(), "skip: the 8th counted miss still drops");
+        }
     }
     // ---- §VR-SYNTH-SLOTS：時間分布
     {
