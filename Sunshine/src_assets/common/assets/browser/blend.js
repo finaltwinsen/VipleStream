@@ -159,11 +159,14 @@ export class Blender {
     this.warp = this.#program(WARP);
     gl.bindVertexArray(gl.createVertexArray());
     this.frames = [this.#texture(gl.LINEAR), this.#texture(gl.LINEAR)];
+    this.next = this.#texture(gl.LINEAR); // 下一張先傳到這裡，輪到它才換上來
+    this.staged = null;
     this.motion = this.#texture(gl.NEAREST);
     this.convertProg = null; // 第一次要轉 YUV 時才編譯（硬體解碼的畫面用不到）
     this.fbo = null; // 把轉好的 RGB 畫進 frame 紋理用的
     this.planeSize = 0; // 平面紋理現在配的大小（w * 65536 + h）
     this.sizes = new Map(); // 兩張 frame 紋理各自現在的大小，同上編碼
+    this.planar = 0; // 走平面上傳的張數，寫進 log 看這台走哪條路
     this.pool = []; // 拷貝用的緩衝重複使用，留太多只是佔記憶體
     this.prepared = new WeakMap(); // 畫面 → {buf, layout, ready, dead}，解碼輸出時就先啟動 copyTo
     this.have = 0; // 有幾張連續的畫面可以用
@@ -260,7 +263,6 @@ export class Blender {
 
   /** 新的一張成為「這一張」，原本的變成「上一張」 */
   push(frame) {
-    const { gl } = this;
     const w = frame.displayWidth;
     const h = frame.displayHeight;
     if (this.w !== w || this.h !== h) {
@@ -268,10 +270,28 @@ export class Blender {
       this.canvas.height = this.h = h;
       this.have = 0;
     }
-    this.frames.reverse();
-    const target = this.frames[1];
+    if (this.staged !== frame) this.#upload(frame);
+    this.staged = null;
+    const old = this.frames.shift();
+    this.frames.push(this.next);
+    this.next = old;
+    this.have = Math.min(2, this.have + 1);
+  }
+
+  /** 還沒輪到就先傳：傳得慢的裝置，畫的時候才傳會讓中間那張跟真的那張擠在一起 */
+  stage(frame) {
+    const state = this.prepared.get(frame);
+    if (this.staged === frame || (state && !state.ready)) return;
+    this.#upload(frame);
+    this.staged = frame;
+    this.gl.flush(); // 不送出去的話要等到下次畫才真的開始傳
+  }
+
+  #upload(frame) {
+    const { gl, next: target } = this;
     const state = this.prepared.get(frame);
     if (state?.ready && this.#pushYuv(frame, target, state)) {
+      this.planar++;
       this.prepared.delete(frame);
       this.#giveBuf(state.buf);
     } else {
@@ -283,9 +303,8 @@ export class Blender {
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_2D, target);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, frame.copy || frame);
-      this.sizes.set(target, this.w * 65536 + this.h);
+      this.sizes.set(target, frame.displayWidth * 65536 + frame.displayHeight);
     }
-    this.have = Math.min(2, this.have + 1);
   }
 
   /** 用拷好的平面上傳並轉成 RGB 寫進這一張的紋理；做不到回 false 由 texImage2D 接手 */

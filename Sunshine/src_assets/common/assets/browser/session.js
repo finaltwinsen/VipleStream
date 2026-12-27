@@ -3,7 +3,7 @@
 import { needsPacing } from './hz.js';
 import { AudioOut, dropAudio, prewarmAudio, resumeAudio } from './audio.js';
 import { barVisible, metrics } from './car.js';
-import { codecName, pickCodecs, rtcCodecs } from './codecs.js';
+import { av1OnCpu, codecName, pickCodecs, rtcCodecs } from './codecs.js';
 import { wsUrl } from './link.js';
 import { DecodeRecovery, DecodeWatch, QualityWatch, SMALL_AREA, qualityStep } from './recovery.js';
 import { Rtc, bufferEarly, rtcMode } from './rtc.js';
@@ -321,18 +321,21 @@ export class Session {
   /** 這一秒一直解不動或畫不完：降一階再連；強裝置不會觸發 */
   #quality(s) {
     if (this.closed || this.hidden || this.downgrading || this.recovering || this.linkState !== 'open' || !this.want) return;
-    if (this.decodeWatch.feed(s)) {
-      const cur = codecName(this.info.video?.codec || '');
-      if ((cur === 'av1' || cur === 'hevc') && !this.exclude.includes(cur)) {
+    const codec = codecName(this.info.video?.codec || '');
+    const stuck = this.decodeWatch.feed(s, codec === 'av1' && av1OnCpu());
+    if (stuck) {
+      if ((codec === 'av1' || codec === 'hevc') && !this.exclude.includes(codec)) {
         this.downgrading = true;
-        this.#slowCodec(cur).catch(() => {
+        this.#slowCodec(codec).catch(() => {
           this.downgrading = false;
           this.recovering = false;
         });
         return;
       }
     }
-    if (!this.quality.feed(s)) return;
+    // 沒有別的格式可換、又要超過 60 張：解不完時一直等關鍵幀，剩不到 30 張。馬上降到 60，不必等「畫不完」連續好幾秒
+    const tooMany = stuck && !this.want.motion && this.want.shownFps > 60;
+    if (!this.quality.feed(s) && !tooMany) return;
     const cur = this.want;
     const step = qualityStep(cur.motion, cur.shownFps, cur.w * cur.h);
     if (!step) return;

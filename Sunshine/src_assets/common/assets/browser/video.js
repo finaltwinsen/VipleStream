@@ -35,7 +35,8 @@ const TRIALS = 15;
 const EARLY_TRIALS = 5; // 計入的前 5 次中位數就超標：弱 GPU 不必等滿 15 次才停用
 const PACED_MS = 60; // 頁面的節拍停這麼久就改用 worker 自己的
 const RTP_TIME_TRIES = 3; // 連續幾張 WebRTC 的畫面沒有 RTP 時間才算這個瀏覽器不給
-const BLEND_MAX_MS = 15; // 30 張補成 60 時；張數更多時照比例收緊
+const BLEND_MAX_MS = 15; // 30 張補成 60 時；張數更多時最多佔一張影像的八成
+const LEAD_MIN_MS = 4; // 上傳要這麼久才先傳、晚一點排；硬體解碼的畫面約 1 ms，照舊到了就畫
 
 // 解碼器出錯時依序換：硬體 → 瀏覽器自選 → 軟體
 const ACCEL = ['prefer-hardware', 'no-preference', 'prefer-software'];
@@ -130,7 +131,7 @@ export function encodedRtpTime(frame) {
  * @returns {{slow: boolean, ms: number, upload: number} | null}
  */
 export function blendVerdict(trials, fps) {
-  const limit = Math.min(BLEND_MAX_MS, 600 / fps);
+  const limit = Math.min(BLEND_MAX_MS, 800 / fps);
   const samples = trials.slice(1);
   const median = (list) => {
     const pair = list.slice().sort((a, b) => a[0] - b[0])[list.length >> 1];
@@ -138,7 +139,7 @@ export function blendVerdict(trials, fps) {
   };
   if (samples.length === EARLY_TRIALS) {
     const m = median(samples);
-    if (m.ms > limit) return { slow: true, ...m };
+    if (m.ms > 1.25 * limit) return { slow: true, ...m }; // 剛連上時大家都忙，差一點的等量完再說
   }
   if (samples.length < TRIALS) return null;
   const m = median(samples);
@@ -173,6 +174,7 @@ export class VideoPipe {
     this.used = null; // 最近用掉的那一份；WebRTC 時每份會來兩次
     this.pushed = null; // 顯示卡裡最新的那一張
     this.trials = [];
+    this.lead = 0; // 上傳慢的裝置：畫面到了之後先傳這麼久（毫秒）才排
     this.drawPending = false;
     this.play = new Playout(); // 平常要多等多久
     this.spare = []; // 複製用的畫布，輪流用
@@ -246,6 +248,7 @@ export class VideoPipe {
     this.motionVia = 'ws';
     this.used = null;
     this.trials = [];
+    this.lead = 0; // 上傳慢的裝置：畫面到了之後先傳這麼久（毫秒）才排
     this.size = 0;
     this.canvas = canvas;
     if (blend) {
@@ -746,12 +749,20 @@ export class VideoPipe {
     // 處理器解出來的畫面在解碼輸出時就先啟動拷貝，畫的時候多半已經拷好；拷不到時 push 會退回 texImage2D。
     // 在 #copy 之後才叫：那條已經換成自己的畫布、不需要拷，原始畫面在那裡就已經關掉了
     if (this.blender) this.blender.prepare?.(frame);
+    if (this.lead) frame.usable = now + this.lead;
     this.#entries(frame, m, key, c, now, timed, this.ready);
+    this.#stage();
     if (!this.first) {
       this.first = true;
       this.cb.onFirst(via);
     }
     this.#schedule();
+  }
+
+  /** 傳得慢的裝置：輪到下一張影像時先傳。手上這張還有一格沒畫就先不傳，免得擋住它 */
+  #stage() {
+    const f = this.lead && this.ready[0]?.f;
+    if (f && f !== this.pushed?.f && !this.blender?.lost) this.blender?.stage(f);
   }
 
   /**
@@ -879,6 +890,10 @@ export class VideoPipe {
       else this.tickAt = 0;
       return;
     }
+    if (this.lead && next.f !== this.pushed?.f && at < next.f.usable - 0.5 * refresh) {
+      this.#schedule();
+      return;
+    }
     // 還沒到該顯示的時間：主機少畫了幾張時，不可以把留著應付晚到的時間用掉。停了一陣子才動的第一張不等，操作才會馬上看到
     const over = this.#over(next, at);
     if (!calm && next.c - this.drew < PAUSE_MS && over < Math.min(kept, refresh) - 0.5 * refresh) {
@@ -913,6 +928,7 @@ export class VideoPipe {
       this.lag -= short;
       this.#skip();
     }
+    this.#stage();
     this.#schedule();
   }
 
@@ -999,7 +1015,8 @@ export class VideoPipe {
     if (!v) return;
     this.trials = null;
     if (v.slow) b.between = () => false;
-    this.cb.onEvent(`blend ${v.slow ? 'off too-slow' : 'ok'} ${v.ms.toFixed(1)} ms upload ${v.upload.toFixed(1)} ms ${b.w}x${b.h}`);
+    else if (v.upload >= LEAD_MIN_MS) this.lead = v.upload;
+    this.cb.onEvent(`blend ${v.slow ? 'off too-slow' : 'ok'} ${v.ms.toFixed(1)} ms upload ${v.upload.toFixed(1)} ms ${b.w}x${b.h} planes=${b.planar}`);
     if (v.slow) this.cb.onBlendOff('slow'); // §REVIEW-1223 R4 M5：不說的話整場停在一半的張數
   }
 }

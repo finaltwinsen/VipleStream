@@ -72,6 +72,9 @@ const Q_480 = 854 * 480;
 const D_WARMUP = 5;
 const D_WINDOW = 6;
 const D_NEED = 4; // 一秒算一分，丟掉一半以上的算兩分
+// 用處理器試著解 AV1 時早一點換：H.264 一定解得動，等久了只是多頓幾次
+const D_TRY_WINDOW = 12;
+const D_TRY_NEED = 2;
 
 /** 下一個較小的畫面大小上限（總像素）；已經小的就回 0。留一點餘裕給對齊後的寬高 */
 export function nextArea(area) {
@@ -154,9 +157,10 @@ export class DecodeWatch {
 
   /**
    * @param {{source: string, target: number, undecoded: number, stalls: number} | null} s
+   * @param {boolean} trying 這種格式只是試試看（處理器解 AV1）
    * @returns {boolean}
    */
-  feed(s) {
+  feed(s, trying = false) {
     if (!s || !(s.target > 0)) return false;
     if (s.source !== this.source) {
       this.source = s.source;
@@ -170,8 +174,8 @@ export class DecodeWatch {
     const undecoded = s.undecoded > 0 ? s.undecoded : 0;
     const pts = undecoded * 2 > s.target ? 2 : undecoded > 0 || s.stalls > 0 ? 1 : 0;
     this.scores.push(pts);
-    if (this.scores.length > D_WINDOW) this.scores.shift();
-    if (this.scores.reduce((a, b) => a + b, 0) < D_NEED) return false;
+    if (this.scores.length > (trying ? D_TRY_WINDOW : D_WINDOW)) this.scores.shift();
+    if (this.scores.reduce((a, b) => a + b, 0) < (trying ? D_TRY_NEED : D_NEED)) return false;
     this.reset();
     return true;
   }

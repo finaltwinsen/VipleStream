@@ -695,7 +695,10 @@ await test('補幀量測：第一次不計入，計入的前 5 次就明顯太�
   assert.equal(blendVerdict(list(999, 20, 2, 2, 2, 2), 30), null);
   assert.equal(blendVerdict(list(999, ...Array(8).fill(20), ...Array(7).fill(1)), 30).slow, true); // 計入 15 次中位數
   assert.equal(blendVerdict(list(1, ...Array(7).fill(20), ...Array(8).fill(1)), 30).slow, false); // 第一次是多少不影響計入樣本的中位數
-  assert.equal(blendVerdict(list(999, 20, 20, 20, 20, 20), 60).slow, true); // 60 張時上限是 10 ms
+  assert.equal(blendVerdict(list(999, 20, 20, 20, 20, 20), 60).slow, true); // 60 張時上限是 13.3 ms
+  assert.equal(blendVerdict(list(999, ...Array(15).fill(12)), 60).slow, false);
+  assert.equal(blendVerdict(list(999, 15, 15, 15, 15, 15), 60), null); // 差一點的等量完
+  assert.equal(blendVerdict(list(999, ...Array(15).fill(15)), 60).slow, true);
   const v = blendVerdict(list(999, 20, 20, 20, 20, 25), 30);
   assert.equal(v.ms, 20);
   assert.equal(v.upload, 1);
@@ -762,7 +765,7 @@ await test('處理器畫面的上傳：拷好走 R8／RG8 平面，拷不到與�
     createVertexArray: () => ({}), bindVertexArray() {}, createTexture: () => ({ id: ++tn }), bindTexture() {}, texParameteri() {},
     createFramebuffer: () => ({}), bindFramebuffer() {}, framebufferTexture2D() {}, checkFramebufferStatus: () => 'complete',
     pixelStorei: (k, v) => stores.push([k, v]), activeTexture() {}, viewport() {}, drawArrays() {},
-    uniform1i() {}, uniform2f() {}, uniform3f() {},
+    uniform1i() {}, uniform2f() {}, uniform3f() {}, flush() {},
     texImage2D: (...a) => texImages.push(a), texSubImage2D: (...a) => texSubs.push(a),
   };
   const b = new Blender({ width: 0, height: 0, addEventListener() {} }, gl);
@@ -817,6 +820,8 @@ await test('處理器畫面的上傳：拷好走 R8／RG8 平面，拷不到與�
   // copyTo 還沒拷好就到了畫的時候：先退回 texImage2D，不等它、不重複送
   const f5 = cpuFrame('I420', null, () => new Promise(() => {}));
   b.prepare(f5);
+  b.stage(f5); // 還在拷：不搶著傳
+  assert.equal(b.staged, null);
   texImages.length = 0;
   b.push(f5);
   assert.equal(usedFrameTex(f5), true);
@@ -829,6 +834,20 @@ await test('處理器畫面的上傳：拷好走 R8／RG8 平面，拷不到與�
   b.release(f6);
   assert.equal(b.prepared.get(f6), undefined);
   assert.ok(b.pool.includes(f6.buf));
+
+  // 先傳好的：輪到它時只換紋理、不再傳一次，兩張在用的都沒被蓋掉
+  const f7 = cpuFrame(null, null);
+  const using = [...b.frames];
+  texImages.length = 0;
+  b.stage(f7);
+  b.stage(f7);
+  assert.equal(texImages.filter((c) => c.includes(f7)).length, 1);
+  assert.deepEqual(b.frames, using);
+  const staged = b.next;
+  b.push(f7);
+  assert.equal(texImages.filter((c) => c.includes(f7)).length, 1);
+  assert.deepEqual(b.frames, [using[1], staged]);
+  assert.equal(b.next, using[0]);
 });
 
 await test('頁面送來的節拍：接手畫圖、worker 自己的更新不重複畫，頁面停了就換回來', async () => {
@@ -1236,6 +1255,11 @@ await test('解碼看門狗：暖機不算，解不完或積壓連續幾秒才�
   for (let i = 0; i < 5; i++) d.feed(stat());
   assert.equal(d.feed(stat(bad)), false);
   for (let i = 0; i < 10; i++) assert.equal(d.feed(stat()), false); // 只壞一秒，視窗滑過去就不算
+  const t = new DecodeWatch(); // 用處理器試解 AV1：隔幾秒積壓兩次就換
+  for (let i = 0; i < 5; i++) assert.equal(t.feed(stat({ stalls: 1 }), true), false);
+  assert.equal(t.feed(stat({ stalls: 1 }), true), false);
+  for (let i = 0; i < 5; i++) assert.equal(t.feed(stat(), true), false);
+  assert.equal(t.feed(stat({ stalls: 1 }), true), true);
   const e = new DecodeWatch();
   for (let i = 0; i < 5; i++) e.feed(stat(bad));
   for (let i = 0; i < 5; i++) assert.equal(e.feed(stat({ ...bad, source: 'rtc' })), false); // 換路重新暖機
@@ -1345,6 +1369,14 @@ await test('解碼跟不上先換格式：原本張數與大小重連、降階�
     assert.equal(restarts().length, 0);
     assert.equal(notes.some((n) => n.includes('codec slow')), false);
     assert.deepEqual(s.exclude, ['av1', 'hevc']);
+    // 沒補幀又要 120 張時，H.264 解不完就馬上降到 60
+    s.want = { ...s.want, motion: false, shownFps: 120, fps: 120 };
+    for (let i = 0; i < 5; i++) slow(120, 30);
+    slow(120, 80);
+    slow(120, 80);
+    await settle();
+    assert.equal(s.auto.fps, 60);
+    assert.ok(notes.some((n) => n.includes('quality down fps=60 was=120')), notes.join('\n'));
   } finally {
     console.info = oldInfo;
     Object.assign(settings, kept);
@@ -2355,7 +2387,7 @@ await test('軟體 AV1 太慢時：既有的解碼看門狗記下並換回 H.264
     sent.length = 0;
     const slow = (target, undecoded) => s.fromWorker({ k: 'stats', source: 'ws', fps: undecoded, decoded: undecoded, behind: target - undecoded, undecoded, stalls: 1, target });
     for (let i = 0; i < 5; i++) slow(60, 20); // 暖機
-    slow(60, 40);
+    slow(60, 20); // 積壓一次還不換
     await settle();
     assert.equal(restarts().length, 0);
     slow(60, 40);

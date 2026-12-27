@@ -105,6 +105,10 @@ export function softwareAv1Ok({ av1, h264, cores, fine, w, h, fps }) {
   );
 }
 
+/** 上次列出的 AV1 是要靠處理器解的 */
+export const av1OnCpu = () => cpuAv1;
+let cpuAv1 = false;
+
 const finePointer = () => {
   try {
     return typeof matchMedia !== 'undefined' && !!matchMedia('(pointer: fine)').matches;
@@ -152,7 +156,10 @@ export async function pickCodecs({ w, h, fps, exclude = [], cores = typeof navig
       if (!(await supported(c, w, h, fps, 'prefer-hardware'))) continue;
       if (name === 'h264' || (await mediaCapable(w, h, fps, c))) return true;
     }
-    if (name === 'av1' && (await softwareAv1())) return true;
+    if (name === 'av1' && (await softwareAv1())) {
+      cpuAv1 = true;
+      return true;
+    }
     if (name !== 'h264' || big) return false;
     for (const c of probe[name]) if (await supported(c, w, h, fps, 'no-preference')) return true;
     return false;
