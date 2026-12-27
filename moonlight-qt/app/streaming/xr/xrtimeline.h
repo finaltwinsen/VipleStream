@@ -54,6 +54,12 @@ public:
         m_Index += step;
         return m_Index;
     }
+    // 下一張若是 pts90，會比現在這張晚幾格（只看，不前進）
+    int64_t peek(int64_t pts90, double slot90, int div) const
+    {
+        FrameIndex next = *this;
+        return next.onFrame(pts90, slot90, div) - m_Index;
+    }
 
 private:
     int64_t m_Prev = -1;

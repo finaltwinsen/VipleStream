@@ -4561,17 +4561,24 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
             const uint64_t due = l.whenUs(m_TlAt + step);
             const uint64_t start = due > m_SynthTypUs + kTlMarginUs ? due - m_SynthTypUs - kTlMarginUs : 0;
             bool stop = false;
+            bool fillGap = false;
             {
                 // 一次最多等一個顯示週期就重看一次時間軸（D 可能剛改）
                 std::unique_lock<std::mutex> lk(m_MailboxMutex);
                 stop = mailboxWaitUntil(lk, std::min<uint64_t>(start, now + l.periodUs),
                                         [this] { return m_StopThread || m_Pending != nullptr; });
+                // §FLAT-SYNTH：60 fps 的內容用 72 送，兩張之間是 2 或 3 格，到達卻固定隔 2 格。下一張已經到了、內容卻在更後面時，
+                // 中間那一格仍要補，不然是停一格再跳兩格。只補一格，下一張等得起
+                fillGap = stop && m_Config.flatSynth && !m_StopThread && m_Pending != nullptr && step == done + 1 &&
+                          l.wantAfter(now + m_SynthTypUs) <= m_TlAt + step &&
+                          m_TlIndex.peek(m_Pending->pts, static_cast<double>(m_Grid.load(std::memory_order_relaxed) >> 32) * 0.09, 2) > step;
+                stop = stop && !fillGap;
             }
             if (stop || !usable() || m_Ctx->gpuWedged() || !m_SynthWant.load(std::memory_order_acquire) ||
                 m_DisplayIdle.load(std::memory_order_relaxed)) {
                 break;
             }
-            if (start > nowUs()) {
+            if (start > nowUs() && !fillGap) {
                 continue;
             }
             const int slot = (m_RingLastWriteSlot + 1) % ringSize();

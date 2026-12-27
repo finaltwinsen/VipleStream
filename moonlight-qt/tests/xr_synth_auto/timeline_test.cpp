@@ -225,6 +225,14 @@ int main()
         for (int i = 1; i <= 1000; i++) { const int64_t n = f.onFrame(1000 + 1250 * i + (i % 3 - 1) * 90, 625.0, 2); bad += n - p != 2; p = n; }
         CHECK(bad == 0);
     }
+    {   // peek 只看不前進，而且和真的前進一樣
+        FrameIndex f; int64_t at = f.onFrame(1000, 625.0, 2);
+        for (int i = 1; i <= 200; i++) {
+            const int64_t pts = 1000 + 1500 * i, g = f.peek(pts, 625.0, 2), n = f.onFrame(pts, 625.0, 2);
+            CHECK(f.peek(-1, 625.0, 2) == 2 && g == n - at && (g == 2 || g == 3));
+            at = n;
+        }
+    }
     {   // 內容時刻：規則間隔、少一張、時戳抖動、沒有時戳
         FrameIndex f; const double s90 = 625;
         const int64_t a = f.onFrame(1000, s90, 2);
