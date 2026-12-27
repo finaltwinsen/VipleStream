@@ -4307,6 +4307,11 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
         jitterPromoteLocked();
         newerPending = m_Pending != nullptr;
     }
+    if (m_Config.flatSynth && timeline && synthStep == 1) {
+        // §FLAT-SYNTH：緊接的那一格還趕得上就補。上面的規則是替 VR 補一張 3～7 ms 訂的，平面約 1.5 ms，下一張等得起；
+        // 外地線路常常兩張一起到，每次都不補就是停一格
+        newerPending = false;
+    }
     // §VR-SWAP-REUSE：目標 swapchain 的下一張影像剛剛才可能被送出去時，這一張不補，那一格重複顯示真的
     xrsynth::SwapReuse* const targetReuse =
         (synthSlot >= 0 && synthSlot < kRing) ? &m_RingSets[synthSlot].reuse : nullptr;
