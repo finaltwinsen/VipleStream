@@ -329,6 +329,32 @@ static void testCadence()
     }
 }
 
+// 遊戲每秒一百多張、主機送 72：每張都有新內容，偶爾重複一張、時戳抖動，中間主機還多送一張（節拍比時戳快一張）
+static void testFastGame()
+{
+    xrflat::Cadence c;
+    int64_t pts = 100000, at = 0;
+    uint32_t no = 1;
+    int real = 0, pushed = 0, offPace = 0;
+    for (int i = 0; i < 720; i++) {
+        const bool still = i % 74 == 20 || i % 74 == 24;
+        pts += (i % 97 == 50 ? 300 : 1250) + (i % 3 - 1) * 90;
+        const int64_t st = c.stamp(pts, true, no, 625.0);
+        at += 2;
+        const xrflat::Plan p = c.onFrame(still ? xrflat::Kind::Still : xrflat::Kind::Moving, pts, true, no++, at, 625.0);
+        if (!still && i > 8) {
+            real++;
+            pushed += p.lead > 0.0f ? 1 : 0;
+            offPace += p.draw && p.k > 0.42f && p.k <= 0.5f ? 0 : 1;
+        }
+        if (i > 8 && st != pts) {
+            pushed++;
+        }
+    }
+    check(real > 600 && pushed == 0, "fast game: real images are never pushed");
+    check(offPace == 0, "fast game: every slot moves half a vector");
+}
+
 static void testBackgroundMoves()
 {
     const auto field = [](int movingPct, float dx) {
@@ -366,6 +392,7 @@ int main()
     testWantsSynth();
     testToUv();
     testCadence();
+    testFastGame();
     testBackgroundMoves();
     testHalf();
     std::printf("%s (%d failed)\n", g_Fail == 0 ? "ALL PASS" : "FAILED", g_Fail);

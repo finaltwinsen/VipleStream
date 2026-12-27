@@ -4548,6 +4548,7 @@ client：
 
 - §FLAT-OCCLUDE（2026-12-27）：主機向量有六成以上的格子在動（鏡頭在轉）時，補幀把不動的部分當前景：角色與介面的邊緣不被背景蓋掉，
   也不把它們的碎片拖進背景。沒有新的 log；離線核對用 `--vr-dump-slots` 的 `.mv`。
+- 照主機節拍補（真的影像也往前推）只在最近約 2 秒有 6.5% 以上的影像是重複的（`static`／`recv`，例如 60 送 72）時才用；遊戲偶爾重複一張不算。
 - `[VIPLE-FLAT-SYNTH] active: <w>x<h> grid=<gw>x<gh> path=yuv|rgb period=<ms>`：這一場第一次補成功。`path=yuv` 直接讀解碼器的
   影像畫（8-bit 4:2:0 SDR），`rgb` 先畫成整張 RGB 再補（HDR、10-bit）。之後停補與恢復各印一行 `stopped`／`resumed (state=…, reason=…)`；
   `<步驟> failed - flat synthesis off for this session` 是補幀資源建不起來，主機會改送完整幀率。

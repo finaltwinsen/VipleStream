@@ -224,8 +224,9 @@ public:
         }
         if (kind == Kind::Still) {
             m_Run++;
+            count(1.0);
             if (m_Run > kStopRun) {
-                m_N = 0;  // 停了一陣子：之前的節奏不算數
+                m_N = m_RepN = 0;  // 停了一陣子：之前的節奏不算數
                 m_Slow = false;
             }
             const int64_t base = at - m_MoveAt;
@@ -240,6 +241,7 @@ public:
             }
             return out;
         }
+        count(0.0);
         const double span = static_cast<double>(pts90 - m_MovePts);
         if (!m_Broken && m_MovePts >= 0 && pts90 >= 0 && m_Run <= kStopRun && span > 0.0 && span < 45000.0) {
             m_Span[m_Next] = span;
@@ -265,8 +267,10 @@ public:
         return out;
     }
     bool slow() const { return m_Slow; }
-    // 內容比主機慢，中間夾著重複的影像。這時主機的時戳忽快忽慢（最多差兩格），時間軸要改用主機的節拍，見 stamp()
-    bool repeats() const { return m_N >= kLearn && maxRun() > 0; }
+    // 內容比主機慢，中間規律夾著重複的影像。這時主機的時戳忽快忽慢（最多差兩格），時間軸要改用主機的節拍，見 stamp()。
+    // 看最近約 2 秒有多少張是重複的（66 送 72 是 8％）：遊戲每秒一百多張、偶爾重複一張時原本也算，接下來 24 張真的影像全被往前推到上限，補的那幾格也
+    // 頂到上限、彼此一樣，等於沒有補（12-27 用 Remnant II 實測錄到）
+    bool repeats() const { return m_N >= kLearn && maxRun() > 0 && m_Under; }
     // 給時間軸的時戳（每張都要叫，在 onFrame 之前）。每張新內容都到得了時用主機的時戳；有重複時用主機的節拍（每張固定兩格），
     // 內容和節拍差多少由 Plan::lead 補上。逐張累加：直接用幀號乘格長的話，格長微調一點就會跳好幾格。
     // 回傳 -1＝剛換一種，這一張不要和上一張比
@@ -300,7 +304,16 @@ private:
     static constexpr int kWin = 24;
     static constexpr int kLearn = 3;
     static constexpr int kStopRun = 6;
+    static constexpr int kRepWin = 144;
     static constexpr double kSlow90 = 2070.0;  // 23 ms（約 43 fps）
+
+    // 重複的影像佔幾成（最近約 kRepWin 張）。兩個門檻隔開才不會來回換
+    void count(double repeated)
+    {
+        m_RepN = std::min(m_RepN + 1, kRepWin);
+        m_Rep = m_RepN == 1 ? repeated : m_Rep + (repeated - m_Rep) / m_RepN;
+        m_Under = m_Under ? m_Rep > 0.045 : m_Rep > 0.065 && m_Rep * m_RepN > 3.5;  // 至少看過四張重複，才不會被開頭的一兩張帶走
+    }
 
     // 主機在節拍上送出這一張時，內容已經過了幾個週期。時鐘的差不知道，拿最近最小的當 0（取第三小，免得被一張怪的帶走）
     float leadOf(int64_t pts90, double period)
@@ -341,7 +354,9 @@ private:
     double m_Tick = 0.0;
     uint32_t m_TickNo = 0;
     float m_Lead = 0.0f;
-    bool m_Ticks = false, m_HaveTick = false;
+    double m_Rep = 0.0;
+    int m_RepN = 0;
+    bool m_Ticks = false, m_HaveTick = false, m_Under = false;
     bool m_HaveNo = false, m_Broken = true, m_CanHold = false, m_Slow = false;
     float m_K = 0.5f;
 };
