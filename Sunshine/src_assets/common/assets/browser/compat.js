@@ -311,7 +311,15 @@
   function fullscreenRequest(el) {
     if (!el) return null;
     var fn = el.requestFullscreen || el.mozRequestFullScreen || el.webkitRequestFullscreen || el.webkitRequestFullScreen || el.msRequestFullscreen;
-    return fn ? fn.call(el) : null;
+    if (!fn) return null;
+    // 標準版帶 keyboardLock 讓單按 Esc 留給網頁；舊的前綴版不帶，免得舊瀏覽器出錯。選項被拒就退回不帶選項再試
+    if (fn !== el.requestFullscreen) return fn.call(el);
+    try {
+      var p = fn.call(el, { keyboardLock: 'browser' });
+      return p && p.catch ? p.catch(function () { return fn.call(el); }) : p;
+    } catch (e) {
+      return fn.call(el);
+    }
   }
   function fullscreenExit(doc) {
     if (!doc) return null;

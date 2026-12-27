@@ -407,7 +407,7 @@ WebRTC 接通的前後，同一個鍵的按下與放開可能走不同的路而�
   其他快速鍵跟桌面版一致（`app.js` 的 `shortcuts`，2.1.188 起）：Q 結束串流、S 狀態、X 全螢幕、V 打剪貼簿文字；左下角的提示與轉場畫面的隨機提示只在有滑鼠的裝置列鍵盤快速鍵。
   主機換版時早就開著的分頁會自己重新載入（`outdated()`，2.1.189 起）：回到清單或要開始串流時比對 `api/me` 的版本，重新載入後接著開剛才點的那一個。
   串流中關閉或重新整理頁面會先問一次（`beforeunload`），車機不擋，頁面卡住時才關得掉。
-  全螢幕時鍵盤也鎖住，Esc 直接到遊戲。視窗模式下 Esc 會被瀏覽器拿去放開游標，頁面替使用者補送一次 Esc，下一次按鍵或點擊再鎖回去。
+  全螢幕時鍵盤也鎖住，進全螢幕帶 `keyboardLock: 'browser'`（Firefox 151 起；不認得的瀏覽器忽略，選項被拒就退回不帶選項再試），單按 Esc 直接到遊戲、不補送第二次；視窗模式下 Esc 會被瀏覽器拿去放開游標，頁面替使用者補送一次 Esc，下一次按鍵或點擊再鎖回去。
   按住一個滑鼠鍵時再按別的鍵只有 `pointermove`，所以每個事件都對一次 `buttons`。
 - 從桌面項目開的遊戲（2.1.188 起，規則在 `pointer-policy.js`，只用在桌面項目、不是全螢幕時）：主機說游標被藏起來時，點畫面就鎖住；
   游標出現滿 0.4 秒就自動放開，閃一下不算，按著滑鼠鍵時等放開才解除。放開後要再點一次才會鎖，光是游標又藏起來不會。
@@ -438,7 +438,7 @@ WebRTC 接通的前後，同一個鍵的按下與放開可能走不同的路而�
 `boot.js` 看到沒有 `VideoDecoder` 就轉到 `compat.html`＋`compat.js`＋`compat.css`。協定不變，只要 H.264、聲音一律要 ADPCM；有可用的 `RTCPeerConnection` 時畫面可改走 WebRTC：有 MediaSource 時接不通就留在 WebSocket＋MSE，沒有 MediaSource 時只能直接走 WebRTC，接不通就顯示原因回清單。
 
 - 語法限 2017 年的瀏覽器：沒有模組、`?.`、`??`、`||=`、async；整支是 ES5（`var`／`function`，沒有箭頭函式、`const`、模板字串、解構、預設參數），CSS 不用 `gap` 用在 flex、`min()`／`clamp()`、`aspect-ratio`、`inset`、`env()`、`:focus-visible`。線路格式在 `compat.js` 自己寫一份，改 `protocol.js` 時要一起改。文字直接用 XHR 讀 `i18n.js` 與 `lang/*.js`，所以那些檔要維持一行一個 `key: '…',`。
-- 舊 API：不用 `fetch`，也不用 `Promise` 建構子；`AudioContext` 用 `window.AudioContext || window.webkitAudioContext`，ADPCM 自己解所以不呼叫 `decodeAudioData`，`resume` 不存在或狀態不明時略過，播放用 `start`、沒有才退回 `noteOn`；`localStorage` 每次存取都在 `try/catch` 裡。全螢幕與 Pointer Lock 依序試無前綴、`moz`、`webkit`（含 `webkitRequestFullScreen`、`webkitCancelFullScreen`、`webkitPointerLockElement`），都沒有就不顯示該工具列按鈕，結束時也不會呼叫不存在的退出函式；`requestFullscreen` 同步丟例外會被吞掉。`TouchEvent`／`ontouchstart` 與 `PointerEvent` 都先功能偵測，兩種都聽但只用先收到的那一種。
+- 舊 API：不用 `fetch`，也不用 `Promise` 建構子；`AudioContext` 用 `window.AudioContext || window.webkitAudioContext`，ADPCM 自己解所以不呼叫 `decodeAudioData`，`resume` 不存在或狀態不明時略過，播放用 `start`、沒有才退回 `noteOn`；`localStorage` 每次存取都在 `try/catch` 裡。全螢幕與 Pointer Lock 依序試無前綴、`moz`、`webkit`（含 `webkitRequestFullScreen`、`webkitCancelFullScreen`、`webkitPointerLockElement`），都沒有就不顯示該工具列按鈕，結束時也不會呼叫不存在的退出函式；標準版 `requestFullscreen` 帶 `keyboardLock: 'browser'`，同步丟例外或 Promise 被拒絕時退回不帶選項再試，真的丟例外才吞掉。`TouchEvent`／`ontouchstart` 與 `PointerEvent` 都先功能偵測，兩種都聽但只用先收到的那一種。
 - 遙控器：清單頁用方向鍵移動焦點、Enter 按下（`keyCode 13` 直接觸發 focused 的按鈕或連結）；串流中方向鍵照舊送主機，已有畫面時按返回鍵（LG webOS `461`、Samsung Tizen `10009`、Android `4`，或 `key` 是 `BrowserBack`／`GoBack`）會叫出工具列並把焦點放在第一顆按鈕，工具列內左右鍵移動、上鍵上一個、下鍵或 Esc 收起回畫面、Enter 觸發按鈕、返回鍵離開串流；連線中或重連中按返回直接離開。工具列有焦點時不會自動淡出。
 - 自動播放被擋：`play()` 被 `NotAllowedError`／`PermissionDeniedError`／`SecurityError` 拒絕，或呼叫後 1.5 秒影片仍暫停，就顯示「點一下開始」按鈕（`zh-TW`／`zh-CN` 之外的語言用英文）並讓它取得焦點；按下後先 `sound.resume()` 再 `play` 兩個 `<video>`，不會停在黑畫面。`AbortError` 不算。
 - 沒有 `MediaSource` 或不支援 H.264 MSE（例如 iPhone Safari 11～13）：清單頁橫幅與按下程式時的提示依功能偵測決定；有可用的 `RTCPeerConnection`（`ontrack`、`createAnswer`、`setRemoteDescription`、`setLocalDescription`、`MediaStream`、`<video>` 的 `srcObject`／`mozSrcObject`）時只顯示相容模式說明，按下程式直接走 WebRTC，不建 MediaSource、不開 MSE 解碼器；兩者都沒有才沿用 `compatNoDecoder`，不開場也不一直轉圈。沒有 MediaSource 時閘道在 `auto` 且直連還沒生效前照常送 WebSocket 影像，頁面不把那些包交給 MSE Player，收到 `offer` 就立刻建立連線（不等 3 秒）；第二個 `<video>` 有畫面就換到前面、停掉封面並開始回報 `via:rtc`。直連失敗沿用一般頁面的字串說明原因（`err_no_common_codec`／`err_connection_failed`／`err_connection_lost`／`err_no_video`），收掉串流回清單，不留在轉圈畫面。

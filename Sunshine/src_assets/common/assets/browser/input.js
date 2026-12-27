@@ -5,6 +5,18 @@ import {
   MOD, MOUSE, TOUCH, codeToVk, packButton, packKey, packMoveAbs, packMoveRel, packReleaseAll, packTouch, packWheel,
 } from './protocol.js';
 
+/**
+ * 進全螢幕並把 Esc 留給網頁：Firefox 151 起的 keyboardLock 讓單按 Esc 交給頁面、長按才離開全螢幕。
+ * 不認得這個選項的瀏覽器會忽略；選項被拒（同步丟例外或 Promise 被拒絕）時退回不帶它再試一次。
+ */
+export async function enterFullscreen(el) {
+  try {
+    await el.requestFullscreen({ navigationUI: 'hide', keyboardLock: 'browser' });
+  } catch {
+    await el.requestFullscreen({ navigationUI: 'hide' });
+  }
+}
+
 /** 畫面內容在元素裡的實際位置：等比縮放時四周會有黑邊，座標要扣掉 */
 export function contentRect(r, vw, vh, fill) {
   if (fill || !vw || !vh) return { x: r.left, y: r.top, w: r.width, h: r.height };

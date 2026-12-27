@@ -43,7 +43,7 @@ globalThis.window = target();
 globalThis.document = Object.assign(target(), { pointerLockElement: null, hasFocus: () => true });
 
 const { HELD_MS, RETRY_MS, SHOWN_MS, ReleaseTimer, clickLocks, lockReason } = await import('../../../src_assets/common/assets/browser/pointer-policy.js');
-const { SurfaceInput } = await import('../../../src_assets/common/assets/browser/input.js');
+const { SurfaceInput, enterFullscreen } = await import('../../../src_assets/common/assets/browser/input.js');
 
 let count = 0;
 const test = async (name, f) => {
@@ -289,6 +289,57 @@ await test('拆掉之後不留計時器', async () => {
   await pass(5000);
   assert.equal(input.locked, false);
   assert.equal(timers.length, 0);
+});
+
+await test('全螢幕帶 keyboardLock 讓 Esc 留給網頁，選項被拒退回不帶選項', async () => {
+  const calls = [];
+  const ok = { requestFullscreen: (o) => calls.push(o) };
+  await enterFullscreen(ok);
+  assert.deepEqual(calls, [{ navigationUI: 'hide', keyboardLock: 'browser' }]);
+  const syncBad = {
+    requestFullscreen(o) {
+      calls.push(o);
+      if (o?.keyboardLock) throw Object.assign(new Error(), { name: 'TypeError' });
+    },
+  };
+  calls.length = 0;
+  await enterFullscreen(syncBad);
+  assert.deepEqual(calls, [{ navigationUI: 'hide', keyboardLock: 'browser' }, { navigationUI: 'hide' }]);
+  const asyncBad = {
+    requestFullscreen(o) {
+      calls.push(o);
+      return o?.keyboardLock ? Promise.reject(new TypeError('bad option')) : Promise.resolve();
+    },
+  };
+  calls.length = 0;
+  await enterFullscreen(asyncBad);
+  assert.deepEqual(calls, [{ navigationUI: 'hide', keyboardLock: 'browser' }, { navigationUI: 'hide' }]);
+});
+
+await test('全螢幕按 Esc 只送一次，視窗模式被放開時仍補送一次', async () => {
+  const escKeys = (sent) => sent.filter((b) => b[0] === 0x14 && b[1] === 0x1b && b[2] === 0 && b[3] === 1).length;
+  const full = surface({ desktop: false });
+  full.env.full = true;
+  full.input.setCursor('shown');
+  await full.env.click();
+  assert.equal(full.input.locked, true);
+  full.env.sent.length = 0;
+  await full.env.key('Escape'); // 鎖了鍵盤時 Esc 的 keydown 會到頁面，直接送主機
+  assert.equal(escKeys(full.env.sent), 1);
+  full.env.userEsc(); // 瀏覽器隨後放開鎖定也不可以再補送第二次
+  await pass(100);
+  assert.equal(escKeys(full.env.sent), 1);
+  assert.equal(full.input.relock, false);
+
+  const win = surface();
+  win.input.setCursor('hidden');
+  await win.env.click();
+  assert.equal(win.input.locked, true);
+  win.env.sent.length = 0;
+  win.env.userEsc(); // 視窗模式：Esc 被瀏覽器拿走，代使用者補送
+  await pass(100);
+  assert.equal(escKeys(win.env.sent), 1);
+  assert.equal(win.input.relock, true);
 });
 
 console.log(`${count} tests passed`);
