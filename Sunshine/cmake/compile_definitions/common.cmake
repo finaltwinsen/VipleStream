@@ -342,6 +342,8 @@ set(SUNSHINE_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/vr/vr_present_cadence.h"
         # §VR-MULTILINK：多連線（純邏輯在 _logic.h，socket／執行緒在 .cpp；Linux 也編譯）
         "${CMAKE_SOURCE_DIR}/src/vr/vr_multilink_logic.h"
+        # §VR-GAME-MV-LATE：遊戲 MV 工作逾時補送的期限／佇列純邏輯標頭（Windows、Linux 都編；背景執行緒在 stream.cpp）
+        "${CMAKE_SOURCE_DIR}/src/vr/vr_game_mv_late.h"
         "${CMAKE_SOURCE_DIR}/src/vr/vr_multilink.h"
         "${CMAKE_SOURCE_DIR}/src/vr/vr_multilink.cpp"
         "${CMAKE_SOURCE_DIR}/src/vr/vr_selftest.h"

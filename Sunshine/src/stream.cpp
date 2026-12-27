@@ -99,6 +99,7 @@ extern "C" {
 #include "vr/vr_game_mv_job.h"
 #include "vr/vr_gpu_prio_auto.h"
 #include "vr/vr_mv_codec.h"
+#include "vr/vr_game_mv_late.h"
 #include "vr/vr_mv_late.h"
 #include "vr/vr_predict.h"
 #include "vr/vr_runtime_lead.h"  // §DUAL-CTRL-LAG-1214
@@ -8768,6 +8769,30 @@ namespace stream {
     return hub->send_mv(frame, step, gain, std::string_view {reinterpret_cast<const char *>(data), len});
   }
 
+  // §VR-GAME-MV-LATE：遊戲 MV 工作逾時補送的回呼。ctx 都是 ticket.keep 住的 hub（存活到回呼後才放掉 keep）。
+  // 送出本身和 palvr 補送同一條 send_mv：它任何執行緒都可呼叫（mv_mtx 保護序號／IV／加密器，各連線 sock_mtx 保護 socket）。
+  void game_mv_late_on_sent(void *ctx) {
+    if (ctx != nullptr) {
+      static_cast<::vr::multilink::hub_t *>(ctx)->note_mv_late_sent();
+    }
+  }
+
+  void game_mv_late_on_dropped(void *ctx, bool failed) {
+    if (ctx != nullptr) {
+      static_cast<::vr::multilink::hub_t *>(ctx)->note_mv_late_dropped(failed);
+    }
+  }
+
+  // 補送執行緒的短睡：不用 std::this_thread::sleep_for（MinGW 上 1 ms 也會被拉到約 15 ms，見 platform/common.h
+  // 的 short_sleep 說明）；platf::short_sleep 在 Windows 是原生 Sleep、串流期間約 1.1 ms，只接受 ms，往上進位。
+  void game_mv_late_sleep(std::chrono::microseconds us) {
+    auto ms = (us.count() + 999) / 1000;
+    if (ms < 1) {
+      ms = 1;
+    }
+    platf::short_sleep(std::chrono::milliseconds {ms});
+  }
+
   // §REVIEW-1213 H9：廣播執行緒與 session::join 之間的閘門（說明在 bcast_session_gate.h）
   static bcast_gate::registry_t g_bcastGates;
   // §REVIEW-1215 R022：已知 閘門以 session 指標當 key，舊封包在位址重用後可能被當成新場次送出；不修的根因 封包只帶裸指標，
@@ -8795,6 +8820,12 @@ namespace stream {
       BOOST_LOG(error) << "Failed to create timer, aborting video broadcast thread";
       return;
     }
+
+    // §VR-GAME-MV-LATE：逾時的工作交給這條背景執行緒補送，廣播執行緒不等它。是這個函式的區域變數：
+    // 廣播執行緒結束（end_broadcast join 它）時解構子會 stop 並 join 補送執行緒，不用 static 也不會等不到收尾。
+    // 啟動失敗的話 enqueue 回 stopped，每張逾時的仍按舊行為計入 notReady（timeout）。
+    ::vr::game_mv_late::sender_t game_mv_late_sender {&palvr_late_send_mv, &game_mv_late_on_sent, &game_mv_late_on_dropped, &game_mv_late_sleep};
+    game_mv_late_sender.start();
 
     auto ratecontrol_next_frame_start = std::chrono::steady_clock::now();
 
@@ -9889,21 +9920,24 @@ namespace stream {
         }
 
         // §VR-GAME-MV（M-MV2）：這一幀影像封包送完後，若附帶了遊戲內 MV 且 hub 協商了 F_GAME_MV，
-        // 等待壓縮工作最多 4 ms（Linux；Windows 維持 2 ms，見 vr_game_mv_job.h 的 sleep 粒度說明）；
-        // 完成且非空就切塊加密送出，逾時與失敗分開計數（ready 但 compressed 為空算失敗），
+        // 短等壓縮工作（完成且非空就切塊加密送出，ready 但 compressed 為空算失敗），
         // 這次實際等多久也記給 [VIPLE-VR-MV-TX] 10s 的 waitMaxUs。每 10 秒印一次該行。
+        // §VR-GAME-MV-LATE：短等只給 300 µs（原本 Windows 2 ms 忙等、Linux 4 ms）。這條執行緒下一張還要送影像，
+        // 等越短越好；實測工作只差一點點就好（逾時時 waitMaxUs 約 2.1～2.4 ms），逾時的改由背景補送執行緒
+        // 在期限（一個串流幀）內送出，頭盔會等到該格非畫不可為止，所以晚幾毫秒到的向量照樣用得上。
+        // 逾時當下不計 notReady：補送成功記 late=，最後放棄才經 note_mv_late_dropped() 計 notReady＋lateDrop=。
         if (vr_links && (vr_links->features() & VIPLE_VR_LINK_F_GAME_MV)) {
           if (packet->vr_meta.game_mv) {
-#ifdef _WIN32
-            constexpr auto mv_wait_limit = 2ms;
-#else
-            constexpr auto mv_wait_limit = 4ms;
-#endif
+            constexpr auto mv_wait_limit = 300us;
             const auto mv_wait_begin = std::chrono::steady_clock::now();
             const auto mv_state = packet->vr_meta.game_mv->wait_state(mv_wait_limit);
             const auto mv_wait_elapsed = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - mv_wait_begin).count();
             vr_links->note_mv_wait(static_cast<uint64_t>(mv_wait_elapsed > 0 ? mv_wait_elapsed : 0));
-            if (mv_state == video::vr_game_mv_job_t::wait_state_t::ready && !packet->vr_meta.game_mv->compressed.empty()) {
+            // compressed 只有 state==ready 後才唯讀（完成端先寫 vector 再 release 設 state）：
+            // 逾時（pending）時不可先讀它，否則會和完成端寫 vector 競態。短路保留原本的讀法。
+            const bool mv_result_empty = mv_state == video::vr_game_mv_job_t::wait_state_t::ready && packet->vr_meta.game_mv->compressed.empty();
+            const auto mv_disposition = ::vr::game_mv_late::disposition_of(mv_state, mv_result_empty);
+            if (mv_disposition == ::vr::game_mv_late::wait_disposition_e::send_now) {
               const auto &comp = packet->vr_meta.game_mv->compressed;
               vr_links->send_mv(
                 (uint32_t) packet->frame_index(),
@@ -9911,9 +9945,31 @@ namespace stream {
                 packet->vr_meta.game_mv_meta.gain_q10,
                 std::string_view {(const char *) comp.data(), comp.size()}
               );
+            } else if (mv_disposition == ::vr::game_mv_late::wait_disposition_e::send_late) {
+              int fps = session->config.monitor.framerate;
+              int div = 1;
+              if (session->vr) {
+                const int d = session->vr->rate_div();
+                if (d > 1) {
+                  div = d;
+                }
+              }
+              ::vr::game_mv_late::ticket_t ticket;
+              ticket.frame = (uint32_t) packet->frame_index();
+              ticket.k_step = packet->vr_meta.game_mv_meta.k_step;
+              ticket.gain_q10 = packet->vr_meta.game_mv_meta.gain_q10;
+              ticket.job = packet->vr_meta.game_mv;
+              ticket.keep = vr_links_keep;
+              ticket.deadline = std::chrono::steady_clock::now() + std::chrono::microseconds {::vr::game_mv_late::budget_us(fps, div)};
+              const auto admitted = game_mv_late_sender.enqueue(std::move(ticket));
+              if (admitted == ::vr::game_mv_late::admit_e::stopped || admitted == ::vr::game_mv_late::admit_e::invalid) {
+                // 補送執行緒沒在跑（啟動失敗或廣播正在結束）：這一張不會送了，當逾時放棄計。
+                // duplicate 是同一 hub 的同一幀已在佇列，那張會送，不計。
+                vr_links->note_mv_late_dropped(false);
+              }
             } else {
-              // 逾時與失敗分開記；ready 但結果為空是壓縮失敗，不算逾時
-              vr_links->note_mv_not_ready(mv_state != video::vr_game_mv_job_t::wait_state_t::timeout);
+              // 失敗（state=failed 或 ready 但結果為空）分開記，不算逾時、也不進補送
+              vr_links->note_mv_not_ready(true);
             }
           } else if (packet->vr_meta.game_mv_meta.repeat_marker) {
             // §VR-GAMEMV-HOLD：重送的舊遊戲幀，送 12 B codec 標頭標記（無資料）

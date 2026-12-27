@@ -337,6 +337,8 @@ namespace vr::multilink {
     std::atomic<uint64_t> mv_wait_max_us {0};  ///< 上次印 10s 行以來實際等待的最大值（µs）；印完 exchange(0)
     std::atomic<uint64_t> mv_too_big {0};
     std::atomic<uint64_t> mv_sock_err {0};
+    std::atomic<uint64_t> mv_late_sent {0};   ///< §VR-GAME-MV-LATE：逾時後補送成功的張數
+    std::atomic<uint64_t> mv_late_drop {0};   ///< §VR-GAME-MV-LATE：補送放棄的張數（同時計入 mv_not_ready）
     clock::time_point mv_log_prev {};
     uint64_t mv_tx_frames_prev = 0;
     uint64_t mv_tx_chunks_prev = 0;
@@ -346,6 +348,8 @@ namespace vr::multilink {
     uint64_t mv_not_ready_failed_prev = 0;
     uint64_t mv_too_big_prev = 0;
     uint64_t mv_sock_err_prev = 0;
+    uint64_t mv_late_sent_prev = 0;
+    uint64_t mv_late_drop_prev = 0;
 
     // §VR-LINK-REPAIR：封包倉（影像執行緒寫、接收執行緒讀）與額度（都握 store_mtx）
     mutable std::mutex store_mtx;
@@ -2158,6 +2162,20 @@ namespace vr::multilink {
     }
   }
 
+  void hub_t::note_mv_late_sent() {
+    if (impl_) {
+      impl_->mv_late_sent.fetch_add(1, std::memory_order_relaxed);
+    }
+  }
+
+  void hub_t::note_mv_late_dropped(bool failed) {
+    if (impl_) {
+      impl_->mv_late_drop.fetch_add(1, std::memory_order_relaxed);
+    }
+    // 放棄補送的這一張最後仍然沒送：同一次計入 notReady（逾時或失敗照這次的分類）
+    note_mv_not_ready(failed);
+  }
+
   void hub_t::note_mv_wait(uint64_t wait_us) {
     if (!impl_) {
       return;
@@ -2196,6 +2214,8 @@ namespace vr::multilink {
     const uint64_t wait_max_us = m.mv_wait_max_us.exchange(0, std::memory_order_relaxed);
     const uint64_t too_big = m.mv_too_big.load(std::memory_order_relaxed);
     const uint64_t sock_err = m.mv_sock_err.load(std::memory_order_relaxed);
+    const uint64_t late_sent = m.mv_late_sent.load(std::memory_order_relaxed);
+    const uint64_t late_drop = m.mv_late_drop.load(std::memory_order_relaxed);
 
     BOOST_LOG(info) << "[VIPLE-VR-MV-TX] 10s: frames=" << (frames - m.mv_tx_frames_prev)
                     << " chunks=" << (chunks - m.mv_tx_chunks_prev)
@@ -2205,7 +2225,9 @@ namespace vr::multilink {
                     << " failed=" << (not_ready_failed - m.mv_not_ready_failed_prev) << ")"
                     << " waitMaxUs=" << wait_max_us
                     << " tooBig=" << (too_big - m.mv_too_big_prev)
-                    << " sockErr=" << (sock_err - m.mv_sock_err_prev);
+                    << " sockErr=" << (sock_err - m.mv_sock_err_prev)
+                    << " late=" << (late_sent - m.mv_late_sent_prev)
+                    << " lateDrop=" << (late_drop - m.mv_late_drop_prev);
 
     m.mv_tx_frames_prev = frames;
     m.mv_tx_chunks_prev = chunks;
@@ -2215,6 +2237,8 @@ namespace vr::multilink {
     m.mv_not_ready_failed_prev = not_ready_failed;
     m.mv_too_big_prev = too_big;
     m.mv_sock_err_prev = sock_err;
+    m.mv_late_sent_prev = late_sent;
+    m.mv_late_drop_prev = late_drop;
   }
 
   int64_t hub_t::frame_sent_us(uint32_t frame, bool *paced) const {

@@ -153,12 +153,21 @@ namespace vr::multilink {
      *        每塊以 AES-GCM（金鑰同 T_S2C，IV 尾端 'H','M'，獨立 mv_seq 計數器整場遞增）加密，
      *        非阻塞送到每條可用連線的影像 socket（連線篩選同 send_s2c）。超過 64 塊整幀不送。
      * @return 成功送出的資料報總數（所有連線合計；0＝未協商 F_GAME_MV、超過 64 塊或無可用連線）
+     * @note 任何執行緒（§VR-GAME-MV-LATE 補送執行緒與廣播執行緒可能同時呼叫）：mv_seq／IV／加密器握 mv_mtx，
+     *       每條連線的 socket 握該連線的 sock_mtx；stop 後回 0。
      */
     int send_mv(uint32_t videoFrameIndex, uint8_t frameStep, uint16_t gainQ10, std::string_view stream);
 
     /// §VR-GAME-MV：記錄一次影像廣播執行緒等待 MV 壓縮工作沒拿到結果（notReady 總數）；
     /// failed＝失敗（state=failed，或 ready 但 compressed 為空），false＝逾時。實際等待時間用 note_mv_wait() 另記。
     void note_mv_not_ready(bool failed = false);
+
+    /// §VR-GAME-MV-LATE：補送執行緒送出一張逾時的工作（[VIPLE-VR-MV-TX] 的 late=）。任何執行緒。
+    void note_mv_late_sent();
+
+    /// §VR-GAME-MV-LATE：補送放棄一張（[VIPLE-VR-MV-TX] 的 lateDrop=）；同一次也計入 notReady（最後真的沒送的才計）。
+    /// failed 的分類同 note_mv_not_ready()。任何執行緒。
+    void note_mv_late_dropped(bool failed = false);
 
     /// §VR-GAME-MV：記錄一次等待 MV 壓縮工作的實際耗時（µs；成功、逾時、失敗都算），給 [VIPLE-VR-MV-TX] 10s 的 waitMaxUs。
     void note_mv_wait(uint64_t wait_us);
