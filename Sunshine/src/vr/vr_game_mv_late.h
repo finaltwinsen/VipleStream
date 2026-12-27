@@ -207,7 +207,11 @@ namespace vr::game_mv_late {
 
     /// 要求執行緒結束並 join（可重複呼叫）。從執行緒自己（回呼裡）呼叫時不 join 本身，改 detach 避免死鎖。
     void stop() noexcept {
-      stop_.store(true, std::memory_order_release);
+      {
+        // 要在鎖內設：執行緒剛判完「還沒停、佇列是空的」、還沒真的睡著時，鎖外的設定＋通知會落空，它就永遠睡著、join 卡死
+        std::lock_guard lk {mtx_};
+        stop_.store(true, std::memory_order_release);
+      }
       cv_.notify_all();
       if (worker_.joinable()) {
         if (worker_.get_id() == std::this_thread::get_id()) {
@@ -317,6 +321,13 @@ namespace vr::game_mv_late {
               outcome = outcome_e::aborted;
               break;
             }
+            // 期限先判：佇列積壓時輪到這一張可能已過期限，即使工作已完成也不送過期的向量
+            // （頭盔那格早已畫完，送了也用不上，只會多花頻寬並灌高 late=）。
+            const auto now = steady::now();
+            if (now >= cur.deadline) {
+              outcome = outcome_e::timeout;
+              break;
+            }
             const auto s = cur.job->state.load(std::memory_order_acquire);
             if (s != video::vr_game_mv_job_t::pending) {
               if (s == video::vr_game_mv_job_t::ready && !cur.job->compressed.empty()) {
@@ -331,11 +342,6 @@ namespace vr::game_mv_late {
               } else {
                 outcome = outcome_e::failed;
               }
-              break;
-            }
-            const auto now = steady::now();
-            if (now >= cur.deadline) {
-              outcome = outcome_e::timeout;
               break;
             }
             auto slice_us = std::chrono::duration_cast<std::chrono::microseconds>(cur.deadline - now).count();

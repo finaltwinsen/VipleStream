@@ -232,6 +232,23 @@ TEST(VrGameMvLateSender, ExpiredJobIsDroppedNotSent) {
   fx.sender.stop();
 }
 
+TEST(VrGameMvLateSender, ReadyAfterDeadlineIsNotSent) {
+  fixture_t fx;
+  ASSERT_TRUE(fx.sender.start());
+  auto job = make_job();
+  ASSERT_EQ(fx.sender.enqueue(make_ticket(79, fx.keep, job, steady_clock_t::now() + 30ms)), gl::admit_e::queued);
+  // 等期限確實過了（並且讓 worker 至少醒來判過一次）才讓工作完成：過期的向量不送
+  std::this_thread::sleep_for(150ms);
+  complete_job(job, {1, 2, 3});
+  ASSERT_TRUE(wait_until([&] {
+    return fx.hub->drop_events.load(std::memory_order_relaxed) == 1;
+  }));
+  EXPECT_EQ(fx.hub->sends.load(std::memory_order_relaxed), 0);
+  EXPECT_EQ(fx.hub->sent_events.load(std::memory_order_relaxed), 0);
+  EXPECT_EQ(fx.hub->drop_failed_events.load(std::memory_order_relaxed), 0);
+  fx.sender.stop();
+}
+
 TEST(VrGameMvLateSender, FailedJobIsDroppedAsFailed) {
   fixture_t fx;
   ASSERT_TRUE(fx.sender.start());
