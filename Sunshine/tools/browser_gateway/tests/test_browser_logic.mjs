@@ -595,6 +595,19 @@ const { decodeAdpcm } = await load('adpcm.js');
 const { AudioPipe } = await load('audio-pipe.js');
 const { PAD, packReleaseAll } = await load('protocol.js');
 const { Unread } = await load('playout.js');
+const { rtcCodecs } = await load('codecs.js');
+await test('走直連時只列 WebRTC 也收得了的格式，H.264 一定留著', () => {
+  const old = globalThis.RTCRtpReceiver;
+  const all = ['av1', 'hevc', 'h264'];
+  globalThis.RTCRtpReceiver = { getCapabilities: () => ({ codecs: [{ mimeType: 'video/VP8' }, { mimeType: 'video/AV1' }, { mimeType: 'video/H264' }] }) };
+  assert.deepEqual(rtcCodecs(all), ['av1', 'h264']);
+  globalThis.RTCRtpReceiver = { getCapabilities: () => null };
+  assert.deepEqual(rtcCodecs(all), ['h264']);
+  delete globalThis.RTCRtpReceiver;
+  assert.deepEqual(rtcCodecs(all), ['h264']);
+  assert.deepEqual(rtcCodecs(['hevc']), []);
+  if (old) globalThis.RTCRtpReceiver = old;
+});
 const { allowBlend, blendBlocked, blockBlend, blockCodec, codecBlocked, fpsForScreen, lastRate, screenHz } = await load('settings.js');
 const RELEASE = kinds([packReleaseAll()])[0];
 
@@ -1679,12 +1692,13 @@ await test('格式與補幀太慢的記錄：同負載以上才擋，輕一點�
   localStorage.removeItem('viple.codecSlow');
 
   blockBlend('slow', { w: 1920, h: 1080, fps: 30, codec: 'av1' });
-  assert.equal(blendBlocked(1920 * 1080, 30, 'av1'), 'slow');
-  assert.equal(blendBlocked(1920 * 1080, 30, 'hevc'), ''); // 換格式可以再試補幀
+  assert.equal(blendBlocked(1920 * 1080, 30, ['av1', 'h264']), 'slow');
+  assert.equal(blendBlocked(1920 * 1080, 30, ['hevc', 'av1']), 'slow'); // 主機編不出第一種時實際用的是後面的，不可以每場都重試
+  assert.equal(blendBlocked(1920 * 1080, 30, ['hevc', 'h264']), ''); // 換格式可以再試補幀
   assert.equal(blendBlocked(1920 * 1080, 30), 'slow'); // 沒給格式的舊呼叫照舊
   allowBlend();
   blockBlend('gl', { codec: 'av1' });
-  assert.equal(blendBlocked(1920 * 1080, 30, 'hevc'), 'gl'); // 畫不起來跟格式無關
+  assert.equal(blendBlocked(1920 * 1080, 30, ['hevc']), 'gl'); // 畫不起來跟格式無關
   allowBlend();
 });
 

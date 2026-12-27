@@ -83,12 +83,12 @@ export function allowBlend() {
   }
 }
 
-/** 傳回停用的原因；空的＝可以補。太慢只跟當時那種格式有關：codec 給了而且跟紀錄不同就不用這筆，舊紀錄沒記格式的照舊擋 */
-export function blendBlocked(area, fps, codec = '') {
+/** 傳回停用的原因；空的＝可以補。太慢可能是當時那種格式解得慢：給了 codecs（這次會用的）而當時那種不在裡面，就再試一次 */
+export function blendBlocked(area, fps, codecs = null) {
   try {
     const r = JSON.parse(localStorage.getItem(BLEND));
     if (!r || !['gl', 'slow'].includes(r.why) || !(Date.now() - r.at < RATE_DAYS * 864e5)) return '';
-    if (r.why === 'slow' && codec && r.codec && r.codec !== codec) return '';
+    if (r.why === 'slow' && codecs && r.codec && !codecs.includes(r.codec)) return '';
     return area >= r.area && fps >= r.fps ? r.why : '';
   } catch {
     return '';

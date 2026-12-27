@@ -281,7 +281,7 @@ export class SurfaceInput {
     this.buttons = new Set();
     this.rel = { x: 0, y: 0 };
     this.plainLock = false; // 這次是退回的一般鎖定（拿不到 unadjustedMovement）
-    this.absPos = null; // 鎖定中累積的絕對位置；一般鎖定且游標顯示時才有效
+    this.absPos = null; // 鎖定中累積的絕對位置；一般鎖定且游標顯示時才用，送過相對位移就作廢
     this.absPending = null; // 已累積還沒送的絕對位置
     this.knownPos = null; // 未鎖定時最後送出的絕對位置，鎖定時的起點
     this.wheel = { x: 0, y: 0 };
@@ -367,7 +367,7 @@ export class SurfaceInput {
       }
     }
     // 起點用鎖定前最後送出的絕對位置（點擊鎖定時就是那一下點擊的位置）
-    this.absPos = this.locked && this.plainLock && this.cursor === 'shown' && this.knownPos ? { ...this.knownPos } : null;
+    this.absPos = this.locked && this.plainLock && this.knownPos ? { ...this.knownPos } : null;
     if (reason === 'cursor' && this.locked) this.o.note?.('mouse locked, the host cursor is hidden');
   }
 
@@ -383,10 +383,7 @@ export class SurfaceInput {
 
   /** 主機說游標變了 */
   setCursor(state) {
-    const prev = this.cursor;
     this.cursor = state === 'hidden' || state === 'shown' ? state : 'unknown';
-    // 游標狀態一變就不再相信累積的位置：hidden 變 shown 時主機游標在哪裡不知道，先送相對位移，等下一次未鎖定的移動或點擊給位置
-    if (prev !== this.cursor) this.absPos = null;
     this.release.cursor(this.cursor, performance.now());
     this.checkRelease();
   }
@@ -522,6 +519,8 @@ export class SurfaceInput {
       }
       this.rel.x += e.movementX;
       this.rel.y += e.movementY;
+      // 送過相對位移之後就不知道主機游標在哪裡，等下一次沒鎖定的移動或點擊給位置。只是藏了一下、滑鼠沒動的（打字時）位置還算數
+      if (e.movementX || e.movementY) this.absPos = this.knownPos = null;
     } else {
       this.mouse = { clientX: e.clientX, clientY: e.clientY }; // 送的時候才換算，這裡一秒可能來一千次
     }
@@ -620,6 +619,8 @@ export class SurfaceInput {
       const n = this.#norm(e);
       this.send(packMoveAbs(n.x, n.y));
       this.knownPos = { x: n.x, y: n.y };
+    } else if (absMoveReady({ locked: true, plain: this.plainLock, cursor: this.cursor, pos: this.absPos })) {
+      this.send(packMoveAbs(this.absPos.x, this.absPos.y));
     }
     this.send(packButton(b, down));
   }

@@ -434,6 +434,30 @@ await test('游標藏著或不知道時維持相對位移，hidden 變 shown 後
   move(flip.env, 10, 0);
   await pass(10);
   assert.deepEqual(kinds(flip.env.sent), [0x11]);
+
+  // 打字時主機把游標藏一下、滑鼠沒動：位置還算數
+  flip.input.setCursor('hidden');
+  flip.input.setCursor('shown');
+  flip.env.sent.length = 0;
+  move(flip.env, 10, 0);
+  await pass(10);
+  assert.deepEqual(kinds(flip.env.sent), [0x11]);
+
+  // 按鍵之前在保序的通道再送一次位置
+  flip.env.sent.length = 0;
+  flip.env.el.fire('pointerdown', { pointerType: 'mouse', button: 0, buttons: 1, clientX: 50, clientY: 50, movementX: 0, movementY: 0, preventDefault() {} });
+  assert.deepEqual(kinds(flip.env.sent).slice(-2), [0x11, 0x12]);
+
+  // 送過相對位移之後，切出去再回來也不可以拿舊位置當起點
+  flip.input.setCursor('hidden');
+  move(flip.env, 10, 0);
+  await pass(10);
+  flip.input.releaseAll();
+  flip.input.setCursor('shown');
+  flip.env.sent.length = 0;
+  move(flip.env, 10, 0);
+  await pass(10);
+  assert.deepEqual(kinds(flip.env.sent), [0x10]);
 });
 
 console.log(`${count} tests passed`);

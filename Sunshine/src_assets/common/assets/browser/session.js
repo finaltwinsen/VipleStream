@@ -2,7 +2,7 @@
 
 import { AudioOut, dropAudio, prewarmAudio, resumeAudio } from './audio.js';
 import { barVisible, metrics } from './car.js';
-import { codecName, pickCodecs } from './codecs.js';
+import { codecName, pickCodecs, rtcCodecs } from './codecs.js';
 import { wsUrl } from './link.js';
 import { DecodeRecovery, DecodeWatch, QualityWatch, SMALL_AREA, qualityStep } from './recovery.js';
 import { Rtc, bufferEarly, rtcMode } from './rtc.js';
@@ -254,9 +254,9 @@ export class Session {
       codecs = await pick();
     }
     if (!codecs.length) return null;
-    // 補幀太慢的舊封鎖只跟上次那種格式有關：這次第一種格式不同就重新來過（畫不起來 gl 不放行）
+    // 補幀太慢的舊紀錄是用這次不會再用的格式量的，就重新來過（畫不起來 gl 不放行）。用整份清單比：主機編不出第一種時實際用的是後面的
     if (settings.blend && !this.blendOff && this.info.blendOff === 'slow'
-      && !blendBlocked(w * h, Math.max(30, settings.fps / 2), codecs[0])) {
+      && !blendBlocked(w * h, Math.max(30, settings.fps / 2), codecs)) {
       this.info.blendOff = '';
       motion = true;
       fps = Math.max(30, shownFps / 2);
@@ -266,6 +266,10 @@ export class Session {
     const mode = await this.mode;
     // 補幀要用 RTP 時間把向量對回畫面。瀏覽器不給的話，走 WebRTC 就只剩一半的張數又補不出來
     const rtc = (mode === '1' || (mode === 'worker' && (!motion || this.caps.rtpTime))) && !(motion && this.noRtpTime);
+    if (rtc) {
+      const direct = rtcCodecs(codecs);
+      if (direct.length) codecs = direct; // 只剩 H.264 解不動的（例如大於 1080p）就照原本的走 WebSocket
+    }
     this.want = { w, h, fps, shownFps, motion };
     return {
       t: 'start', app: this.app, w, h, fps, kbps: settings.auto ? autoLimit(w, h, fps) : settings.kbps, direct: settings.auto ? directLimit(w, h, fps) : settings.kbps, auto: settings.auto, from: settings.auto ? lastRate() : 0, fromDirect: settings.auto ? lastRate(true) : 0, motion, codecs,
@@ -301,7 +305,7 @@ export class Session {
     this.auto = { fps: 0, area: 0 };
     if (this.blendOff === 'slow') {
       this.blendOff = '';
-      if (blendBlocked(at.w * at.h, Math.max(30, settings.fps / 2), name) === 'slow') allowBlend();
+      allowBlend(); // 是解碼拖慢的，換了格式要能再試
     }
     this.note(`codec slow ${name} -> ${others[0]}`);
     this.restart().catch(() => {

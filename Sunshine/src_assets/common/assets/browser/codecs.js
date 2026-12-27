@@ -82,6 +82,19 @@ async function mediaCapable(w, h, fps, codec) {
   return probe;
 }
 
+const RTC_MIME = { av1: 'video/av1', hevc: 'video/h265' };
+
+/** WebRTC 也收得了的格式。解得動、但 WebRTC 收不了的會讓直連用不上，改走 TCP 比 H.264 直連更差，所以不列；H.264 一定留著 */
+export function rtcCodecs(codecs) {
+  let list = [];
+  try {
+    list = RTCRtpReceiver.getCapabilities('video').codecs.map((c) => c.mimeType.toLowerCase());
+  } catch {
+    // 問不到就只用 H.264 走直連
+  }
+  return codecs.filter((c) => c === 'h264' || list.includes(RTC_MIME[c]));
+}
+
 /**
  * 傳回照偏好排好的清單；空的代表這個瀏覽器完全不能用。
  * 順序固定 AV1 → HEVC → H.264。AV1／HEVC 只有硬體解得動才列（isConfigSupported 要 prefer-hardware，
