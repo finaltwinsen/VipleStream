@@ -198,6 +198,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     // 補幀時還沒輪到的解碼輸出 {index, ptsUs}，見 FramePacingPolicy.backlogLimit。只有輸出執行緒用；
     // 解碼器重置時（那時輸出執行緒停著等）跟 outputBufferQueue 一起清掉
     private final java.util.ArrayDeque<long[]> frucBacklog = new java.util.ArrayDeque<>();
+    private final VsyncSpacer vsyncSpacer = new VsyncSpacer();  // 只有輸出執行緒用
+    private int vsyncSpacerFrames;
     private long lastRenderedFrameTimeNanos;
     private HandlerThread choreographerHandlerThread;
     private volatile Handler choreographerHandler;
@@ -2373,9 +2375,16 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                                 }
                                 else {
                                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                                        // Use a PTS that will cause this frame to be dropped if another comes in within
-                                        // the same V-sync period
-                                        releaseOutputBufferSync(lastIndex, System.nanoTime());
+                                        // 補幀端與 VR 自己排時間；其餘跟前一張隔開一次螢幕更新（§ANDROID-VSYNC-SPACE）
+                                        if (frucEnabled || vrSession) {
+                                            releaseOutputBufferSync(lastIndex, System.nanoTime());
+                                        }
+                                        else {
+                                            if ((vsyncSpacerFrames++ & 255) == 0) {
+                                                vsyncSpacer.setRates(activity.getWindowManager().getDefaultDisplay().getRefreshRate(), refreshRate);
+                                            }
+                                            releaseOutputBufferSync(lastIndex, vsyncSpacer.next(System.nanoTime()));
+                                        }
                                     }
                                     else {
                                         releaseOutputBufferSync(lastIndex, true);

@@ -385,4 +385,22 @@ public class FrucPresentPacerTest {
         Assert.assertTrue("skipped " + skipped, skipped <= frames / 20);
         Assert.assertTrue("wait " + maxOffset, maxOffset <= 60_000_000L);
     }
+
+    @Test
+    public void lostFramesDoNotPushTheNextOneFarAhead() {
+        // 少 11 張（等恢復幀），但下一張只隔 60 ms 就到：不可以排到 120 ms 以後
+        final FrucPresentPacer pacer = new FrucPresentPacer();
+        long now = T0;
+        pacer.onFrame(now, PERIOD_NS, 2, true);
+        for (int i = 0; i < 60; i++) {
+            now += SOURCE_NS;
+            pacer.onFrame(now, PERIOD_NS, 2, false);
+        }
+        now += 60_000_000L;
+        final long base = pacer.onFrame(now, PERIOD_NS, 2, false, 11);
+        Assert.assertTrue("wait " + (base - now), base - now <= SOURCE_NS + PERIOD_NS);
+        // 之後照常前進，不倒退
+        final long next = pacer.onFrame(now + SOURCE_NS, PERIOD_NS, 2, false);
+        Assert.assertTrue(next > base);
+    }
 }

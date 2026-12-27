@@ -102,6 +102,7 @@ public final class FrucPresentPacer {
         /** 節拍讓畫面多等了多久（呈現基準 − 到達）。 */
         public double offsetP50Ms;
         public double offsetP95Ms;
+        public double offsetMaxMs;
     }
 
     private boolean hasCadence;
@@ -186,7 +187,9 @@ public final class FrucPresentPacer {
             presentBaseNs = nowNs;
         } else {
             final long stepNs = sourceIntervalNs * (1L + Math.max(0, lostFrames));
-            cadenceNs += stepNs;
+            // 少掉的張數最多補到「現在」再加一個來源間隔。等重傳、等恢復幀時，後面的畫面是擠在一起到的，那段時間有些已經過了；
+            // 照張數全加會把這一張排到很久以後（Pixel 9 實測少 11 張就停住 190 ms），之後每張也跟著多等
+            cadenceNs = Math.max(cadenceNs + sourceIntervalNs, Math.min(cadenceNs + stepNs, nowNs + sourceIntervalNs));
             final long behindNs = nowNs - (cadenceNs + marginNs);
             if (behindNs > 0) {
                 aheadRun = 0;
@@ -333,6 +336,8 @@ public final class FrucPresentPacer {
         java.util.Arrays.sort(offsetsNs, 0, offsetCount);
         report.offsetP50Ms = offsetCount > 0 ? percentileSorted(offsetsNs, offsetCount, 0.50) / 1_000_000.0 : 0.0;
         report.offsetP95Ms = offsetCount > 0 ? percentileSorted(offsetsNs, offsetCount, 0.95) / 1_000_000.0 : 0.0;
+
+        report.offsetMaxMs = offsetCount > 0 ? offsetsNs[offsetCount - 1] / 1_000_000.0 : 0.0;
 
         final int late = windowLateCount;
         final int slip = windowSlipCount;

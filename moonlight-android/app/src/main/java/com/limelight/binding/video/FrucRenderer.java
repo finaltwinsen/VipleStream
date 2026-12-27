@@ -972,8 +972,8 @@ public class FrucRenderer {
         final FrucPresentPacer.Report r = presentPacer.report();
         final String line = String.format(java.util.Locale.US,
                 "[VIPLE-FRUC-PACE] 10s: src=%d gap_p50=%.2f gap_p95=%.2f gap_max=%.2f late=%d slip=%d margin_ms=%.2f"
-                        + " held=%d offset_p50=%.2f offset_p95=%.2f skipped=%d stalled=%d tex_wait_ms=%d",
-                r.src, r.gapP50Ms, r.gapP95Ms, r.gapMaxMs, r.late, r.slip, r.marginMs, r.held, r.offsetP50Ms, r.offsetP95Ms,
+                        + " held=%d offset_p50=%.2f offset_p95=%.2f offset_max=%.2f skipped=%d stalled=%d tex_wait_ms=%d",
+                r.src, r.gapP50Ms, r.gapP95Ms, r.gapMaxMs, r.late, r.slip, r.marginMs, r.held, r.offsetP50Ms, r.offsetP95Ms, r.offsetMaxMs,
                 r.skipped, realOnlyLate, texWaitNs / 1_000_000L);
         realOnlyLate = 0;
         texWaitNs = 0L;

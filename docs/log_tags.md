@@ -5174,7 +5174,7 @@ client：
 logcat tag 為 `FRUC`，每 10 秒一行，只有在補幀執行中才會出現：
 
 ```
-[VIPLE-FRUC-PACE] 10s: src=<張數> gap_p50=<ms> gap_p95=<ms> gap_max=<ms> late=<張數> slip=<張數> margin_ms=<目前緩衝> held=<張數> offset_p50=<ms> offset_p95=<ms>
+[VIPLE-FRUC-PACE] 10s: src=<張數> gap_p50=<ms> gap_p95=<ms> gap_max=<ms> late=<張數> slip=<張數> margin_ms=<目前緩衝> held=<張數> offset_p50=<ms> offset_p95=<ms> offset_max=<ms> skipped=<格數> stalled=<張數> tex_wait_ms=<ms>
 ```
 
 | 欄位 | 意義 |
@@ -5183,6 +5183,10 @@ logcat tag 為 `FRUC`，每 10 秒一行，只有在補幀執行中才會出現�
 | `gap_p50` / `gap_p95` / `gap_max` | 相鄰兩張來源畫面進入補幀流程的 `System.nanoTime()` 間隔（毫秒，nearest-rank 百分位） |
 | `late` | 到達比「預期呈現基準＋緩衝」晚超過半個輸出間隔的張數 |
 | `slip` | 到達時已經超過預期呈現基準，呈現時間被迫往後推、節拍重設到現在的張數 |
+| `offset_max` | 最多讓一張多等多久；遠大於 `offset_p95` 表示節拍被推太遠，螢幕會停住 |
+| `skipped` | 已經過期而沒送的補幀格數 |
+| `stalled` | 停 100 ms 以上（或連線差）而沒有補的張數 |
+| `tex_wait_ms` | 等空貼圖的總時間；送圖排太遠時會變大 |
 | `margin_ms` | 列印當下（套用本 10 秒調整後）的自動緩衝，範圍 0～一格輸出間隔 |
 | `held` | 2.1.197 起：晚到超過一格但節拍不動的張數（偶爾一張晚到，或停一下之後整批補到）；過期的格子不送 |
 | `offset_p50` / `offset_p95` | 2.1.197 起：節拍讓畫面多等了多久（呈現基準 − 到達，毫秒）。偶爾一張晚到之後 `offset_p95` 應該還是跟平常差不多 |
