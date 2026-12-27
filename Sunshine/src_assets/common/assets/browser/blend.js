@@ -21,22 +21,15 @@ const COPY = HEAD + `void main() { color = vec4(texelFetch(currFrame, ivec2(here
 const CONVERT = `#version 300 es
 precision highp float;
 uniform sampler2D yPlane, uvPlane, vPlane;
-uniform vec2 size;
 uniform vec3 rowR, rowG, rowB, add;
 uniform int mode;
 out vec4 color;
 void main() {
-  ivec2 p = ivec2(gl_FragCoord.x, size.y - gl_FragCoord.y);
-  float y = texelFetch(yPlane, p, 0).r;
-  float u, v;
-  if (mode == 1) {
-    u = texelFetch(uvPlane, p / 2, 0).r;
-    v = texelFetch(vPlane, p / 2, 0).r;
-  } else {
-    vec2 uv = texelFetch(uvPlane, p / 2, 0).rg;
-    u = uv.r;
-    v = uv.g;
-  }
+  // 目標是紋理：第 0 列就是畫面最上面那一列，跟 texImage2D(frame) 一樣，不必上下翻（COPY／WARP 畫到畫布時才翻）
+  float y = texelFetch(yPlane, ivec2(gl_FragCoord.xy), 0).r;
+  vec2 at = gl_FragCoord.xy * 0.5 / vec2(textureSize(uvPlane, 0));
+  float u = texture(uvPlane, at).r;
+  float v = mode == 1 ? texture(vPlane, at).r : texture(uvPlane, at).g;
   vec3 s = vec3(y, u, v);
   color = vec4(vec3(dot(rowR, s), dot(rowG, s), dot(rowB, s)) + add, 1.0);
 }`;
@@ -54,27 +47,28 @@ export function yuvLayout(format, w, h) {
   const cSize = cw * ch;
   const planes = format === 'I420'
     ? [
-      { w, h, offset: 0, size: ySize },
-      { w: cw, h: ch, offset: ySize, size: cSize },
-      { w: cw, h: ch, offset: ySize + cSize, size: cSize },
+      { w, h, stride: w, offset: 0, size: ySize },
+      { w: cw, h: ch, stride: cw, offset: ySize, size: cSize },
+      { w: cw, h: ch, stride: cw, offset: ySize + cSize, size: cSize },
     ]
     : [
-      { w, h, offset: 0, size: ySize },
-      { w: cw, h: ch, offset: ySize, size: cSize * 2 },
+      { w, h, stride: w, offset: 0, size: ySize },
+      { w: cw, h: ch, stride: cw * 2, offset: ySize, size: cSize * 2 },
     ];
   return { format, w, h, cw, ch, planes, total: ySize + cSize * 2 };
 }
 
 /**
  * YUV→RGB 的係數（純邏輯）：回 rows 三列與 add 偏移，對 [Y, U, V]（0～1）套用就得到 RGB。
- * BT.601 與 BT.709 的係數不同，limited range 要先把 16～235、16～240 拉回 0～1。沒有 colorSpace 時照 1080p 的 709 limited。
+ * colorSpace 是 WebCodecs 的 VideoColorSpace：matrix 是 'bt709'、'smpte170m'、'bt470bg'…，fullRange 是布林。
+ * limited range 要先把 16～235、16～240 拉回 0～1。沒寫的照 709 limited（主機送的就是這種）。
  */
 export function yuvCoeffs(colorSpace) {
   const cs = colorSpace || {};
-  const base = cs.matrix === 'BT601' || cs.primaries === 'BT601'
-    ? [[1, 0, 1.596], [1, -0.813, -0.391], [1, 2.018, 0]]
+  const base = cs.matrix === 'smpte170m' || cs.matrix === 'bt470bg'
+    ? [[1, 0, 1.402], [1, -0.344136, -0.714136], [1, 1.772, 0]]
     : [[1, 0, 1.5748], [1, -0.1873, -0.4681], [1, 1.8556, 0]];
-  if (cs.range === 'full') {
+  if (cs.fullRange === true) {
     return { rows: base, add: base.map((r) => -0.5 * (r[1] + r[2])) };
   }
   const rows = base.map((r) => [r[0] * (255 / 219), r[1] * (255 / 224), r[2] * (255 / 224)]);
@@ -169,7 +163,7 @@ export class Blender {
     this.convertProg = null; // 第一次要轉 YUV 時才編譯（硬體解碼的畫面用不到）
     this.fbo = null; // 把轉好的 RGB 畫進 frame 紋理用的
     this.planeSize = 0; // 平面紋理現在配的大小（w * 65536 + h）
-    this.frameSize = 0; // frame 紋理現在配的大小，同上編碼
+    this.sizes = new Map(); // 兩張 frame 紋理各自現在的大小，同上編碼
     this.pool = []; // 拷貝用的緩衝重複使用，留太多只是佔記憶體
     this.prepared = new WeakMap(); // 畫面 → {buf, layout, ready, dead}，解碼輸出時就先啟動 copyTo
     this.have = 0; // 有幾張連續的畫面可以用
@@ -217,14 +211,18 @@ export class Blender {
    */
   prepare(frame) {
     if (!frame || this.prepared.has(frame)) return;
+    if (typeof frame.copyTo !== 'function') return;
+    // copyTo 拷的是 visibleRect；跟顯示大小不同的（像素不是正方形）留給 texImage2D
+    const r = frame.visibleRect;
+    if (r && (r.width !== frame.displayWidth || r.height !== frame.displayHeight)) return;
     const layout = yuvLayout(frame.format, frame.displayWidth, frame.displayHeight);
-    if (!layout || typeof frame.copyTo !== 'function') return;
+    if (!layout) return;
     const buf = this.#takeBuf(layout.total);
     const state = { buf, layout, ready: false, dead: false };
     this.prepared.set(frame, state);
     let copying;
     try {
-      copying = frame.copyTo(buf, { layout: 'planar' });
+      copying = frame.copyTo(buf, { layout: layout.planes.map((p) => ({ offset: p.offset, stride: p.stride })) });
     } catch {
       this.#giveBuf(buf);
       this.prepared.delete(frame);
@@ -285,6 +283,7 @@ export class Blender {
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_2D, target);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, frame.copy || frame);
+      this.sizes.set(target, this.w * 65536 + this.h);
     }
     this.have = Math.min(2, this.have + 1);
   }
@@ -296,7 +295,7 @@ export class Blender {
     try {
       this.#scratch();
       this.#planes(layout);
-      this.#frameStorage(layout.w, layout.h);
+      this.#frameStorage(target, layout.w, layout.h);
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, target, 0);
       if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('fbo');
@@ -326,7 +325,6 @@ export class Blender {
       gl.uniform3f(prog.rowG, ...rows[1]);
       gl.uniform3f(prog.rowB, ...rows[2]);
       gl.uniform3f(prog.add, ...add);
-      gl.uniform2f(prog.size, layout.w, layout.h);
       gl.viewport(0, 0, layout.w, layout.h);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       return true;
@@ -346,9 +344,9 @@ export class Blender {
     if (!this.convertProg) this.convertProg = this.#program(CONVERT);
     this.fbo ||= gl.createFramebuffer();
     this.yTex ||= this.#texture(gl.NEAREST);
-    this.uTex ||= this.#texture(gl.NEAREST);
-    this.vTex ||= this.#texture(gl.NEAREST);
-    this.uvTex ||= this.#texture(gl.NEAREST);
+    this.uTex ||= this.#texture(gl.LINEAR);
+    this.vTex ||= this.#texture(gl.LINEAR);
+    this.uvTex ||= this.#texture(gl.LINEAR);
   }
 
   /** 平面紋理配到這次的大小（尺寸沒變就沿用，不重複配置） */
@@ -368,17 +366,15 @@ export class Blender {
     this.planeSize = key;
   }
 
-  /** frame 紋理配到畫面大小，讓轉換可以直接畫進去（尺寸沒變就沿用） */
-  #frameStorage(w, h) {
+  /** 這一張的紋理配到畫面大小，讓轉換可以直接畫進去。只動這一張：另一張放著上一張畫面，重配就變黑 */
+  #frameStorage(tex, w, h) {
     const key = w * 65536 + h;
-    if (this.frameSize === key) return;
+    if (this.sizes.get(tex) === key) return;
     const { gl } = this;
-    gl.activeTexture(gl.TEXTURE0);
-    for (const tex of this.frames) {
-      gl.bindTexture(gl.TEXTURE_2D, tex);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-    }
-    this.frameSize = key;
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    this.sizes.set(tex, key);
   }
 
   /** 中間那一張。回 false＝這一張不適合補（沒有上一張、主機沒把握） */
