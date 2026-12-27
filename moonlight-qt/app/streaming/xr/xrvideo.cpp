@@ -3236,8 +3236,12 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
         m_HostFnBreaks.store(m_HostCadence.breaks(), std::memory_order_relaxed);
     }
     // §VR-SYNTH-TIMELINE。顯示週期用每格都更新的格點：m_RatePeriodUs 與 m_StreamDiv 只有自動更新率的場次才有值，手動半速沒有
-    m_TlAt = m_TlIndex.onFrame(pts90 != AV_NOPTS_VALUE ? pts90 : -1,
-                               static_cast<double>(m_Grid.load(std::memory_order_relaxed) >> 32) * 0.09, m_Config.synth ? 2 : 1);
+    const double tlSlot90 = static_cast<double>(m_Grid.load(std::memory_order_relaxed) >> 32) * 0.09;
+    int64_t tlPts = pts90 != AV_NOPTS_VALUE ? pts90 : -1;
+    if (m_FlatCadence != nullptr) {
+        tlPts = m_FlatCadence->stamp(tlPts, haveMvFrameIndex, mvFrameIndex, tlSlot90);  // §FLAT-SYNTH
+    }
+    m_TlAt = m_TlIndex.onFrame(tlPts, tlSlot90, m_Config.synth ? 2 : 1);
     if (m_Config.flatSynth) {
         // §FLAT-SYNTH：任何提早返回之前，每張真實影像做一次
         flatBeginRealFrame(t0, pts90, haveMvFrameIndex ? mvFrameIndex : 0u, haveMvFrameIndex,
@@ -4567,9 +4571,9 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
                 std::unique_lock<std::mutex> lk(m_MailboxMutex);
                 stop = mailboxWaitUntil(lk, std::min<uint64_t>(start, now + l.periodUs),
                                         [this] { return m_StopThread || m_Pending != nullptr; });
-                // §FLAT-SYNTH：60 fps 的內容用 72 送，兩張之間是 2 或 3 格，到達卻固定隔 2 格。下一張已經到了、內容卻在更後面時，
+                // §FLAT-SYNTH：內容比主機快時（例如 100 fps 用 72 送），兩張之間是 1～3 格，到達卻固定隔 2 格。下一張已經到了、內容卻在更後面時，
                 // 中間那一格仍要補，不然是停一格再跳兩格。只補一格，下一張等得起
-                fillGap = stop && m_Config.flatSynth && !m_StopThread && m_Pending != nullptr && step == done + 1 &&
+                fillGap = stop && m_FlatCadence != nullptr && !m_FlatCadence->repeats() && !m_StopThread && m_Pending != nullptr && step == done + 1 &&
                           l.wantAfter(now + m_SynthTypUs) <= m_TlAt + step &&
                           m_TlIndex.peek(m_Pending->pts, static_cast<double>(m_Grid.load(std::memory_order_relaxed) >> 32) * 0.09, 2) > step;
                 stop = stop && !fillGap;

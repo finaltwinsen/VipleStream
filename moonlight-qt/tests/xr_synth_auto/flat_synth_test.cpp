@@ -287,6 +287,18 @@ static void testCadence()
         check(worstBack(r.pos, 60) == 0.0 && r.synth <= 16, "cadence: slow content is shown as it is");
     }
     {
+        // 時間軸：60 fps 用 72 送時，時戳忽快忽慢，換成主機的節拍後每張固定兩格，少收一張也對得上；72 fps 照用主機的時戳
+        xrflat::Cadence c;
+        play(c, 60, 72, 100);
+        check(c.repeats() && c.stamp(125000, true, 100, 625.0) == -1, "stamp: first one after a switch is not compared");
+        const int64_t a = c.stamp(125378, true, 101, 625.0), b = c.stamp(129000, true, 103, 625.0);
+        check(b - a == 2500, "stamp: ticks follow the frame number");
+        check(c.stamp(129500, false, 0, 625.0) == -1 && c.stamp(130000, false, 0, 625.0) == 130000, "stamp: no frame number falls back to the host time");
+        xrflat::Cadence d;
+        play(d, 72, 72, 100);
+        check(!d.repeats() && d.stamp(125001, true, 100, 625.0) == 125001, "stamp: full rate content keeps the host time");
+    }
+    {
         // 停下來：平常沒有重複的內容，第一張重複就回到原畫面；60 fps 的最多多撐一張
         xrflat::Cadence a, b;
         const Shown ra = play(a, 72, 72, 120, 1.0), rb = play(b, 60, 72, 120, 1.0);

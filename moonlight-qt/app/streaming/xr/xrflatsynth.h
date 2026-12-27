@@ -243,6 +243,17 @@ public:
         return out;
     }
     bool slow() const { return m_Slow; }
+    // 內容比主機慢，中間夾著重複的影像。這時主機的時戳忽快忽慢（最多差兩格），時間軸要改用主機的節拍，見 stamp()
+    bool repeats() const { return m_N >= kLearn && maxRun() > 0; }
+    // 給時間軸的時戳。每張新內容都到得了時用主機的時戳；有重複時用幀號（每張固定兩格），內容的位置由推進的比例補上。
+    // 回傳 -1＝剛換一種，這一張不要和上一張比
+    int64_t stamp(int64_t pts90, bool haveNo, uint32_t no, double slot90)
+    {
+        const bool ticks = repeats() && haveNo && slot90 > 1.0;
+        const bool switched = ticks != m_Ticks;
+        m_Ticks = ticks;
+        return switched ? -1 : ticks ? static_cast<int64_t>(std::llround(no * 2.0 * slot90)) : pts90;
+    }
     double period() const  // 內容的週期（90 kHz；0＝還不知道）
     {
         double sum = 0.0;
@@ -253,7 +264,7 @@ public:
     }
 
 private:
-    static constexpr int kWin = 12;
+    static constexpr int kWin = 24;
     static constexpr int kLearn = 3;
     static constexpr int kStopRun = 6;
     static constexpr double kSlow90 = 2070.0;  // 23 ms（約 43 fps）
@@ -272,6 +283,7 @@ private:
     int m_N = 0, m_Next = 0, m_Run = 0;
     int64_t m_MovePts = -1, m_MoveAt = 0;
     uint32_t m_No = 0;
+    bool m_Ticks = false;
     bool m_HaveNo = false, m_Broken = true, m_CanHold = false, m_Slow = false;
     float m_K = 0.5f;
 };
