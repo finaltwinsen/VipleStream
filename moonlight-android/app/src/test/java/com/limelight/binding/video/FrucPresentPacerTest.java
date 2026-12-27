@@ -403,4 +403,12 @@ public class FrucPresentPacerTest {
         final long next = pacer.onFrame(now + SOURCE_NS, PERIOD_NS, 2, false);
         Assert.assertTrue(next > base);
     }
+
+    @Test
+    public void poorConnectionStillInterpolatesCompleteFrames() {
+        Assert.assertFalse(FrucPresentPacer.skipInterpolation(false, true, 0));
+        Assert.assertTrue(FrucPresentPacer.skipInterpolation(false, true, 2));
+        Assert.assertTrue(FrucPresentPacer.skipInterpolation(true, false, 0));
+        Assert.assertFalse(FrucPresentPacer.skipInterpolation(false, false, 1));
+    }
 }

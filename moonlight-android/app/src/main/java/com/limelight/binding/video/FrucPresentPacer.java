@@ -87,6 +87,14 @@ public final class FrucPresentPacer {
         return gapNs > Math.max(STALL_NS, 4L * sourceIntervalNs);
     }
 
+    /**
+     * 這一張要不要跳過補幀。連線差時以前整段不補，更新率直接剩一半：Pixel 9 走行動網路玩遊戲，10 秒內 453 張有
+     * 381 張沒補，其實前後都收齊了。現在只有前面剛少掉畫面的那一張不補（位移是對上一張算的，跨過缺口就對不上）。
+     */
+    public static boolean skipInterpolation(boolean stalled, boolean connectionPoor, int lostFrames) {
+        return stalled || (connectionPoor && lostFrames > 0);
+    }
+
     /** 每 10 秒產出的統計（同一個物件重複使用，不每幀配置）。 */
     public static final class Report {
         public int src;

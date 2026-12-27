@@ -199,7 +199,7 @@ public class FrucRenderer {
     // VipleStream v17: frame gap detection + connection quality
     private long lastArrivalNs = 0;
     private long lastPresentNs = 0;
-    private int realOnlyLate = 0;  // 10 秒內停太久或連線差而沒補的張數
+    private int realOnlyLate = 0;  // 10 秒內停太久、或連線差又剛少掉畫面而沒補的張數
     private int renderFrameCount = 0;
     private volatile boolean connectionPoor = false;  // set by Game.java
 
@@ -754,7 +754,7 @@ public class FrucRenderer {
         renderFrameCount++;
 
         // VipleStream v17: Skip interpolation on late frame or poor connection
-        if (frameLate || connectionPoor) {
+        if (FrucPresentPacer.skipInterpolation(frameLate, connectionPoor, lostFrames)) {
             // §REVIEW-1224 P8-2：這一張收到就顯示，但節拍照走、不重設。停一下之後後面幾張會整批補到，
             // 重設的話，那段時間會變成之後每一張都多等的延遲
             presentPacer.onFrame(frameArrivalNs, vsyncPeriodNs, presentRatio, consumePaceReset(), lostFrames);
