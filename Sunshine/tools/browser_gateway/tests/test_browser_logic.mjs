@@ -695,10 +695,11 @@ await test('補幀量測：第一次不計入，計入的前 5 次就明顯太�
   assert.equal(blendVerdict(list(999, 20, 2, 2, 2, 2), 30), null);
   assert.equal(blendVerdict(list(999, ...Array(8).fill(20), ...Array(7).fill(1)), 30).slow, true); // 計入 15 次中位數
   assert.equal(blendVerdict(list(1, ...Array(7).fill(20), ...Array(8).fill(1)), 30).slow, false); // 第一次是多少不影響計入樣本的中位數
-  assert.equal(blendVerdict(list(999, 20, 20, 20, 20, 20), 60).slow, true); // 60 張時上限是 13.3 ms
-  assert.equal(blendVerdict(list(999, ...Array(15).fill(12)), 60).slow, false);
-  assert.equal(blendVerdict(list(999, 15, 15, 15, 15, 15), 60), null); // 差一點的等量完
-  assert.equal(blendVerdict(list(999, ...Array(15).fill(15)), 60).slow, true);
+  assert.equal(blendVerdict(list(999, 20, 20, 20, 20, 20), 60).slow, true); // 一張影像只有 16.7 ms
+  assert.equal(blendVerdict(list(999, ...Array(15).fill(14)), 60).slow, false);
+  assert.equal(blendVerdict(list(999, 17, 17, 17, 17, 17), 60), null); // 差一點的等量完
+  assert.equal(blendVerdict(list(999, ...Array(15).fill(17)), 60).slow, true);
+  assert.equal(blendVerdict(list(999, ...Array(15).fill(12)), 90).slow, true); // 90 張時上限是 10 ms
   const v = blendVerdict(list(999, 20, 20, 20, 20, 25), 30);
   assert.equal(v.ms, 20);
   assert.equal(v.upload, 1);

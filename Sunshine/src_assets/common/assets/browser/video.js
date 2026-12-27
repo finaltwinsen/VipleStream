@@ -35,7 +35,7 @@ const TRIALS = 15;
 const EARLY_TRIALS = 5; // 計入的前 5 次中位數就超標：弱 GPU 不必等滿 15 次才停用
 const PACED_MS = 60; // 頁面的節拍停這麼久就改用 worker 自己的
 const RTP_TIME_TRIES = 3; // 連續幾張 WebRTC 的畫面沒有 RTP 時間才算這個瀏覽器不給
-const BLEND_MAX_MS = 15; // 30 張補成 60 時；張數更多時最多佔一張影像的八成
+const BLEND_MAX_MS = 15; // 30 與 60 張來源都是這個；再多時最多佔一張影像的九成。只擋明顯跟不上的，邊緣的由 QualityWatch 看整場
 const LEAD_MIN_MS = 4; // 上傳要這麼久才先傳、晚一點排；硬體解碼的畫面約 1 ms，照舊到了就畫
 
 // 解碼器出錯時依序換：硬體 → 瀏覽器自選 → 軟體
@@ -131,7 +131,7 @@ export function encodedRtpTime(frame) {
  * @returns {{slow: boolean, ms: number, upload: number} | null}
  */
 export function blendVerdict(trials, fps) {
-  const limit = Math.min(BLEND_MAX_MS, 800 / fps);
+  const limit = Math.min(BLEND_MAX_MS, 900 / fps);
   const samples = trials.slice(1);
   const median = (list) => {
     const pair = list.slice().sort((a, b) => a[0] - b[0])[list.length >> 1];
@@ -175,6 +175,7 @@ export class VideoPipe {
     this.pushed = null; // 顯示卡裡最新的那一張
     this.trials = [];
     this.lead = 0; // 上傳慢的裝置：畫面到了之後先傳這麼久（毫秒）才排
+    this.passed = null; // 這一場已經確認補得動的負載與上傳時間：重新連線的那一秒大家都忙，再量一次會誤判
     this.drawPending = false;
     this.play = new Playout(); // 平常要多等多久
     this.spare = []; // 複製用的畫布，輪流用
@@ -444,6 +445,7 @@ export class VideoPipe {
       // 線路頓一下再一次補來一大批也會積著超過 HARD_QUEUE。積壓期間解出的速度跟得上，
       // 或上一批實際解出的間隔很短，就不是裝置太慢
       this.slowDecode = this.warm && slowBacklog(now - this.backlogSince, this.count.decoded - this.backlogFrom, this.#gapMs(), this.fps);
+      const why = `q=${queued} ${Math.round(now - this.backlogSince)} ms out=${this.count.decoded - this.backlogFrom} held=${this.ready.length}`;
       this.count.dropped++;
       if (this.slowDecode) {
         this.#undecoded();
@@ -451,7 +453,7 @@ export class VideoPipe {
       }
       this.needKey = true;
       this.backlogSince = 0;
-      this.cb.onEvent('video-backlog');
+      this.cb.onEvent('video-backlog ' + why);
       this.#askKey(now);
       return;
     }
@@ -1009,13 +1011,23 @@ export class VideoPipe {
 
   /** 前幾次等顯示卡真的畫完，看趕不趕得上；第一次不計入（編譯與配置），計入的前 5 次明顯太慢就提早停 */
   #judge(b, began, upload) {
+    const load = b.w * b.h * this.fps;
+    if (this.passed && load <= this.passed.load) {
+      this.trials = null;
+      this.lead = this.passed.lead;
+      this.cb.onEvent('blend ok before');
+      return;
+    }
     b.finish();
     this.trials.push([performance.now() - began, upload]);
     const v = blendVerdict(this.trials, this.fps);
     if (!v) return;
     this.trials = null;
     if (v.slow) b.between = () => false;
-    else if (v.upload >= LEAD_MIN_MS) this.lead = v.upload;
+    else {
+      if (v.upload >= LEAD_MIN_MS) this.lead = v.upload;
+      this.passed = { load, lead: this.lead };
+    }
     this.cb.onEvent(`blend ${v.slow ? 'off too-slow' : 'ok'} ${v.ms.toFixed(1)} ms upload ${v.upload.toFixed(1)} ms ${b.w}x${b.h} planes=${b.planar}`);
     if (v.slow) this.cb.onBlendOff('slow'); // §REVIEW-1223 R4 M5：不說的話整場停在一半的張數
   }
