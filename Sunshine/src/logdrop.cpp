@@ -779,6 +779,19 @@ namespace logdrop {
       return false;
     }
 
+    // §LOG-SHORT-NAME：六個字元以下的名稱只遮整詞。不然固定欄位名稱會從中間被挖掉，數據壞掉，還能反推出名稱是什麼。
+    // 只看 ASCII 英數：中文、底線、標點都算詞界，寧可多遮。
+    constexpr std::size_t kWholeWordSecret = 6;
+
+    bool word_bounded(std::string_view text, std::size_t begin, std::size_t end) {
+      const auto alnum = [](char c) {
+        return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+      };
+      const bool left = begin == 0 || !(alnum(text[begin - 1]) && alnum(text[begin]));
+      const bool right = end >= text.size() || !(alnum(text[end]) && alnum(text[end - 1]));
+      return left && right;
+    }
+
     // 位址先遮完再遮名稱：名稱若是位址的一段，先遮名稱會把 IP 拆開，剩下的就不再像位址。
     // 置換後的 <redacted> 不再掃描，避免祕密字本身出現在這個佔位字裡時一直長下去。
     std::string apply_secrets(std::string text, const std::vector<std::string> &extra_secrets) {
@@ -807,6 +820,9 @@ namespace logdrop {
           }
           // §STREAM-ID：名稱若是編號的一段，這一段留著，編號才對得起來。
           if (span_overlaps(protected_spans, i, i + secret.size())) {
+            continue;
+          }
+          if (secret.size() < kWholeWordSecret && !word_bounded(view, i, i + secret.size())) {
             continue;
           }
           best = secret.size();

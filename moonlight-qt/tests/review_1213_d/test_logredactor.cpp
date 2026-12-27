@@ -117,6 +117,19 @@ int main()
 
     keyFields();
 
+    // §LOG-SHORT-NAME：短名稱只遮整詞；中文與底線相連照樣遮
+    const QStringList shortName{QStringLiteral("essio")};
+    r = LogRedactor::redact(QStringLiteral("session=3 essio-pc essio_x \u4f7f\u7528\u8005essio\u767b\u5165"), shortName);
+    check(r == QStringLiteral("session=3 <redacted>-pc <redacted>_x \u4f7f\u7528\u8005<redacted>\u767b\u5165"), "short name only as a whole word", r);
+    r = LogRedactor::redact(QStringLiteral("johnny2 host"), QStringList{QStringLiteral("johnny")});
+    check(r == QStringLiteral("<redacted>2 host"), "longer name also inside a word", r);
+
+    // §LOG-OWNER
+    r = LogRedactor::redact(QStringLiteral("Request failed: 403 \"Cannot resume session owned by Living Room TV\""), none);
+    check(r == QStringLiteral("Request failed: 403 \"Cannot resume session owned by <device>\""), "owner device name", r);
+    r = LogRedactor::redact(QStringLiteral("status_message=\\\"Server in use by Bob's phone. Confirm takeover\\\" x=1"), none);
+    check(r == QStringLiteral("status_message=\\\"Server in use by <device>. Confirm takeover\\\" x=1"), "busy device name", r);
+
     std::printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

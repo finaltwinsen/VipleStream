@@ -577,10 +577,14 @@ QString redactSecrets(const QString& text, const QStringList& extraSecrets)
                 from = idx + 1;
                 continue;
             }
-            // §REVIEW-1127 qt_ui #13：1～2 字元的只遮整詞（例如名稱 "pc" 不遮 "pcm" 或 "upc" 裡的 "pc"）
-            const bool shortSecret = secret.size() < 3;
-            const bool wordBounded = (idx == 0 || !text.at(idx - 1).isLetterOrNumber()) &&
-                                     (end >= n || !text.at(end).isLetterOrNumber());
+            // §REVIEW-1127 qt_ui #13、§LOG-SHORT-NAME：短名稱只遮整詞（例如名稱 "pc" 不遮 "pcm" 或 "upc" 裡的 "pc"）。
+            // 五個字元的名稱實際挖壞過一般單字，還能反推出名稱。只看 ASCII 英數，跟主機、Android 同一套：中文相連照樣遮
+            const auto alnum = [](QChar c) {
+                return c.unicode() < 0x80 && c.isLetterOrNumber();
+            };
+            const bool shortSecret = secret.size() < 6;
+            const bool wordBounded = (idx == 0 || !alnum(text.at(idx - 1)) || !alnum(text.at(idx))) &&
+                                     (end >= n || !alnum(text.at(end)) || !alnum(text.at(end - 1)));
             if (shortSecret && !wordBounded) {
                 from = idx + 1;
             }
@@ -723,6 +727,15 @@ QString redactTokenFields(const QString& text)
     return result;
 }
 
+// §LOG-OWNER：主機拒絕時會說場次是「哪一台裝置」開的，那是別人取的裝置名稱，不在自己的名稱清單裡，只能照句子遮
+QString redactSessionOwner(const QString& text)
+{
+    static const QRegularExpression owner(
+            QStringLiteral("(session owned by |Server in use by )(?!<)[^\\r\\n\"\\\\]+?(?=\\. Confirm| \\(Error code|[\"\\\\\\r\\n]|$)"),
+            QRegularExpression::MultilineOption);
+    return QString(text).replace(owner, QStringLiteral("\\1<device>"));
+}
+
 } // namespace
 
 QString LogRedactor::redact(const QString& text, const QStringList& extraSecrets)
@@ -738,6 +751,7 @@ QString LogRedactor::redact(const QString& text, const QStringList& extraSecrets
     // §LOGDROP：名稱先遮。電腦名稱若剛好是一組公開 IP，要整段換成 <redacted>。
     masked = redactSecrets(masked, extraSecrets);
     masked = redactHomeDirNames(masked);  // §REVIEW-1127 qt_ui #13
+    masked = redactSessionOwner(masked);
     // §REVIEW-1215 R046：先遮 email 再遮 IP，IP 網域（含 [IPv6]）的 email 才能整段換掉
     masked = redactEmails(masked);
     return redactStructured(masked);

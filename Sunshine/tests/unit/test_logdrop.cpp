@@ -275,6 +275,13 @@ TEST(LogdropRedact, CredentialScanIsBounded) {
   EXPECT_LT(redacted(tokens).size(), tokens.size());
 }
 
+// §LOG-SHORT-NAME：短名稱只遮整詞；中文與底線相連照樣遮
+TEST(LogdropRedact, ShortNameOnlyMasksWholeWords) {
+  EXPECT_EQ(redacted("session=3 essio-pc essio_x", {"essio"}), "session=3 <redacted>-pc <redacted>_x");
+  EXPECT_EQ(redacted("\u4f7f\u7528\u8005essio\u767b\u5165", {"essio"}), "\u4f7f\u7528\u8005<redacted>\u767b\u5165");
+  EXPECT_EQ(redacted("johnny2 host", {"johnny"}), "<redacted>2 host");
+}
+
 #ifdef SUNSHINE_TESTS
 TEST(LogdropSummary, VrCompatField) {
   const std::string body =

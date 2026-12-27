@@ -104,8 +104,8 @@ public class LogRedactorTest {
                 "connected to <redacted> now",
                 LogRedactor.redact("connected to myhost now", Collections.singletonList("MyHost")));
         Assert.assertEquals(
-                "x<redacted>y",
-                LogRedactor.redact("xMyPCy", Collections.singletonList("mypc")));
+                "x_<redacted>.y",
+                LogRedactor.redact("x_MyPC.y", Collections.singletonList("mypc")));
         Assert.assertEquals(
                 "ab stays",
                 LogRedactor.redact("ab stays", Arrays.asList("ab", "", null)));
@@ -170,6 +170,23 @@ public class LogRedactorTest {
         expect("open /home/<redacted>/a.txt", "open /home/alice/a.txt");
         expect("open failed: content://com.example.docs/<redacted> now",
                 "open failed: content://com.example.docs/document/primary%3AMy%20letter.pdf now");
+    }
+
+    @Test
+    public void ownerDeviceNameIsMasked() {
+        expect("host rejected resume: Host PC returned error: Cannot resume session owned by <device> (Error code: 403)",
+                "host rejected resume: Host PC returned error: Cannot resume session owned by Living Room TV (Error code: 403)");
+        expect("Server in use by <device>. Confirm takeover (Error code: 503)\nnext=1",
+                "Server in use by Bob's phone. Confirm takeover (Error code: 503)\nnext=1");
+        expect("Cannot cancel session owned by <device>", "Cannot cancel session owned by <device>");
+    }
+
+    @Test
+    public void shortNameOnlyMasksWholeWords() {
+        java.util.List<String> name = java.util.Collections.singletonList("essio");
+        Assert.assertEquals("session=3 <redacted>-pc \u4f7f\u7528\u8005<redacted>\u767b\u5165",
+                LogRedactor.redact("session=3 essio-pc \u4f7f\u7528\u8005essio\u767b\u5165", name));
+        Assert.assertEquals("<redacted>2", LogRedactor.redact("johnny2", java.util.Collections.singletonList("johnny")));
     }
 
     @Test

@@ -37,6 +37,10 @@ public final class LogRedactor {
             + "[^\\\\/\\s\"<>:|*?]+(?:[ \\t]+(?![A-Za-z_][A-Za-z0-9_]*=)[^\\\\/\\s\"<>:|*?]+)*");
     private static final Pattern UNIX_HOME = Pattern.compile("(?i)([\\\\/]home[\\\\/])[^\\\\/\\s\"<>:|*?]+");
     // 選檔的 content:// 網址可能帶檔名（例外訊息會印出來），只留提供者
+    // §LOG-OWNER：主機拒絕時會說場次是「哪一台裝置」開的。那是別人取的裝置名稱，不在自己的名稱清單裡，只能照句子遮；
+    // 例外堆疊也會帶著這一句，所以在這裡遮，不靠每個寫 log 的地方記得
+    private static final Pattern SESSION_OWNER = Pattern.compile(
+            "(?m)(session owned by |Server in use by )(?!<)[^\\r\\n\"\\\\]+?(?=\\. Confirm| \\(Error code|[\"\\\\\\r\\n]|$)");
     private static final Pattern CONTENT_URI = Pattern.compile("(?i)(content://[A-Za-z0-9._-]+/)[^\\s\"'<>]+");
 
     private LogRedactor() {
@@ -53,6 +57,7 @@ public final class LogRedactor {
         // §LOGDROP：名稱先遮。電腦名稱若剛好是一組公開 IP，要整段換成 <redacted>。
         masked = redactSecrets(masked, extraSecrets);
         masked = redactHomeDirNames(masked);
+        masked = SESSION_OWNER.matcher(masked).replaceAll("$1<device>");
         masked = CONTENT_URI.matcher(masked).replaceAll("$1<redacted>");
         masked = redactStructured(masked);
         return redactEmails(masked);
@@ -549,6 +554,11 @@ public final class LogRedactor {
                     from = idx + 1;
                     continue;
                 }
+                // §LOG-SHORT-NAME：短名稱只遮整詞，不然一般單字會從中間被挖掉，還能反推出名稱
+                if (secret.length() < 6 && !wordBounded(text, idx, end)) {
+                    from = idx + 1;
+                    continue;
+                }
                 if (!rangeTaken(taken, idx, end)) {
                     for (int k = idx; k < end; k++) {
                         taken[k] = true;
@@ -578,6 +588,16 @@ public final class LogRedactor {
         }
         out.append(text, cursor, n);
         return out.toString();
+    }
+
+    // 只看 ASCII 英數：中文、底線、標點都算詞界，寧可多遮
+    private static boolean wordBounded(String text, int begin, int end) {
+        return (begin == 0 || !isAsciiAlnum(text.charAt(begin - 1)) || !isAsciiAlnum(text.charAt(begin)))
+                && (end >= text.length() || !isAsciiAlnum(text.charAt(end)) || !isAsciiAlnum(text.charAt(end - 1)));
+    }
+
+    private static boolean isAsciiAlnum(char c) {
+        return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
     }
 
     private static boolean rangeTaken(boolean[] taken, int start, int end) {
