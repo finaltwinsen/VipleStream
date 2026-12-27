@@ -2261,6 +2261,9 @@ PHY 1.7 Gbps。同樣 200 Mbps、90 Hz、30 s：
 - **client/server 行為**：VR 的「自動」在頭盔有 AV1 硬解時優先 AV1，沒有就 HEVC（再沒有才 H.264）；AV1 只接受硬解，
   不讓 2880x1440@90 落到軟體。舊 client／舊 server 的 `vrCodecs` 沒有 AV1 位元，協商照舊走 HEVC。
   開了 VR 10-bit（`--vr-10bit`，頭盔以外的 client）而且拿得到 HEVC Main10 時不用 AV1：主機的 AV1 一律 8-bit。
+- **自動依線路與碼率上限選（§VR-AUTO-CODEC，2026-12-28）**：只有在「影像編碼＝自動」、AV1 是 V4L2 硬解（頭盔）而且清單／主機有硬體 HEVC 時才套用：
+  區網（私有位址、非 VPN／Tailscale，頭盔專用熱點也算）且碼率上限 ≥ 40 Mbps 或未知 → 先選 HEVC（避開 AV1 解碼器約每 3 分鐘停 0.3 秒）；
+  外地或上限 < 40 Mbps → AV1（低碼率同畫質省 20～60%）。強制 AV1／HEVC、10-bit、PyroWave 與平面串流不受影響；log 一行 `[VIPLE-VR-SESSION] auto codec: ...`。
 - **同解析度解碼對照（2880x1440@90、low-delay P、同一段 testsrc2）**：HEVC `hevc_v4l2m2m` p50 1.44／p95 1.77／p99 5.57 ms；
   AV1 `av1_v4l2m2m` p50 1.97／p95 2.41／p99 5.05 ms。兩者都遠低於 90 Hz 的 11.1 ms 預算；AV1 的 p50 約慢 0.5 ms，
   樣本由不同編碼器產生，只當量級參考。
