@@ -4,6 +4,7 @@
  */
 // standard includes
 #include <atomic>
+#include <condition_variable>
 #include <csignal>
 #include <exception>
 #include <filesystem>
@@ -57,6 +58,7 @@
 #include "src/loggable_command.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
+#include "src/platform/windows/vr_hotspot_rival_logic.h"  // §VR-HOTSPOT-OTHER-SSID：不同名稱退讓的純邏輯
 #include "src/send_deadline.h"
 #include "src/thread_scratch.h"
 #include "src/utf_utils.h"
@@ -2512,7 +2514,19 @@ namespace platf {
     // 別人（Steam）的連線用的是暫時設定檔，改用連線模式分辨（名稱現在一樣）。
     constexpr wchar_t kLegacyProfile[] = L"VipleStream-Frame";
     constexpr auto kDownRetry = std::chrono::seconds(5);
-    std::atomic<std::int64_t> rival_last_ms {0};  // 最後一次看到別人在這張網卡上連線的時刻（steady_clock 毫秒；0＝沒看過）
+    std::atomic<std::int64_t> rival_last_ms {0};  // 最後一次看到別人（同名）照舊退讓對象的時刻（steady_clock 毫秒；0＝沒看過）
+    // §VR-HOTSPOT-OTHER-SSID（實測）：host 的 Steam 有時讀不到網卡序號，每約 43 秒用暫時設定檔連一個和頭盔熱點
+    // 不同名稱的 SSID，約 2 秒後自己失敗，卻先切掉我們已經連好的連線；照舊的退讓會讓它每次都佔住 15 秒以上，
+    // 整段只剩家用 Wi-Fi 一條路。所以 on_acm 用通知裡的 dot11Ssid 和這一輪 arm 的 SSID 比對：同名（或空白＝
+    // 不知道）照舊更新 rival_last_ms 退讓；不同名只記進下面的 tracker、不更新 rival_last_ms，它失敗後看門狗
+    // 立刻接回，不等 kRivalQuiet、也不等 kDownRetry。它若用不同名稱成功連上（使用者把這張卡連去別的網路，
+    // 同樣在成功那一刻更新 rival_last_ms）就照舊退讓，絕對不搶回來。判斷都在純邏輯標頭
+    // vr_hotspot_rival_logic.h，時間窗（等它結束最多 4 秒等）定義在那裡。tracker 與 wake_gen 由 mtx 保護：
+    // on_acm 在 wlansvc 的執行緒上跑，只在持鎖時比對 SSID 與更新 tracker（短操作，不呼叫 WlanXxx），
+    // 放鎖後才 notify 把看門狗從平常 5 秒輪詢中提早叫醒。
+    hotspot_rival::tracker_t diff_tracker {};
+    std::condition_variable wake_cv;
+    std::uint64_t wake_gen = 0;  // on_acm／arm 更新上面的狀態時加一，看門狗醒來與等待以這個比對
 
     // §HOTSPOT-ADAPT（2026-11-20，設計 temp/specs/2026-11-20/hotspot_adaptive.md 的 host 端、不動 wire 的部分）：
     //   - 快速加入（arm 後先聽、退讓、每 kFastRetry 連一次、kFastRestart 提早重啟）一項都不改；
@@ -2716,6 +2730,18 @@ namespace platf {
       }
     }
 
+    // §VR-HOTSPOT-OTHER-SSID：看門狗決定要不要接回前，短暫持鎖複製一份 tracker 快照，判斷在鎖外做
+    hotspot_rival::tracker_t diff_snapshot() {
+      std::lock_guard lk(mtx);
+      return diff_tracker;
+    }
+
+    // §VR-HOTSPOT-OTHER-SSID：這一陣別人連不同名稱已經用來接回一次了，之後同一次失敗不再立刻接回
+    void consume_diff() {
+      std::lock_guard lk(mtx);
+      diff_tracker.consume();
+    }
+
     // §HOTSPOT-SESSION-END：看門狗觀測到已連上這一輪的熱點。round 對不上這次 armed_at（新的一輪已經 arm）就不寫。
     void note_joined(clock::time_point round) {
       std::lock_guard lk(mtx);
@@ -2825,7 +2851,13 @@ namespace platf {
       return std::chrono::duration_cast<std::chrono::milliseconds>(clock::now().time_since_epoch()).count();
     }
 
-    // §VR-HOTSPOT-YIELD：連線事件的通知（wlansvc 的執行緒）。只記「這張網卡上有不是我們的設定檔在連」
+    // §VR-HOTSPOT-YIELD：連線事件的通知（wlansvc 的執行緒）。只記「這張網卡上有不是我們的設定檔在連」。
+    // §VR-HOTSPOT-OTHER-SSID：同一個回呼裡用 dot11Ssid 和這一輪 arm 的 SSID 比對（want_ssid 與 guid 一樣由 mtx
+    // 保護，所以比對與更新 tracker 都在同一把鎖裡；只做長度與位元組比對，不呼叫 WlanXxx、不做會卡住的事，
+    // 放鎖後才 notify）。同名或 SSID 空白（不知道）照舊當退讓對象；不同名只記 tracker、不更新 rival_last_ms，
+    // 它成功連上別的網路時才在成功那一刻更新 rival_last_ms 照舊退讓。我們的連線一律是已存設定檔連到同名
+    // SSID（§VR-HOTSPOT-PROFILE），所以只處理「不是我們的」與「不同名稱」這兩種；不同名稱連已存設定檔
+    // （例如使用者手動選已存的其他網路）也歸不同名，使用者真的連上時同樣退讓。
     void WINAPI on_acm(PWLAN_NOTIFICATION_DATA data, PVOID) {
       if (!data || data->NotificationSource != WLAN_NOTIFICATION_SOURCE_ACM || !data->pData ||
           data->dwDataSize < sizeof(WLAN_CONNECTION_NOTIFICATION_DATA)) {
@@ -2836,18 +2868,46 @@ namespace platf {
           code != wlan_notification_acm_connection_attempt_fail) {
         return;
       }
+      const auto *info = static_cast<const WLAN_CONNECTION_NOTIFICATION_DATA *>(data->pData);
+      const DWORD reason = info->wlanReasonCode;
+      hotspot_rival::event_e ev = hotspot_rival::event_e::start;
+      if (code == wlan_notification_acm_connection_attempt_fail) {
+        ev = hotspot_rival::event_e::attempt_fail;
+      } else if (code == wlan_notification_acm_connection_complete) {
+        ev = reason == WLAN_REASON_CODE_SUCCESS ? hotspot_rival::event_e::complete_ok : hotspot_rival::event_e::complete_fail;
+      }
+      bool wake = false;
       {
         std::lock_guard lk(mtx);
         if (!IsEqualGUID(data->InterfaceGuid, guid)) {
           return;
         }
+        const auto now = now_ms();
+        const bool rival_mode = info->wlanConnectionMode != wlan_connection_mode_profile;  // §VR-HOTSPOT-PROFILE
+        // 還沒 arm 時 want_ssid 是上一輪留下的，不拿來比對：unknown 照舊只認暫時設定檔那一類
+        const auto match = armed ? hotspot_rival::classify(want_ssid.data(), want_ssid.size(), info->dot11Ssid.ucSSID,
+                                                             info->dot11Ssid.uSSIDLength)
+                                 : hotspot_rival::match_e::unknown;
+        if (match == hotspot_rival::match_e::different) {
+          diff_tracker.on_event(ev, now, reason);
+          if (ev == hotspot_rival::event_e::complete_ok) {
+            rival_last_ms.store(now);  // 別人用不同名稱成功連上：照舊退讓，不搶回來
+          }
+          wake = true;
+        } else if (rival_mode) {
+          rival_last_ms.store(now);
+          diff_tracker.reset();  // 最近一次退讓對象是同名（或不知道），不同名的紀錄不再算數
+          wake = true;
+        }
       }
-      const auto *info = static_cast<const WLAN_CONNECTION_NOTIFICATION_DATA *>(data->pData);
-      if (info->wlanConnectionMode != wlan_connection_mode_profile) {  // §VR-HOTSPOT-PROFILE：我們一律用已存的設定檔連
-        rival_last_ms.store(now_ms());
+      if (wake) {
+        {
+          std::lock_guard lk(mtx);
+          ++wake_gen;
+        }
+        wake_cv.notify_all();
       }
       // §HOTSPOT-ADAPT：失敗的原因碼留下來（不分是我們還是別人發起的，退讓中也數得到）。這裡只寫幾個 atomic，不做別的
-      const DWORD reason = info->wlanReasonCode;
       if (code != wlan_notification_acm_connection_start && reason != WLAN_REASON_CODE_SUCCESS) {
         last_fail_reason.store(reason);
         if (reason >= WLAN_REASON_CODE_MSM_BASE && reason <= WLAN_REASON_CODE_MSMSEC_END) {
@@ -3000,6 +3060,23 @@ namespace platf {
       bool rival_known = false;   // 這一場開始時，上一場看過別人
       bool yield_logged = false;
       bool resumed_logged = false;
+      // §VR-HOTSPOT-OTHER-SSID：看門狗這一輪的計數，arm 換輪次時在迴圈裡歸零。
+      // wake_seen 是上次醒來時看過的 wake_gen，通知在上一輪處理的空檔到達也能讓下一輪不必等滿一輪輪詢。
+      std::uint64_t wake_seen = 0;
+      int diff_cuts = 0;         // 這一場被不同名的別人切斷幾次（連上過、斷線、且開始時刻在斷線附近）
+      int diff_recovered = 0;    // 其中幾次已接回
+      std::int64_t diff_recover_total_ms = 0;
+      std::int64_t diff_last_log_ms = 0;  // 0＝還沒印過診斷行
+      bool diff_pending_cut = false;
+      const auto log_diff_maybe = [&](std::int64_t now_ms_v) {
+        if (!hotspot_rival::log_due(diff_last_log_ms, now_ms_v)) {
+          return;
+        }
+        diff_last_log_ms = now_ms_v;
+        const std::int64_t avg_s = diff_recovered > 0 ? diff_recover_total_ms / diff_recovered / 1000 : 0;
+        BOOST_LOG(info) << "[VIPLE-VR-HOTSPOT] another program keeps trying a different network on this adapter"
+                        << " - this session " << diff_cuts << " cut(s), average recovery " << avg_s << " s";
+      };
       bool fast_restarted = false;  // §VR-HOTSPOT-RESTART-EARLY
       // §HOTSPOT-ADAPT
       bool joined = false;  // 這一輪（這次 arm 之後）連上過
@@ -3028,7 +3105,26 @@ namespace platf {
       std::uint32_t restart_attempt_base = 0;
       int restart_try_base = 0;
       while (true) {
-        std::this_thread::sleep_for(fast ? std::chrono::duration_cast<clock::duration>(kFastPoll) : std::chrono::duration_cast<clock::duration>(kPoll));
+        {
+          // §VR-HOTSPOT-OTHER-SSID：平常照舊 500 ms／5 秒一輪，但 on_acm／arm 更新狀態後會把這裡提早叫醒。
+          // 別人的那一次若還在連，也把等待縮到它逾時（kMaxWaitMs）的那一刻，結束通知沒到也醒得來；
+          // 逾時後還沒結束就用平常的短輪詢等它有結果，不空轉。它剛失敗、我們還沒接回時也用短輪詢：失敗通知到的那一刻
+          // 介面常常還沒回到「未連線」，等滿 5 秒就白白多斷一段（超過 kDownSlackMs 還接不回就回到平常的間隔）。
+          std::unique_lock lk(mtx);
+          auto wait_dur = std::chrono::duration_cast<std::chrono::milliseconds>(fast ? kFastPoll : kPoll);
+          if (diff_tracker.seen() && diff_tracker.end_ms == 0 && !diff_tracker.consumed) {
+            const auto remain = hotspot_rival::kMaxWaitMs - (now_ms() - diff_tracker.start_ms);
+            if (remain > 0) {
+              wait_dur = std::min(wait_dur, std::chrono::milliseconds(remain));
+            } else {
+              wait_dur = std::min(wait_dur, std::chrono::milliseconds(500));
+            }
+          } else if (diff_tracker.failed && !diff_tracker.consumed && now_ms() - diff_tracker.end_ms < hotspot_rival::kDownSlackMs) {
+            wait_dur = std::min(wait_dur, std::chrono::milliseconds(250));
+          }
+          wake_cv.wait_for(lk, wait_dur, [&] { return wake_gen != wake_seen; });
+          wake_seen = wake_gen;
+        }
         const auto now = clock::now();
         GUID g;
         std::string ssid;
@@ -3060,6 +3156,11 @@ namespace platf {
           rival_known = rival_last_ms.load() != 0;
           yield_logged = false;
           resumed_logged = false;
+          diff_cuts = 0;  // §VR-HOTSPOT-OTHER-SSID：統計與診斷行節流都只算這一場（tracker 在 arm() 歸零）
+          diff_recovered = 0;
+          diff_recover_total_ms = 0;
+          diff_last_log_ms = 0;
+          diff_pending_cut = false;
           // §HOTSPOT-ADAPT：這一輪的狀態從頭算（失敗統計在 arm() 歸零）
           joined = false;
           early_done = false;
@@ -3232,6 +3333,11 @@ namespace platf {
             const auto armed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(armed.time_since_epoch()).count();
             const auto rival_ms = rival_last_ms.load();
             const bool rival_this_session = rival_ms >= armed_ms;
+            // §VR-HOTSPOT-OTHER-SSID：只看到不同名的別人時 rival_this_session 是 false（不退讓、照沒有別人處理），
+            // 但它還在連的那一小段下面會先等它，不發我們的連線免得互相取消；它成功連上別的網路時 rival_last_ms
+            // 在成功那一刻更新過，這裡還是照舊退讓
+            const auto diff_now_ms = now_ms();
+            const auto diff_plan = diff_snapshot().plan(diff_now_ms, 0);
             // §HOTSPOT-ADAPT：判定連不上（條件見 kVerdict 的說明）。成立就離開快速加入，往下走慢速重試；
             // 不成立時下面的快速加入照舊。verdict_after 最短 22 秒，在那之前這一段不會成立
             // §HOTSPOT-VERDICT-AFTER-RESTART：提早重啟做過時，時間與我們自己的連線都從介面回來之後算
@@ -3299,7 +3405,16 @@ namespace platf {
               publish_round(armed, VIPLE_VR_HS_TRYING, hs_flags);
               BOOST_LOG(info) << "[VIPLE-VR-HOTSPOT] the other program stopped connecting this adapter - connecting it ourselves";
             }
+            if (diff_plan == hotspot_rival::plan_e::wait_other) {
+              // §VR-HOTSPOT-OTHER-SSID：不同名的別人還在連，先等它這一小段，不跟它互相取消
+              log_diff_maybe(diff_now_ms);
+              continue;
+            }
             if ((!fast_last_try || now - *fast_last_try >= kFastRetry) && is_idle_disconnected(hClient, g)) {
+              if (diff_plan == hotspot_rival::plan_e::reconnect_now) {
+                consume_diff();
+                log_diff_maybe(diff_now_ms);
+              }
               fast_last_try = now;
               ++fast_tries;
               pub_attempts.fetch_add(1);
@@ -3324,6 +3439,13 @@ namespace platf {
           } else if (down_since) {
             BOOST_LOG(info) << "[VIPLE-VR-HOTSPOT] watchdog: adapter connected again after "
                             << std::chrono::duration_cast<std::chrono::seconds>(now - *down_since).count() << " s";
+            if (diff_pending_cut) {
+              // §VR-HOTSPOT-OTHER-SSID：這一場被切斷後接回的耗時，給上面的診斷行算平均
+              diff_pending_cut = false;
+              ++diff_recovered;
+              diff_recover_total_ms += std::chrono::duration_cast<std::chrono::milliseconds>(now - *down_since).count();
+              log_diff_maybe(now_ms());
+            }
           }
           down_since.reset();
           missing_logged = false;
@@ -3417,6 +3539,7 @@ namespace platf {
           }
           came_back = true;
           down_since.reset();
+          diff_pending_cut = false;  // §VR-HOTSPOT-OTHER-SSID：網卡不在了，這一段斷線的接回耗時不算進平均
           continue;
         }
         if (!down_since) {
@@ -3425,6 +3548,12 @@ namespace platf {
             retry_due = now;  // 下一輪就重連（照舊）
             publish_round(armed, VIPLE_VR_HS_LEFT, hs_flags);
             BOOST_LOG(info) << "[VIPLE-VR-HOTSPOT] watchdog: adapter disconnected from the headset hotspot"sv;
+            // §VR-HOTSPOT-OTHER-SSID：斷線時刻附近有不同名的別人在連，就算這一場被它切斷一次（成功連上別的網路的不算）
+            const auto snap = diff_snapshot();
+            if (!diff_pending_cut && !snap.succeeded && snap.recent_start(now_ms())) {
+              ++diff_cuts;
+              diff_pending_cut = true;
+            }
           } else {
             // §HOTSPOT-ADAPT：這一輪從沒連上過（例如網卡不在、後來才出現），不記成「斷線」
             // §HOTSPOT-MISSING：剛從「查不到」回來的那一次馬上連
@@ -3439,9 +3568,27 @@ namespace platf {
         }
         // §VR-HOTSPOT-PROFILE：設定檔是 manual，Windows 不會自己連回去。沒有別人（Steam）在連就自己再連。
         // §HOTSPOT-ADAPT：間隔——連上過：每 kDownRetry，記了放棄之後每 kGaveUpRetry；從沒連上過：slow_interval()
-        if (now >= retry_due &&
-            now_ms() - rival_last_ms.load() >= std::chrono::duration_cast<std::chrono::milliseconds>(kRivalQuiet).count() &&
-            is_idle_disconnected(hClient, g)) {
+        // §VR-HOTSPOT-OTHER-SSID：連上過又斷線、且最近一次別人是連不同名稱又失敗（或等它結束逾時）時立刻接回，
+        // 不等 kRivalQuiet 也不等 retry_due；別人還在連的那一小段先不發我們的。它成功連上別的網路時
+        // 不走這條（plan 是 succeeded，而且 rival_last_ms 已照舊更新）。這條接回只發一次 WlanConnect：
+        // 不重啟網卡、不計入 restarts／gave_up，失敗之後 retry_due 照下面 joined 時設的 kDownRetry 間隔。
+        // 從沒連上過的慢速重試只在別人還在連時暫緩，不因為它失敗就跳過 slow_interval。
+        const auto diff_now_ms = now_ms();
+        const auto diff_snap = diff_snapshot();
+        const auto diff_down_ms = std::chrono::duration_cast<std::chrono::milliseconds>(down_since->time_since_epoch()).count();
+        const auto diff_plan = diff_snap.plan(diff_now_ms, diff_down_ms);
+        const bool diff_reconnect_now = joined && diff_plan == hotspot_rival::plan_e::reconnect_now;
+        if (diff_plan == hotspot_rival::plan_e::wait_other) {
+          log_diff_maybe(diff_now_ms);
+        }
+        const bool due = diff_reconnect_now ||
+                         (now >= retry_due && diff_now_ms - rival_last_ms.load() >=
+                                                std::chrono::duration_cast<std::chrono::milliseconds>(kRivalQuiet).count());
+        if (due && diff_plan != hotspot_rival::plan_e::wait_other && is_idle_disconnected(hClient, g)) {
+          if (diff_reconnect_now) {
+            consume_diff();
+            log_diff_maybe(diff_now_ms);
+          }
           fast_last_try = now;
           pub_attempts.fetch_add(1);
           const DWORD rc = connect_profile(hClient, g, ssid);
@@ -3537,11 +3684,14 @@ namespace platf {
       pub_attempts.store(0);
       pub_counters = true;
       pub_reason = 0;
+      diff_tracker.reset();  // §VR-HOTSPOT-OTHER-SSID：不同名的別人的紀錄只算這一輪 arm 的熱點
+      ++wake_gen;            // 叫醒可能還在等上一輪的看門狗，讓它這一輪先聽／快速加入不要等滿一輪輪詢
       publish_locked(VIPLE_VR_HS_TRYING, 0, true);  // §HOTSPOT-ADAPT 第 3 步：這一輪的第一個狀態
       if (!running) {
         running = true;
         std::thread(loop).detach();
       }
+      wake_cv.notify_all();
       return true;
     }
   }  // namespace hotspot_wd

@@ -2535,6 +2535,16 @@ host（§VR-HOTSPOT-YIELD，2.0.207）：這張網卡上有別的程式在連（
 [VIPLE-VR-HOTSPOT] another program (usually Steam) is connecting this adapter N ms after the hotspot info - leaving the connection to it (K attempt(s) of ours so far)
 [VIPLE-VR-HOTSPOT] the other program stopped connecting this adapter - connecting it ourselves
 ```
+host（§VR-HOTSPOT-OTHER-SSID）：host 的 Steam 處在讀不到網卡序號的狀態時，會每約 43 秒用暫時設定檔連一個和頭盔熱點
+不同名稱的 SSID，約 2 秒失敗、卻先切掉已經連好的連線。看門狗用通知（`WLAN_CONNECTION_NOTIFICATION_DATA`）裡的
+`dot11Ssid` 和這一輪 arm 的熱點 SSID 比對：同名（或 SSID 空白＝不知道）照舊退讓；不同名不更新上面的退讓安靜時間，
+等它那一次結束（最多 4 秒）就立刻自己連（看門狗會被通知提早叫醒，不等 5 秒輪詢與 5 秒重連間隔）；
+快速加入階段只看到不同名時也照沒有別人處理，但它還在連時不發我們的連線。別人用不同名稱成功連上（使用者把這張卡
+連去別的網路）時照舊退讓，不搶回來。接回失敗之後照舊每 5 秒重連；這一條快速接回不重啟網卡、不計入重啟次數。
+診斷行第一次看到時印、之後每 60 秒最多一行；不含 SSID、密碼、BSSID：
+```
+[VIPLE-VR-HOTSPOT] another program keeps trying a different network on this adapter - this session N cut(s), average recovery N s
+```
 host（§VR-HOTSPOT-RESTART-EARLY，2.0.233）：熱點資訊到達 12 秒後還沒連上，就重啟這張網卡一次（算進 `vr_hotspot_restart_max`）。
 閒置一段時間之後 Windows 會一直回報找不到這個網路，等不到頭盔 45 秒的期限；重啟後約 6～10 秒連上
 （2026-11-19 實測：閒置兩小時後 12 秒重啟、23 秒連上）。`joined …` 那一行的括號會多 `after an early adapter restart`：
