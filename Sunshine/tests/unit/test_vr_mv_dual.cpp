@@ -583,6 +583,24 @@ TEST(VrMvDual, BudgetLateVectorsStop) {
   }
 }
 
+TEST(VrMvSingle, LateLimitFollowsTheLateSender) {
+  // §VR-GAME-MV-LATE：72 fps、3～5 ms 就好的向量都補送得到，不可以算來不及；真的太晚（超過六成間隔）才算
+  const double interval = 1000.0 / 72.0;
+  const auto slow_pictures = [interval](double lag) {
+    late_window_t w;
+    int n = 0;
+    for (int i = 0; i < 72 * 20; ++i) {
+      n += w.on_picture(100.0 + i / 72.0, lag, single_late_limit_ms(interval)) ? 1 : 0;
+    }
+    return n;
+  };
+  EXPECT_EQ(slow_pictures(3.6), 0);
+  EXPECT_EQ(slow_pictures(4.9), 0);
+  EXPECT_GE(slow_pictures(9.0), 72 * 18);
+  // 間隔很短時不低於原本的界線
+  EXPECT_DOUBLE_EQ(single_late_limit_ms(2.0), k_late_ms);
+}
+
 TEST(VrMvSingle, LateWindow) {
   // §VR-MV-AFTER-SEND：單顯卡路徑的向量在影像送出之後才好，送出端只等 2 ms。72 fps 的舊門檻是 5.56 ms，
   // 落在 3～5.56 ms 的向量每張都算完卻沒人送：要算成超標

@@ -779,10 +779,11 @@ namespace platf::dxgi {
 
     const int eff_fps = std::max(15, (live_fps_ > 0 ? live_fps_ : cfg_.fps) / std::max(1, enc_div));
     const double interval_ms = 1000.0 / static_cast<double>(eff_fps);
-    // §VR-MV-AFTER-SEND：這段收尾現在排在影像送出之後，cpu_ms 就是「影像送出到向量好」。Windows 送出端最多等 2 ms
-    // （stream.cpp 的 wait_state；Linux 是 4 ms），比 k_late_ms 晚的向量算完也沒人送；門檻（一張間隔的四成）比這個寬，
-    // 中間那一段每張都白算、頭盔卻一直等不到。一秒內超過四分之一來不及就算超標，照下面 15 秒的規則停用，讓頭盔自己估
-    const bool too_late = late_win_.on_picture(std::chrono::duration<double>(now.time_since_epoch()).count(), cpu_ms);
+    // §VR-MV-AFTER-SEND：這段收尾排在影像送出之後，cpu_ms 就是「影像送出到向量好」。送出端等不到的由背景執行緒補送
+    // （§VR-GAME-MV-LATE），比 single_late_limit_ms 還晚的補送到了頭盔也用不上。一秒內超過四分之一來不及就算超標，
+    // 照下面 15 秒的規則停用，讓頭盔自己估；花費本身另外看間隔的四成
+    const bool too_late = late_win_.on_picture(std::chrono::duration<double>(now.time_since_epoch()).count(), cpu_ms,
+                                               ::vr::mv_dual::single_late_limit_ms(interval_ms));
     if (late_win_.restarted) {
       slow_since_ = {};  // 中斷過（遊戲自己的向量接手了一段、換擷取環）：中斷前累積的「已經慢了幾秒」不算連續
     }

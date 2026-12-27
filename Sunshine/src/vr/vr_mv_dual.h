@@ -269,6 +269,13 @@ namespace vr::mv_dual {
     return one_gpu ? l + r : std::max(l, r);
   }
 
+  /// §VR-GAME-MV-LATE：送出端等不到的向量會由背景執行緒補送，單顯卡這條路「來不及」的界線因此不再是送出端等的那 2 ms。
+  /// 補送的期限是一整個串流幀，頭盔要到中間那一格非畫不可才用它；留四成給網路與頭盔，晚過六成間隔才算來不及。
+  /// 沿用 3 ms 的話，3～5 ms 就好、都有補送到的向量會被當成白算，約 20 秒後整條停用 60～300 秒
+  constexpr double single_late_limit_ms(double interval_ms) {
+    return std::max(k_late_ms, 0.60 * interval_ms);
+  }
+
   /**
    * §VR-MV-AFTER-SEND：SteamVR 那條路（Windows 的 vr_fruc_mv.cpp）用的「來不及」窗口。
    * 向量的收尾在影像送出之後才做，送出端最多等 2 ms（Windows；Linux 4 ms，k_late_ms 分別是 3／4 ms）：比 k_late_ms 晚好的向量算完也沒人送，頭盔那一格不補，
@@ -293,7 +300,7 @@ namespace vr::mv_dual {
     }
 
     /// 一張收尾完。lag_ms＝影像送出到向量好的時間。回傳 true＝目前算來不及
-    bool on_picture(double now_s, double lag_ms) {
+    bool on_picture(double now_s, double lag_ms, double limit_ms = k_late_ms) {
       // 中斷之後從頭算：中斷前那半個窗口的張數與結論都是舊的，沿用的話恢復後第一秒不管多快都算超標
       restarted = window_start_s < 0.0 || now_s - last_s > k_gap_s;
       if (restarted) {
@@ -303,7 +310,7 @@ namespace vr::mv_dual {
       }
       last_s = now_s;
       ++n;
-      late += lag_ms > k_late_ms ? 1 : 0;
+      late += lag_ms > limit_ms ? 1 : 0;
       if (now_s - window_start_s >= 1.0) {
         slow = late * 4 > n;
         window_start_s = now_s;
