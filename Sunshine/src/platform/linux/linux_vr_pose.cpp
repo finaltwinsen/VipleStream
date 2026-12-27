@@ -509,6 +509,20 @@ namespace platf::linux_vr {
     return viple_xr::pace_ready(c, read_pace_ack(c.epoch));
   }
 
+  bool pace_set_stride(uint32_t stride) {
+    if (!tracking_is_open()) {
+      return false;
+    }
+    const uint32_t want = std::min(stride, 2u);
+    if (pace_snapshot().stride == want) {
+      return true;  // 值沒變就不必重寫共享區（pace_open 清成 0 之後這裡會對不上，自動補寫）
+    }
+    return pace_update([want](viple_xr::PaceCmd &c) {
+      viple_xr::pace_set_stride(c, want);
+      return true;
+    });
+  }
+
   uint32_t pace_requested_mhz() {
     return tracking_is_open() ? pace_snapshot().hz_mhz : 0u;
   }
@@ -532,7 +546,9 @@ namespace platf::linux_vr {
         // §VR-HEAD-SMOOTH：場次開始讀一次；場次中途改設定要到下一場才生效
         g_head_smooth = config::vr.head_smooth;
         g_head_accel_gain = std::clamp(config::vr.head_accel_gain, 0, 100);
-        viple_xr::pace_open(g_pace, static_cast<uint64_t>(runtime_now_ns()));  // §VR-RT-PACE：上一場的更新率與修正不沿用
+        viple_xr::pace_open(g_pace, static_cast<uint64_t>(runtime_now_ns()));  // §VR-RT-PACE：上一場的更新率與修正不沿用（stride 一併清成 0）
+      } else {
+        g_pace.stride = 0;  // §VR-HALF-STRIDE：場次結束歸零，不把上一場的每兩格放行留給下一場
       }
       track_write_all([open](viple_xr::TrackShm &s) {
         s.session_open = open ? 1u : 0u;

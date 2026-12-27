@@ -400,6 +400,15 @@ namespace vr::bridge {
 #endif
   }
 
+  // §VR-HALF-STRIDE：Linux 走我們自己的 runtime；macOS 沒有 runtime 場次，不動作
+  bool set_pace_stride([[maybe_unused]] uint32_t stride) {
+#if defined(__linux__) && !defined(__FreeBSD__)
+    return platf::linux_vr::pace_set_stride(stride);
+#else
+    return false;
+#endif
+  }
+
   void on_user_session_changed() {
   }
 

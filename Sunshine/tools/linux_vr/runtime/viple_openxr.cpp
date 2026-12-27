@@ -2374,9 +2374,16 @@ namespace {
       s->ft_wait_in = now;
       g_wd_wait_tid.store(plat::current_tid(), std::memory_order_relaxed);
       period = viple_xr::pace_period_ns(cmd, inst->cfg.hz, now);
-      const viple_xr::WaitPlan plan = viple_xr::pace_wait(s->next_frame_ns, now, period, cmd != nullptr);
+      // §VR-HALF-STRIDE：stride 只改放行步長（每兩格一次），period 仍是面板週期（格線、相位修正與下面的擷取等待、回報都照面板週期走）。
+      // stride 剛變、同一個 epoch 時先把下一格挪到新步長的格線上，否則切進 2 會多一次一格的間隔、切回 1 會多等一格。
+      if (cmd != nullptr && s->pace_on && s->pace_cmd.epoch == cmd->epoch) {
+        s->next_frame_ns = viple_xr::pace_stride_adjust_next(s->next_frame_ns, period, s->pace_cmd.stride, cmd->stride);
+      }
+      const viple_xr::WaitPlan plan =
+        viple_xr::pace_wait(s->next_frame_ns, now, period, cmd != nullptr, viple_xr::pace_effective_stride(cmd));
       target = plan.target;
       s->next_frame_ns = plan.next;
+      // predictedDisplayTime 照放行時刻＋一個面板週期（stride=2 也不變兩格；維持原本的意思）
       display = viple_xr::pace_display_ns(target, period, s->last_display_ns, cmd != nullptr);
       s->last_display_ns = display;
       s->waited_late[s->waited_late_n++ % 8] = {display, viple_xr::pace_late_code(plan), 0};
@@ -2395,6 +2402,12 @@ namespace {
       if (cmd && use.hz_mhz != (s->pace_on && use.epoch == s->pace_cmd.epoch ? s->pace_cmd.hz_mhz : 0u)) {
         logf("[VIPLE-VR-RT-PACE] refresh rate now %.3f Hz (asked by the server, change %u this session)",
           1e9 / (double) viple_xr::pace_nominal_ns(cmd, inst->cfg.hz), use.hz_gen);
+      }
+      // §VR-HALF-STRIDE：放行步長變了才印（server 切換時也有一行，那行帶量到的遊戲幀率）
+      if (cmd && s->pace_on && use.epoch == s->pace_cmd.epoch &&
+          viple_xr::pace_effective_stride(&use) != viple_xr::pace_effective_stride(&s->pace_cmd)) {
+        logf("[VIPLE-VR-RT-PACE] releasing xrWaitFrame every %u panel period(s) (stride %u -> %u, half-rate session)",
+          viple_xr::pace_effective_stride(&use), viple_xr::pace_effective_stride(&s->pace_cmd), viple_xr::pace_effective_stride(&use));
       }
       s->pace_ppm = cmd ? viple_xr::pace_ppm_at(use, now) : 0;
       if (cmd && (use.epoch != s->pace_cmd.epoch || use.hz_gen != s->pace_cmd.hz_gen || now - s->pace_ack_ns >= viple_xr::kPaceAckEveryNs)) {
@@ -2438,7 +2451,10 @@ namespace {
       s->waited_times.push_back(fs->predictedDisplayTime);  // §VR-STAMP-EARLY（與 xrReleaseSwapchainImage 共用 inst->m）
       if (s->waited_times.size() > 4) s->waited_times.pop_front();
       // 標稱週期，不含相位修正：OpenVR 轉換層把它換成 Prop_DisplayFrequency，Unity 的 SteamVR 外掛每格拿它設物理步長；
-      // 相位修正每秒都在變，不可以讓物理跟著抖（SteamVR 路徑也是這樣：顯示頻率固定，只動 vsync）
+      // 相位修正每秒都在變，不可以讓物理跟著抖（SteamVR 路徑也是這樣：顯示頻率固定，只動 vsync）。
+      // §VR-HALF-STRIDE：stride=2（每兩格放行一次）時也維持標稱面板週期、不改成兩格——面板顯示更新率沒有變，
+      // 只有虛擬 vsync 的放行節拍變了；中途改成兩格會讓拿它當物理步長的遊戲步長突然翻倍（切回來再翻回去），
+      // OpenVR 轉換層也會把顯示頻率誤報成半速。放行間隔變兩格這件事，遊戲從 xrWaitFrame 的到達時刻就看得到，不需要改這個欄位。
       fs->predictedDisplayPeriod = viple_xr::pace_nominal_ns(cmd, inst->cfg.hz);
       fs->shouldRender = XR_TRUE;
     }

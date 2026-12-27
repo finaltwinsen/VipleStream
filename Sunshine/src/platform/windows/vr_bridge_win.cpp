@@ -4220,6 +4220,11 @@ namespace vr::bridge {
     return own_runtime_session() ? platf::linux_vr::pace_live_mhz() : bridge().live_refresh_mhz();
   }
 
+  // §VR-HALF-STRIDE：走 SteamVR driver 的場次沒有我們的 runtime，不動作（回 false）
+  bool set_pace_stride(uint32_t stride) {
+    return own_runtime_session() ? platf::linux_vr::pace_set_stride(stride) : false;
+  }
+
   void on_user_session_changed() {
     bridge().user_changed();
   }
