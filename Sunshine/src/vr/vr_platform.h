@@ -177,6 +177,11 @@ namespace vr {
     /// §VR-HOLD-STALE：讀主控台使用者的 Steam RunningAppID 與 Apps\<id>\Running，回傳目前執行中的遊戲 AppID（沒有回 0）
     uint32_t steam_running_app_id();
 
+    /// 主控台使用者的 Steam 有沒有任何遊戲在跑（逐一看 Apps\<id>\Running，SteamVR 不算）：回傳 AppID，沒有回 0。
+    /// RunningAppID 只有一個，旁邊的程式進出就會跳成別的（process.cpp 的 §STEAM-WATCHDOG-RUNNING），要決定能不能關 Steam 時不能只看它。
+    /// 讀不到時回 UINT32_MAX（當成有）
+    uint32_t steam_any_game_running();
+
     /// 以使用者身分開 `steam://rungameid/250820`（§D.8）
     bool launch_steamvr();
 

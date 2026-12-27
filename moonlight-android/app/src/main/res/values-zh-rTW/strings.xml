@@ -361,7 +361,7 @@
     <string name="vr_openxr_runtime_other">主機的 OpenXR 執行階段不是 SteamVR，部分 VR 遊戲可能無法啟動。</string>
     <string name="vr_game_crashed">主機上的 VR 遊戲意外關閉了。</string>
     <string name="vr_game_stuck_closed">主機上的 VR 遊戲沒有正常關閉，已幫你關掉。</string>
-    <string name="vr_host_action_required">遊戲在等主機上的對話框（例如授權合約）。請在主機桌面上確認後再開一次遊戲。</string>
+    <string name="vr_host_action_required">遊戲在等主機上的對話框（例如授權合約）。請在主機桌面上確認後再開一次遊戲。主機上沒有對話框時，就是同一個 Steam 帳號正在別台裝置上玩，請先結束那邊的遊戲。</string>
     <string name="vr_dual_gpu_failed">主機的第二張顯示卡沒有回應，這一場已結束。下一次開這款遊戲會只用一張顯示卡。</string>
     <!-- §VR-NOTICE：host 的 0x0A NOTICE，中文對應 Qt 的 qml_zh_TW.ts。 -->
     <string name="vr_notice_pad_on_auto">此遊戲不使用 VR 控制器，已切換為 Xbox 控制器模式</string>

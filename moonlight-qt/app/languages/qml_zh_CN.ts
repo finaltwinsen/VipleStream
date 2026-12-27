@@ -463,6 +463,10 @@
         <translation>打开主机桌面</translation>
     </message>
     <message>
+        <source>Start the game again</source>
+        <translation>重新启动游戏</translation>
+    </message>
+    <message>
         <location filename="../gui/AppContent.qml" line="943"/>
         <source>Open now</source>
         <translation>立即打开</translation>
@@ -1068,6 +1072,10 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <location filename="../backend/hostactionflow.cpp" line="65"/>
         <source>a Steam dialog that needs an answer</source>
         <translation>需要你回应的 Steam 对话框</translation>
+    </message>
+    <message>
+        <source>this Steam account is playing a game on another device - quit that game, then start this one again</source>
+        <translation>这个 Steam 账号正在另一台设备上玩游戏，请先结束那边的游戏，再重新启动这一款</translation>
     </message>
 </context>
 <context>
@@ -2110,6 +2118,10 @@ Streaming still works, but new features need the host to be updated. On the host
         <location filename="../streaming/session.cpp" line="1975"/>
         <source>Steam on %1 is waiting for you to respond to a dialog on the host (for example a license agreement). Respond to it on the host, then try again.</source>
         <translation>%1 上的 Steam 正在等你回应主机上的对话框（例如许可协议）。请到主机上处理后再试一次。</translation>
+    </message>
+    <message>
+        <source>If there is no dialog on the host, the same Steam account is playing a game on another device: quit that game, then try again.</source>
+        <translation>如果主机上没有对话框，就是同一个 Steam 账号正在另一台设备上玩游戏：请先结束那边的游戏再试一次。</translation>
     </message>
     <message>
         <location filename="../streaming/session.cpp" line="1985"/>

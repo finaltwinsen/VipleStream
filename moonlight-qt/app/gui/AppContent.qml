@@ -953,6 +953,7 @@ Page {
                 wrapMode: Text.Wrap
                 font.pointSize: 18
                 color: "#C8CBB8"
+                visible: !HostActionFlow.accountInUse  // 主機桌面上沒有對話框可以按
                 text: hostActionOverlay.stillWaiting
                       ? qsTr("Steam is still waiting. Open the host desktop again to answer it with the laser pointer, or cancel.")
                       : qsTr("Opening the host desktop in %1 s so you can answer it with the laser pointer. VR comes back automatically when you are done.").arg(HostActionFlow.countdown)
@@ -961,6 +962,12 @@ Page {
                 anchors.horizontalCenter: parent.horizontalCenter
                 spacing: 40
 
+                Button {
+                    visible: hostActionOverlay.stillWaiting && HostActionFlow.accountInUse
+                    text: qsTr("Start the game again")
+                    font.pointSize: 18
+                    onClicked: HostActionFlow.startAgain()
+                }
                 Button {
                     text: hostActionOverlay.stillWaiting ? qsTr("Open the host desktop") : qsTr("Open now")
                     font.pointSize: 18

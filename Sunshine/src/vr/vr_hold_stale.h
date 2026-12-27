@@ -27,6 +27,8 @@ namespace vr::hold_stale {
     uint32_t appid = 0;  ///< 當時嘗試啟動的 Steam AppID
     uint32_t steam_pid = 0;  ///< 放棄當時主控台 Steam 行程 PID
     uint64_t steam_start_id = 0;  ///< 放棄當時主控台 Steam 行程建立時刻
+    bool swallowed = false;  ///< §VR-HOLD-OLD-PROMPT：親眼看到 Steam 收了這款遊戲的啟動卻不處理
+    bool steamvr = false;  ///< 發生在 SteamVR 開著的場次
   };
 
   /// 判斷記憶年齡是否在上限內（時鐘倒退或上限為負時視為無效）
@@ -125,4 +127,21 @@ namespace vr::hold_stale {
            in.ui_loaded && in.youngest_age_ms >= k_husk_min_age_ms;
   }
 
+
+  /// §VR-HOLD-OLD-PROMPT，SteamVR 路徑：啟動 SteamVR 之前要不要先重開 Steam
+  struct pre_restart_check_t {
+    bool has_memory = false;  ///< 記著這款遊戲上一次沒有回答的對話框
+    bool no_window = false;  ///< SteamVR 開著時的 host_action::is_session_conflict()：主機上沒有視窗可以按
+    bool swallowed = false;  ///< 見 abandoned_dialog_t::swallowed
+    bool memory_fresh = false;
+    bool same_steam_instance = false;
+    bool prompt_in_log = false;  ///< Steam 的 log 到現在仍停在那個等待（往下走了或 Steam 重開過會是 false；在主機上按取消 Steam 不寫，仍是 true）
+    bool other_game_running = false;
+    bool auto_login = false;  ///< Steam 記住了帳號：關掉之後能自己登入回來
+  };
+
+  inline bool should_restart_before_launch(const pre_restart_check_t &in) {
+    return in.has_memory && in.memory_fresh && in.same_steam_instance && in.prompt_in_log && !in.other_game_running && in.auto_login &&
+           (in.swallowed || in.no_window);
+  }
 }  // namespace vr::hold_stale

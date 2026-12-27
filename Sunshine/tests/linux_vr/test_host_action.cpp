@@ -492,12 +492,30 @@ namespace {
   const std::string k_url = "[2026-12-27 11:36:57] ExecuteSteamURL: \"steam://launch/488310/VR\"";
 }  // namespace
 
+TEST(HostActionHold, RelaunchWhenNothingCanBeAnswered) {  // 同一個帳號正在別台玩：主機上沒有視窗可以按，再開一次要收得進來
+  hold_t h;
+  h.enter("uuid-A", "42", "488310", "Game", "KickingOtherSession", 0, true);
+  EXPECT_EQ(start_gate(h, "uuid-A", "42"), start_gate_e::relaunch);
+  EXPECT_EQ(start_gate(h, "uuid-A", "43"), start_gate_e::busy);
+  EXPECT_EQ(start_gate(h, "uuid-B", "42"), start_gate_e::busy);
+  EXPECT_EQ(start_gate(h, "", "42"), start_gate_e::busy);
+  h.enter("uuid-A", "42", "488310", "Game", "ShowEula", 10, true);  // 主機上有對話框：照舊等使用者回答
+  EXPECT_EQ(start_gate(h, "uuid-A", "42"), start_gate_e::busy);
+  h.enter("uuid-A", "42", "488310", "Game", "KickingOtherSession", 15);  // SteamVR 沒開：桌面上有視窗
+  EXPECT_FALSE(h.info_for("uuid-A", 15).no_dialog);
+  EXPECT_EQ(start_gate(h, "uuid-A", "42"), start_gate_e::busy);
+  h.enter("uuid-A", "42", "488310", "Game", "KickingOtherSession", 20, true);
+  EXPECT_TRUE(h.info_for("uuid-A", 20).no_dialog);
+  ASSERT_TRUE(h.mark_ready(30));
+  EXPECT_EQ(start_gate(h, "uuid-A", "42"), start_gate_e::attach);
+}
+
 TEST(HostActionBlocker, OldPromptSwallowsTheNextLaunch) {
-  blocker_t b;
+  blocker_t b(488310);
   b.feed_old(k_kick_wait);
   b.feed_old("[2026-12-27 11:35:34] Game process removed: AppID 250820 \"x\", ProcID 16452 ");
   EXPECT_FALSE(b.tick(100000).has_value());  // 還沒送出啟動
-  b.feed(k_url, 488310, 1000);
+  b.feed(k_url, 1000);
   EXPECT_FALSE(b.tick(1000 + k_blocked_ms - 1).has_value());
   const auto p = b.tick(1000 + k_blocked_ms);
   ASSERT_TRUE(p.has_value());
@@ -514,45 +532,52 @@ TEST(HostActionBlocker, OldPromptSwallowsTheNextLaunch) {
 
 TEST(HostActionBlocker, CancelledPromptDoesNotCount) {
   // 按取消時 Steam 不寫任何一行；下一次啟動 Steam 有反應，就不是被擋住
-  blocker_t b;
+  blocker_t b(488310);
   b.feed_old(k_kick_wait);
-  b.feed(k_url, 488310, 0);
-  b.feed("[2026-12-27 11:36:57] GameAction [AppID 488310, ActionID 104] : LaunchApp changed task to CheckShaderDepotManifest with \"\"", 488310, 100);
+  b.feed(k_url, 0);
+  b.feed("[2026-12-27 11:36:57] GameAction [AppID 488310, ActionID 104] : LaunchApp changed task to CheckShaderDepotManifest with \"\"", 100);
   EXPECT_FALSE(b.tick(60000).has_value());
 }
 
 TEST(HostActionBlocker, OnlyRealUnansweredPrompts) {
   {  // 回答過了
-    blocker_t b;
+    blocker_t b(488310);
     b.feed_old(k_eula[1]);
     b.feed_old(k_eula[2]);
-    b.feed(k_url, 488310, 0);
+    b.feed(k_url, 0);
     EXPECT_FALSE(b.tick(60000).has_value());
   }
   {  // Steam 重開過
-    blocker_t b;
+    blocker_t b(488310);
     b.feed_old(k_kick_wait);
     b.feed_old("[2026-12-27 11:36:00] Client version: 1766000000");
-    b.feed(k_url, 488310, 0);
+    b.feed(k_url, 0);
     EXPECT_FALSE(b.tick(60000).has_value());
   }
   {  // Steam 自己在跑的步驟不是對話框
-    blocker_t b;
+    blocker_t b(488310);
     b.feed_old("GameAction [AppID 488310, ActionID 5] : LaunchApp waiting for user response to ProcessingShaderCache \"\"");
-    b.feed(k_url, 488310, 0);
+    b.feed(k_url, 0);
     EXPECT_FALSE(b.tick(60000).has_value());
   }
   {  // 沒有對話框、只是 Steam 慢
-    blocker_t b;
-    b.feed(k_url, 488310, 0);
+    blocker_t b(488310);
+    b.feed(k_url, 0);
     EXPECT_FALSE(b.tick(60000).has_value());
   }
-  {  // 別款遊戲的對話框一樣會擋；網址要是這一款的
-    blocker_t b;
-    b.feed_old("GameAction [AppID 1135230, ActionID 5] : LaunchApp waiting for user response to ShowEula \"\"");
-    b.feed("[2026-12-27 11:36:57] ExecuteSteamURL: \"steam://launch/4883101/VR\"", 488310, 0);
+  {  // 別款遊戲在等不算（2026-12-21 真實情況：Steam 照常處理另一款）；別款之後的行也不會蓋掉這一款還在等的事實
+    blocker_t b(488310);
+    b.feed_old("GameAction [AppID 805550, ActionID 195] : LaunchApp waiting for user response to KickingOtherSession \"x\"");
+    b.feed(k_url, 0);
     EXPECT_FALSE(b.tick(60000).has_value());
-    b.feed("[2026-12-27 11:36:57] ExecuteSteamURL: \"steam://rungameid/488310\"", 488310, 0);
+  }
+  {
+    blocker_t b(488310);
+    b.feed_old(k_kick_wait);
+    b.feed_old("GameAction [AppID 1135230, ActionID 104] : LaunchApp changed task to Completed with \"\"");
+    b.feed("[2026-12-27 11:36:57] ExecuteSteamURL: \"steam://launch/4883101/VR\"", 0);  // 網址要是這一款的
+    EXPECT_FALSE(b.tick(60000).has_value());
+    b.feed("[2026-12-27 11:36:57] ExecuteSteamURL: \"steam://rungameid/488310\"", 0);
     EXPECT_TRUE(b.tick(60000).has_value());
   }
 }

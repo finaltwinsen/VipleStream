@@ -27,6 +27,7 @@ struct Status {
     QString appName;
     QString task;           // Steam 的步驟名稱，原樣（例：ShowEula）
     int seconds = -1;       // HOLD 已經多久；沒有＝-1
+    bool noDialog = false;  // 主機桌面上沒有對話框可以回答（同一個 Steam 帳號正在別台裝置上玩）；舊主機沒有這一欄
 };
 
 struct Target {

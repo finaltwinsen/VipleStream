@@ -1646,6 +1646,41 @@ namespace vr {
       return r.running ? r.raw_id : 0;
     }
 
+    uint32_t steam_any_game_running() {
+      constexpr uint32_t k_unknown = UINT32_MAX;
+      const auto u = console_user();
+      if (!u) {
+        return k_unknown;
+      }
+      const std::wstring apps = u->sid + L"\\Software\\Valve\\Steam\\Apps";
+      HKEY key = nullptr;
+      if (RegOpenKeyExW(HKEY_USERS, apps.c_str(), 0, KEY_READ, &key) != ERROR_SUCCESS) {
+        return k_unknown;
+      }
+      uint32_t found = 0;
+      for (DWORD i = 0; found == 0; ++i) {
+        wchar_t name[64] {};
+        DWORD len = ARRAYSIZE(name);
+        const LSTATUS st = RegEnumKeyExW(key, i, name, &len, nullptr, nullptr, nullptr, nullptr);
+        if (st == ERROR_NO_MORE_ITEMS) {
+          break;
+        }
+        if (st == ERROR_MORE_DATA) {
+          continue;  // 不是 AppID（最多 10 位數）
+        }
+        if (st != ERROR_SUCCESS) {
+          found = k_unknown;
+          break;
+        }
+        const auto id = static_cast<uint32_t>(std::wcstoul(name, nullptr, 10));
+        if (id != 0 && id != k_steamvr_app_id && reg_dword(HKEY_USERS, apps + L"\\" + name, L"Running").value_or(0) != 0) {
+          found = id;
+        }
+      }
+      RegCloseKey(key);
+      return found;
+    }
+
     bool launch_steamvr() {
       if (!console_user_present()) {
         return false;

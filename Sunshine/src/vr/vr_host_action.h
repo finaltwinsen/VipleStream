@@ -469,9 +469,10 @@ namespace vr::host_action {
   constexpr std::streamoff k_blocker_seed_bytes = 1024 * 1024;
 
   /**
-   * @brief §VR-HOLD-OLD-PROMPT（2026-12-27）：先前某一次啟動的對話框還開在主機桌面上沒人回答時，Steam 對之後的啟動
+   * @brief §VR-HOLD-OLD-PROMPT（2026-12-27）：同一款遊戲先前某一次啟動還在等使用者回答時，Steam 對它之後的啟動
    *        只寫 `ExecuteSteamURL`，不寫任何 GameAction，也不開遊戲。只從送出啟動之後讀起就看不到原因：SteamVR 路徑停在
    *        等待畫面、一卡一眼路徑等滿 90 秒（實例：KickingOtherSession，同一個帳號正在別台裝置上玩）。
+   *        別款遊戲不受影響（2026-12-21：一款停在 KickingOtherSession，兩分鐘後開另一款 Steam 照常處理），所以只看這一款。
    *
    * 使用者在對話框按取消時 Steam 什麼都不寫，光看 log 分不出「還開著」與「取消了」；所以要三件事同時成立才算擋住：
    * 有沒回答的對話框、Steam 收到了這一次的網址、之後 k_blocked_ms 內沒有任何 GameAction。
@@ -479,10 +480,13 @@ namespace vr::host_action {
   class blocker_t {
   public:
     struct prompt_t {
-      uint32_t appid = 0;
       uint32_t action = 0;
       std::string task;
     };
+
+    explicit blocker_t(uint32_t appid = 0):
+        appid_(appid) {
+    }
 
     /// 啟動之前已經寫在 log 裡的行
     void feed_old(std::string_view line) {
@@ -490,10 +494,10 @@ namespace vr::host_action {
     }
 
     /// 送出啟動之後新寫入的行
-    void feed(std::string_view line, uint32_t launch_appid, int64_t now_ms) {
+    void feed(std::string_view line, int64_t now_ms) {
       if (track(line)) {
-        url_ms_.reset();  // Steam 有在處理啟動：沒有被擋住
-      } else if (is_launch_url(line, launch_appid)) {
+        url_ms_.reset();  // Steam 有在處理這款遊戲的啟動：沒有被擋住
+      } else if (is_launch_url(line, appid_)) {
         url_ms_ = now_ms;
       }
     }
@@ -541,7 +545,7 @@ namespace vr::host_action {
     }
 
   private:
-    /// 回 true＝這一行是啟動的 GameAction
+    /// 回 true＝這一行是這款遊戲啟動的 GameAction
     bool track(std::string_view line) {
       const auto a = parse_line(line);
       if (!a) {
@@ -550,15 +554,19 @@ namespace vr::host_action {
         }
         return false;
       }
+      if (a->appid != appid_) {
+        return false;
+      }
       if (a->kind == line_kind_e::waiting && !(is_auto_task(a->task) && a->detail.empty())) {
-        prompt_ = prompt_t {a->appid, a->action, a->detail.empty() || !is_auto_task(a->task) ? a->task : a->task + "_" + a->detail};
+        prompt_ = prompt_t {a->action, a->detail.empty() || !is_auto_task(a->task) ? a->task : a->task + "_" + a->detail};
       } else {
-        // 同一次啟動往下走了，或 Steam 開始處理另一次啟動（舊的那個已經不擋路）
+        // 同一次啟動往下走了，或 Steam 又受理了一次這款遊戲的啟動（舊的那個已經不擋路）
         prompt_.reset();
       }
       return true;
     }
 
+    uint32_t appid_ = 0;
     std::optional<prompt_t> prompt_;
     std::optional<int64_t> url_ms_;
     bool told_ = false;
@@ -870,6 +878,12 @@ namespace vr::host_action {
     }
   }
 
+  /// 「同一個 Steam 帳號正在別台裝置上玩」。SteamVR 開著時 Steam 不開任何桌面視窗（2026-12-21、12-27 的 webhelper log），
+  /// 使用者在主機上沒有東西可以按；那邊的遊戲結束後，這款遊戲的啟動一樣一直不處理，直到 Steam 重開
+  inline bool is_session_conflict(std::string_view task) {
+    return task.starts_with("KickingOtherSession");
+  }
+
   /// /viplevrhold 回給呼叫者的內容
   struct hold_info_t {
     hold_state_e state = hold_state_e::none;
@@ -878,6 +892,7 @@ namespace vr::host_action {
     std::string app_name;
     std::string task;
     int64_t seconds = 0;  ///< HOLD 已經多久
+    bool no_dialog = false;  ///< 主機桌面上沒有對話框可以回答（見 is_session_conflict()）
   };
 
   /**
@@ -894,8 +909,12 @@ namespace vr::host_action {
       return state_ != hold_state_e::none;
     }
 
+    bool no_dialog() const {
+      return no_dialog_;
+    }
+
     /// none → waiting；已經在 waiting（同一次啟動又跳下一個對話框）只更新 task
-    void enter(std::string owner_uuid, std::string app_id, std::string steam_app_id, std::string app_name, std::string task, int64_t now_ms) {
+    void enter(std::string owner_uuid, std::string app_id, std::string steam_app_id, std::string app_name, std::string task, int64_t now_ms, bool steamvr = false) {
       if (state_ == hold_state_e::none) {
         owner_ = std::move(owner_uuid);
         app_id_ = std::move(app_id);
@@ -913,6 +932,7 @@ namespace vr::host_action {
         ready_ms_ = 0;
       }
       task_ = std::move(task);
+      no_dialog_ = steamvr && is_session_conflict(task_);
     }
 
     /// waiting → ready（遊戲接上）；不在 waiting 時回 false
@@ -1007,6 +1027,7 @@ namespace vr::host_action {
       i.steam_app_id = steam_app_id_;
       i.app_name = app_name_;
       i.task = task_;
+      i.no_dialog = no_dialog_;
       i.seconds = now_ms > since_ms_ ? (now_ms - since_ms_) / 1000 : 0;
       return i;
     }
@@ -1030,6 +1051,7 @@ namespace vr::host_action {
     int64_t ready_ms_ = 0;
     bool cancel_req_ = false;
     bool attached_ = false;
+    bool no_dialog_ = false;
   };
 
   /// 編排器 stop()：HOLD 期間頭盔結束 VR 串流（/cancel、斷線後的 terminate）不收掉 HOLD；server 關閉、自我測試照收
@@ -1041,13 +1063,19 @@ namespace vr::host_action {
     normal,  ///< 沒有 HOLD：照原本的 start()
     attach,  ///< ready 中、同一個頭盔、同一個 app：直接接上
     busy,  ///< HOLD 中（別的頭盔、別的 app、或還在 waiting）：VR 啟動回 busy
+    relaunch,  ///< waiting 中、同一個頭盔、同一個 app，而主機上沒有東西可以回答：收掉那一次、重新啟動
   };
 
   inline start_gate_e start_gate(const hold_t &h, const std::string &uuid, const std::string &app_id) {
     if (!h.active()) {
       return start_gate_e::normal;
     }
-    return h.can_attach(uuid, app_id) ? start_gate_e::attach : start_gate_e::busy;
+    if (h.can_attach(uuid, app_id)) {
+      return start_gate_e::attach;
+    }
+    // 頭盔上請使用者結束另一台的遊戲之後再開一次；這時回 busy 的話最久要等 HOLD 的 10 分鐘上限
+    return h.state() == hold_state_e::waiting && h.owned_by(uuid) && h.for_app(app_id) && h.no_dialog() ? start_gate_e::relaunch :
+                                                                                                                          start_gate_e::busy;
   }
 
   // ── log 讀取 ──────────────────────────────────────────────────────────────────

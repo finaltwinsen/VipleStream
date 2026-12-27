@@ -43,6 +43,8 @@ Steam 的 `logs/console_log.txt`（Linux `~/.local/share/Steam/logs/`、Windows 
    - 遊戲起來又自己結束 → 收場。
 4. 頭盔回來接：同一個頭盔對**同一個 app** 發 VR /launch（或 /resume）時，server 認出 ready 中的 HOLD，直接接上（不重開遊戲、不重切設定檔），
    進 ACTIVE。協商參數以新的 /launch 為準；遊戲已開著改不了的（每眼尺寸等）照現有「接回執行中遊戲」的規則。
+   例外（2026-12-27）：SteamVR 開著、等的是 `KickingOtherSession`（同一個 Steam 帳號正在別台裝置上玩）時，主機桌面上沒有對話框可以回答（`<nodialog>1`）。頭盔不自動切桌面，
+   只說明原因；同一個頭盔在 waiting 中再開同一款會取代那一次重新啟動，不回 busy。細節見 `docs/log_tags.md` 的 §VR-HOLD-OLD-PROMPT。
 5. 每一步 `[VIPLE-VR-HOLD]` log：進入（task、appid）、頭盔離開、桌面串流開始、continues、runtime 連上（ready）、接回、取消、逾時。
 
 ## 4. 查詢與取消（HTTPS、需要配對，nvhttp）
@@ -57,6 +59,7 @@ Steam 的 `logs/console_log.txt`（Linux `~/.local/share/Steam/logs/`、Windows 
   <appname>Eleven Table Tennis</appname>
   <task>ShowEula</task>                <!-- 偵測到的 Steam 步驟名稱，原樣 -->
   <seconds>37</seconds>                <!-- HOLD 已經多久 -->
+  <nodialog>0</nodialog>              <!-- 1：主機桌面上沒有對話框可以回答（2.1.214 起） -->
 </root>
 ```
 

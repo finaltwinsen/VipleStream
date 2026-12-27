@@ -23,6 +23,7 @@ class HostActionFlow : public QObject
     Q_PROPERTY(int stage READ stage NOTIFY changed)
     Q_PROPERTY(QString appName READ appName NOTIFY changed)
     Q_PROPERTY(QString taskText READ taskText NOTIFY changed)
+    Q_PROPERTY(bool accountInUse READ accountInUse NOTIFY changed)
     Q_PROPERTY(int countdown READ countdown NOTIFY changed)
 
 public:
@@ -40,6 +41,8 @@ public:
     QString appName() const { return m_AppName; }
     // 依 Steam 的步驟名稱給使用者看的說明（ShowEula＝授權合約，其他給通用說明）
     QString taskText() const;
+    // 同一個 Steam 帳號正在別台裝置上玩，而且主機桌面上沒有對話框可以按（主機說的）
+    bool accountInUse() const { return m_NoDialog; }
     int countdown() const { return m_Countdown; }
 
     // 開始（VR 串流已經因為 code 24 結束）。target＝這台主機的 HTTPS 位址（查詢與取消用；無效時照走，只是查不到）
@@ -54,7 +57,10 @@ public:
     Q_INVOKABLE void cancel();
     Q_INVOKABLE void openDesktopNow();   // 跳過倒數，或 StillWaiting 時再開一次桌面
 
+    Q_INVOKABLE void startAgain();       // accountInUse：使用者結束另一台的遊戲之後再開一次（主機會取代還在等的那一次）
+
     static constexpr int kCountdownSec = 3;
+    static constexpr int kPollMs = 3000;
 
 signals:
     void changed();
@@ -64,7 +70,7 @@ signals:
 private:
     explicit HostActionFlow(QObject* parent = nullptr);
     void setStage(Stage s, const char* why);
-    // purpose：0＝開始時拿 task、1＝桌面結束後決定下一步、2＝取消
+    // purpose：0＝開始時拿 task、1＝桌面結束後決定下一步、2＝取消、3＝面板停在 StillWaiting 時定時問
     void queryAsync(int purpose);
     void onQueryResult(const VrHostHold::Status& st, int purpose, int generation);
 
@@ -74,6 +80,11 @@ private:
     int m_Countdown = 0;
     bool m_Ready = false;
     VrHostHold::Target m_Target;
+    bool m_NoDialog = false;
+    int m_FirstQueryLeft = 0;     // 第一次查詢（失敗重試一次）還有幾次可以送；結果回來前倒數不開桌面
+    bool m_FirstQueryBusy = false;
+    bool m_PollBusy = false;
     QTimer* m_CountdownTimer = nullptr;
+    QTimer* m_PollTimer = nullptr;
     int m_Generation = 0;  // begin()／cancel() 一次加一：舊的查詢結果回來時不套用
 };

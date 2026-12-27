@@ -186,3 +186,28 @@ TEST(VrHoldStale, SteamGoneBeforeSignIn) {  // §STEAM-HUSK
   EXPECT_FALSE(g.update(8000, false));
   EXPECT_TRUE(g.update(8000 + vr::hold_stale::k_login_gone_ms, false));
 }
+
+TEST(VrHoldStale, RestartBeforeSteamVrOnlyWhenTheLaunchIsStuck) {  // §VR-HOLD-OLD-PROMPT
+  using vr::hold_stale::pre_restart_check_t;
+  using vr::hold_stale::should_restart_before_launch;
+  pre_restart_check_t ok;
+  ok.has_memory = ok.memory_fresh = ok.same_steam_instance = ok.prompt_in_log = ok.auto_login = true;
+  ok.no_window = true;
+  EXPECT_TRUE(should_restart_before_launch(ok));
+
+  auto c = ok;
+  c.no_window = false;  // 例：ShowEula。使用者可能已經在主機上按了取消（Steam 不寫 log）：沒看到真的被擋住就不動 Steam
+  EXPECT_FALSE(should_restart_before_launch(c));
+  c.swallowed = true;
+  EXPECT_TRUE(should_restart_before_launch(c));
+
+  for (bool pre_restart_check_t::*f : {&pre_restart_check_t::has_memory, &pre_restart_check_t::memory_fresh, &pre_restart_check_t::same_steam_instance,
+                                       &pre_restart_check_t::prompt_in_log, &pre_restart_check_t::auto_login}) {
+    c = ok;
+    c.*f = false;
+    EXPECT_FALSE(should_restart_before_launch(c));
+  }
+  c = ok;
+  c.other_game_running = true;
+  EXPECT_FALSE(should_restart_before_launch(c));
+}

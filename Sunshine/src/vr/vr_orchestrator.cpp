@@ -578,14 +578,74 @@ namespace vr::orchestrator {
 #endif
 
 #ifdef _WIN32
+    bool stop_requested();
+
     /// §VR-HOLD-STALE：記下放棄的對話框與當時的 Steam 行程識別；查不到 Steam 行程時不留無效記憶
-    void record_abandoned_dialog(const std::string &task, uint32_t appid) {
+    void record_abandoned_dialog(const std::string &task, uint32_t appid, bool swallowed = false, bool steamvr = false) {
       const auto sp = platform::steam_process_identity();
       if (sp.pid == 0 || sp.start_id == 0) {
         g_abandoned_dialog.reset();
         return;
       }
-      g_abandoned_dialog = ::vr::hold_stale::abandoned_dialog_t {task, now_ms(), appid, sp.pid, sp.start_id};
+      g_abandoned_dialog = ::vr::hold_stale::abandoned_dialog_t {task, now_ms(), appid, sp.pid, sp.start_id, swallowed, steamvr};
+    }
+
+    /// §VR-HOLD-OLD-PROMPT（SteamVR 路徑）：這款遊戲上一次的啟動還卡在 Steam 裡時，再送幾次都不會開。啟動 SteamVR 之前先把 Steam
+    /// 重開一次。每次卡住最多重開一次（記憶用掉就清掉）
+    bool launch_blocked_in_steam(uint32_t appid, const std::string &steam_root) {
+      if (!g_abandoned_dialog || appid == 0 || g_abandoned_dialog->appid != appid || steam_root.empty()) {
+        return false;
+      }
+      const auto &m = *g_abandoned_dialog;
+      const auto cur = platform::steam_process_identity();
+      host_action::blocker_t log(appid);
+      log.seed(std::filesystem::path(utf_utils::from_utf8(steam_root)) / L"logs" / L"console_log.txt");
+      ::vr::hold_stale::pre_restart_check_t c;
+      c.has_memory = true;
+      c.no_window = m.steamvr && host_action::is_session_conflict(m.task);
+      c.swallowed = m.swallowed;
+      c.memory_fresh = ::vr::hold_stale::is_memory_fresh(m.at_ms, now_ms());
+      c.same_steam_instance = ::vr::hold_stale::is_same_steam_instance(m.steam_pid, m.steam_start_id, cur.pid, cur.start_id);
+      c.prompt_in_log = log.prompt().has_value();
+      c.other_game_running = platform::steam_any_game_running() != 0;
+      c.auto_login = platform::steam_auto_login_configured();
+      const bool go = ::vr::hold_stale::should_restart_before_launch(c);
+      BOOST_LOG(info) << "[VIPLE-VR-HOLD] an earlier launch of this game was never answered (task=" << m.task << " swallowed=" << c.swallowed
+                      << " fresh=" << c.memory_fresh << " sameSteam=" << c.same_steam_instance << " stillInLog=" << c.prompt_in_log
+                      << " otherGame=" << c.other_game_running << " autoLogin=" << c.auto_login << ") - "
+                      << (go ? "the Steam client has to be restarted before SteamVR" : "not restarting Steam");
+      return go;
+    }
+
+    /// 回傳有沒有重開。關掉了就一定再開回來，中途收到停止要求也一樣（不能把使用者的 Steam 留在關閉狀態）
+    bool clear_blocked_launch(uint32_t appid, const std::string &steam_root) {
+      if (!launch_blocked_in_steam(appid, steam_root)) {
+        return false;
+      }
+      g_abandoned_dialog.reset();
+      // 不用 wait_for()：停止要求會讓它立刻返回，正在存檔的 Steam 就被強制結束了
+      const auto wait_gone = [](std::chrono::milliseconds limit, bool shorten_on_stop) {
+        const auto t0 = steady::now();
+        for (;;) {
+          if (!platform::steam_running() && !platform::process_running("steamwebhelper.exe")) {
+            return true;
+          }
+          const auto spent = steady::now() - t0;
+          if (spent >= limit || (shorten_on_stop && spent >= 5s && stop_requested())) {
+            return false;
+          }
+          std::this_thread::sleep_for(100ms);
+        }
+      };
+      const bool asked = platform::request_steam_shutdown();
+      if (!wait_gone(std::chrono::milliseconds(asked ? ::vr::hold_stale::k_graceful_shutdown_ms : 0), true)) {
+        const int killed = platform::kill_steam_processes();
+        BOOST_LOG(info) << "[VIPLE-VR-HOLD] force-closed " << killed << " Steam process(es) before restarting";
+        wait_gone(5s, false);
+      }
+      const bool started = platform::start_steam_silent();
+      BOOST_LOG(info) << "[VIPLE-VR-HOLD] restarted Steam client (started=" << started << ")";
+      return true;
     }
 #endif
 
@@ -771,9 +831,11 @@ namespace vr::orchestrator {
       std::string busy_task;
       steady::time_point last_busy_notice {};
       host_action::blocker_t blocker;  ///< §VR-HOLD-OLD-PROMPT：先前沒人回答、擋住這一次啟動的對話框
+      bool swallowed = false;  ///< 這一次啟動真的被它擋住了
 
       void begin(const std::filesystem::path &log, uint32_t app) {
-        blocker = {};
+        blocker = host_action::blocker_t(app);
+        swallowed = false;
         blocker.seed(log);
         tail = host_action::tail_reader_t(log);
         tail.open_at_end();
@@ -856,7 +918,7 @@ namespace vr::orchestrator {
           } else if (!ga && host_action::is_steam_start_line(line)) {
             track.note_steam_restart();
           }
-          blocker.feed(line, appid, t);
+          blocker.feed(line, t);
           auto ev = det->feed(line, t);
           if (ev.kind != host_action::event_t::kind_e::none) {
             out.push_back(std::move(ev));
@@ -870,8 +932,9 @@ namespace vr::orchestrator {
           out.push_back(std::move(ev));
         }
         if (const auto b = blocker.tick(t)) {
-          BOOST_LOG(warning) << "[VIPLE-VR-HOLD] Steam ignored this launch: a dialog from an earlier launch is still open on the host (task="
-                             << b->task << " appid=" << b->appid << ")";
+          swallowed = true;
+          BOOST_LOG(warning) << "[VIPLE-VR-HOLD] Steam ignored this launch: an earlier launch of this game is still waiting for the user (task="
+                             << b->task << " appid=" << appid << ")";
           out.push_back(det->adopt(b->task, b->action, t));
         }
         // §VR-STEAM-BUSY：初次偵測到忙碌就立刻推一次；忙的期間每 30 秒再推一次，忙完就清掉停止重送
@@ -1274,7 +1337,7 @@ namespace vr::orchestrator {
 
     /// 進 HOLD（或 HOLD 中又跳下一個對話框）並推 STATE ERROR code 24 給這一場的頭盔。沒有配對身分（認不出是哪個頭盔，
     /// 查不到也接不回）就不 HOLD、照原本的流程等到逾時。回傳有沒有在 HOLD 中
-    bool hold_enter(const job_t &job, const std::string &task) {
+    bool hold_enter(const job_t &job, const std::string &task, bool steamvr = false) {
       if (job.neg.owner_uuid.empty()) {
         BOOST_LOG(warning) << "[VIPLE-VR-HOLD] Steam is waiting for the user on the host (task=" << task << " appid=" << job.app.steam_app_id
                            << ") but this session has no paired identity - not holding";
@@ -1284,7 +1347,7 @@ namespace vr::orchestrator {
       {
         std::lock_guard lk(g_hold_mtx);
         first = !g_hold.active();
-        g_hold.enter(job.neg.owner_uuid, job.app.app_id, job.app.steam_app_id, job.app.name, task, now_ms());
+        g_hold.enter(job.neg.owner_uuid, job.app.app_id, job.app.steam_app_id, job.app.name, task, now_ms(), steamvr);
       }
       BOOST_LOG(warning) << "[VIPLE-VR-HOLD] " << (first ? "enter" : "next dialog") << ": Steam is waiting for the user on the host (task=" << task
                          << " appid=" << job.app.steam_app_id << " app=\"" << job.app.name << "\") - asking the headset to switch to the host desktop";
@@ -3336,7 +3399,10 @@ namespace vr::orchestrator {
                     BOOST_LOG(info) << "[VIPLE-VR-HOLD] the Steam client was restarted since the unanswered dialog (" << prev_task
                                     << ") - nothing to recover";
                   } else {
-                    const uint32_t running_app = platform::steam_running_app_id();
+                    uint32_t running_app = platform::steam_running_app_id();
+                    if (running_app == 0) {
+                      running_app = platform::steam_any_game_running();  // RunningAppID 會跳走，再逐一看一次
+                    }
                     rc.other_game_running = running_app != 0;
                     if (rc.other_game_running) {
                       stale_other_game_blocked = true;
@@ -4914,6 +4980,14 @@ namespace vr::orchestrator {
                 restart = true;
                 break;
             }
+#ifdef _WIN32
+            // §VR-HOLD-OLD-PROMPT：要先重開 Steam 才啟動得了時不沿用 SteamVR（它是 Steam 帶起來的，Steam 只能在它之前重開）
+            if (!restart && !game_running && launch_blocked_in_steam((uint32_t) std::strtoul(job.app.steam_app_id.c_str(), nullptr, 10), env.steam_root)) {
+              restart = true;
+              rearm = rearm_idle = false;
+              reuse = "steam-blocked";
+            }
+#endif
             if (clean || oi.idle_rearm_failed) {
               BOOST_LOG(info) << "[VIPLE-VR-ORCH] reuse-idle check: standbyAgeMs=" << age << " failedBefore=" << (oi.idle_rearm_failed ? 1 : 0)
                               << " game=" << (game_running ? 1 : 0) << " presenting=" << (bs.hmd_presenting ? 1 : 0) << " differs=" << (differs ? 1 : 0)
@@ -5097,7 +5171,17 @@ namespace vr::orchestrator {
             // 更會停在登入畫面（實測：使用者為了換帳號登出後沒登回來）——以前一律等 60 s 才回 STEAM_NOT_LOGGED_IN。
             // 沒登入又沒記住帳號就立刻失敗（頭盔裡的人也沒辦法登入）；有記住帳號但 Steam 沒在跑就先以使用者身分啟動。
             bool steam_started_here = false;
-            if (!platform::steam_logged_in()) {
+#ifdef _WIN32
+            const bool steam_reopened = clear_blocked_launch((uint32_t) std::strtoul(job.app.steam_app_id.c_str(), nullptr, 10), env.steam_root);
+            steam_started_here = steam_reopened;
+#else
+            constexpr bool steam_reopened = false;
+#endif
+            // 強制結束的 Steam 會把「已登入」留在登錄裡：剛重開過就連行程一起核對
+            const auto signed_in = [steam_reopened]() {
+              return steam_reopened ? platform::steam_active_ready() : platform::steam_logged_in();
+            };
+            if (!steam_reopened && !platform::steam_logged_in()) {
               if (!platform::steam_auto_login_configured()) {
                 step("launch-steamvr", false, "steam not signed in (no saved login)", t0);
                 return fail(VIPLE_VR_STATE_CODE_STEAM_NOT_LOGGED_IN, "steam not signed in and no saved login");
@@ -5123,21 +5207,21 @@ namespace vr::orchestrator {
               wait_for(std::chrono::milliseconds(::vr::hold_stale::k_login_retry_ms), [&]() {
                 const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
                 steam_gone = gone.update(now_ms, platform::steam_running());
-                return steam_gone || platform::steam_logged_in();
+                return steam_gone || signed_in();
               });
             }
-            if (steam_started_here && !stop_requested() && !platform::steam_logged_in() && (steam_gone || platform::steam_ui_loaded())) {
+            if (steam_started_here && !stop_requested() && !signed_in() && (steam_gone || platform::steam_ui_loaded())) {
               const int killed = platform::kill_steam_processes();
               wait_for(5s, []() {
                 return !platform::steam_running();
               });
-              const bool started = !stop_requested() && platform::start_steam_silent();
+              const bool started = (steam_reopened || !stop_requested()) && platform::start_steam_silent();
               BOOST_LOG(warning) << "[VIPLE-STEAM-HUSK] Steam " << (steam_gone ? "closed by itself before signing in" : "did not start signing in")
                                  << " - restarted it once (ended " << killed << ", started=" << started << ")";
             }
             // Steam 沒登入時同一個 URL 會啟動 Steam；等 60 s 的 ActiveUser
-            if (!platform::steam_logged_in() && !wait_for(60s, []() {
-                  return platform::steam_logged_in();
+            if (!signed_in() && !wait_for(60s, [&]() {
+                  return signed_in();
                 })) {
               if (stop_requested()) {
                 return;
@@ -5360,7 +5444,7 @@ namespace vr::orchestrator {
       // 不只逾時與取消：主機上關掉 SteamVR（driver 斷線）等任何一條離開的路，對話框都還留在主機桌面上
       const auto note_unanswered = util::fail_guard([&]() {
         if (!steamvr_game_connected && !steamvr_seen_dialog.empty()) {
-          record_abandoned_dialog(steamvr_seen_dialog, compat_appid);
+          record_abandoned_dialog(steamvr_seen_dialog, compat_appid, watch.swallowed, true);
         }
       });
 #endif
@@ -5504,7 +5588,7 @@ namespace vr::orchestrator {
 #ifdef _WIN32
               steamvr_seen_dialog = ev.task;
 #endif
-              holding = hold_enter(job, ev.task) || holding;
+              holding = hold_enter(job, ev.task, true) || holding;
             } else if (ev.kind == host_action::event_t::kind_e::user_responded) {
 #ifdef _WIN32
               steamvr_seen_dialog.clear();
@@ -6317,6 +6401,7 @@ namespace vr::orchestrator {
     // §VR-HOST-ACTION（規格第 3.4 節）：HOLD 中只接受「同一個頭盔、同一個 app、而且已經 ready」——直接接上，
     // 不重開遊戲、不重切設定檔。其他 VR 啟動一律 busy（HOLD 還在等主機上的使用者，或是別人的）。
     bool hold_attach = false;
+    bool relaunch = false;
     {
       std::lock_guard hl(g_hold_mtx);
       switch (host_action::start_gate(g_hold, neg.owner_uuid, app.app_id)) {
@@ -6338,7 +6423,22 @@ namespace vr::orchestrator {
           // 中途 decide_start 回 busy／等待逾時或伺服器正在關閉時 HOLD 仍然留著等頭盔重試
           hold_attach = true;
           break;
+        case host_action::start_gate_e::relaunch:
+          relaunch = true;
+          break;
       }
+    }
+    if (relaunch) {
+      // §VR-HOLD-OLD-PROMPT：當成使用者結束了那一次；下面照 §VR-RELAUNCH 等它收完再接手
+      BOOST_LOG(info) << "[VIPLE-VR-HOLD] the same headset started the game again and there is nothing to answer on the host - replacing the waiting launch";
+      {
+        std::lock_guard lk(g_mtx);
+        if (g_in_session) {
+          g_stop_req = true;
+        }
+      }
+      hold_clear("started again");
+      g_cv.notify_all();
     }
     // 上一個 HOLD 結束時要求的「立刻關 SteamVR」只給那一次的收場用，不帶到這一場的結束
     g_hold_release_now.store(false);

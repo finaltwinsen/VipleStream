@@ -184,6 +184,10 @@ namespace vr::platform {
     return 0;
   }
 
+  uint32_t steam_any_game_running() {
+    return 0;
+  }
+
   bool launch_steamvr() {
     return false;
   }

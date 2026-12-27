@@ -54,6 +54,7 @@ Status parse(const QString& xml)
     bool ok = false;
     const int sec = NvHTTP::getXmlString(xml, QStringLiteral("seconds")).trimmed().toInt(&ok);
     s.seconds = ok ? sec : -1;
+    s.noDialog = NvHTTP::getXmlString(xml, QStringLiteral("nodialog")).trimmed() == QLatin1String("1");
     return s;
 }
 

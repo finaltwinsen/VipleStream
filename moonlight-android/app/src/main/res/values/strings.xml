@@ -179,7 +179,7 @@
     <string name="vr_openxr_runtime_other">The OpenXR runtime on the host is not SteamVR. Some VR games may not start.</string>
     <string name="vr_game_crashed">The VR game on the host closed unexpectedly.</string>
     <string name="vr_game_stuck_closed">The VR game on the host did not close properly, so it was closed for you.</string>
-    <string name="vr_host_action_required">The game is waiting for a dialog on the host (for example a license agreement). Accept it on the host desktop, then start the game again.</string>
+    <string name="vr_host_action_required">The game is waiting for a dialog on the host (for example a license agreement). Accept it on the host desktop, then start the game again. If there is no dialog there, the same Steam account is playing a game on another device: quit that game first.</string>
     <string name="vr_dual_gpu_failed">The second graphics card on the host stopped responding, so the session ended. The next session of this game uses one graphics card.</string>
     <!-- §VR-NOTICE：host 的 0x0A NOTICE（code／reason 對應 VipleVr.h、Qt session.cpp 與 xrstatuspanel.cpp）。 -->
     <string name="vr_notice_pad_on_auto">This game doesn\'t use VR controllers - switched to Xbox controller mode</string>

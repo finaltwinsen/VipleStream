@@ -5041,6 +5041,7 @@ namespace nvhttp {
     tree.put("root.appname", hold.app_name);
     tree.put("root.task", hold.task);
     tree.put("root.seconds", hold.seconds);
+    tree.put("root.nodialog", hold.no_dialog ? 1 : 0);
     media_xml_reply(response, tree);
   }
 

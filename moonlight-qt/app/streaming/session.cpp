@@ -2091,7 +2091,9 @@ QString Session::vrServerErrorText(unsigned code) const
     case VIPLE_VR_STATE_CODE_HOST_ACTION_REQUIRED:
         // §VR-HOST-ACTION：平面視窗版不自動切桌面，只說明
         return tr("Steam on %1 is waiting for you to respond to a dialog on the host (for example a license agreement). "
-                  "Respond to it on the host, then try again.").arg(host);
+                  "Respond to it on the host, then try again.").arg(host)
+               + QStringLiteral(" ")
+               + tr("If there is no dialog on the host, the same Steam account is playing a game on another device: quit that game, then try again.");
     case VIPLE_VR_STATE_CODE_DUAL_GPU_FAILED:
         // §VR-DUALGPU B5：一卡一眼場次中第二張顯示卡出錯，host 收掉了這一場。§DUAL-RULES（2.1.28）：下一場用幾張卡看使用者的設定
         //（「啟用」每場都再用兩張），不可以說「下次會用一張」
