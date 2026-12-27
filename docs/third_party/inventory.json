@@ -519,11 +519,11 @@
         "fork_note": "我們的 fork（網址見 repo 根目錄 .gitmodules）",
         "fork_branch": "viplestream-main-1225"
       },
-      "version": "fork 1f2c11e2；與上游的 merge-base 55c3553（2026-12-22）",
+      "version": "fork a24718b7；與上游的 merge-base 55c3553（2026-12-22）",
       "base_commit": "55c3553324cec2a93c5910957b9fd1bc03e49f60",
-      "fork_commit": "1f2c11e20b223aca76a2d69b87ce038ef5d7e518",
+      "fork_commit": "a24718b746f48b7ddbb56b901dc22e587d9c51bb",
       "match": {
-        "status": "fork：merge-base 之後 11 個本地 commit"
+        "status": "fork：merge-base 之後 12 個本地 commit"
       },
       "provenance": "gitlink（Android 是由 build_picoquic_android.sh 從同一 fork 建出、提交進 repo 的 .a）",
       "license": "MIT",

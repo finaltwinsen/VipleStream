@@ -1,5 +1,5 @@
 diff --git a/picoquic/bbr.c b/picoquic/bbr.c
-index ca759628..d2062ccd 100644
+index ca759628..0656f110 100644
 --- a/picoquic/bbr.c
 +++ b/picoquic/bbr.c
 @@ -96,11 +96,23 @@ typedef enum {
@@ -28,7 +28,17 @@ index ca759628..d2062ccd 100644
  
  #define BBRMaxBwFilterLen 2 /* record bw_max for previous cycle and for this one */
  #define BBRExtraAckedFilterLen 10 /* to compute the extra acked parameter */
-@@ -699,11 +711,14 @@ static void picoquic_bbr_delete(picoquic_path_t* path_x)
+@@ -303,6 +315,9 @@ typedef struct st_picoquic_bbr_state_t {
+     bbr_exp exp_flags;
+ #endif
+     bbr_pre_reset_t pre_reset;
++
++    /* Time at which the current Drain phase began, 0 when not draining. */
++    uint64_t drain_stamp;
+ } picoquic_bbr_state_t;
+ 
+ /* BBR v3 assumes that there is state associated with the acknowledgements.
+@@ -699,11 +714,14 @@ static void picoquic_bbr_delete(picoquic_path_t* path_x)
  static void BBRModulateCwndForRecovery(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path_x, bbr_per_ack_state_t * rs)
  {
      if (rs->newly_lost > 0) {
@@ -45,7 +55,52 @@ index ca759628..d2062ccd 100644
          }
      }
      if (bbr_state->packet_conservation && path_x->cwin < (path_x->bytes_in_transit + rs->newly_acked)) {
-@@ -822,6 +837,13 @@ static void BBROnEnterFastRecovery(picoquic_bbr_state_t* bbr_state, picoquic_pat
+@@ -757,6 +775,36 @@ static void BBRBoundCwndForProbeRTT(picoquic_bbr_state_t* bbr_state, picoquic_pa
+     }
+ }
+ 
++/* Drain keeps the Startup cwnd gain and relies on pacing alone to empty the queue.
++ * On a link that delivers in bursts, or when the pacing rate is held at its floor,
++ * the sender can refill the queue as fast as it empties, so bytes in transit never
++ * fall to the BDP and the connection stays in Drain with seconds of queue.
++ * If Drain has not completed after this delay, bound the cwnd to the BDP: that is
++ * the exit condition of Drain, so the bound ends by itself. An ordinary Drain ends
++ * within a few RTT and is not affected.
++ */
++#define BBRDrainStuckDelay 2000000 /* 2 seconds */
++
++static void BBRBoundCwndForDrain(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path_x)
++{
++    uint64_t current_time;
++
++    if (bbr_state->state != picoquic_bbr_alg_drain) {
++        bbr_state->drain_stamp = 0;
++        return;
++    }
++    current_time = picoquic_get_quic_time(path_x->cnx->quic);
++    if (bbr_state->drain_stamp == 0) {
++        bbr_state->drain_stamp = current_time;
++    }
++    else if (current_time - bbr_state->drain_stamp > BBRDrainStuckDelay) {
++        uint64_t cap = BBRInflightWithBw(bbr_state, path_x, 1.0, bbr_state->bw);
++        if (path_x->cwin > cap) {
++            path_x->cwin = cap;
++        }
++    }
++}
++
+ static void BBRSetCwnd(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path_x, bbr_per_ack_state_t * rs)
+ {
+     BBRUpdateMaxInflight(bbr_state, path_x);
+@@ -781,6 +829,7 @@ static void BBRSetCwnd(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path_x,
+     }
+     BBRBoundCwndForProbeRTT(bbr_state, path_x);
+     BBRBoundCwndForModel(bbr_state, path_x);
++    BBRBoundCwndForDrain(bbr_state, path_x);
+ }
+ 
+ 
+@@ -822,6 +871,13 @@ static void BBROnEnterFastRecovery(picoquic_bbr_state_t* bbr_state, picoquic_pat
          additional_cwnd = rs->newly_acked;
      }
      path_x->cwin = path_x->bytes_in_transit + additional_cwnd;
@@ -59,7 +114,7 @@ index ca759628..d2062ccd 100644
      bbr_state->recovery_packet_number = picoquic_cc_get_sequence_number(path_x->cnx, path_x);
      bbr_state->packet_conservation = 1;
      bbr_state->is_in_recovery = 1;
-@@ -842,6 +864,13 @@ static void BBREnterLostFeedback(picoquic_bbr_state_t* bbr_state, picoquic_path_
+@@ -842,6 +898,13 @@ static void BBREnterLostFeedback(picoquic_bbr_state_t* bbr_state, picoquic_path_
          /* setting the congestion window to exactly the bytes in transit, thus
           * preventing any further transmission until the condition is lifted */
          path_x->cwin = path_x->bytes_in_transit;
@@ -73,7 +128,7 @@ index ca759628..d2062ccd 100644
          bbr_state->is_handling_lost_feedback = 1;
      }
  }
-@@ -875,6 +904,15 @@ static void BBROnEnterRTO(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path
+@@ -875,6 +938,15 @@ static void BBROnEnterRTO(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path
              }
          }
          path_x->cwin = path_x->bytes_in_transit + path_x->send_mtu;
@@ -89,7 +144,7 @@ index ca759628..d2062ccd 100644
          bbr_state->recovery_packet_number = lost_packet_number;
          bbr_state->is_pto_recovery = 1;
          bbr_state->recovery_delivered = path_x->delivered;
-@@ -1026,6 +1064,15 @@ static void BBRSetPacingRateWithGain(picoquic_bbr_state_t* bbr_state, double pac
+@@ -1026,6 +1098,15 @@ static void BBRSetPacingRateWithGain(picoquic_bbr_state_t* bbr_state, double pac
      if (bbr_state->filled_pipe || rate > bbr_state->pacing_rate) {
          bbr_state->pacing_rate = rate;
      }
@@ -105,7 +160,7 @@ index ca759628..d2062ccd 100644
  }
  
  static void  BBRSetPacingRate(picoquic_bbr_state_t* bbr_state)
-@@ -1136,7 +1183,11 @@ static void BBRAdaptLowerBoundsFromCongestion(picoquic_bbr_state_t* bbr_state, p
+@@ -1136,7 +1217,11 @@ static void BBRAdaptLowerBoundsFromCongestion(picoquic_bbr_state_t* bbr_state, p
  static void  BBRUpdateCongestionSignals(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path_x, bbr_per_ack_state_t * rs)
  {
      BBRUpdateMaxBw(bbr_state, path_x, rs);
@@ -118,7 +173,7 @@ index ca759628..d2062ccd 100644
          bbr_state->loss_in_round = 1;
      }
  #ifdef RTTJitterBufferAdapt
-@@ -1159,6 +1210,30 @@ static void BBRResetLowerBounds(picoquic_bbr_state_t* bbr_state)
+@@ -1159,6 +1244,30 @@ static void BBRResetLowerBounds(picoquic_bbr_state_t* bbr_state)
      bbr_state->bw_lo = UINT64_MAX;
      bbr_state->inflight_lo = UINT64_MAX;
  }
@@ -149,7 +204,7 @@ index ca759628..d2062ccd 100644
          
  static void  BBRBoundBWForModel(picoquic_bbr_state_t* bbr_state) {
      /* set bw = min(max_bw, bw_lo)  */
-@@ -2264,8 +2339,10 @@ static void BBRUpdatePtoRecoveryOnRepeatLoss(picoquic_bbr_state_t* bbr_state, pi
+@@ -2264,8 +2373,10 @@ static void BBRUpdatePtoRecoveryOnRepeatLoss(picoquic_bbr_state_t* bbr_state, pi
      if (path_x->nb_retransmit >= 1 && bbr_state->is_in_recovery && bbr_state->is_pto_recovery) {
          if (path_x->cwin > newly_lost) {
              path_x->cwin -= newly_lost;

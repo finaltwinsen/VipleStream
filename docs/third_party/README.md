@@ -179,7 +179,7 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
 | qmdnsengine | `b7a5a9f` | 8 檔修改 | [patch](patches/qt-qmdnsengine.patch)：計時器；解析器的位移與名稱長度界限；快取的過濾與筆數上限、查詢頻率上限；回移上游 `0bbe56e` |
 | h264bitstream | `34f3c58` | 1 檔修改（另 5 檔只差換行） | [patch](patches/qt-h264bitstream.patch)：越界寫入 |
 | NvVideoParser | vk_video_samples `71bcdee` | 目錄重排；23／32 檔相同、7 檔修改 | [patch](patches/qt-nvvideoparser.patch) |
-| picoquic（gitlink） | merge-base `55c3553` | fork 多 11 個 commit | [patch](patches/picoquic.patch) |
+| picoquic（gitlink） | merge-base `55c3553` | fork 多 12 個 commit | [patch](patches/picoquic.patch) |
 | flatpak-builder-tools、kde-protocols、Vulkan 標頭（libs 內） | 見 inventory | 子集，完全相同 | 無 |
 
 **對不上單一上游基底的**：
@@ -225,7 +225,7 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
 | 0 | `headset-kde-runtime` | system | runtime-version 6.11 | HS | Flathub runtime | QtWebEngine（Chromium）載入任意網站，且 manifest 設了 QTWEB… |
 | 0 | `headset-libplacebo` | fetch | v7.387.0＋libplacebo-no-map-imported-dmabuf-… | HS | Flatpak manifest 以完整 comm… | 處理解碼後的影像，影片模式的來源是網際網路上的任意影片 |
 | 0 | `nlohmann-json` | fetch | v3.11.3 @9cca280 | S-W S-L | URL＋MD5 | self_update.cpp 以 SYSTEM 解析 GitHub API 的回應；也解析 … |
-| 0 | `picoquic` | gitlink | fork 1f2c11e2；與上游的 merge-base 55c3553 | S-W S-L C-W C-L And HS | gitlink | QUIC 封包在交握完成前就要解析（MP-QUIC 傳輸） |
+| 0 | `picoquic` | gitlink | fork a24718b7；與上游的 merge-base 55c3553 | S-W S-L C-W C-L And HS | gitlink | QUIC 封包在交握完成前就要解析（MP-QUIC 傳輸） |
 | 0 | `picotls` | fetch | e446233 | S-W S-L C-W C-L And HS | git commit pin | TLS 1.3 交握訊息解析（QUIC 的加密層），交握完成前處理對方輸入 |
 | 0 | `qt-moonlight-common-c` | vendored | b187204 | C-W C-L HS | blob-match | client 端解析 RTSP 回應、ENet 控制封包、RTP 影音與 FEC；未加密時 U… |
 | 0 | `qt-qmdnsengine` | vendored | 0.1.0-23-gb7a5a9f（2020-09-04 的內容） | C-W C-L HS | blob-match | 解析區網上任何人都能送的 mDNS 多播封包 |
