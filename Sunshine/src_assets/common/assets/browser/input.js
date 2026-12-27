@@ -45,6 +45,73 @@ export function absStep(pos, dx, dy, rect) {
   return { x: clamp01(pos.x + x / rect.w), y: clamp01(pos.y + y / rect.h) };
 }
 
+/** 觸控之後瀏覽器補送的相容滑鼠事件在這段時間內不算真的滑鼠；Firefox 沒有 sourceCapabilities，只能看觸控發生的時間 */
+export const COMPAT_MOUSE_MS = 500;
+
+/** 這個滑鼠事件是不是觸控補送的。瀏覽器有寫 sourceCapabilities 時用它，否則看最近一次觸控的時間 */
+export function isCompatMouse(e, touchAt, now = performance.now()) {
+  if (e?.sourceCapabilities?.firesTouchEvents) return true;
+  return Number.isFinite(touchAt) && now - touchAt >= 0 && now - touchAt < COMPAT_MOUSE_MS;
+}
+
+/**
+ * 實體滑鼠按鍵目前按著哪些。Firefox 在 Wayland 鎖定時，移動事件的 buttons 永遠是 0，所以鎖定時移動不判斷放開；
+ * 多鍵同按時第二顆只有 mousedown／mouseup，所以這兩個是準確來源。每顆同一時刻只算一次，pointer 與 mouse 事件
+ * 都經過這裡，重複的就不重複送。
+ */
+export class MouseButtons {
+  constructor() {
+    this.held = new Set();
+    this.touchAt = -1e9; // 最近一次觸控的時間，給相容滑鼠事件判斷用
+  }
+
+  touch(now = performance.now()) {
+    this.touchAt = now;
+  }
+
+  compat(e, now = performance.now()) {
+    return isCompatMouse(e, this.touchAt, now);
+  }
+
+  /** 按下；已經按著就不重複送。傳回有沒有變更 */
+  press(b) {
+    if (!b || this.held.has(b)) return false;
+    this.held.add(b);
+    return true;
+  }
+
+  /** 放開；本來就沒按著就不送。傳回有沒有變更 */
+  release(b) {
+    return !!b && this.held.delete(b);
+  }
+
+  /**
+   * 移動事件對一次按鍵：鎖定時不看 buttons（Firefox 永遠是 0）；沒鎖定時，buttons 說沒按著就是在外面放開了，
+   * 補放開避免卡住。按下只認這次事件自己說的那一顆。傳回 [按鍵, 按下？] 的變更清單
+   */
+  move(mask, locked, nowButton) {
+    if (locked) return [];
+    const out = [];
+    for (const [b, bit] of BUTTON_BITS) {
+      if (!(mask & bit)) {
+        if (this.release(b)) out.push([b, false]);
+      } else if (b === nowButton && this.press(b)) out.push([b, true]);
+    }
+    return out;
+  }
+
+  /** 全部放開並回傳清單。只清狀態不送的時候用 reset() */
+  releaseAll() {
+    const out = [...this.held].map((b) => [b, false]);
+    this.held.clear();
+    return out;
+  }
+
+  reset() {
+    this.held.clear();
+  }
+}
+
 const MOVE_GAP_MS = 4; // 滑鼠與觸控板移動最密多久送一則；1000 Hz 的滑鼠也只送這麼多
 
 /** 觸控板手勢：一指移動、點一下左鍵、點兩下按住拖曳、兩指捲動／右鍵、三指中鍵 */
@@ -278,7 +345,7 @@ export class SurfaceInput {
     this.sentAt = -1e9; // 上一則滑鼠移動
     this.rawSeen = false; // 這一段移動已經在 pointerrawupdate 處理過
     this.mouse = null; // {clientX, clientY}
-    this.buttons = new Set();
+    this.mouseBtns = new MouseButtons();
     this.rel = { x: 0, y: 0 };
     this.plainLock = false; // 這次是退回的一般鎖定（拿不到 unadjustedMovement）
     this.absPos = null; // 鎖定中累積的絕對位置；一般鎖定且游標顯示時才用，送過相對位移就作廢
@@ -307,6 +374,11 @@ export class SurfaceInput {
     on(el, 'pointerrawupdate', (e) => this.#raw(e)); // 有的瀏覽器沒有，也只在 HTTPS 頁面有
     on(el, 'pointerup', (e) => this.#up(e, false));
     on(el, 'pointercancel', (e) => this.#up(e, true));
+    // 按住一顆再按另一顆時只有 mousedown／mouseup 會來（鎖定時移動事件的 buttons 也不能信），所以這兩個是按鍵的準確來源；
+    // mouseup 在畫布外放開也要收到。觸控補送的相容滑鼠事件在 #mouseEvent 裡略過
+    on(el, 'mousedown', (e) => this.#mouseEvent(e, true));
+    on(el, 'mouseup', (e) => this.#mouseEvent(e, false));
+    on(window, 'mouseup', (e) => this.#mouseEvent(e, false));
     on(el, 'contextmenu', (e) => e.preventDefault());
     on(el, 'wheel', (e) => this.#wheel(e), { passive: false });
     on(window, 'keydown', (e) => this.#key(e, true));
@@ -337,7 +409,7 @@ export class SurfaceInput {
 
   /** 這裡沒有任何按住的東西 */
   get idle() {
-    return !this.buttons.size && !this.touches.size && !this.keys.down.size && !this.pad.pts.size && !this.pad.held.size;
+    return !this.mouseBtns.held.size && !this.touches.size && !this.keys.down.size && !this.pad.pts.size && !this.pad.held.size;
   }
 
   get locked() {
@@ -392,7 +464,7 @@ export class SurfaceInput {
   checkRelease() {
     clearTimeout(this.releaseTimer);
     // 沒鎖住時也算：按 Esc 放開後等著「下一次按鍵就鎖回去」的，回到桌面打字時不可以真的鎖
-    const wait = this.release.wait({ reason: this.reason, full: !!this.o.full?.(), held: this.buttons.size > 0 }, performance.now());
+    const wait = this.release.wait({ reason: this.reason, full: !!this.o.full?.(), held: this.mouseBtns.held.size > 0 }, performance.now());
     if (wait < 0 || (!this.locked && !this.relock)) return;
     if (wait > 0) {
       this.releaseTimer = setTimeout(() => this.checkRelease(), wait);
@@ -423,7 +495,7 @@ export class SurfaceInput {
     this.soon = 0;
     this.touches.clear();
     this.moved.clear();
-    this.buttons.clear();
+    this.mouseBtns.reset();
     this.mouse = null;
     this.rel.x = this.rel.y = 0;
     this.absPending = null;
@@ -452,11 +524,13 @@ export class SurfaceInput {
     e.preventDefault();
     this.o.onActivity?.();
     if (e.pointerType === 'mouse') {
-      this.#mouseButtons(e);
+      this.#reconcile(e);
+      this.#press(e, mouseButton(e));
       const why = this.o.wantLock?.() || '';
       if (!this.locked && clickLocks(why, this.free)) this.lock(why);
       return;
     }
+    this.mouseBtns.touch();
     try {
       this.el.setPointerCapture(e.pointerId);
     } catch {
@@ -482,9 +556,10 @@ export class SurfaceInput {
     if (e.pointerType === 'mouse') {
       if (!this.rawSeen) this.follow(e);
       this.rawSeen = false;
-      this.#mouseButtons(e);
+      this.#reconcile(e);
       return;
     }
+    this.mouseBtns.touch();
     if (this.pad.pts.has(e.pointerId)) {
       this.pad.move(e.pointerId, e.clientX, e.clientY, e.timeStamp);
       return;
@@ -534,6 +609,7 @@ export class SurfaceInput {
     if (e.pointerType !== 'mouse' || (this.locked && !e.movementX && !e.movementY)) return;
     this.rawSeen = true;
     this.#track(e);
+    this.#reconcile(e); // 鎖定時不會有變更；沒鎖定時在這裡先補放開，後面的 pointermove 對同一顆不會重複送
     const wait = this.sentAt + (this.o.gap?.() ?? MOVE_GAP_MS) - performance.now();
     if (wait <= 0) this.#flush();
     else this.soon ||= setTimeout(() => this.#flush(), wait);
@@ -542,9 +618,10 @@ export class SurfaceInput {
   #up(e, cancelled) {
     if (e.pointerType === 'mouse') {
       if (cancelled) this.#releaseButtons();
-      else this.#mouseButtons(e);
+      else this.#release(e, mouseButton(e));
       return;
     }
+    this.mouseBtns.touch();
     if (this.pad.pts.has(e.pointerId)) {
       this.pad.up(e.pointerId, e.clientX, e.clientY, e.timeStamp, cancelled);
       return;
@@ -592,27 +669,49 @@ export class SurfaceInput {
   }
 
   /**
-   * 已經按著一個鍵時，再按下或放開別的鍵只會有 pointermove，沒有 pointerdown／up（按住右鍵瞄準、左鍵開火）。
-   * 所以每個事件都對一次按鍵狀態。按下只認這個事件自己說的那一顆：在別的地方按住再拖進來的不算。
+   * 移動事件對一次按鍵（只在沒鎖定時算數，見 MouseButtons.move）。已經按著一顆時再按別的只會有 mousedown，
+   * 所以按下的準確來源是 #mouseEvent，pointerdown／up 保留鎖定與 capture 的行為，同一顆在 MouseButtons 就擋下重複。
    */
-  #mouseButtons(e) {
-    const now = mouseButton(e);
-    for (const [b, bit] of BUTTON_BITS) {
-      if (!(e.buttons & bit)) this.#mouseButton(e, b, false);
-      else if (b === now) this.#mouseButton(e, b, true);
-    }
+  #reconcile(e) {
+    for (const [b, down] of this.mouseBtns.move(e.buttons || 0, this.locked, mouseButton(e))) this.#sendButton(e, b, down);
   }
 
-  #mouseButton(e, b, down) {
-    if (down === this.buttons.has(b)) return;
-    if (down) {
-      this.buttons.add(b);
+  #press(e, b) {
+    if (!this.mouseBtns.press(b)) return false;
+    this.#sendButton(e, b, true);
+    return true;
+  }
+
+  #release(e, b) {
+    if (!this.mouseBtns.release(b)) return false;
+    this.#sendButton(e, b, false);
+    this.#reconcile(e); // 沒鎖定時 buttons 說還有別顆沒按著就一併補放開；鎖定時這裡什麼都不做
+    return true;
+  }
+
+  /** mousedown／mouseup：多鍵同按時每一顆都有，畫布外放開的 mouseup 在 window 上也接。觸控補送的相容事件略過 */
+  #mouseEvent(e, down) {
+    if (this.mouseBtns.compat(e)) return;
+    if (!down) {
+      this.#release(e, mouseButton(e));
+      return;
+    }
+    e.preventDefault();
+    const b = mouseButton(e);
+    const was = b && this.mouseBtns.held.has(b);
+    this.#reconcile(e);
+    this.#press(e, b);
+    if (b && !was && this.mouseBtns.held.has(b)) this.o.onActivity?.();
+  }
+
+  #sendButton(e, b, down) {
+    if (down && e.pointerId !== undefined) {
       try {
         this.el.setPointerCapture(e.pointerId);
       } catch {
         // 不影響按鍵本身
       }
-    } else this.buttons.delete(b);
+    }
     this.#flush();
     if (!this.locked) {
       // 位置走不保序的通道，點擊走保序的，兩者可能對調；點之前在同一條再送一次位置
@@ -626,8 +725,7 @@ export class SurfaceInput {
   }
 
   #releaseButtons() {
-    for (const b of this.buttons) this.send(packButton(b, false));
-    this.buttons.clear();
+    for (const [b] of this.mouseBtns.releaseAll()) this.send(packButton(b, false));
   }
 
   #wheel(e) {

@@ -4,7 +4,7 @@ import * as api from './api.js';
 import { Gamepads, neutral } from './gamepad.js';
 import { InputGate } from './gate.js';
 import { errText, t } from './i18n.js';
-import { Trackpad, Keys, mouseButton } from './input.js';
+import { Trackpad, Keys, isCompatMouse, mouseButton } from './input.js';
 import { buildKeybar, buildTextbar } from './keybar.js';
 import { Link, wsUrl } from './link.js';
 import { MOUSE, PAD, codeToVk, packReleaseAll } from './protocol.js';
@@ -166,16 +166,19 @@ class Remote {
       e.preventDefault();
       this.pad.scroll(e);
     }, { passive: false });
-    // 按著一顆再按另一顆時沒有 pointerdown，只有 mousedown
+    // 按著一顆再按另一顆時沒有 pointerdown，只有 mousedown。觸控補送的相容滑鼠事件不算點擊：
+    // Firefox 沒有 sourceCapabilities，改看最近一次觸控的時間（isCompatMouse）
+    let touchAt = -1e9;
     for (const [type, down] of [['mousedown', true], ['mouseup', false]]) {
       zone.addEventListener(type, (e) => {
         e.preventDefault();
-        if (e.sourceCapabilities?.firesTouchEvents) return; // 手指點一下之後補送的
+        if (isCompatMouse(e, touchAt)) return;
         const b = mouseButton(e);
         if (b) this.pad.button(b, down);
       });
     }
     zone.addEventListener('pointerdown', (e) => {
+      if (e.pointerType !== 'mouse') touchAt = performance.now();
       if (e.pointerType === 'mouse') {
         zone.setPointerCapture(e.pointerId);
         zone.classList.add('used');
@@ -193,9 +196,18 @@ class Remote {
       else if (at) this.pad.nudge((e.clientX - at.x) * this.pad.scale, (e.clientY - at.y) * this.pad.scale);
       at = { x: e.clientX, y: e.clientY };
     });
-    zone.addEventListener('pointermove', (e) => this.pad.move(e.pointerId, e.clientX, e.clientY, e.timeStamp));
-    zone.addEventListener('pointerup', (e) => this.pad.up(e.pointerId, e.clientX, e.clientY, e.timeStamp, false));
-    zone.addEventListener('pointercancel', (e) => this.pad.up(e.pointerId, e.clientX, e.clientY, e.timeStamp, true));
+    zone.addEventListener('pointermove', (e) => {
+      if (e.pointerType !== 'mouse') touchAt = performance.now();
+      this.pad.move(e.pointerId, e.clientX, e.clientY, e.timeStamp);
+    });
+    zone.addEventListener('pointerup', (e) => {
+      if (e.pointerType !== 'mouse') touchAt = performance.now();
+      this.pad.up(e.pointerId, e.clientX, e.clientY, e.timeStamp, false);
+    });
+    zone.addEventListener('pointercancel', (e) => {
+      if (e.pointerType !== 'mouse') touchAt = performance.now();
+      this.pad.up(e.pointerId, e.clientX, e.clientY, e.timeStamp, true);
+    });
     zone.addEventListener('contextmenu', (e) => e.preventDefault());
     const btn = (label, b) => {
       const el = h('button.mbtn', { type: 'button' }, label);

@@ -43,7 +43,7 @@ globalThis.window = target();
 globalThis.document = Object.assign(target(), { pointerLockElement: null, hasFocus: () => true });
 
 const { HELD_MS, RETRY_MS, SHOWN_MS, ReleaseTimer, clickLocks, lockReason } = await import('../../../src_assets/common/assets/browser/pointer-policy.js');
-const { SurfaceInput, absMoveReady, absStep, enterFullscreen } = await import('../../../src_assets/common/assets/browser/input.js');
+const { SurfaceInput, MouseButtons, absMoveReady, absStep, enterFullscreen, isCompatMouse } = await import('../../../src_assets/common/assets/browser/input.js');
 
 let count = 0;
 const test = async (name, f) => {
@@ -458,6 +458,91 @@ await test('游標藏著或不知道時維持相對位移，hidden 變 shown 後
   move(flip.env, 10, 0);
   await pass(10);
   assert.deepEqual(kinds(flip.env.sent), [0x10]);
+});
+
+await test('MouseButtons：鎖定時 buttons=0 的移動不放開；多鍵同按只放掉的那顆；沒鎖定時補放開；同一顆不重複送', () => {
+  const m = new MouseButtons();
+  assert.equal(m.press(3), true); // 右鍵
+  assert.equal(m.press(3), false); // 同一顆不重複
+  assert.deepEqual(m.move(0, true, undefined), []); // Firefox Wayland 鎖定時 buttons 永遠 0，不可以放開
+  assert.equal(m.press(1), true); // 左鍵：多鍵同按只有 mousedown
+  assert.equal(m.release(1), true);
+  assert.equal(m.release(1), false);
+  assert.deepEqual([...m.held], [3]); // 右鍵還按著
+  assert.deepEqual(m.move(0, false, undefined), [[3, false]]); // 沒鎖定時移動說沒按著＝在外面放開了，補放開
+  assert.equal(m.held.size, 0);
+  // 沒鎖定時的移動只認這次事件自己說的那一顆按下
+  assert.deepEqual(m.move(3, false, 3), [[3, true]]);
+  assert.deepEqual(m.move(3, false, 1), [[1, true]]);
+  assert.deepEqual(m.releaseAll(), [[3, false], [1, false]]);
+  // 觸控補送的相容滑鼠事件：沒有 sourceCapabilities 時看觸控時間
+  m.touch(1000);
+  assert.equal(m.compat({}, 1499), true);
+  assert.equal(m.compat({}, 1500), false);
+  assert.equal(m.compat({ sourceCapabilities: { firesTouchEvents: true } }, 99999), true);
+  assert.equal(isCompatMouse({}, -1e9, 1000), false);
+});
+
+await test('鎖定中按住的鍵不會被 buttons=0 的移動放開；多鍵同按靠 mousedown／mouseup，畫布外放開也收得到', async () => {
+  const { input, env } = surface({ desktop: false });
+  await env.click();
+  assert.equal(input.locked, true);
+  const btns = () => env.sent.filter((b) => b[0] === 0x12).map((b) => [b[1], b[2]]);
+  env.sent.length = 0;
+  // 右鍵：pointerdown 與 mousedown 是同一顆，只送一次
+  env.el.fire('pointerdown', { pointerType: 'mouse', button: 2, buttons: 2, clientX: 50, clientY: 50, pointerId: 1 });
+  env.el.fire('mousedown', { button: 2, clientX: 50, clientY: 50 });
+  assert.deepEqual(btns(), [[3, 1]]);
+  // 鎖定中移動（Firefox 的 buttons=0）不放開
+  env.el.fire('pointermove', { pointerType: 'mouse', button: -1, buttons: 0, movementX: 5, movementY: 0, clientX: 50, clientY: 50 });
+  env.el.fire('pointerrawupdate', { pointerType: 'mouse', button: -1, buttons: 0, movementX: 5, movementY: 0 });
+  assert.deepEqual(btns(), [[3, 1]]);
+  assert.equal(input.mouseBtns.held.has(3), true);
+  // 左鍵同按：沒有 pointerdown，只有 mousedown
+  env.el.fire('mousedown', { button: 0, clientX: 50, clientY: 50 });
+  assert.deepEqual(btns(), [[3, 1], [1, 1]]);
+  // 畫布外放開左鍵（window 上的 mouseup）：只放左鍵，右鍵還按著
+  window.fire('mouseup', { button: 0, clientX: 500, clientY: 50 });
+  assert.deepEqual(btns(), [[3, 1], [1, 1], [1, 0]]);
+  env.el.fire('pointermove', { pointerType: 'mouse', button: -1, buttons: 0, movementX: 1, movementY: 0, clientX: 50, clientY: 50 });
+  assert.equal(input.mouseBtns.held.has(3), true);
+  // 右鍵在畫布外放開：window 與畫布上的 mouseup 都來也只送一次
+  window.fire('mouseup', { button: 2, clientX: 500, clientY: 50 });
+  env.el.fire('mouseup', { button: 2, clientX: 500, clientY: 50 });
+  assert.deepEqual(btns(), [[3, 1], [1, 1], [1, 0], [3, 0]]);
+  // 離開鎖定照舊全部放開
+  env.el.fire('mousedown', { button: 2, clientX: 50, clientY: 50 });
+  env.sent.length = 0;
+  env.userEsc();
+  assert.deepEqual(btns(), [[3, 0]]);
+});
+
+await test('沒鎖定時在外面放開、回來移動，buttons 說沒按著就補放開', async () => {
+  const { env } = surface();
+  const btns = () => env.sent.filter((b) => b[0] === 0x12).map((b) => [b[1], b[2]]);
+  env.press(1);
+  assert.deepEqual(btns(), [[1, 1]]);
+  env.el.fire('pointermove', { pointerType: 'mouse', button: -1, buttons: 0, clientX: 50, clientY: 50 });
+  assert.deepEqual(btns(), [[1, 1], [1, 0]]);
+});
+
+await test('觸控之後補送的滑鼠事件不變成點擊；過了相容時間窗的真滑鼠照常', async () => {
+  const { env } = surface();
+  const btns = () => env.sent.filter((b) => b[0] === 0x12).map((b) => [b[1], b[2]]);
+  env.el.fire('pointerdown', { pointerType: 'touch', pointerId: 7, clientX: 50, clientY: 50, timeStamp: now });
+  env.el.fire('pointerup', { pointerType: 'touch', pointerId: 7, clientX: 50, clientY: 50, timeStamp: now });
+  env.sent.length = 0;
+  // Firefox 沒有 sourceCapabilities 欄位
+  env.el.fire('mousedown', { button: 0, clientX: 50, clientY: 50 });
+  env.el.fire('mouseup', { button: 0, clientX: 50, clientY: 50 });
+  assert.deepEqual(btns(), []);
+  await pass(501);
+  env.el.fire('mousedown', { button: 0, clientX: 50, clientY: 50 });
+  assert.deepEqual(btns(), [[1, 1]]);
+  // pointerup 與 mouseup 說同一顆放開，只送一次
+  env.el.fire('pointerup', { pointerType: 'mouse', button: 0, buttons: 0, clientX: 50, clientY: 50, pointerId: 1 });
+  env.el.fire('mouseup', { button: 0, clientX: 50, clientY: 50 });
+  assert.deepEqual(btns(), [[1, 1], [1, 0]]);
 });
 
 console.log(`${count} tests passed`);
