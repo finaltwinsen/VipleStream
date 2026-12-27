@@ -767,6 +767,7 @@ await test('處理器畫面的上傳：拷好走 R8／RG8 平面，拷不到與�
     createFramebuffer: () => ({}), bindFramebuffer() {}, framebufferTexture2D() {}, checkFramebufferStatus: () => 'complete',
     pixelStorei: (k, v) => stores.push([k, v]), activeTexture() {}, viewport() {}, drawArrays() {},
     uniform1i() {}, uniform2f() {}, uniform3f() {}, flush() {},
+    SYNC_STATUS: 60, SIGNALED: 61, fenceSync: () => ({ done: false }), deleteSync() {}, getSyncParameter: (f) => (f.done ? 61 : 62),
     texImage2D: (...a) => texImages.push(a), texSubImage2D: (...a) => texSubs.push(a),
   };
   const b = new Blender({ width: 0, height: 0, addEventListener() {} }, gl);
@@ -849,6 +850,14 @@ await test('處理器畫面的上傳：拷好走 R8／RG8 平面，拷不到與�
   assert.equal(texImages.filter((c) => c.includes(f7)).length, 1);
   assert.deepEqual(b.frames, [using[1], staged]);
   assert.equal(b.next, using[0]);
+
+  // 還有幾筆沒畫完：照順序消掉
+  for (let i = 0; i < 3; i++) b.mark();
+  assert.equal(b.pending(), 3);
+  b.fences[1].done = true;
+  assert.equal(b.pending(), 3); // 前面的還沒好
+  b.fences[0].done = true;
+  assert.equal(b.pending(), 1);
 });
 
 await test('頁面送來的節拍：接手畫圖、worker 自己的更新不重複畫，頁面停了就換回來', async () => {
@@ -1743,7 +1752,7 @@ await test('主頁面 RTC：session 把 receiver 算到的解不出張數加進 
 });
 
 /** 用假的解碼器每 decodeMs 解出一張，每 0.7 秒才一次補來四十幾張（超過 HARD_QUEUE）；前 quiet 張是主機送得少的時候，每 50 毫秒一張 */
-const runBurstDecode = (decodeMs, quiet = 0) => {
+const runBurstDecode = (decodeMs, quiet = 0, burstMs = 700, pause = 0) => {
   const was = [globalThis.VideoDecoder, performance.now, globalThis.EncodedVideoChunk];
   let clock = 1000;
   performance.now = () => clock;
@@ -1759,12 +1768,16 @@ const runBurstDecode = (decodeMs, quiet = 0) => {
   };
   try {
     let asked = Infinity;
-    const v = new VideoPipe(new Proxy({}, { get: (_, n) => () => void (n === 'requestKey' && (asked = clock + 60)) }));
+    let backlogs = 0;
+    const v = new VideoPipe(new Proxy({}, { get: (_, n) => (e) => {
+      if (n === 'requestKey') asked = clock + 60;
+      if (n === 'onEvent' && String(e).startsWith('video-backlog')) backlogs++;
+    } }));
     v.configure({ via: 'ws', fps: 60, codec: 'avc1', w: 1280, h: 720 });
     const from = clock;
     let k = 0;
     let done = 0;
-    const arrival = (n) => (n < quiet ? n * 50 : quiet * 50 + Math.ceil(((n - quiet) * 16.7) / 700) * 700);
+    const arrival = (n) => (n < quiet ? n * 50 : quiet * 50 + Math.ceil(((n - quiet) * 16.7) / burstMs) * burstMs);
     for (let t = 0; t < 6000; t++) {
       clock = from + t;
       while (k < 360 && arrival(k) <= t) {
@@ -1778,9 +1791,9 @@ const runBurstDecode = (decodeMs, quiet = 0) => {
         v.packet(b.buffer);
         k++;
       }
-      if (dec && dec.list.length && t - done >= decodeMs) { done = t; dec.out(); }
+      if (dec && dec.list.length && t - done >= decodeMs && t % 2000 <= 2000 - pause) { done = t; dec.out(); }
     }
-    const c = { behind: v.count.behind, dropped: v.count.dropped, undecoded: v.count.undecoded, stalls: v.count.stalls };
+    const c = { behind: v.count.behind, dropped: v.count.dropped, undecoded: v.count.undecoded, stalls: v.count.stalls, backlogs };
     v.dispose();
     return c;
   } finally {
@@ -1792,6 +1805,13 @@ await test('一次到貨超過 HARD_QUEUE：弱的解碼器照樣記成來不及
   const slow = runBurstDecode(50);
   assert.ok(slow.dropped > 0 && slow.behind > 100, `weak ${JSON.stringify(slow)}`);
   assert.ok(slow.undecoded > 0 && slow.stalls > 0, `weak ${JSON.stringify(slow)}`); // 解不完的跟來不及畫的分開記
+});
+
+await test('跟得上、只是淺淺排著幾張：不丟、不要關鍵幀', () => {
+  const steady = runBurstDecode(15, 0, 17, 100); // 每兩秒頓 100 ms，之後半秒內慢慢消化完
+  assert.equal(steady.backlogs, 0, JSON.stringify(steady));
+  const weak = runBurstDecode(25, 0, 17); // 一秒只解得出 40 張：照樣要丟
+  assert.ok(weak.backlogs > 0 && weak.stalls > 0, JSON.stringify(weak));
 });
 
 await test('一次到貨超過 HARD_QUEUE：解碼快的裝置仍不算 behind', () => {

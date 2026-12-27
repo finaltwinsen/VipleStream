@@ -18,7 +18,7 @@ let lastDropped = 0;
 let lastDecoded = 0;
 const last = { at: 0, drawn: 0, blended: 0, decoded: 0, dropped: 0, behind: 0, undecoded: 0, stalls: 0, bytes: 0 };
 const REPORT_MS = 30000;
-const past = { at: performance.now(), drawn: 0, decoded: 0, dropped: 0, undecoded: 0, stalls: 0, empty: 0, blended: 0, still: 0, unsure: 0, lost: 0, gap: 0 };
+const past = { at: performance.now(), drawn: 0, decoded: 0, dropped: 0, undecoded: 0, stalls: 0, empty: 0, blended: 0, still: 0, jam: 0, unsure: 0, lost: 0, gap: 0 };
 let net = { got: 0, lost: 0, waited: 0, emitted: 0 }; // 這 30 秒 WebRTC 收到與掉的封包、在瀏覽器裡等了多久
 const unread = new Unread();
 
@@ -225,13 +225,13 @@ setInterval(() => {
     const secs = (now - past.at) / 1000;
     if (link?.open && video.config && !hidden) {
       // 閘道只留前 400 個字（util.cpp 的 clean_note）
-      note(`shown=${((c.drawn - past.drawn) / secs).toFixed(1)}fps decoded=${((c.decoded - past.decoded + unread.count) / secs).toFixed(1)} missed=${unread.count}${video.blender ? ` blended=${c.blended - past.blended} still=${c.still - past.still} unsure=${c.unsure - past.unsure} lost=${c.lost - past.lost} gap=${c.gap - past.gap}` : ''} empty=${c.empty - past.empty} dropped=${c.dropped - past.dropped} undecoded=${c.undecoded - past.undecoded} stalls=${c.stalls - past.stalls} target=${Math.round(video.play.target)} late=${Math.round(video.play.late)} hz=${Math.round(1000 / video.refresh)} via=${video.source} mv=${video.motionVia}`
+      note(`shown=${((c.drawn - past.drawn) / secs).toFixed(1)}fps decoded=${((c.decoded - past.decoded + unread.count) / secs).toFixed(1)} missed=${unread.count}${video.blender ? ` blended=${c.blended - past.blended} still=${c.still - past.still} jam=${c.jam - past.jam} unsure=${c.unsure - past.unsure} lost=${c.lost - past.lost} gap=${c.gap - past.gap}` : ''} empty=${c.empty - past.empty} dropped=${c.dropped - past.dropped} undecoded=${c.undecoded - past.undecoded} stalls=${c.stalls - past.stalls} target=${Math.round(video.play.target)} late=${Math.round(video.play.late)} hz=${Math.round(1000 / video.refresh)} via=${video.source} mv=${video.motionVia}`
         + ` loss=${net.lost > 0 ? Math.round((net.lost * 1000) / (net.got + net.lost)) : 0} jb=${net.emitted ? Math.round(net.waited / net.emitted) : 0} rtt=${Math.round((video.source === 'rtc' && rtc?.rtt) || link.rtt)} decode=${(video.source === 'ws' ? video.decodeMs : rtc?.decodeMs || 0).toFixed(1)} size=${Math.floor(video.size / 65536)}x${video.size % 65536}`
         + ` audio=${Math.round(audio.info.level)} atarget=${Math.round(audio.info.target)} underruns=${audio.info.underruns} alost=${audio.info.lost}`);
     }
     unread.count = 0;
     net = { got: 0, lost: 0, waited: 0, emitted: 0 };
-    Object.assign(past, { at: now, drawn: c.drawn, decoded: c.decoded, dropped: c.dropped, undecoded: c.undecoded, stalls: c.stalls, empty: c.empty, blended: c.blended, still: c.still, unsure: c.unsure, lost: c.lost, gap: c.gap });
+    Object.assign(past, { at: now, drawn: c.drawn, decoded: c.decoded, dropped: c.dropped, undecoded: c.undecoded, stalls: c.stalls, empty: c.empty, blended: c.blended, still: c.still, jam: c.jam, unsure: c.unsure, lost: c.lost, gap: c.gap });
   }
   Object.assign(last, { at: now, drawn: c.drawn, blended: c.blended, decoded: c.decoded, dropped: c.dropped, behind: c.behind, undecoded: c.undecoded, stalls: c.stalls, bytes });
 }, 1000);

@@ -170,6 +170,7 @@ export class Blender {
     this.pool = []; // 拷貝用的緩衝重複使用，留太多只是佔記憶體
     this.prepared = new WeakMap(); // 畫面 → {buf, layout, ready, dead}，解碼輸出時就先啟動 copyTo
     this.have = 0; // 有幾張連續的畫面可以用
+    this.fences = []; // 送出去、還沒畫完的
     this.lost = false;
     canvas.addEventListener?.('webglcontextlost', () => {
       this.lost = true;
@@ -428,6 +429,21 @@ export class Blender {
       gl.bindTexture(gl.TEXTURE_2D, x);
     }
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  /** 到這裡為止送出去的記一筆，配合 pending() */
+  mark() {
+    const { gl } = this;
+    const f = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if (f) this.fences.push(f);
+    gl.flush();
+  }
+
+  /** 還有幾筆沒畫完。瀏覽器不擋我們一直送，但堆滿之後會讓整個執行緒停住半秒 */
+  pending() {
+    const { gl, fences } = this;
+    while (fences.length && gl.getSyncParameter(fences[0], gl.SYNC_STATUS) === gl.SIGNALED) gl.deleteSync(fences.shift());
+    return fences.length;
   }
 
   /** 等顯示卡真的畫完；只在量測時用 */

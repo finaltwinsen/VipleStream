@@ -11,6 +11,9 @@ const MAX_QUEUE = 3;
 // TCP 停一下再一次吐出十幾張是常態，硬體幾十毫秒就消化得完；
 // 只有「一直消不掉」才算積壓，否則每次小停頓都會變成等一張關鍵幀的大停頓。
 const BACKLOG_MS = 150;
+// 解得跟得上、只是淺淺排著幾張：多半會自己消化。丟掉要等一張關鍵幀，每幾秒一次的話畫面就一直在糊與清楚之間跳
+const SHALLOW_QUEUE = 10;
+const SHALLOW_MS = 1500;
 const HARD_QUEUE = 30;
 const KEY_RETRY_MS = 1000;
 const STUCK_MS = 1500;
@@ -36,6 +39,8 @@ const EARLY_TRIALS = 5; // 計入的前 5 次中位數就超標：弱 GPU 不必
 const PACED_MS = 60; // 頁面的節拍停這麼久就改用 worker 自己的
 const RTP_TIME_TRIES = 3; // 連續幾張 WebRTC 的畫面沒有 RTP 時間才算這個瀏覽器不給
 const BLEND_MAX_MS = 15; // 30 與 60 張來源都是這個；再多時最多佔一張影像的九成。只擋明顯跟不上的，邊緣的由 QualityWatch 看整場
+const MAX_PENDING = 6; // 上傳慢的裝置：最多這麼多筆還沒畫完，再多就等
+const PENDING_MS = 250; // 等這麼久還是沒消化（或瀏覽器不回報）就照畫
 const LEAD_MIN_MS = 4; // 上傳要這麼久才先傳、晚一點排；硬體解碼的畫面約 1 ms，照舊到了就畫
 
 // 解碼器出錯時依序換：硬體 → 瀏覽器自選 → 軟體
@@ -175,6 +180,7 @@ export class VideoPipe {
     this.pushed = null; // 顯示卡裡最新的那一張
     this.trials = [];
     this.lead = 0; // 上傳慢的裝置：畫面到了之後先傳這麼久（毫秒）才排
+    this.jamAt = 0; // 從什麼時候開始等前面的畫完
     this.passed = null; // 這一場已經確認補得動的負載與上傳時間：重新連線的那一秒大家都忙，再量一次會誤判
     this.drawPending = false;
     this.play = new Playout(); // 平常要多等多久
@@ -233,7 +239,7 @@ export class VideoPipe {
       else this.#tick(t);
     };
     // 累計值，由 stats() 換成每秒
-    this.count = { drawn: 0, decoded: 0, read: 0, dropped: 0, received: 0, behind: 0, undecoded: 0, stalls: 0, empty: 0, blended: 0, lost: 0, gap: 0, unsure: 0, still: 0 };
+    this.count = { drawn: 0, decoded: 0, read: 0, dropped: 0, received: 0, behind: 0, undecoded: 0, stalls: 0, empty: 0, blended: 0, lost: 0, gap: 0, unsure: 0, still: 0, jam: 0 };
     this.decodeMs = 0;
     this.timer = setInterval(() => this.#watch(), 250);
   }
@@ -440,7 +446,10 @@ export class VideoPipe {
       this.backlogFrom = this.count.decoded;
     }
     // 剛建立的硬體解碼器要一兩百毫秒暖機，這段期間的排隊不算積壓
-    const stuck = this.warm && queued > MAX_QUEUE && now - this.backlogSince > BACKLOG_MS;
+    let stuck = this.warm && queued > MAX_QUEUE && now - this.backlogSince > BACKLOG_MS;
+    if (stuck && queued <= SHALLOW_QUEUE && now - this.backlogSince < SHALLOW_MS) {
+      stuck = slowBacklog(now - this.backlogSince, this.count.decoded - this.backlogFrom, this.#gapMs(), this.fps);
+    }
     if ((stuck || queued > HARD_QUEUE) && !p.key) {
       // 線路頓一下再一次補來一大批也會積著超過 HARD_QUEUE。積壓期間解出的速度跟得上，
       // 或上一批實際解出的間隔很短，就不是裝置太慢
@@ -896,6 +905,15 @@ export class VideoPipe {
       this.#schedule();
       return;
     }
+    if (this.lead && this.blender?.pending() >= MAX_PENDING) {
+      this.jamAt ||= at;
+      if (at - this.jamAt < PENDING_MS) {
+        this.count.jam++;
+        this.#schedule();
+        return;
+      }
+    }
+    this.jamAt = 0;
     // 還沒到該顯示的時間：主機少畫了幾張時，不可以把留著應付晚到的時間用掉。停了一陣子才動的第一張不等，操作才會馬上看到
     const over = this.#over(next, at);
     if (!calm && next.c - this.drew < PAUSE_MS && over < Math.min(kept, refresh) - 0.5 * refresh) {
@@ -921,6 +939,7 @@ export class VideoPipe {
     this.due = at - this.due < gap + 0.6 * refresh ? this.due + gap - back : at;
     this.wasMid = next.mid;
     this.#draw();
+    if (this.lead) this.blender?.mark();
     // 不可以再加餘裕：剛好晚一格多一點的會一直留著那一格
     this.behind = over > Math.max(refresh, short) ? this.behind + 1 : 0;
     // 補幀時丟補出來的那張就好：丟真的那張，下一張也會補不出來
