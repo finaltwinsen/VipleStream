@@ -70,8 +70,6 @@ export default {
   sAutoHint: 'Wordt gekozen op basis van het netwerk; niets in te stellen. Zet uit om zelf een limiet te kiezen.',
   sBlend: 'Tussenbeelden',
   sBlendHint: 'De host stuurt de helft van de beelden en dit apparaat vult de rest aan. Scherper op trage netwerken, ongeveer 0,02 s extra vertraging.',
-  sSaver: 'Data besparen',
-  sSaverHint: 'Gebruikt bij voorkeur AV1 of HEVC, die minder data nodig hebben voor hetzelfde beeld. Werkt alleen als deze browser hardwarematig kan decoderen.',
   sTouch: 'Aanraakbediening',
   sTouchDirect: 'Direct aanraken',
   sTouchPad: 'Touchpad',

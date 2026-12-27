@@ -587,7 +587,7 @@ await test('解碼積壓：解不完的連同等關鍵幀那幾張都算來不�
 if (process.env.BROWSER_DIR) process.exit(0);
 
 const { InputGate } = await load('gate.js');
-const { DecodeRecovery, QualityWatch, SMALL_AREA, VectorWatch, nextArea, nextFps, qualityStep } = await load('recovery.js');
+const { DecodeRecovery, DecodeWatch, QualityWatch, SMALL_AREA, VectorWatch, nextArea, nextFps, qualityStep } = await load('recovery.js');
 const { FrameWatch } = await load('rtc.js');
 const { slowBacklog } = await load('video.js');
 const { MAX_CHARS, MAX_LINES, splitText } = await load('typing.js');
@@ -595,7 +595,7 @@ const { decodeAdpcm } = await load('adpcm.js');
 const { AudioPipe } = await load('audio-pipe.js');
 const { PAD, packReleaseAll } = await load('protocol.js');
 const { Unread } = await load('playout.js');
-const { allowBlend, blendBlocked, blockBlend, fpsForScreen, lastRate, screenHz } = await load('settings.js');
+const { allowBlend, blendBlocked, blockBlend, blockCodec, codecBlocked, fpsForScreen, lastRate, screenHz } = await load('settings.js');
 const RELEASE = kinds([packReleaseAll()])[0];
 
 // ── 影像 ──
@@ -964,7 +964,7 @@ await test('場次：每一種都失敗後停下來，重試會從頭再來', as
   s.fromWorker({ k: 'fatal', codec: 'avc1.64002A' }); // 重新連線之前說的，不可以再算一次
   await settle();
   start = await step('hev1.1.6.L123.B0', 1920, 1080);
-  assert.deepEqual([start.w, start.h, start.codecs.join()], [1280, 720, 'h264,hevc']);
+  assert.deepEqual([start.w, start.h, start.codecs.join()], [1280, 720, 'hevc,h264']);
   start = await step('avc1.64002A');
   assert.deepEqual(start.codecs, ['hevc']);
   await step('hev1.1.6.L123.B0');
@@ -976,7 +976,7 @@ await test('場次：每一種都失敗後停下來，重試會從頭再來', as
   assert.deepEqual(names.filter((n) => ['fatal', 'smaller', 'giveUp'].includes(n)), ['fatal', 'smaller', 'fatal', 'giveUp']);
   await s.again();
   start = sent.filter((x) => x[0] === 'restart').at(-1)[1];
-  assert.deepEqual([start.w, start.codecs.join()], [1920, 'h264,hevc']);
+  assert.deepEqual([start.w, start.codecs.join()], [1920, 'hevc,h264']);
 });
 
 await test('說開始送了卻沒有畫面：等夠久就停，在背景不算', async () => {
@@ -1036,10 +1036,34 @@ await test('品質看門狗：開場、網路掉包、解碼延遲長都不算�
   for (let i = 0; i < 9; i++) assert.equal(b.feed(stat({ ...slow, source: 'rtc' })), false); // 換路重新算
 });
 
+await test('解碼看門狗：暖機不算，解不完或積壓連續幾秒才算，單張慢但滿張不算', () => {
+  const stat = (o = {}) => ({ source: 'ws', target: 120, fps: 120, decoded: 120, decodeMs: 30, undecoded: 0, stalls: 0, ...o });
+  const bad = { undecoded: 70, stalls: 1 }; // 丟掉一半以上：這一秒算 2 分
+  const a = new DecodeWatch();
+  for (let i = 0; i < 5; i++) assert.equal(a.feed(stat(bad)), false); // 開場暖機
+  assert.equal(a.feed(stat(bad)), false);
+  assert.equal(a.feed(stat(bad)), true); // 暖機後第二秒（開場約 7 秒）
+  const b = new DecodeWatch();
+  for (let i = 0; i < 5; i++) b.feed(stat());
+  for (let i = 0; i < 3; i++) assert.equal(b.feed(stat({ stalls: 1 })), false);
+  assert.equal(b.feed(stat({ stalls: 1 })), true); // 每秒積壓一次，第四秒
+  const c = new DecodeWatch();
+  for (let i = 0; i < 30; i++) assert.equal(c.feed(stat({ decodeMs: 60 })), false); // 延遲長但每張都解得完
+  const d = new DecodeWatch();
+  for (let i = 0; i < 5; i++) d.feed(stat());
+  assert.equal(d.feed(stat(bad)), false);
+  for (let i = 0; i < 10; i++) assert.equal(d.feed(stat()), false); // 只壞一秒，視窗滑過去就不算
+  const e = new DecodeWatch();
+  for (let i = 0; i < 5; i++) e.feed(stat(bad));
+  for (let i = 0; i < 5; i++) assert.equal(e.feed(stat({ ...bad, source: 'rtc' })), false); // 換路重新暖機
+  assert.equal(e.feed(stat({ ...bad, source: 'rtc' })), false);
+  assert.equal(e.feed(stat({ ...bad, source: 'rtc' })), true);
+});
+
 await test('主機太慢時自動降張數，重試才回原本設定；在背景不降', async () => {
-  const kept = { res: settings.res, fps: settings.fps, blend: settings.blend, saver: settings.saver, auto: settings.auto };
+  const kept = { res: settings.res, fps: settings.fps, blend: settings.blend, auto: settings.auto };
   const oldVD = globalThis.VideoDecoder;
-  Object.assign(settings, { res: '1080', fps: 60, blend: false, saver: false, auto: false });
+  Object.assign(settings, { res: '1080', fps: 60, blend: false, auto: false });
   globalThis.VideoDecoder = { isConfigSupported: async (c) => ({ supported: /^avc/.test(c.codec) }) };
   const { s, sent } = session();
   try {
@@ -1072,6 +1096,81 @@ await test('主機太慢時自動降張數，重試才回原本設定；在背�
   } finally {
     Object.assign(settings, kept);
     if (oldVD === undefined) delete globalThis.VideoDecoder; else globalThis.VideoDecoder = oldVD;
+  }
+});
+
+await test('解碼跟不上先換格式：原本張數與大小重連、降階與補幀封鎖重新來過、同場不來回', async () => {
+  const kept = { res: settings.res, fps: settings.fps, blend: settings.blend, auto: settings.auto };
+  const oldVD = globalThis.VideoDecoder;
+  const oldCaps = navigator.mediaCapabilities;
+  const oldInfo = console.info;
+  const notes = [];
+  console.info = (...a) => notes.push(a.join(' '));
+  delete navigator.mediaCapabilities;
+  allowBlend();
+  localStorage.removeItem('viple.codecSlow');
+  Object.assign(settings, { res: '1080', fps: 60, blend: false, auto: false });
+  globalThis.VideoDecoder = class { static isConfigSupported = async () => ({ supported: true }); };
+  const { s, sent } = session();
+  const slow = (target, undecoded) => s.fromWorker({ k: 'stats', source: 'ws', fps: undecoded, decoded: undecoded, behind: target - undecoded, undecoded, stalls: 1, target });
+  const restarts = () => sent.filter((x) => x[0] === 'restart');
+  try {
+    s.mode = Promise.resolve('0');
+    s.linkState = 'open';
+    await s.restart();
+    assert.deepEqual(restarts().at(-1)[1].codecs, ['av1', 'hevc', 'h264']);
+    s.fromWorker(video('av01.0.09M.08', 1920, 1080));
+    sent.length = 0;
+    s.auto = { fps: 30, area: 1280 * 720 };
+    s.blendOff = 'slow';
+    blockBlend('slow', { w: 1920, h: 1080, fps: 30, codec: 'av1' });
+    settings.blend = true;
+    for (let i = 0; i < 5; i++) slow(60, 20); // 暖機
+    slow(60, 40);
+    await settle();
+    assert.equal(restarts().length, 0);
+    slow(60, 40);
+    await settle();
+    await settle();
+    assert.ok(notes.some((n) => n.includes('codec slow av1 -> hevc')), notes.join('\n'));
+    assert.deepEqual(s.exclude, ['av1']);
+    assert.deepEqual(s.auto, { fps: 0, area: 0 });
+    assert.equal(s.blendOff, '');
+    assert.equal(blendBlocked(1920 * 1080, 30), '');
+    assert.equal(codecBlocked('av1', 1920 * 1080, 60), true);
+    assert.equal(codecBlocked('av1', 1280 * 720, 60), false); // 輕一點的負載還可以再試
+    const first = restarts().at(-1)[1];
+    assert.deepEqual([first.w, first.h, first.fps, first.motion, first.codecs[0]], [1920, 1080, 30, true, 'hevc']);
+    // HEVC 也解不動就換 H.264；H.264 再慢也不換格式，只走原本的降階
+    s.fromWorker(video('hev1.1.6.L123.B0', 1920, 1080));
+    sent.length = 0;
+    for (let i = 0; i < 5; i++) slow(30, 10);
+    slow(30, 20);
+    slow(30, 20);
+    await settle();
+    await settle();
+    assert.ok(notes.some((n) => n.includes('codec slow hevc -> h264')), notes.join('\n'));
+    assert.deepEqual(s.exclude, ['av1', 'hevc']);
+    assert.equal(restarts().at(-1)[1].codecs[0], 'h264');
+    s.fromWorker(video('avc1.64002A', 1920, 1080));
+    sent.length = 0;
+    notes.length = 0;
+    for (let i = 0; i < 5; i++) slow(30, 10);
+    slow(30, 20);
+    slow(30, 20);
+    await settle();
+    assert.equal(restarts().length, 0);
+    assert.equal(notes.some((n) => n.includes('codec slow')), false);
+    assert.deepEqual(s.exclude, ['av1', 'hevc']);
+  } finally {
+    console.info = oldInfo;
+    Object.assign(settings, kept);
+    allowBlend();
+    localStorage.removeItem('viple.codecSlow');
+    if (oldCaps) navigator.mediaCapabilities = oldCaps;
+    else delete navigator.mediaCapabilities;
+    if (oldVD === undefined) delete globalThis.VideoDecoder;
+    else globalThis.VideoDecoder = oldVD;
   }
 });
 
@@ -1374,9 +1473,9 @@ await test('WebRTC 弱裝置同時有零星重傳波動仍會降；真的有掉�
 });
 
 await test('主頁面 RTC：session 把 receiver 算到的解不出張數加進 behind，降一階後重新算', async () => {
-  const kept = { res: settings.res, fps: settings.fps, blend: settings.blend, saver: settings.saver, auto: settings.auto };
+  const kept = { res: settings.res, fps: settings.fps, blend: settings.blend, auto: settings.auto };
   const oldVD = globalThis.VideoDecoder;
-  Object.assign(settings, { res: '1080', fps: 60, blend: false, saver: false, auto: false });
+  Object.assign(settings, { res: '1080', fps: 60, blend: false, auto: false });
   globalThis.VideoDecoder = { isConfigSupported: async (c) => ({ supported: /^avc/.test(c.codec) }) };
   const { s, sent } = session();
   try {
@@ -1465,7 +1564,7 @@ const runBurstDecode = (decodeMs, quiet = 0) => {
       }
       if (dec && dec.list.length && t - done >= decodeMs) { done = t; dec.out(); }
     }
-    const c = { behind: v.count.behind, dropped: v.count.dropped };
+    const c = { behind: v.count.behind, dropped: v.count.dropped, undecoded: v.count.undecoded, stalls: v.count.stalls };
     v.dispose();
     return c;
   } finally {
@@ -1476,13 +1575,14 @@ const runBurstDecode = (decodeMs, quiet = 0) => {
 await test('一次到貨超過 HARD_QUEUE：弱的解碼器照樣記成來不及', () => {
   const slow = runBurstDecode(50);
   assert.ok(slow.dropped > 0 && slow.behind > 100, `weak ${JSON.stringify(slow)}`);
+  assert.ok(slow.undecoded > 0 && slow.stalls > 0, `weak ${JSON.stringify(slow)}`); // 解不完的跟來不及畫的分開記
 });
 
 await test('一次到貨超過 HARD_QUEUE：解碼快的裝置仍不算 behind', () => {
   const fast = runBurstDecode(5);
-  assert.ok(fast.dropped > 0 && fast.behind === 0, `fast ${JSON.stringify(fast)}`);
+  assert.ok(fast.dropped > 0 && fast.behind === 0 && fast.undecoded === 0 && fast.stalls === 0, `fast ${JSON.stringify(fast)}`);
   const still = runBurstDecode(5, 40); // 靜止畫面每秒 20 張，之後才一大批：間隔長是送得少，不是解得慢
-  assert.ok(still.dropped > 0 && still.behind === 0, `still ${JSON.stringify(still)}`);
+  assert.ok(still.dropped > 0 && still.behind === 0 && still.undecoded === 0 && still.stalls === 0, `still ${JSON.stringify(still)}`);
   // 純函式：積壓夠久看實際解出；太短看上一批實際輸出的間隔
   assert.equal(slowBacklog(200, 2, 0, 60), true);
   assert.equal(slowBacklog(200, 20, 0, 60), false);
@@ -1561,6 +1661,31 @@ await test('補不出來就要求完整的張數，並記住這台裝置', async
   assert.equal(blendBlocked(1280 * 720, 30), 'gl');
   allowBlend();
   settings.blend = false;
+});
+
+await test('格式與補幀太慢的記錄：同負載以上才擋，輕一點、換格式、太舊都可以再試', () => {
+  localStorage.removeItem('viple.codecSlow');
+  assert.equal(codecBlocked('av1', 1920 * 1080, 120), false);
+  blockCodec('av1', { w: 1920, h: 1080, fps: 120 });
+  assert.equal(codecBlocked('av1', 1920 * 1080, 120), true);
+  assert.equal(codecBlocked('av1', 2560 * 1440, 120), true);
+  assert.equal(codecBlocked('av1', 1920 * 1080, 60), false); // 張數少一半，負載輕一半
+  assert.equal(codecBlocked('av1', 1280 * 720, 120), false); // 大小小一點也輕
+  assert.equal(codecBlocked('hevc', 1920 * 1080, 120), false); // 換一種格式不受影響
+  const stored = JSON.parse(localStorage.getItem('viple.codecSlow'));
+  stored.av1.at = Date.now() - 8 * 864e5;
+  localStorage.setItem('viple.codecSlow', JSON.stringify(stored));
+  assert.equal(codecBlocked('av1', 1920 * 1080, 120), false); // 太舊了
+  localStorage.removeItem('viple.codecSlow');
+
+  blockBlend('slow', { w: 1920, h: 1080, fps: 30, codec: 'av1' });
+  assert.equal(blendBlocked(1920 * 1080, 30, 'av1'), 'slow');
+  assert.equal(blendBlocked(1920 * 1080, 30, 'hevc'), ''); // 換格式可以再試補幀
+  assert.equal(blendBlocked(1920 * 1080, 30), 'slow'); // 沒給格式的舊呼叫照舊
+  allowBlend();
+  blockBlend('gl', { codec: 'av1' });
+  assert.equal(blendBlocked(1920 * 1080, 30, 'hevc'), 'gl'); // 畫不起來跟格式無關
+  allowBlend();
 });
 
 await test('影像 transform 沒帶出向量：先退回 DataChannel 再試，第二次才停用補幀', async () => {
@@ -1741,7 +1866,7 @@ await test('開場的等待都有期限：瀏覽器一直不回答也會往下�
   pickCodecs({ w: 1280, h: 720, fps: 60 }).then((l) => (list = l));
   await settle();
   await pass(5100);
-  assert.deepEqual(list, ['h264', 'av1']);
+  assert.deepEqual(list, ['av1', 'h264']);
   globalThis.VideoDecoder = class { static isConfigSupported = never; };
   list = null;
   pickCodecs({ w: 1280, h: 720, fps: 60 }).then((l) => (list = l));
@@ -1749,6 +1874,78 @@ await test('開場的等待都有期限：瀏覽器一直不回答也會往下�
   await pass(5100);
   assert.deepEqual(list, []);
   delete globalThis.VideoDecoder;
+});
+
+await test('格式判讀：AV1 固定優先，decodingInfo 要 supported、smooth、powerEfficient 都成立，沒有 API 就略過', async () => {
+  const { pickCodecs } = await load('codecs.js');
+  const allHw = () => class { static isConfigSupported = async () => ({ supported: true }); };
+  try {
+    // powerEfficient 為假的 AV1 不列（Firefox 對沒有硬體解碼的 AV1 謊報支援就是這種）
+    const asked = [];
+    navigator.mediaCapabilities = {
+      decodingInfo: async (cfg) => {
+        asked.push(cfg);
+        return { supported: true, smooth: true, powerEfficient: !cfg.video.contentType.includes('av01') };
+      },
+    };
+    globalThis.VideoDecoder = allHw();
+    assert.deepEqual(await pickCodecs({ w: 1280, h: 720, fps: 60 }), ['hevc', 'h264']);
+    const av1 = asked.find((c) => c.video.contentType.includes('av01'));
+    assert.deepEqual([av1.type, av1.video.width, av1.video.height, av1.video.framerate], ['file', 1280, 720, 60]);
+    assert.ok(av1.video.bitrate > 0);
+    const again = asked.length;
+    await pickCodecs({ w: 1280, h: 720, fps: 60 });
+    assert.equal(asked.length, again); // 同一組設定不重問
+
+    // smooth 為假的 HEVC 也不列
+    navigator.mediaCapabilities = {
+      decodingInfo: async (cfg) => ({ supported: true, smooth: !/hev1|hvc1/.test(cfg.video.contentType), powerEfficient: true }),
+    };
+    globalThis.VideoDecoder = allHw();
+    assert.deepEqual(await pickCodecs({ w: 1280, h: 720, fps: 60 }), ['av1', 'h264']);
+
+    // supported 為假、或問了出錯，都不列
+    navigator.mediaCapabilities = {
+      decodingInfo: async (cfg) => {
+        if (cfg.video.contentType.includes('av01')) return { supported: false, smooth: true, powerEfficient: true };
+        if (/hev1|hvc1/.test(cfg.video.contentType)) throw new TypeError('bad config');
+        return { supported: true, smooth: true, powerEfficient: true };
+      },
+    };
+    globalThis.VideoDecoder = allHw();
+    assert.deepEqual(await pickCodecs({ w: 1280, h: 720, fps: 60 }), ['h264']);
+
+    // 沒有這個 API 就略過這個訊號；順序固定 AV1 → HEVC → H.264，不看舊的省流量設定
+    delete navigator.mediaCapabilities;
+    globalThis.VideoDecoder = allHw();
+    assert.deepEqual(await pickCodecs({ w: 1280, h: 720, fps: 60, saver: false }), ['av1', 'hevc', 'h264']);
+
+    // decodingInfo 一直不回答：到 ASK_MS 就當不支援，不拖住其他的
+    navigator.mediaCapabilities = {
+      decodingInfo: (cfg) => (cfg.video.contentType.includes('av01') ? new Promise(() => {}) : Promise.resolve({ supported: true, smooth: true, powerEfficient: true })),
+    };
+    globalThis.VideoDecoder = allHw();
+    let list = null;
+    pickCodecs({ w: 1280, h: 720, fps: 60 }).then((l) => (list = l));
+    await settle();
+    await pass(5100);
+    assert.deepEqual(list, ['hevc', 'h264']);
+  } finally {
+    delete navigator.mediaCapabilities;
+    delete globalThis.VideoDecoder;
+  }
+});
+
+await test('舊的省流量設定存過的值會被忽略，設定檔沒有 saver 欄位', async () => {
+  assert.equal('saver' in settings, false);
+  localStorage.setItem('viple.settings', JSON.stringify({ saver: true, res: '900', fps: 30 }));
+  try {
+    const fresh = (await load('settings.js?freshSaver')).settings;
+    assert.equal('saver' in fresh, false);
+    assert.deepEqual([fresh.res, fresh.fps], ['900', 30]);
+  } finally {
+    localStorage.removeItem('viple.settings');
+  }
 });
 
 // ── 手把輪詢的省電模式 ──
@@ -2329,8 +2526,8 @@ await test('清單頁先暖機：同一組解碼器查詢只問一次，先開�
   globalThis.addEventListener = () => {};
   globalThis.removeEventListener = () => {};
   const { settings } = await load('settings.js');
-  const kept = { res: settings.res, fps: settings.fps, blend: settings.blend, saver: settings.saver };
-  Object.assign(settings, { res: '900', fps: 60, blend: false, saver: false });
+  const kept = { res: settings.res, fps: settings.fps, blend: settings.blend };
+  Object.assign(settings, { res: '900', fps: 60, blend: false });
   try {
     prewarm();
     await settle();
@@ -2339,7 +2536,7 @@ await test('清單頁先暖機：同一組解碼器查詢只問一次，先開�
     assert.equal(spawned[0].posted.length, 0, '暖機不可以送任何訊息或開場次');
     const first = asked;
     assert.ok(first > 0);
-    await pickCodecs({ w: 1600, h: 900, fps: 60, saver: false });
+    await pickCodecs({ w: 1600, h: 900, fps: 60 });
     assert.equal(asked, first, '暖機查過的解碼器設定不可以再問一次');
     const events = [];
     const s = new Session({ transferControlToOffscreen: () => ({}) }, new Proxy({}, { get: (_, k) => (...a) => events.push([k, ...a]) }));

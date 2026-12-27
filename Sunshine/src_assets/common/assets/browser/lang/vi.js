@@ -70,8 +70,6 @@ export default {
   sAutoHint: 'Tự chọn theo tình trạng mạng, không cần đặt. Tắt để tự đặt giới hạn.',
   sBlend: 'Tạo khung hình',
   sBlendHint: 'Máy chủ gửi một nửa số khung hình, thiết bị này tạo phần còn lại. Rõ hơn khi mạng chậm, trễ thêm khoảng 0,02 giây.',
-  sSaver: 'Tiết kiệm dữ liệu',
-  sSaverHint: 'Ưu tiên AV1 hoặc HEVC để tốn ít dữ liệu hơn với cùng chất lượng hình ảnh. Trình duyệt này cần hỗ trợ giải mã bằng phần cứng.',
   sTouch: 'Kiểu cảm ứng',
   sTouchDirect: 'Cảm ứng trực tiếp',
   sTouchPad: 'Bàn di chuột',

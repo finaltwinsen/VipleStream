@@ -70,8 +70,6 @@ export default {
   sAutoHint: 'Escolhido conforme o estado da rede, sem nada para ajustar. Desative para definir seu próprio limite.',
   sBlend: 'Gerar quadros',
   sBlendHint: 'O host envia metade dos quadros e este dispositivo completa o resto. Mais nítido em redes lentas, com cerca de 0,02 s a mais de atraso.',
-  sSaver: 'Economizar dados',
-  sSaverHint: 'Dá preferência a AV1 ou HEVC, que gastam menos dados com a mesma qualidade de imagem. Requer decodificação por hardware neste navegador.',
   sTouch: 'Controle por toque',
   sTouchDirect: 'Toque direto',
   sTouchPad: 'Touchpad',

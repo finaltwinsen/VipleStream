@@ -70,8 +70,6 @@ export default {
   sAutoHint: '根据网络状况自动决定，无需设置。关闭后可以自己设上限。',
   sBlend: '补帧',
   sBlendHint: '主机只发送一半的画面，另一半由本设备补出来。网络慢时更清晰，延迟约增加 0.02 秒。',
-  sSaver: '节省流量',
-  sSaverHint: '优先使用 AV1 或 HEVC，相同画质下流量更少。需要浏览器支持硬件解码。',
   sTouch: '触控方式',
   sTouchDirect: '直接触控',
   sTouchPad: '触控板',

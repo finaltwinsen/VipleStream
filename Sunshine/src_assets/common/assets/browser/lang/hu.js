@@ -70,8 +70,6 @@ export default {
   sAutoHint: 'A hálózat állapotához igazodik, nincs mit beállítani. Kikapcsolva saját korlátot adhat meg.',
   sBlend: 'Köztes képkockák',
   sBlendHint: 'A gazdagép a képkockák felét küldi, a többit ez az eszköz pótolja. Lassú hálózaton élesebb kép, körülbelül 0,02 mp-cel nagyobb késleltetés.',
-  sSaver: 'Adattakarékosság',
-  sSaverHint: 'Lehetőleg AV1-et vagy HEVC-t használ, amelyekhez azonos képminőség mellett kevesebb adat kell. A böngészőnek támogatnia kell a hardveres dekódolást.',
   sTouch: 'Érintéses vezérlés',
   sTouchDirect: 'Közvetlen érintés',
   sTouchPad: 'Érintőpad',

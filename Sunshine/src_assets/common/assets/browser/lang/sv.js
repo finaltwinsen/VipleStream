@@ -70,8 +70,6 @@ export default {
   sAutoHint: 'Väljs efter nätverkets skick, inget att ställa in. Stäng av för att ange en egen gräns.',
   sBlend: 'Bildinterpolering',
   sBlendHint: 'Värden skickar hälften av bilderna och den här enheten fyller i resten. Skarpare på långsamma nät, cirka 0,02 s mer fördröjning.',
-  sSaver: 'Spara data',
-  sSaverHint: 'Använder helst AV1 eller HEVC, som kräver mindre data för samma bildkvalitet. Webbläsaren måste ha stöd för maskinvaruavkodning.',
   sTouch: 'Pekstyrning',
   sTouchDirect: 'Direkt',
   sTouchPad: 'Styrplatta',

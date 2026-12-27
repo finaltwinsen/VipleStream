@@ -70,8 +70,6 @@ export default {
   sAutoHint: 'Vælges ud fra netværket, intet at indstille. Slå fra for at vælge din egen grænse.',
   sBlend: 'Billedinterpolation',
   sBlendHint: 'Værten sender halvdelen af billederne, og denne enhed udfylder resten. Skarpere på langsomme netværk, ca. 0,02 s mere forsinkelse.',
-  sSaver: 'Spar data',
-  sSaverHint: 'Foretrækker AV1 eller HEVC, som bruger mindre data til samme billede. Kræver hardwareafkodning i denne browser.',
   sTouch: 'Touchstyring',
   sTouchDirect: 'Direkte touch',
   sTouchPad: 'Touchpad',

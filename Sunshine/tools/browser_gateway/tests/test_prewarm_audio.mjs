@@ -134,7 +134,7 @@ await test('prewarmAudio 先打開再暫停，不會一直佔住喇叭', async (
 await test('dropPrewarm 收掉先準備好的 worker 與聲音，之後還能重新暖機', async () => {
   workers.length = 0;
   contexts.length = 0;
-  Object.assign(settings, { res: '720', fps: 60, blend: false, saver: false });
+  Object.assign(settings, { res: '720', fps: 60, blend: false });
   session.prewarm();
   await settle();
   assert.equal(workers.length, 1);

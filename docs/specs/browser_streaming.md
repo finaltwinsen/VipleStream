@@ -9,7 +9,7 @@
 | 條件 | 來源 | 對設計的影響 |
 |---|---|---|
 | WebRTC、WebCodecs、MediaStreamTrackProcessor、AudioWorklet、OffscreenCanvas、Gamepad 都有 | 實測（API 存在） | 兩種傳輸都做得到 |
-| H.264 1080p60 回報硬體解碼 | 實測（瀏覽器自報，沒有真的解過） | 預設 H.264；HEVC／AV1 由瀏覽器自己確認後才選 |
+| H.264 1080p60 回報硬體解碼 | 實測（瀏覽器自報，沒有真的解過） | 格式順序 AV1 → HEVC → H.264；AV1／HEVC 要瀏覽器確認硬體解得動才列 |
 | 經 HTTPS 通道的 WebSocket 來回中位數 87 ms、單次下載 4.2 Mbps | 實測（一次） | TCP 那條只當保底，碼率要自動調 |
 | STUN 拿得到 srflx/udp | 實測 | UDP 直連有機會，要試 |
 | 不能連原始 IP 與區網網段，要網域＋有效憑證 | 文獻 | 一定要有「網域 → 主機」的入口 |
@@ -121,8 +121,8 @@ HTTP 標頭上限 16 KB、本體 4 KB、一個要求總共 64 KB（含分塊傳�
 ### 5.1 控制（JSON，`t` 是種類）
 
 瀏覽器 → 閘道
-- `{"t":"start","app":123,"w":1280,"h":720,"fps":60,"kbps":5000,"direct":15000,"auto":true,"from":0,"fromDirect":0,"motion":false,"codecs":["h264","hevc","av1"],"transport":"auto|ws|rtc","takeover":false,"role":"view"}`
-  `codecs` 照偏好排、只列瀏覽器確認能解的。`auto`＝碼率自動調，`kbps` 是上限（自動時由前端照解析度算，不讓使用者設）；`direct`＝走 WebRTC（直連）時的上限，沒帶就跟 `kbps` 一樣；`from`＝上次這條線路撐得住的碼率，0 是不知道；`fromDirect`＝同上，走直連時的。
+- `{"t":"start","app":123,"w":1280,"h":720,"fps":60,"kbps":5000,"direct":15000,"auto":true,"from":0,"fromDirect":0,"motion":false,"codecs":["av1","hevc","h264"],"transport":"auto|ws|rtc","takeover":false,"role":"view"}`
+  `codecs` 固定 AV1 → HEVC → H.264 的順序，只列瀏覽器確認能解的：AV1／HEVC 除了 `isConfigSupported(prefer-hardware)`，有 `mediaCapabilities.decodingInfo` 時還要 `supported && smooth && powerEfficient`。`auto`＝碼率自動調，`kbps` 是上限（自動時由前端照解析度算，不讓使用者設）；`direct`＝走 WebRTC（直連）時的上限，沒帶就跟 `kbps` 一樣；`from`＝上次這條線路撐得住的碼率，0 是不知道；`fromDirect`＝同上，走直連時的。
   `motion`＝要自己補幀，請主機把動態向量附在每張影像後面。
 - `{"t":"join","role":"remote"}`：當遙控器，只送輸入（場次要已在進行）。
 - `{"t":"stop","quit":false}`：離開；`quit` 為 true 時連應用程式一起結束。
@@ -372,6 +372,8 @@ WebRTC 接通的前後，同一個鍵的按下與放開可能走不同的路而�
   - 主機中途改張數時，閘道送 `{"t":"fps"}`，節拍與緩衝都改用新的張數（`VideoPipe.setFps()`）。
 - 沒有畫面時（`recovery.js`，2.1.193 起）：解碼器的三種加速方式都失敗，先換別的格式，再降到 720p 把每種格式重試一次，5 分鐘內最多換 6 次；
   都不行再等 12 秒（WebRTC 用的是另一套解碼器，可能救得回來），還是沒有就停下串流，顯示原因與「離開」「重試」。主機說開始送了、30 秒都沒有畫面也一樣停下來，在背景的時間不算。
+- 解碼器自己解不完時（`DecodeWatch`，暖機 5 秒後看最近 6 秒的 `undecoded`／`stalls`）：目前是 AV1／HEVC、後面還有別的格式時，先排除它、用原本的張數與大小重連，
+  並把降過的張數／大小與補幀太慢的封鎖都重新來過；同一場每種格式最多排除一次。太慢的格式照「面積×張數」記在 `localStorage` 7 天，比紀錄輕的負載仍可再試。
 - 輸入的開關（`gate.js`，2.1.193 起）：線路靜止、重連、換設定、結束時，先送「全部放開」才停送；恢復時再送一次才收新的。中間還按著的鍵、滑鼠鍵、手把鍵與板機不補按，
   要放開重按；搖桿照送。切到背景與回來、視窗失焦與回來也各送一次。
 - 兩條路的先後：文字走 WebSocket、按鍵走 DataChannel。文字之後、以及按鍵第一次改走 DataChannel 時，用負數的 `ping` 確認前面的都處理完才放行（最多等 1.5 秒）；

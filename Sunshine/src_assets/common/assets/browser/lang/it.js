@@ -70,8 +70,6 @@ export default {
   sAutoHint: 'Scelto in base allo stato della rete, senza impostazioni. Disattiva per fissare un limite tuo.',
   sBlend: 'Generazione fotogrammi',
   sBlendHint: 'L\'host invia metà dei fotogrammi e questo dispositivo completa gli altri. Più nitido con reti lente, circa 0,02 s di ritardo in più.',
-  sSaver: 'Risparmio dati',
-  sSaverHint: 'Preferisce AV1 o HEVC, che consumano meno dati a parità di qualità. Richiede la decodifica hardware in questo browser.',
   sTouch: 'Modalità tocco',
   sTouchDirect: 'Tocco diretto',
   sTouchPad: 'Touchpad',

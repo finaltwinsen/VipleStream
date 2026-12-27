@@ -219,7 +219,7 @@ export class VideoPipe {
     this.chunkInit = { type: 'delta', timestamp: 0, data: null };
     this.onTick = (t) => this.#tick(t);
     // 累計值，由 stats() 換成每秒
-    this.count = { drawn: 0, decoded: 0, read: 0, dropped: 0, received: 0, behind: 0, empty: 0, blended: 0, lost: 0, gap: 0, unsure: 0, still: 0 };
+    this.count = { drawn: 0, decoded: 0, read: 0, dropped: 0, received: 0, behind: 0, undecoded: 0, stalls: 0, empty: 0, blended: 0, lost: 0, gap: 0, unsure: 0, still: 0 };
     this.decodeMs = 0;
     this.timer = setInterval(() => this.#watch(), 250);
   }
@@ -399,7 +399,7 @@ export class VideoPipe {
 
     if (!p.key && this.needKey) {
       this.count.dropped++;
-      if (this.slowDecode) this.count.behind++; // 因為解不完才在等關鍵幀，這些也是來不及的
+      if (this.slowDecode) this.#undecoded(); // 因為解不完才在等關鍵幀，這些也是來不及解的
       this.#askKey(now);
       return;
     }
@@ -428,7 +428,10 @@ export class VideoPipe {
       // 或上一批實際解出的間隔很短，就不是裝置太慢
       this.slowDecode = this.warm && slowBacklog(now - this.backlogSince, this.count.decoded - this.backlogFrom, this.#gapMs(), this.fps);
       this.count.dropped++;
-      if (this.slowDecode) this.count.behind++;
+      if (this.slowDecode) {
+        this.#undecoded();
+        this.count.stalls++;
+      }
       this.needKey = true;
       this.backlogSince = 0;
       this.cb.onEvent('video-backlog');
@@ -451,6 +454,12 @@ export class VideoPipe {
     } catch (e) {
       this.#failed(dec, e);
     }
+  }
+
+  /** 到了卻來不及解的。跟來不及畫的分開記：這種換一種格式就可能好 */
+  #undecoded() {
+    this.count.behind++;
+    this.count.undecoded++;
   }
 
   #ensureDecoder() {

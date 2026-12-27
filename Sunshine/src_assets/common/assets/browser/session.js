@@ -4,10 +4,10 @@ import { AudioOut, dropAudio, prewarmAudio, resumeAudio } from './audio.js';
 import { barVisible, metrics } from './car.js';
 import { codecName, pickCodecs } from './codecs.js';
 import { wsUrl } from './link.js';
-import { DecodeRecovery, QualityWatch, SMALL_AREA, qualityStep } from './recovery.js';
+import { DecodeRecovery, DecodeWatch, QualityWatch, SMALL_AREA, qualityStep } from './recovery.js';
 import { Rtc, bufferEarly, rtcMode } from './rtc.js';
 import {
-  HD_AREA, autoLimit, blendBlocked, blockBlend, directLimit, fitSize, fpsForScreen, lastRate, measuredHz, rememberRate, settings, streamSize, visits,
+  HD_AREA, allowBlend, autoLimit, blendBlocked, blockBlend, blockCodec, codecBlocked, directLimit, fitSize, fpsForScreen, lastRate, measuredHz, rememberRate, settings, streamSize, visits,
 } from './settings.js';
 import { Trace } from './trace.js';
 import { splitText } from './typing.js';
@@ -66,7 +66,7 @@ export function prewarm() {
   const { w, h } = streamSize();
   const half = Math.max(30, settings.fps / 2);
   const fps = settings.blend && !blendBlocked(w * h, half) ? half : settings.fps;
-  pickCodecs({ w, h, fps, saver: settings.saver }).catch(() => {});
+  pickCodecs({ w, h, fps }).catch(() => {});
   // 先建 AudioContext 並註冊好 AudioWorklet；建不起來（瀏覽器不給）才先抓檔進 HTTP 快取
   if (!prewarmAudio() && typeof fetch === 'function') {
     for (const name of ['audio-worklet.js', 'audio-delay.js', 'audio-fill.js']) {
@@ -111,6 +111,7 @@ export class Session {
     this.recovery = new DecodeRecovery();
     this.recovering = false;
     this.quality = new QualityWatch(); // 每秒的統計，連續太慢就降一階
+    this.decodeWatch = new DecodeWatch(); // 解碼器自己解不完時先換格式
     this.auto = { fps: 0, area: 0 }; // 這次場次自動降的顯示張數與畫面大小；不寫回設定
     this.want = null; // #params 算出來這次要的 { w, h, fps, shownFps, motion }
     this.downgrading = false;
@@ -231,22 +232,37 @@ export class Session {
     return (this.rtc.mode = rtcMode(self, this.caps));
   }
 
+  /** 這台裝置之前解不動的格式（同樣或更重的負載）先不列；負載輕一點還可以再試 */
+  #codecPick(w, h, fps, extra = []) {
+    const slow = ['av1', 'hevc'].filter((c) => codecBlocked(c, w * h, fps));
+    return pickCodecs({ w, h, fps, exclude: [...this.exclude, ...extra, ...slow] });
+  }
+
   async #params(takeover) {
     this.want = null;
     let { w, h } = (this.size = streamSize());
     if (this.auto.area) ({ w, h } = fitSize(w, h, this.auto.area));
     if (this.recovery.small) ({ w, h } = fitSize(w, h, SMALL_AREA));
     this.info.blendOff = settings.blend ? this.blendOff || blendBlocked(w * h, Math.max(30, settings.fps / 2)) : '';
-    const motion = settings.blend && !this.info.blendOff;
+    let motion = settings.blend && !this.info.blendOff;
     const shownFps = Math.min(fpsForScreen(settings.fps, measuredHz()), this.auto.fps || Infinity);
-    const fps = motion ? Math.max(30, shownFps / 2) : shownFps;
-    const pick = () => pickCodecs({ w, h, fps, saver: settings.saver, exclude: this.exclude });
+    let fps = motion ? Math.max(30, shownFps / 2) : shownFps;
+    const pick = () => this.#codecPick(w, h, fps);
     let codecs = await pick();
     if (!codecs.length && w * h > HD_AREA) { // 這麼大的硬體解不動：退到 1080p
       ({ w, h } = fitSize(w, h, HD_AREA));
       codecs = await pick();
     }
     if (!codecs.length) return null;
+    // 補幀太慢的舊封鎖只跟上次那種格式有關：這次第一種格式不同就重新來過（畫不起來 gl 不放行）
+    if (settings.blend && !this.blendOff && this.info.blendOff === 'slow'
+      && !blendBlocked(w * h, Math.max(30, settings.fps / 2), codecs[0])) {
+      this.info.blendOff = '';
+      motion = true;
+      fps = Math.max(30, shownFps / 2);
+      codecs = await pick();
+      if (!codecs.length) return null;
+    }
     const mode = await this.mode;
     // 補幀要用 RTP 時間把向量對回畫面。瀏覽器不給的話，走 WebRTC 就只剩一半的張數又補不出來
     const rtc = (mode === '1' || (mode === 'worker' && (!motion || this.caps.rtpTime))) && !(motion && this.noRtpTime);
@@ -266,9 +282,48 @@ export class Session {
     if (this.toldDirect >= 30 && this.toldDirect % 10 === 0) rememberRate(kbps, true);
   }
 
+  /** 解碼器自己解不完：AV1／HEVC 還可以換格式時，先排除它用原本張數與大小重連，不必先降張數 */
+  async #slowCodec(name) {
+    if (this.recovering || this.closed) {
+      this.downgrading = false;
+      return;
+    }
+    this.recovering = true;
+    const others = await this.#others(name);
+    if (this.closed || !others.length) {
+      this.recovering = false;
+      this.downgrading = false;
+      return;
+    }
+    const at = this.want || this.info.video || this.size || {};
+    blockCodec(name, { w: at.w, h: at.h, fps: at.fps });
+    if (!this.exclude.includes(name)) this.exclude.push(name);
+    this.auto = { fps: 0, area: 0 };
+    if (this.blendOff === 'slow') {
+      this.blendOff = '';
+      if (blendBlocked(at.w * at.h, Math.max(30, settings.fps / 2), name) === 'slow') allowBlend();
+    }
+    this.note(`codec slow ${name} -> ${others[0]}`);
+    this.restart().catch(() => {
+      this.downgrading = false;
+      this.recovering = false;
+    });
+  }
+
   /** 這一秒一直解不動或畫不完：降一階再連；強裝置不會觸發 */
   #quality(s) {
     if (this.closed || this.hidden || this.downgrading || this.recovering || this.linkState !== 'open' || !this.want) return;
+    if (this.decodeWatch.feed(s)) {
+      const cur = codecName(this.info.video?.codec || '');
+      if ((cur === 'av1' || cur === 'hevc') && !this.exclude.includes(cur)) {
+        this.downgrading = true;
+        this.#slowCodec(cur).catch(() => {
+          this.downgrading = false;
+          this.recovering = false;
+        });
+        return;
+      }
+    }
     if (!this.quality.feed(s)) return;
     const cur = this.want;
     const step = qualityStep(cur.motion, cur.shownFps, cur.w * cur.h);
@@ -382,6 +437,7 @@ export class Session {
     this.entry = start.kbps;
     this.worker.postMessage({ k: 'restart', start, canvas }, canvas ? [canvas] : []);
     this.quality.reset();
+    this.decodeWatch.reset();
     this.downgrading = false;
     log(`restart ${start.w}x${start.h}@${start.fps} kbps=${start.kbps} codecs=${start.codecs}`);
   }
@@ -407,6 +463,7 @@ export class Session {
     this.auto = { fps: 0, area: 0 };
     this.downgrading = false;
     this.quality.reset();
+    this.decodeWatch.reset();
     return this.restart();
   }
 
@@ -442,7 +499,7 @@ export class Session {
   #others(name) {
     const { w, h } = this.info.video || this.size;
     const fps = this.motion ? Math.max(30, settings.fps / 2) : settings.fps;
-    return pickCodecs({ w, h, fps, saver: settings.saver, exclude: [...this.exclude, name] });
+    return this.#codecPick(w, h, fps, [name]);
   }
 
   /** 等畫面出來；時間到還沒有就停下來，讓使用者選 */
@@ -471,6 +528,7 @@ export class Session {
     this.exclude = [];
     this.downgrading = false;
     this.quality.reset();
+    this.decodeWatch.reset();
     // 解碼器沒有出過錯就是一直沒有收到畫面。裡面會先送全部放開
     this.on.giveUp(failed || this.recovery.tried ? 'decodeFail' : 'err_no_video');
     this.#release();
@@ -501,6 +559,7 @@ export class Session {
         // WebSocket 斷了，閘道那邊的 WebRTC 也跟著結束；留著只會讓畫面停在最後一張
         this.linkState = d.state;
         this.quality.reset();
+        this.decodeWatch.reset();
         if (d.state === 'waiting') {
           this.#gotPicture(); // 斷線有自己的提示與期限
           this.viaDirect = false;
@@ -528,9 +587,9 @@ export class Session {
         this.info.local = d;
         this.heardAt = performance.now();
         this.on.stats(this.info);
-        // WebRTC 由瀏覽器解碼，來不及解的張數只有 receiver 統計看得到；每秒取一次加進 behind
+        // WebRTC 由瀏覽器解碼，來不及解的張數只有 receiver 統計看得到；每秒取一次加進 behind，也算進 undecoded 給換格式判斷用
         const rtcBehind = this.rtc.takeBehind();
-        const s = d.source === 'rtc' && !this.hidden ? { ...d, behind: Math.max(0, d.behind || 0) + rtcBehind } : d;
+        const s = d.source === 'rtc' && !this.hidden ? { ...d, behind: Math.max(0, d.behind || 0) + rtcBehind, undecoded: (d.undecoded || 0) + rtcBehind } : d;
         this.#quality(s);
         break;
       }
@@ -538,8 +597,8 @@ export class Session {
         if (this.info.video) this.#failed(codecName(d.codec)); // 沒有的話是重新連線之前的那一個說的
         break;
       case 'blendOff':
-        // 向量是主機的事，下次可能就有了；這張顯示卡趕不趕得上則記起來，不然每次開始都要白白重新連線一次
-        if (this.motion && !this.blendOff && d.why !== 'data') blockBlend(d.why, this.info.video || undefined);
+        // 向量是主機的事，下次可能就有了；這張顯示卡趕不趕得上則記起來（連同當時的格式），不然每次開始都要白白重新連線一次
+        if (this.motion && !this.blendOff && d.why !== 'data') blockBlend(d.why, { ...this.info.video, codec: codecName(this.info.video?.codec || '') });
         this.#stopBlend(d.why);
         break;
       case 'noRtpTime':
@@ -736,6 +795,7 @@ export class Session {
   setHidden(on) {
     this.hidden = on;
     this.quality.reset();
+    this.decodeWatch.reset();
     this.rtc.resetBehind();
     this.worker?.postMessage({ k: 'hidden', on });
   }
