@@ -20,6 +20,16 @@ const ZH = {
   loading: '載入中',
   apps: '選擇要玩的',
   noApps: '主機上沒有應用程式。請先在主機的網頁介面加入。',
+  filterAll: '全部',
+  filterVr: 'VR',
+  filterFlat: '平面',
+  filterRecent: '最近玩過',
+  filterNew: '沒玩過',
+  filterSearch: '搜尋遊戲',
+  filterCount: '%1／%2',
+  filterNoMatch: '沒有符合的遊戲',
+  filterShowAll: '顯示全部',
+  filterClear: '清除搜尋',
   busyBanner: '主機正在被「{owner}」使用',
   busyBannerAnon: '主機正在使用中',
   settings: '設定',
@@ -172,6 +182,16 @@ const EN = {
   loading: 'Loading',
   apps: 'Choose what to play',
   noApps: 'The host has no applications yet. Add one in its web interface.',
+  filterAll: 'All',
+  filterVr: 'VR',
+  filterFlat: 'Flat screen',
+  filterRecent: 'Recent',
+  filterNew: 'Not played',
+  filterSearch: 'Search games',
+  filterCount: '%1 of %2',
+  filterNoMatch: 'No games match',
+  filterShowAll: 'Show all',
+  filterClear: 'Clear search',
   busyBanner: 'The host is in use by “{owner}”',
   busyBannerAnon: 'The host is in use',
   settings: 'Settings',
@@ -354,7 +374,11 @@ export const LANGS = Object.entries(NAMES).map(([id, name]) => ({ id, name }));
 
 export function t(key, vars) {
   let s = TABLE[lang][key] ?? EN[key] ?? key;
-  if (vars) for (const [k, v] of Object.entries(vars)) s = s.replace(`{${k}}`, () => String(v));
+  if (Array.isArray(vars)) {
+    for (let i = 0; i < vars.length; i++) s = s.replace(`%${i + 1}`, () => String(vars[i]));
+  } else if (vars) {
+    for (const [k, v] of Object.entries(vars)) s = s.replace(`{${k}}`, () => String(v));
+  }
   return s;
 }
 
