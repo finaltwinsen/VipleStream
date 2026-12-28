@@ -2529,23 +2529,23 @@ namespace platf {
     if (allow_create && !kwin_vdisplay::can_attach_now(config.width, config.height, hz, allow_create)) {
       return create_in_background();
     }
-    kwin_vdisplay::session_info_t info;
-    auto lease = kwin_vdisplay::acquire(config.width, config.height, hz, allow_create, info);
+    kwin_vdisplay::session_info_t session_info;
+    auto lease = kwin_vdisplay::acquire(config.width, config.height, hz, allow_create, session_info);
     if (raise_applied) {
       if (!lease) {
         BOOST_LOG(info) << "[VIPLE-FRUC-HOSTHZ] the virtual display did not open at twice the stream rate; using the stream rate"sv;
         fruc_display_learn::unavailable(learned);
         hz = base_hz;
-        lease = kwin_vdisplay::acquire(config.width, config.height, hz, allow_create, info);
-      } else if (!kwin_vdisplay::logic::refresh_matches(info.hz, hz)) {
-        BOOST_LOG(info) << "[VIPLE-FRUC-HOSTHZ] the virtual display came up at "sv << info.hz << " Hz instead of "sv << hz
+        lease = kwin_vdisplay::acquire(config.width, config.height, hz, allow_create, session_info);
+      } else if (!kwin_vdisplay::logic::refresh_matches(session_info.hz, hz)) {
+        BOOST_LOG(info) << "[VIPLE-FRUC-HOSTHZ] the virtual display came up at "sv << session_info.hz << " Hz instead of "sv << hz
                         << " Hz; using the stream rate"sv;
         fruc_display_learn::unavailable(learned);
-        if (!kwin_vdisplay::logic::refresh_matches(info.hz, base_hz)) {
+        if (!kwin_vdisplay::logic::refresh_matches(session_info.hz, base_hz)) {
           lease->abandon();
           lease.reset();
           hz = base_hz;
-          lease = kwin_vdisplay::acquire(config.width, config.height, hz, allow_create, info);
+          lease = kwin_vdisplay::acquire(config.width, config.height, hz, allow_create, session_info);
         } else {
           hz = base_hz;
         }
@@ -2557,9 +2557,9 @@ namespace platf {
       return nullptr;
     }
     auto disp = std::make_shared<portal::portal_t>();
-    if (disp->init_kwin(hwdevice_type, config, lease, info)) {
+    if (disp->init_kwin(hwdevice_type, config, lease, session_info)) {
       lease->abandon();
-      if (info.inplace) {
+      if (session_info.inplace) {
         // §KWIN-MODE-INPLACE：不算虛擬螢幕失敗。放掉（立刻收掉），馬上在背景改用關掉再建的做法建一次
         kwin_vdisplay::note_inplace_failure("cannot attach");
         disp.reset();
