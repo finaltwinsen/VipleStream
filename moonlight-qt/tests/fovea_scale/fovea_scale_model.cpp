@@ -2,7 +2,7 @@
  * @file fovea_scale_model.cpp
  * @brief §VR-FOVEA-RSCALE：注視點曲線與場次中降算圖比例的離線模型（不連 Qt／SDL／網路／編碼器）。
  *
- * 緣起：docs/TODO.md「場次中自動降算圖比例時，注視點曲線跟著變」。Windows SteamVR 路徑在算圖是串流的
+ * 緣起：`docs/vr_architecture.md` §3.4.1「場次中自動降算圖比例時，注視點曲線跟著變」。Windows SteamVR 路徑在算圖是串流的
  * 1.1～<1.25 倍時用分段曲線；場次中自動降一階（例如 110% → 100%）只把新比例送給 driver（SET_RENDER_SCALE），
  * 曲線仍是協商當時的舊參數。遊戲若在同一個 SteamVR 場次裡自己重開，會以新比例算圖、driver 與 client 卻照舊曲線。
  *

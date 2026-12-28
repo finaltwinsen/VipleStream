@@ -80,8 +80,6 @@
 - **帳號** — CachyOS 的 Steam 按 Real VR Fishing 與 All-In-One Sports VR 的授權；HITMAN 的隱私權政策；登入主機網頁看一次 VR 分頁並存設定。
 - **送出** — 向 Microsoft 送 Windows client 的誤判檔案（材料已備好）；log 收件端重新部署 `tools/logdrop/Code.gs`；GitHub 建 `bug` 與 `from-app` 標籤。
 - **主機托盤** — 傳小檔與 3 GB 檔給 client（電腦與 Android 各一次）、中途斷網要續傳；串流開始與結束的瞬間點圖示不可卡死。 傳 3 GB 時順便看 client log 的 `[VIPLE-XFER-IMPACT]`：延遲增加不到 5 ms 就不用做傳檔限速。
-- **MP-QUIC 影像在一陣一陣的線路上塞住好幾秒（§BBR-DRAIN-STUCK）** — 原因是 BBR 停在 Drain 出不來，2.1.225 改成超過 2 秒就限制在途量。
-  模擬：畫面延遲中位 0.56 → 0.17 秒。差：真主機用 netem slot（4 Mbps／150～300 ms、20 Mbps／200～400 ms）各跑一場，再用手機的 Wi-Fi 跑一場。
 - **瀏覽器自動選格式、Esc、滑鼠速度（2.1.225）** — 差：CachyOS 的 Firefox 真的串一場（要選到 H.264、補幀不被停、滑鼠跟本機一樣快、全螢幕按 Esc 送到主機）；
   Chrome 有硬解的機器走 WebRTC 用 AV1 跑一場、開補幀再跑一場。
 - **Android「偏好低延遲」不補幀時螢幕亮不滿 120** — Pixel 9 用 SurfaceFlinger 統計數實際亮的張數：以前 89 張（app 自己顯示 118），2.1.218 加 §ANDROID-VSYNC-SPACE 後 98 張、平均多 2 ms。再往上要等超過一格。差：在穩定的 Wi-Fi 各跑一場；量「平衡」模式亮幾張、延遲多少，夠好就在說明裡建議 120 Hz 手機用它。
@@ -112,6 +110,4 @@
 - **跟不上的遊戲壓到整數分頻（§VR-RT-PACE）** — 少幾張換延遲固定，要配戴比較。
 - **VR 介面與串流改成同一行程** — 省約 1 秒，但失去行程隔離。
 - **弱卡只編一隻眼（§VR-ENC-OFFLOAD）** — 現在的卡不划算，換卡後再量。
-
-程式註解裡「見 `docs/TODO.md` §X」多半指到已刪的章節，背景看該檔的 `git log`；改到那些檔時順手把註解改掉。
 - **目標張數比內容高很多時編得糊** — NVENC 照目標張數分配每張的額度：4K 目標 240、內容 60 張時只用到 5 Mbps、QP 約 196，瀏覽器的碼率上限還會跟著往下降（18 → 9 Mbps）；放大 VBV 沒有用，要把編碼器的張數改成實際在編的張數。4K60 量過沒有這個問題，所以先不做。

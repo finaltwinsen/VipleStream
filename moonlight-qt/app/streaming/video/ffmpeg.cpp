@@ -3432,7 +3432,7 @@ bool FFmpegVideoDecoder::tryInitializeRendererForUnknownDecoder(const AVCodec* d
                             "[VIPLE-VK-VIDEO] §J.3.c.1 VIPLE_USE_VK_DECODER=1 but decoder='%s' "
                             "exposes NO AV_HWDEVICE_TYPE_VULKAN hw_config — bundled FFmpeg DLL "
                             "wasn't built with Vulkan hwaccel for this codec.  Falling through "
-                            "to standard cascade.  See docs/TODO.md §J.3.f for AV1 case.",
+                            "to standard cascade.",
                             decoder->name);
             }
         }
