@@ -1928,7 +1928,7 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
             // §REVIEW-1224 P6-1：跟累計數一起印（第一次、之後每 60 秒）
             if (logCumul && m_FrucQueueFrames > 0) {
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                            "[VIPLE-FRUC-QUEUE] skipped interp=%u, queued min=%d threshold=%d, stats known %u/%u frames, "
+                            "[VIPLE-FRUC-QUEUE] skipped interp=%u in total, queued min=%d threshold=%d, stats known %u/%u frames, "
                             "display %.3f Hz, %u refresh(es) per frame%s",
                             m_FrucFewerTotal, m_FrucQueueGuard.lastMin(), m_FrucQueueGuard.threshold(),
                             m_FrucQueueKnown, m_FrucQueueFrames, m_FrucDisplayHz, m_FrucHold,

@@ -251,8 +251,8 @@ Client log 位置：`%TEMP%\VipleStream-*.log`（檔名的數字是啟動時的 
 D3D11 在視窗最小化或被完全遮住（§FRUC-SESSION／§D3D11-OCCLUDED）期間跳過 Present；進出隱藏、換螢幕、改大小與 HDR／SDR 切換時
 清掉這一輪樣本與間隔起點（§D3D11-PRESENT-RESET，累計 `cumul` 保留），中斷時間不會被算成一次幀間隔。
 
-`[VIPLE-FRUC-QUEUE] skipped interp=N, queued min=M threshold=T, stats known K/F frames, display X Hz, H refresh(es) per frame`（2.1.196 起，只有 D3D11、有補幀的場次；和 `cumul` 一起印）：
-送出佇列墊高時少送補幀的累計張數、最近 30 張來源畫面裡「已送出、還沒亮」的最小值、現在的門檻，以及交換鏈統計可用的比例。正常：`N` 每分鐘不到 10；
+`[VIPLE-FRUC-QUEUE] skipped interp=N in total, queued min=M threshold=T, stats known K/F frames, display X Hz, H refresh(es) per frame`（2.1.196 起，只有 D3D11、有補幀的場次；和 `cumul` 一起印）：
+送出佇列墊高時少送補幀的累計張數、最近 30 張來源畫面裡「已送出、還沒亮」的最小值、現在的門檻，以及交換鏈統計可用的比例。`N` 是整場累計，要跟上一行相減（2.1.241 起才寫 `in total`；曾被誤當成每分鐘的張數）。正常：每分鐘增加不到 10；
 `queued min` 視窗外 0～1、視窗模式 2。`threshold=3`＝學到平常值就是 2（桌面合成），`4`＝等於停用。`known` 一直是 0＝拿不到統計（視窗被蓋住、虛擬螢幕），這條規則不動作。
 `display`＝視窗所在螢幕的實際更新率（0＝查不到）；`H`＝補幀（外推時是真幀）每張亮幾格：240 Hz 螢幕、60 張補成 120 是 2，螢幕剛好等於補幀後的張數是 1，關掉 V-Sync 的
 內插模式固定 1。後面有 `(longer holds backed the queue up, off)`＝多亮幾格反而讓佇列墊高兩次，已退回 1。
