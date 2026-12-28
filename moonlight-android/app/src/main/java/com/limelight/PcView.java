@@ -82,6 +82,7 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
     private static final Set<String> hostOutdatedReminded = new HashSet<>();
 
     private RelativeLayout noPcFoundLayout;
+    private boolean gridHadFocus;
     private PcGridAdapter pcGridAdapter;
     private ShortcutHelper shortcutHelper;
     // §REVIEW-1119：配對執行緒與 onServiceDisconnected 會跨執行緒讀寫。沒有 volatile 時，
@@ -1145,6 +1146,7 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
         // Notify the view that the data has changed
         if (changed) {
             pcGridAdapter.notifyDataSetChanged();
+            focusGridOnFirstHost();
         }
     }
 
@@ -1177,6 +1179,19 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
         });
         UiHelper.applyStatusBarPadding(listView);
         registerForContextMenu(listView);
+        gridHadFocus = false; // 換過版面（轉向）的格線是新的
+        focusGridOnFirstHost();
+    }
+
+    // 遙控器與手把：格線是空的時候不能聚焦，開場焦點會落在設定按鈕，按確定就進了設定而不是連主機。
+    // 第一次有主機可以選就把焦點交給格線；使用者已經自己移到別的按鈕就不搶
+    private void focusGridOnFirstHost() {
+        final View grid = findViewById(R.id.fragmentView);
+        if (gridHadFocus || grid == null || grid.isInTouchMode() || pcGridAdapter.getCount() == 0) {
+            return;
+        }
+        final View focused = getCurrentFocus();
+        gridHadFocus = focused != null && focused.getId() != R.id.settingsButton || grid.requestFocus();
     }
 
     private void maybeAskLogDropConsent() {
