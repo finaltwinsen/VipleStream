@@ -10,7 +10,7 @@
 
 namespace gw::rules {
   namespace {
-    constexpr std::array<std::pair<std::string_view, std::string_view>, 13> mime_types {{
+    constexpr std::array<std::pair<std::string_view, std::string_view>, 14> mime_types {{
       {"html", "text/html; charset=utf-8"},
       {"js", "text/javascript; charset=utf-8"},
       {"mjs", "text/javascript; charset=utf-8"},
@@ -24,6 +24,7 @@ namespace gw::rules {
       {"ico", "image/x-icon"},
       {"woff2", "font/woff2"},
       {"wasm", "application/wasm"},
+      {"mp4", "video/mp4"},
     }};
 
     char lower(char c) {
@@ -209,7 +210,7 @@ namespace gw::rules {
   std::string versioned_compat_js(std::string_view js, std::string_view version) {
     std::string out {js};
     const std::string prefix = "'v/" + std::string {version} + "/";
-    for (const std::string_view literal : {"'i18n.js'", "'lang/'", "'compat-audio.js'"}) {
+    for (const std::string_view literal : {"'i18n.js'", "'lang/'", "'compat-audio.js'", "'probe4k.mp4'"}) {
       const std::string replacement = prefix + std::string {literal.substr(1)};
       size_t at = 0;
       while ((at = out.find(literal, at)) != std::string::npos) {

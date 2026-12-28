@@ -49,9 +49,9 @@ namespace gw::rules {
   std::string versioned_html(std::string_view html, std::string_view version, const std::function<bool(std::string_view)> &is_asset);
 
   /**
-   * @brief 相容版頁面的 `compat.js` 用相對網址讀 `i18n.js`、`lang/<id>.js` 與 `compat-audio.js`（不是模組 import，路徑不會隨文件版本走）。
+   * @brief 相容版頁面的 `compat.js` 用相對網址讀 `i18n.js`、`lang/<id>.js`、`compat-audio.js` 與 `probe4k.mp4`（不是模組 import，路徑不會隨文件版本走）。
    *
-   * 只改這三個字串常數；改成 `v/<版本>/…` 之後，舊頁面請新檔時也不會 404。
+   * 只改這幾個字串常數；改成 `v/<版本>/…` 之後，舊頁面請新檔時也不會 404。
    */
   std::string versioned_compat_js(std::string_view js, std::string_view version);
 

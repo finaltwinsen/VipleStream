@@ -21,6 +21,8 @@ int main() {
   CHECK(!static_path(std::string_view {"/a\0.js", 6}));
   CHECK(!static_path("/" + std::string(300, 'a') + ".js"));
   CHECK(mime_type("x.HTML") == "text/html; charset=utf-8");
+  CHECK(mime_type("probe4k.mp4") == "video/mp4");
+  CHECK(static_path("/probe4k.mp4") == "probe4k.mp4");
 
   // 帶內容版本的靜態檔網址：版本是十六進位，後面的路徑照同一份白名單
   {
@@ -60,10 +62,11 @@ int main() {
     CHECK(versioned_html("<p>no links</p>", "0123456789abcdef", has) == "<p>no links</p>");
   }
   {
-    const auto js = versioned_compat_js("request('GET', 'i18n.js', null, f); request('GET', 'lang/' + id + '.js'); addModule('compat-audio.js'); request('GET', 'api/me');", "0123456789abcdef");
+    const auto js = versioned_compat_js("request('GET', 'i18n.js', null, f); request('GET', 'lang/' + id + '.js'); addModule('compat-audio.js'); x.open('GET', 'probe4k.mp4', true); request('GET', 'api/me');", "0123456789abcdef");
     CHECK(js.find("'v/0123456789abcdef/i18n.js'") != std::string::npos);
     CHECK(js.find("'v/0123456789abcdef/lang/'") != std::string::npos);
     CHECK(js.find("'v/0123456789abcdef/compat-audio.js'") != std::string::npos);
+    CHECK(js.find("'v/0123456789abcdef/probe4k.mp4'") != std::string::npos);
     CHECK(js.find("'api/me'") != std::string::npos);
   }
 
