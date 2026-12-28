@@ -22,6 +22,8 @@ namespace VrCodecOffer {
 // §VR-AUTO-CODEC（2026-12-28）：VR 的「影像編碼＝自動」依線路與碼率上限在 AV1 與 HEVC 之間選。
 // 頭盔的 AV1（V4L2／iris）解碼器約每 3 分鐘自己停 0.3 秒，HEVC 約 57 分鐘 0 次；高碼率時兩者畫質、
 // 延遲差不多，低碼率時 AV1 同畫質省 20～60%。所以區網且高流量（或不知道上限）用 HEVC，其他用 AV1。
+// 停的原因 2.1.240 找到並在主機端修掉（§VR-AV1-TILES：AV1 最後一列只有 112 像素高）；舊版主機仍會停，
+// 而高碼率時換成 AV1 沒有好處，所以這條規則照舊。
 constexpr int kAutoVrHevcMinBitrateKbps = 40000;
 
 enum class AutoCodec {
