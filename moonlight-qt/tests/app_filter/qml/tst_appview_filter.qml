@@ -169,6 +169,28 @@ Item {
             compare(view.count, 40)
         }
 
+        function test_mouseTabKeepsNothingSelected() {
+            stackView.clear(StackView.Immediate)
+            view = stackView.push(appViewComponent, {"computerIndex": 0, "objectName": "Host"}, StackView.Immediate)
+            tryCompare(view, "activated", true, 2000)
+            view.applyFilter("vr", "", true)
+            compare(view.currentIndex, -1, "no tile lights up (its tooltip would cover the tabs)")
+        }
+
+        function test_columnsStayPutWithFewResults() {
+            var x = view.currentItem.mapToItem(view, 0, 0).x
+            var margin = view.leftMargin
+            verify(margin > view.minMargin, "centred with 40 apps")
+            view.applyFilter("all", view.appModel.nameAt ? view.appModel.nameAt(0) : "Game 1", true)
+            verify(view.count > 0 && view.count < 40)
+            wait(100)
+            compare(view.leftMargin, margin)
+            view.applyFilter("all", "", true)
+            wait(300)
+            view.forceLayout()
+            compare(view.currentItem.mapToItem(view, 0, 0).x, x)
+        }
+
         function test_shoulderButtons() {
             SdlGamepadKeyNavigation.tabRequested(1)
             compare(view.appModel.filterTab, "vr")

@@ -5,7 +5,9 @@ GridView {
     property int minMargin: 10
     property real availableWidth: (parent.width - 2 * minMargin)
     property int itemsPerRow: availableWidth / cellWidth
-    property real horizontalMargin: itemsPerRow < count && availableWidth >= cellWidth ?
+    // 決定要不要置中時用幾個項目算。會被過濾的清單給總數：過濾到剩幾個時左右邊界才不會變、整排不會跳
+    property int marginItemCount: count
+    property real horizontalMargin: itemsPerRow < marginItemCount && availableWidth >= cellWidth ?
                                         (availableWidth % cellWidth) / 2 : minMargin
 
     function updateMargins() {

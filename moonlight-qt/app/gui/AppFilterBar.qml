@@ -209,7 +209,9 @@ Rectangle {
                 objectName: "appFilterSearch"
                 anchors.fill: parent
                 rightPadding: clearButton.visible ? clearButton.width : leftPadding
-                placeholderText: qsTr("Search games")
+                // 有焦點或有字時不留提示字：Material 樣式會把它縮小浮到上框線，這一列不夠高、上緣會被切掉
+                placeholderText: activeFocus || text.length > 0 ? "" : qsTr("Search games")
+                Accessible.name: qsTr("Search games")
                 selectionColor: bar.theme.lime
                 selectedTextColor: bar.theme.limeInk
 

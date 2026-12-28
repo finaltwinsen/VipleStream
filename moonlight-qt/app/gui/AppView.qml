@@ -38,6 +38,7 @@ CenteredGridView {
     // 固定在上方的列會蓋住捲到頂的那一排：用鍵盤或手把往上走時，讓選到的格子停在它們下面
     highlightRangeMode: topMargin > 20 ? GridView.ApplyRange : GridView.NoHighlightRange
     preferredHighlightBegin: topMargin
+    marginItemCount: appFilterBar.visible && appModel ? Math.max(count, appModel.totalCount) : count
     preferredHighlightEnd: height
     // 帳號列是查到帳號之後才出現；還停在最上面時跟著往下移，不然橫幅標題會被它蓋住
     onTopMarginChanged: Qt.callLater(function() {
@@ -309,7 +310,9 @@ CenteredGridView {
         if (idx >= 0) {
             currentIndex = idx
         }
-        else if ((userInitiated || hadSelection) && !filterBarHasFocus()) {
+        // 用滑鼠點分頁、原本又沒有選取時不選：選了會跳出名稱提示，蓋住旁邊的分頁。接了手把就一定要有選取
+        else if ((hadSelection || (userInitiated && SdlGamepadKeyNavigation.getConnectedGamepads() > 0))
+                 && !filterBarHasFocus()) {
             currentIndex = 0
         }
         // 都不是：開頁套記住的分頁、原本沒有選取，就不要亮起第一格（跟原本開頁的行為一樣）
