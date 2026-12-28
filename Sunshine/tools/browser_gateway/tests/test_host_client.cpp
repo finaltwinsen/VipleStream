@@ -49,6 +49,9 @@ int main() {
   const auto info_xml = xml(ok_status, "<hostname>PC</hostname><appversion>7.1.431.-1</appversion><GfeVersion>3.23.0.74</GfeVersion><ServerCodecModeSupport>65793</ServerCodecModeSupport><currentgame>5</currentgame><SessionOwnerUuid>u</SessionOwnerUuid><SessionOwnerName>A &amp; B</SessionOwnerName><SessionOwnedByCaller>0</SessionOwnedByCaller>");
   const auto info = parse_server_info(info_xml);
   CHECK(info && info->hostname == "PC" && info->codec_mode_support == 0x10101 && info->current_app == 5 && info->has_owner && !info->owned && info->owner_name == "A & B");
+  CHECK(info && info->display_w == 0 && !info->soft_encoder);
+  const auto screen = parse_server_info(xml(ok_status, "<hostname>PC</hostname><DisplayMode><Width>1920</Width><Height>1080</Height><RefreshRate>30</RefreshRate></DisplayMode><DisplayMode><Width>1920</Width><Height>1080</Height><RefreshRate>60</RefreshRate></DisplayMode><SoftwareEncoder>1</SoftwareEncoder>"));
+  CHECK(screen && screen->display_w == 1920 && screen->display_h == 1080 && screen->display_hz == 60 && screen->soft_encoder);
   CHECK(!parse_server_info(""));
   CHECK(!parse_server_info("<root"));
   CHECK(!parse_server_info(xml(R"(status_code="401")", "")));

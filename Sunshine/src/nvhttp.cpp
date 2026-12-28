@@ -1996,6 +1996,11 @@ namespace nvhttp {
       }
     }
 
+    // §BROWSER-SCREEN：瀏覽器預設跟螢幕一樣大；主機只能用處理器編碼時頁面要自己選小一點
+    if (video::active_encoder_is_software()) {
+      tree.put("root.SoftwareEncoder", 1);
+    }
+
     // VipleStream §MP-ADV — 廣告伺服器所有可用介面 IP，供客戶端
     // MP-QUIC 多路徑探測。客戶端會從中篩選可達的 IP，為每個可達
     // 的 client-NIC × server-IP 組合建立 QUIC path。舊客戶端的

@@ -64,7 +64,7 @@ const ZH = {
   textSend: '送出',
   textEnter: '送出後按 Enter',
   sRes: '解析度',
-  sScreen: '依螢幕比例',
+  sScreen: '跟螢幕一樣',
   sFps: '每秒張數',
   sKbps: '碼率上限',
   sAuto: '自動調整碼率',

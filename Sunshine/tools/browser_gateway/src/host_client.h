@@ -26,6 +26,10 @@ namespace gw {
     std::string owner_name;
     bool owned {};  ///< 進行中的應用程式是閘道自己開的
     bool has_owner {};
+    int display_w {};  ///< 主機螢幕給得出的最大畫面；0＝不知道（例如 Linux 會照要的大小另開虛擬螢幕）
+    int display_h {};
+    int display_hz {};
+    bool soft_encoder {};  ///< 只能用處理器編碼
   };
 
   struct app_t {

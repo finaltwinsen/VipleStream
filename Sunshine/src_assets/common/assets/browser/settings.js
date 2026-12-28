@@ -7,9 +7,14 @@ const KEY = 'viple.settings';
 export const KBPS_MIN = 2000;
 export const KBPS_MAX = 50000;
 
+/** 設定「跟螢幕一樣」的張數時存的值 */
+export const SCREEN_FPS = 0;
+const FPS_MAX = 240; // 閘道收得下的上限（controller.cpp 的 on_start）
+const VERSION = 2; // 第 2 版起預設跟螢幕一樣；之前是 720p、60 張
+
 const DEFAULTS = {
-  res: '720', // 720 | 900 | 1080 | screen
-  fps: 60,
+  res: 'screen', // 720 | 900 | 1080 | screen
+  fps: SCREEN_FPS, // 30 | 60 | 90 | 120 | SCREEN_FPS
   kbps: 5000,
   auto: true, // 碼率完全自動；關掉才用 kbps
   blend: false, // 補幀：跟主機要一半的張數，另一半在這裡補
@@ -32,10 +37,15 @@ function load() {
   } catch {
     // 壞掉或不能讀就用預設值
   }
+  // 按過一次設定就會整份存下來，分不出舊的預設值是不是自己選的：跟舊預設一樣的都當作沒選過
+  if (!(s.v >= VERSION)) {
+    if (s.res === '720') delete s.res;
+    if (s.fps === 60) delete s.fps;
+  }
   const o = { ...DEFAULTS };
   for (const k of Object.keys(DEFAULTS)) if (typeof s[k] === typeof DEFAULTS[k]) o[k] = s[k];
   o.res = oneOf(o.res, ['720', '900', '1080', 'screen'], DEFAULTS.res);
-  o.fps = oneOf(o.fps, [30, 60, 90, 120], DEFAULTS.fps);
+  o.fps = oneOf(o.fps, [30, 60, 90, 120, SCREEN_FPS], DEFAULTS.fps);
   o.touch = oneOf(o.touch, ['direct', 'pad'], DEFAULTS.touch);
   o.transport = oneOf(o.transport, ['auto', 'ws', 'rtc'], DEFAULTS.transport);
   o.kbps = Math.min(KBPS_MAX, Math.max(KBPS_MIN, Math.round(o.kbps) || DEFAULTS.kbps));
@@ -47,7 +57,7 @@ export const settings = load();
 export function save(patch) {
   Object.assign(settings, patch);
   try {
-    localStorage.setItem(KEY, JSON.stringify(settings));
+    localStorage.setItem(KEY, JSON.stringify({ ...settings, v: VERSION }));
   } catch {
     // 存不了就只在這次有效
   }
@@ -172,8 +182,58 @@ export function shownFps(want, h = hz, known = hzKnown) {
   return [120, 90, 60].find((f) => f < v && f <= h * 1.04) || 60;
 }
 
-/** 螢幕顯示得出來的張數才列 */
-export const fpsChoices = () => [30, 60, 90, 120].filter((f) => f <= 60 || f <= hz * 1.04 || f === settings.fps);
+/** 螢幕顯示得出來的張數才列；最後一個是跟螢幕一樣 */
+export const fpsChoices = () => [...[30, 60, 90, 120].filter((f) => f <= 60 || f <= hz * 1.04 || f === settings.fps), SCREEN_FPS];
+
+const RATES = [60, 72, 75, 80, 90, 100, 120, 144, 160, 165, 175, 180, 200, 240];
+/** 量到的更新率會差一兩下（59、143）：換成螢幕真正的那一個 */
+const rateNear = (h) => {
+  const r = RATES.reduce((a, b) => (Math.abs(b - h) < Math.abs(a - h) ? b : a));
+  return Math.abs(r - h) <= r * 0.03 ? r : Math.round(h);
+};
+
+// 主機給得出多少：跟螢幕一樣時不要超過它，多要的只是放大或重複的畫面。0＝不知道，不限制
+const hostMost = { area: 0, hz: 0, soft: false };
+
+/** @param {{display?: {w: number, h: number, hz: number, any?: boolean}, soft?: boolean} | null} info /api/me 的 host */
+export function setHost(info) {
+  const d = info?.display;
+  hostMost.area = d?.w > 0 && d?.h > 0 ? d.w * d.h : 0;
+  hostMost.hz = d?.hz > 0 ? d.hz : 0;
+  hostMost.soft = !!info?.soft; // 主機只能用處理器編碼：大的畫面會慢到連原本的張數都編不出來
+}
+
+/** 設定要的張數；跟螢幕一樣時是這台螢幕的更新率。不到 60 Hz 的電視照舊由 fpsForScreen 處理 */
+export function wantFps(fps = settings.fps, h = hz) {
+  if (fps !== SCREEN_FPS) return fps;
+  const most = Math.min(FPS_MAX, hostMost.soft ? 60 : FPS_MAX, hostMost.hz ? Math.max(60, rateNear(hostMost.hz)) : FPS_MAX);
+  return Math.max(60, Math.min(rateNear(h), most));
+}
+
+const FIT = 'viple.fit';
+/** 「跟螢幕一樣」在這台裝置上太重、自動降過：記幾天，下次直接從那裡開始，不必每次都重新連線好幾次 */
+export function rememberFit({ area, fps }) {
+  if (settings.res !== 'screen') area = 0; // 自己選的大小與張數太重，不代表跟螢幕一樣時也是
+  if (settings.fps !== SCREEN_FPS) fps = 0;
+  try {
+    if (area || fps) localStorage.setItem(FIT, JSON.stringify({ area, fps, at: Date.now() }));
+    else localStorage.removeItem(FIT);
+  } catch {
+    // 存不了就每次開始時再降一次
+  }
+}
+
+/** 只套用在跟螢幕一樣的那幾項；自己選的大小與張數每次都照選的試 */
+export function lastFit() {
+  const none = { fps: 0, area: 0 };
+  try {
+    const r = JSON.parse(localStorage.getItem(FIT));
+    if (!r || !(Date.now() - r.at < RATE_DAYS * 864e5)) return none;
+    return { fps: settings.fps === SCREEN_FPS && r.fps > 0 ? r.fps : 0, area: settings.res === 'screen' && r.area > 0 ? r.area : 0 };
+  } catch {
+    return none;
+  }
+}
 
 /** 上次這條線路撐得住多少，下次從附近開始；太舊的不算。直連常是經過入口的好幾倍，分開記（§REVIEW-1224 P10-6） */
 export function lastRate(direct = false) {
@@ -245,8 +305,7 @@ function screenPixels() {
   return !near(...at(zoom)) && near(...at(1)) ? at(1) : at(zoom);
 }
 
-// 再大就太吃碼率與解碼能力，畫面不會更好
-const DESKTOP_AREA = 3440 * 1440;
+const SCREEN_AREA = 3840 * 2400; // 4K；再大的螢幕用同比例的 4K
 export const HD_AREA = 1920 * 1080;
 
 /** 依設定算出要跟主機要的解析度 */
@@ -255,8 +314,7 @@ export function streamSize(res = settings.res) {
   if (res === '1080') return { w: 1920, h: 1080 };
   if (res !== 'screen') return { w: 1280, h: 720 };
   const [a, b] = screenPixels();
-  // 電腦照螢幕原本的大小；手機、平板與車機的解碼能力有限，最多 1080p
-  const desktop = matchMedia('(pointer: fine)').matches;
+  const most = hostMost.soft ? 1280 * 720 : Math.min(SCREEN_AREA, hostMost.area || SCREEN_AREA);
   // 直向的手機不要給主機直向的桌面，多數遊戲不支援
-  return fitSize(Math.max(a, b), Math.min(a, b), desktop ? DESKTOP_AREA : HD_AREA);
+  return fitSize(Math.max(a, b), Math.min(a, b), most);
 }

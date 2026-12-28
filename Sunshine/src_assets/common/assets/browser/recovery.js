@@ -61,6 +61,7 @@ export class VectorWatch {
 const Q_WARMUP = 8; // 剛接上或換路的秒數不算：第一次建立 WebRTC 時強的裝置解碼器也會停兩三秒
 const Q_STREAK = 6; // 連續這麼多秒、每一秒都太慢才算；網路一陣一陣到的時候不會每秒都這樣
 const Q_BEHIND = 0.2;
+const Q_QHD = 2560 * 1440;
 const Q_HD = 1920 * 1080;
 const Q_720 = 1280 * 720;
 const Q_480 = 854 * 480;
@@ -78,21 +79,23 @@ const D_TRY_NEED = 2;
 
 /** 下一個較小的畫面大小上限（總像素）；已經小的就回 0。留一點餘裕給對齊後的寬高 */
 export function nextArea(area) {
-  for (const a of [Q_HD, Q_720, Q_480]) if (area > a * 1.02) return a;
+  for (const a of [Q_QHD, Q_HD, Q_720, Q_480]) if (area > a * 1.02) return a;
   return 0;
 }
 
 /** 降一階想要的顯示張數；已經低的就回 0 */
 export function nextFps(fps) {
-  return fps > 60 ? 60 : fps > 30 ? 30 : fps > 20 ? 20 : 0;
+  return fps > 150 ? 120 : fps > 60 ? 60 : fps > 30 ? 30 : fps > 20 ? 20 : 0;
 }
 
 /**
- * 太慢時下一步：先降張數，張數已經最低（或補幀要一半、降了主機仍至少送 30 張）才降大小
+ * 太慢時下一步：超過 60 張先降張數，再把比 1080p 大的降下來（1080p60 比 4K30 好用）；然後才是更少的張數，
+ * 張數已經最低（或補幀要一半、降了主機仍至少送 30 張）就再降大小
  * @returns {{fps: number} | {area: number} | null}
  */
 export function qualityStep(motion, fps, area) {
   const f = nextFps(fps);
+  if (fps <= 60 && area > Q_HD * 1.02) return { area: nextArea(area) };
   if (f && (!motion || f >= 60)) return { fps: f };
   const a = nextArea(area);
   return a ? { area: a } : null;

@@ -62,6 +62,22 @@ namespace gw {
     s.owner_name = root->get("SessionOwnerName", "");
     s.has_owner = !root->get("SessionOwnerUuid", "").empty();
     s.owned = root->get("SessionOwnedByCaller", 0) == 1;
+    s.soft_encoder = root->get("SoftwareEncoder", 0) == 1;
+    for (const auto &[tag, node] : *root) {  // 同一台主機可能列好幾個：取最大的，一樣大取更新最快的
+      if (tag != "DisplayMode") {
+        continue;
+      }
+      const int w = node.get("Width", 0);
+      const int h = node.get("Height", 0);
+      const int hz = node.get("RefreshRate", 0);
+      const auto area = static_cast<int64_t>(w) * h;
+      const auto best = static_cast<int64_t>(s.display_w) * s.display_h;
+      if (w > 0 && h > 0 && (area > best || (area == best && hz > s.display_hz))) {
+        s.display_w = w;
+        s.display_h = h;
+        s.display_hz = hz;
+      }
+    }
     return s;
   }
 

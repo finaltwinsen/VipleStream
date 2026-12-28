@@ -548,10 +548,17 @@ namespace gw {
           if (info) {
             host_name = info->hostname;
           }
+          json about = {{"name", host_name}, {"version", config.version}};
+          if (info && info->display_w > 0) {
+            about["display"] = {{"w", info->display_w}, {"h", info->display_h}, {"hz", info->display_hz}};
+          }
+          if (info && info->soft_encoder) {
+            about["soft"] = true;
+          }
           // server 暫時不回應時照樣回 200：使用者已經登入，叫他重新配對是錯的
           reply(make_json(http::status::ok, {
                                               {"device", {{"name", device.name}}},
-                                              {"host", {{"name", host_name}, {"version", config.version}}},
+                                              {"host", about},
                                               {"busy", busy},
                                             }));
         }

@@ -3086,5 +3086,70 @@ await test('斷線或閘道收掉直連時，等第一張畫面的 offer 計時�
   }
 });
 
+// ---- 預設跟螢幕一樣 ----
+await test('預設的大小與張數跟螢幕一樣，但不超過主機給得出的，主機只能用處理器編碼時維持 720p60', async () => {
+  const S = await import('../../../src_assets/common/assets/browser/settings.js?screen-default');
+  const keep = { screen: globalThis.screen, dpr: globalThis.devicePixelRatio, fe: document.fullscreenEnabled };
+  Object.assign(globalThis, { screen: { width: 1280, height: 720 }, devicePixelRatio: 3 });
+  document.fullscreenEnabled = true;
+  try {
+    assert.deepEqual([S.settings.res, S.settings.fps], ['screen', S.SCREEN_FPS]);
+    assert.deepEqual(S.streamSize(), { w: 3840, h: 2160 });
+    assert.deepEqual([S.wantFps(0, 180), S.wantFps(0, 143), S.wantFps(0, 59), S.wantFps(0, 50), S.wantFps(0, 360), S.wantFps(30, 180)], [180, 144, 60, 60, 240, 30]);
+    S.setHost({ display: { w: 1920, h: 1080, hz: 60 } });
+    assert.deepEqual([S.streamSize(), S.wantFps(0, 180)], [{ w: 1920, h: 1080 }, 60]);
+    S.setHost({ display: { w: 3840, h: 2160, hz: 244 } });
+    assert.deepEqual([S.streamSize(), S.wantFps(0, 180)], [{ w: 3840, h: 2160 }, 180]);
+    S.setHost({ display: { w: 1920, h: 1080, hz: 144 }, soft: true });
+    assert.deepEqual([S.streamSize(), S.wantFps(0, 144)], [{ w: 1280, h: 720 }, 60]);
+    assert.deepEqual([S.streamSize('1080'), S.wantFps(120, 144)], [{ w: 1920, h: 1080 }, 120]); // 自己選的照選的
+    S.setHost(null);
+    assert.equal(S.wantFps(0, 120), 120);
+  } finally {
+    Object.assign(globalThis, { screen: keep.screen, devicePixelRatio: keep.dpr });
+    document.fullscreenEnabled = keep.fe;
+  }
+});
+
+await test('以前整份存下來的舊預設值（720p、60 張）改成跟螢幕一樣，自己選過的別的值留著', async () => {
+  const was = localStorage.getItem('viple.settings');
+  const read = async (o, n) => {
+    localStorage.setItem('viple.settings', JSON.stringify(o));
+    const { settings: v } = await import(`../../../src_assets/common/assets/browser/settings.js?old${n}`);
+    return [v.res, v.fps];
+  };
+  try {
+    assert.deepEqual(await read({ res: '720', fps: 60 }, 1), ['screen', 0]);
+    assert.deepEqual(await read({ res: '1080', fps: 30 }, 2), ['1080', 30]);
+    assert.deepEqual(await read({ v: 2, res: '720', fps: 60 }, 3), ['720', 60]); // 新版之後選的
+  } finally {
+    if (was === null) localStorage.removeItem('viple.settings');
+    else localStorage.setItem('viple.settings', was);
+  }
+});
+
+await test('跟螢幕一樣太重時記住降到哪裡；自己選的不記也不套用', async () => {
+  const S = await import('../../../src_assets/common/assets/browser/settings.js?fit');
+  S.rememberFit({ area: 1920 * 1080, fps: 60 });
+  assert.deepEqual(S.lastFit(), { area: 1920 * 1080, fps: 60 });
+  S.settings.fps = 120;
+  assert.deepEqual(S.lastFit(), { area: 1920 * 1080, fps: 0 });
+  S.settings.res = '1080';
+  S.rememberFit({ area: 1280 * 720, fps: 30 });
+  S.settings.res = 'screen';
+  assert.deepEqual(S.lastFit(), { area: 0, fps: 0 });
+  S.rememberFit({ area: 0, fps: 0 });
+  assert.equal(localStorage.getItem('viple.fit'), null);
+});
+
+await test('比 1080p 大的先降張數到 60，再降大小，不會變成 4K 30 張', () => {
+  const k4 = 3840 * 2160;
+  assert.deepEqual(qualityStep(false, 180, k4), { fps: 120 });
+  assert.deepEqual(qualityStep(false, 120, k4), { fps: 60 });
+  assert.deepEqual(qualityStep(false, 60, k4), { area: 2560 * 1440 });
+  assert.deepEqual(qualityStep(false, 60, 2560 * 1440), { area: 1920 * 1080 });
+  assert.deepEqual(qualityStep(false, 60, 1920 * 1080), { fps: 30 });
+});
+
 console.log(`browser logic: ${done} tests passed`);
 process.exit(0);

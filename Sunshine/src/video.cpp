@@ -1594,6 +1594,10 @@ namespace video {
     return qsv_rebuild::encoder_rebuilds_for_bitrate(encoder->name, video_format);
   }
 
+  bool active_encoder_is_software() {
+    return chosen_encoder.load() == &software;
+  }
+
   bool active_encoder_is_nvenc() {
 #ifndef __APPLE__
     return chosen_encoder == &nvenc;

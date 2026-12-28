@@ -8,7 +8,7 @@ import { wsUrl } from './link.js';
 import { DecodeRecovery, DecodeWatch, QualityWatch, SMALL_AREA, qualityStep } from './recovery.js';
 import { Rtc, bufferEarly, rtcMode } from './rtc.js';
 import {
-  HD_AREA, allowBlend, blendBlocked, blockBlend, blockCodec, codecBlocked, directLimit, entryLimit, fitSize, lastRate, measuredHz, rememberRate, shownFps as screenFps, settings, streamSize, visits,
+  HD_AREA, allowBlend, blendBlocked, blockBlend, blockCodec, codecBlocked, directLimit, entryLimit, fitSize, lastFit, lastRate, measuredHz, rememberFit, rememberRate, shownFps as screenFps, settings, wantFps, streamSize, visits,
 } from './settings.js';
 import { Trace } from './trace.js';
 import { splitText } from './typing.js';
@@ -65,8 +65,9 @@ export function prewarm() {
     }
   }
   const { w, h } = streamSize();
-  const half = Math.max(30, settings.fps / 2);
-  const fps = settings.blend && !blendBlocked(w * h, half) ? half : settings.fps;
+  const full = wantFps();
+  const half = Math.max(30, Math.floor(full / 2));
+  const fps = settings.blend && !blendBlocked(w * h, half) ? half : full;
   pickCodecs({ w, h, fps }).catch(() => {});
   // 先建 AudioContext 並註冊好 AudioWorklet；建不起來（瀏覽器不給）才先抓檔進 HTTP 快取
   if (!prewarmAudio() && typeof fetch === 'function') {
@@ -114,7 +115,7 @@ export class Session {
     this.recovering = false;
     this.quality = new QualityWatch(); // 每秒的統計，連續太慢就降一階
     this.decodeWatch = new DecodeWatch(); // 解碼器自己解不完時先換格式
-    this.auto = { fps: 0, area: 0 }; // 這次場次自動降的顯示張數與畫面大小；不寫回設定
+    this.auto = lastFit(); // 自動降的顯示張數與畫面大小；不寫回設定，跟螢幕一樣時下次沿用
     this.want = null; // #params 算出來這次要的 { w, h, fps, shownFps, motion }
     this.downgrading = false;
     this.hidden = false;
@@ -246,13 +247,20 @@ export class Session {
     if (this.auto.area) ({ w, h } = fitSize(w, h, this.auto.area));
     if (this.recovery.small) ({ w, h } = fitSize(w, h, SMALL_AREA));
     // 查太慢紀錄用這次真的會送的張數：auto.fps 可能已經把顯示張數降下來，用設定值會拿更高的張數去比、永遠擋住
-    const shownFps = Math.min(screenFps(settings.fps), this.auto.fps || Infinity);
-    const motionFps = Math.max(30, shownFps / 2);
+    let shownFps = Math.min(screenFps(wantFps()), this.auto.fps || Infinity);
+    const motionFps = Math.max(30, Math.floor(shownFps / 2));
     this.info.blendOff = settings.blend ? this.blendOff || blendBlocked(w * h, motionFps) : '';
     let motion = settings.blend && !this.info.blendOff;
     let fps = motion ? motionFps : shownFps;
     const pick = () => this.#codecPick(w, h, fps);
     let codecs = await pick();
+    if (!codecs.length && w * h > HD_AREA && !motion && fps > 60) { // 又大又快解不動：先試同樣大小的 60 張
+      const was = fps;
+      fps = 60;
+      codecs = await pick();
+      if (!codecs.length) fps = was;
+      else shownFps = 60;
+    }
     if (!codecs.length && w * h > HD_AREA) { // 這麼大的硬體解不動：退到 1080p
       ({ w, h } = fitSize(w, h, HD_AREA));
       codecs = await pick();
@@ -307,6 +315,7 @@ export class Session {
     blockCodec(name, { w: at.w, h: at.h, fps: at.fps });
     if (!this.exclude.includes(name)) this.exclude.push(name);
     this.auto = { fps: 0, area: 0 };
+    rememberFit(this.auto);
     if (this.blendOff === 'slow') {
       this.blendOff = '';
       allowBlend(); // 是解碼拖慢的，換了格式要能再試
@@ -347,6 +356,7 @@ export class Session {
       this.auto.area = step.area;
       this.note(`quality down size=${step.area} was=${cur.w}x${cur.h}`);
     }
+    rememberFit(this.auto);
     this.restart().catch(() => {
       this.downgrading = false;
     });
@@ -488,6 +498,7 @@ export class Session {
     this.canvasLost = false;
     this.noMotionRtp = false;
     this.auto = { fps: 0, area: 0 };
+    rememberFit(this.auto);
     this.downgrading = false;
     this.quality.reset();
     this.decodeWatch.reset();
@@ -525,7 +536,7 @@ export class Session {
 
   #others(name) {
     const { w, h } = this.info.video || this.size;
-    const fps = this.motion ? Math.max(30, settings.fps / 2) : settings.fps;
+    const fps = this.motion ? Math.max(30, Math.floor(wantFps() / 2)) : wantFps();
     return this.#codecPick(w, h, fps, [name]);
   }
 
@@ -578,6 +589,7 @@ export class Session {
       this.auto.area = step.area;
       this.note(`blend slow down size=${step.area} was=${this.want.w}x${this.want.h}`);
     }
+    rememberFit(this.auto);
     this.restart();
     return true;
   }

@@ -2,7 +2,7 @@
 
 import { t } from './i18n.js';
 import { languageButton } from './lang-picker.js';
-import { KBPS_MAX, KBPS_MIN, allowBlend, fpsChoices, save, settings } from './settings.js';
+import { KBPS_MAX, KBPS_MIN, SCREEN_FPS, allowBlend, fpsChoices, save, settings } from './settings.js';
 import { dialog, h, icon, segmented, toggle } from './ui.js';
 
 const RECONNECT = ['res', 'fps', 'kbps', 'auto', 'blend'];
@@ -61,7 +61,7 @@ export async function openSettings(o) {
         { value: '720', label: '720p' }, { value: '900', label: '900p' }, { value: '1080', label: '1080p' },
         { value: 'screen', label: t('sScreen') },
       ], draft.res, set('res'), t('sRes'))),
-      row(t('sFps'), segmented(fpsChoices().map((value) => ({ value, label: String(value) })), draft.fps, set('fps'), t('sFps'))),
+      row(t('sFps'), segmented(fpsChoices().map((value) => ({ value, label: value === SCREEN_FPS ? t('sScreen') : String(value) })), draft.fps, set('fps'), t('sFps'))),
       toggle(t('sBlend'), t('sBlendHint'), draft.blend, (v) => {
         // 之前因為補不動而停用的，重新打開就是要再試一次；值沒有變也要重新連線
         if (v) {

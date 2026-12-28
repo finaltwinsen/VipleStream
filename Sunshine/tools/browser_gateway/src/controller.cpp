@@ -397,7 +397,7 @@ namespace gw {
     const auto app = number(m, "app", 1, INT32_MAX);
     const auto w = number(m, "w", 320, 7680);
     const auto h = number(m, "h", 180, 4320);
-    const auto rate_fps = number(m, "fps", 10, 120);
+    const auto rate_fps = number(m, "fps", 10, 240);
     const auto kbps = number(m, "kbps", 500, 50000);
     start_t s;
     if (const auto it = m.find("codecs"); it != m.end() && it->is_array()) {

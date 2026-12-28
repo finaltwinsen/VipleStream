@@ -14,7 +14,7 @@ import { lockReason } from './pointer-policy.js';
 import { Session, dropPrewarm, prewarm, wakeAudio } from './session.js';
 import { suspendAudio } from './audio.js';
 import { openSettings } from './settings-panel.js';
-import { measureHz, save, settings } from './settings.js';
+import { measureHz, save, setHost, settings } from './settings.js';
 import { MAX_CHARS, MAX_LINES } from './typing.js';
 import { alertBox, clearToast, dialog, dialogOpen, h, icon, toast } from './ui.js';
 
@@ -219,6 +219,7 @@ async function appsView() {
   let list;
   try {
     [host, list] = await Promise.all([api.me(), api.apps()]);
+    setHost(host.host);
   } catch (e) {
     if (e.status === 401) pairView();
     else errorView();
@@ -902,6 +903,7 @@ async function boot() {
   loadingView();
   try {
     host = await api.me();
+    setHost(host.host);
     outdated(host); // 記下版本
   } catch (e) {
     if (e.status === 401) pairView();
