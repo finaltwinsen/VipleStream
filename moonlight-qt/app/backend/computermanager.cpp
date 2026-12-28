@@ -1,6 +1,7 @@
 #include "computermanager.h"
 #include "boxartmanager.h"
 #include "nvhttp.h"
+#include "tailscalepath.h"
 #include "nvpairingmanager.h"
 #include "identitymanager.h"
 #include "relaylookup.h"
@@ -2245,6 +2246,16 @@ private:
                         emit computerAddCompleted(false, false);
                     }
                     return;
+                }
+                // §LAN-PREF（2.1.240）：查詢途中輪詢可能已經改用區網位址。使用者給的是 VPN 位址時不可以再蓋回去：
+                // 在家會整場繞 VPN、頭盔當成外地線路而選 AV1（12-28 四場裡兩場）。位址照樣存在 manualAddress
+                if (TailscalePath::isTailscaleAddress(newComputer->activeAddress.address())) {
+                    QReadLocker computerLock(&existingComputer->lock);
+                    if (existingComputer->state == NvComputer::CS_ONLINE &&
+                            existingComputer->lanAddresses.contains(existingComputer->activeAddress)) {
+                        newComputer->activeAddress = existingComputer->activeAddress;
+                        newComputer->activeHttpsPort = existingComputer->activeHttpsPort;
+                    }
                 }
                 // Fold it into the existing PC
                 bool changed = existingComputer->update(*newComputer);
