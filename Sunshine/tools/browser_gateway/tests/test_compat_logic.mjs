@@ -141,6 +141,21 @@ test('有資料、播放位置卻不動：馬上要關鍵幀，後面有緩衝�
   assert.equal(video.currentTime, 10.8);
 });
 
+test('4K 一開始就多留緩衝，1080p 不變', () => {
+  for (const [h, keep] of [[1080, 0.333], [2160, 0.433]]) {
+    const env = makeCompatEnv({ mse: true, touch: true });
+    env.load();
+    env.find('.poster')[0].click();
+    const ws = env.sockets[0];
+    ws.readyState = 1;
+    ws.onopen();
+    ws.onmessage({ data: JSON.stringify({ t: 'video', w: h * 16 / 9, h, fps: 30, codec: 'avc1.640033' }) });
+    ws.onmessage({ data: makeVideoPacket(0, 0, true) });
+    assert.equal(env.sandbox.vipleCompat.player.keepFloor, keep);
+    assert.equal(env.sandbox.vipleCompat.player.keep, keep);
+  }
+});
+
 test('解出來幾乎全丟掉時停一下讓解碼器超前，之後自己恢復播放且不再高倍速追', () => {
   assert.equal(rules.lateBurst(5, 5), false);
   assert.equal(rules.lateBurst(8, 8), true);
@@ -169,6 +184,9 @@ test('解出來幾乎全丟掉時停一下讓解碼器超前，之後自己恢�
   step(4, 4);
   step(4, 4);
   assert.equal(video.paused, true, '全都過期：停一下');
+  assert.equal(player.keepFloor, 0.433, '多留兩階');
+  assert.equal(player.floorWait, 240000);
+  assert.equal(rules.nextFloorWait(1200000), 1800000);
   env.advance(350);
   step(4, 0);
   assert.equal(video.paused, false, '自己恢復');

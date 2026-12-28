@@ -19,6 +19,8 @@
   var LAG_STEP = 0.05;
   var LAG_STABLE_MS = 15000; // 穩定這麼久沒見底就慢慢把多留的還回去
   var LAG_FLOOR_MS = 120000; // 停過的 keep 下限記住這麼久，沒事才降一階
+  var LAG_FLOOR_MOST_MS = 1800000; // 每出一次問題，下次要等的時間加倍，最多這麼久：縮回去再停一次比多留一點更糟
+  var LAG_WIDE = 0.1; // 4K 的解碼管線比較長，一開始就多留這麼多
   var LAG_FAST = 0.13; // 比上面多出這麼多就放快一點追上
   var LAG_FASTER = 0.25; // 多出這麼多就放得更快
   var LAG_SLOW = 0.9; // 緩衝明顯不足時放慢補回來
@@ -262,6 +264,8 @@
     var next = roundKeep(floor - LAG_STEP);
     return next < base ? base : next;
   }
+  /** 又停過一次：之後要更久沒事才縮回去 */
+  function nextFloorWait(wait) { return Math.min(LAG_FLOOR_MOST_MS, Math.max(LAG_FLOOR_MS, wait || 0) * 2); }
   /** 第一張遲遲不出來：有收到封包、還沒開始、從第一張封包起滿 3 秒，就再要一張關鍵幀（最多每 KEY_ASK_MS 一次） */
   function firstFrameRescue(started, recv, elapsedMs, sinceAskMs) {
     if (started || typeof recv !== 'number' || !isFinite(recv) || recv <= 0) return false;
@@ -2079,6 +2083,8 @@
     this.keep = this.keepFloor;
     this.keepAt = now();
     this.floorAt = now();
+    this.floorWait = LAG_FLOOR_MS;
+    this.wide = false;
     this.dryAt = 0;
     this.dry = false;
     this.recv = 0; // 累計收到的影像包數，給 30 秒紀錄用
@@ -2255,6 +2261,12 @@
   Player.prototype.setConfig = function (m) {
     var c = this.config;
     this.config = m;
+    if (m.h >= 2160 && !this.wide) {
+      this.wide = true;
+      this.syncFps();
+      this.keepFloor = Math.min(keepMax(this.fps), roundKeep(this.keepFloor + LAG_WIDE));
+      if (this.keep < this.keepFloor) this.keep = this.keepFloor;
+    }
     this.syncFps();
     if (c && (c.w !== m.w || c.h !== m.h || c.codec !== m.codec)) this.waitKey = true;
     this.renew = !c || c.w !== m.w || c.h !== m.h || c.codec !== m.codec;
@@ -2451,7 +2463,7 @@
       var maxKeep = keepMax(this.fps);
       if (this.keepFloor < baseMin) this.keepFloor = baseMin;
       if (this.keepFloor > maxKeep) this.keepFloor = maxKeep;
-      if (at - this.floorAt >= LAG_FLOOR_MS) {
+      if (at - this.floorAt >= this.floorWait) {
         var nf = relaxKeepFloor(this.keepFloor, at - this.floorAt, this.fps);
         this.floorAt = at;
         if (nf !== this.keepFloor) this.keepFloor = nf;
@@ -2545,7 +2557,12 @@
       else if (lateBurst(ct.dec - this.lateBase.dec, ct.drop - this.lateBase.drop) && !seekWait && at - this.holdAt > HOLD_GAP_MS) {
         this.holdAt = this.lateAt = at;
         this.lateBase = null;
-        this.cb.note('compat hold lag=' + Math.round(lag * 1000) + ' dec=' + ct.dec + ' drop=' + ct.drop);
+        // 全都過期＝留的緩衝比解碼管線短：多留兩階，不要每隔一陣子又停一次
+        this.keepFloor = raiseKeepFloor(this.keepFloor, this.keep + LAG_STEP, this.fps);
+        if (this.keep < this.keepFloor) this.keep = this.keepFloor;
+        this.keepAt = this.floorAt = at;
+        this.floorWait = nextFloorWait(this.floorWait);
+        this.cb.note('compat hold keep=' + Math.round(this.keep * 1000) + ' lag=' + Math.round(lag * 1000) + ' dec=' + ct.dec + ' drop=' + ct.drop);
         try { v.pause(); } catch (e) { /* 還沒開始播 */ }
       }
     }
@@ -4666,7 +4683,7 @@
   }
 
   window.vipleCompatRules = {
-    soundHold: soundHold, decoderStuck: decoderStuck, stuckTarget: stuckTarget, lateBurst: lateBurst, seekReady: seekReady, seekState: seekState, chaseRate: chaseRate, countStep: countStep, dropWindow: dropWindow,
+    soundHold: soundHold, decoderStuck: decoderStuck, stuckTarget: stuckTarget, nextFloorWait: nextFloorWait, lateBurst: lateBurst, seekReady: seekReady, seekState: seekState, chaseRate: chaseRate, countStep: countStep, dropWindow: dropWindow,
     compatDefaultHeight: compatDefaultHeight,
     shouldJump: shouldJump, trimJumps: trimJumps, fpsLowerReason: fpsLowerReason, fpsBehind: fpsBehind, fitStep: fitStep, rtcFitCounts: rtcFitCounts,
     raiseKeep: raiseKeep, keepMin: keepMin, keepMax: keepMax,
