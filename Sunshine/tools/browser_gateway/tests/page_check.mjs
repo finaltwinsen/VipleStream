@@ -66,7 +66,27 @@ try {
   await cdp('Log.enable');
   await cdp('Page.enable');
   await cdp('Page.addScriptToEvaluateOnNewDocument', { source: `try { localStorage.setItem('viple.settings', JSON.stringify({ transport: '${transport}', noticeSeen: true })) } catch {}
-    window.pcs = []; const Real = RTCPeerConnection; window.RTCPeerConnection = class extends Real { constructor(...a) { super(...a); pcs.push(this); } };` });
+    window.pcs = []; const Real = RTCPeerConnection; window.RTCPeerConnection = class extends Real { constructor(...a) { super(...a); pcs.push(this); } };
+    window.__appsFetches = 0;
+    const realFetch = window.fetch.bind(window);
+    window.fetch = function (input, init) {
+      const url = typeof input === 'string' ? input : (input && input.url) || '';
+      if (/(^|\\/)api\\/apps(\\?|$)/.test(url)) {
+        let big = false;
+        try { big = localStorage.getItem('viple.test.big') === '1'; } catch (e) {}
+        if (big) {
+          window.__appsFetches++;
+          const now = Math.floor(Date.now() / 1000);
+          const apps = [
+            { id: 101, title: 'Older', source: 'steam-auto', lastPlayed: now - 120, playtime: 5 },
+            { id: 102, title: 'Newer', source: 'steam-auto', lastPlayed: now - 60, playtime: 5 },
+          ];
+          for (let i = 103; i <= 116; i++) apps.push({ id: i, title: 'Game ' + i, source: 'steam-auto', lastPlayed: 0, playtime: 0 });
+          return Promise.resolve(new Response(JSON.stringify(apps), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+        }
+      }
+      return realFetch(input, init);
+    };` });
   const url = `https://localhost:${port}/`;
   await cdp('Page.navigate', { url });
   check('pairing page', await until(`!!document.querySelector('.slots')`));
@@ -74,6 +94,33 @@ try {
   await key('Enter', 13);
   check('application list', await until(`document.querySelectorAll('button.poster').length === 2`));
   check('cover art', await until(`document.querySelectorAll('.art.ok').length === 2`));
+
+  // 12 個以上才有過濾列；過濾列按鈕不是 poster，瀏覽器沒有 VR／平面分頁
+  await js(`localStorage.setItem('viple.test.big', '1')`);
+  await cdp('Page.reload');
+  check('filter bar shows with 12 or more apps', await until(`document.querySelectorAll('button.poster').length === 16 && !!document.querySelector('.filters')`));
+  check('filter buttons are not posters', (await js(`document.querySelectorAll('.filters button.poster').length`)) === 0);
+  check('only all, recent and not played tabs', await js(`!!document.querySelector('.filters [data-tab="recent"]') && !!document.querySelector('.filters [data-tab="new"]') && !document.querySelector('.filters [data-tab="vr"]') && !document.querySelector('.filters [data-tab="flat"]')`));
+  await js(`document.querySelector('.filters [data-tab="recent"]').click()`);
+  check('recent tab is newest first', await until(`document.querySelectorAll('button.poster').length === 2 && document.querySelector('button.poster .name').textContent === 'Newer'`));
+  await js(`document.querySelector('.filters [data-tab="new"]').click()`);
+  check('not played tab has 14 games', await until(`document.querySelectorAll('button.poster').length === 14`));
+  await js(`(() => { const i = document.querySelector('.filters input'); i.focus(); i.value = 'Game 1'; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+  check('typing filters after the debounce', await until(`document.querySelectorAll('button.poster').length === 7`, 2000));
+  await js(`(() => { const i = document.querySelector('.filters input'); i.value = 'zzz'; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+  check('empty result keeps focus in the search box', await until(`document.querySelectorAll('button.poster').length === 0 && !document.querySelector('.filter-empty').hidden && document.activeElement === document.querySelector('.filters input')`, 2000));
+  await js(`document.querySelector('.filter-empty button').click()`);
+  check('show all clears tab and search', await until(`document.querySelectorAll('button.poster').length === 16 && document.querySelector('.filters input').value === '' && document.querySelector('.filters [data-tab="all"]').getAttribute('aria-checked') === 'true'`));
+  await js(`(() => { const i = document.querySelector('.filters input'); i.focus(); i.value = 'zzz'; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+  check('typing finds nothing', await until(`document.querySelectorAll('button.poster').length === 0`, 2000));
+  await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  check('Esc clears the search first', await until(`document.querySelectorAll('button.poster').length === 16 && document.querySelector('.filters input').value === ''`));
+  check('tab and typing do not fetch apps again', (await js(`window.__appsFetches`)) === 1);
+  await js(`localStorage.removeItem('viple.test.big')`);
+  await cdp('Page.reload');
+  check('filter bar hidden under 12 apps', await until(`document.querySelectorAll('button.poster').length === 2 && !document.querySelector('.filters')`));
+
   await js(`document.querySelector('button.poster').click()`);
   check('canvas has the video size', await until(`document.querySelector('canvas')?.width === 1280`, 10000), await js(`document.querySelector('canvas')?.width`));
   await sleep(6000);

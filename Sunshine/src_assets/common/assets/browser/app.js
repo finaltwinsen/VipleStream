@@ -1,6 +1,7 @@
 // 主頁：配對 → 應用程式清單 → 串流。
 
 import * as api from './api.js';
+import { FILTER_DEBOUNCE_MS, filterApps, filterBarVisible, isHidden, visibleTabs } from './app-filter.js';
 import { barVisible, fullPageUrl, linuxTouch, metrics } from './car.js';
 import { CODEC_LABEL, codecName } from './codecs.js';
 import { Gamepads } from './gamepad.js';
@@ -28,10 +29,23 @@ let host = null; // /api/me 的結果
 let loaded = ''; // 這一頁的程式是主機哪一版給的
 let view = null; // 目前畫面的重畫函式，換語言時用
 let stream = null;
+let appPage = null; // 清單頁的過濾狀態；離開清單頁（輸入框不在畫面上）就不再作用
 
 const brand = () => h('div.brand', null, icon('logo'), h('span', null, 'VipleStream'));
 
 const langSwitch = () => languageButton(() => view());
+
+// 有搜尋字時按 Esc／返回先清掉搜尋字，再按一次才讓瀏覽器離開頁面
+document.addEventListener('keydown', (e) => {
+  const p = appPage;
+  if (!p || !p.input || !p.input.isConnected || !p.hasQuery()) return;
+  if (document.querySelector('dialog[open]')) return;
+  if (e.key === 'Escape' || e.key === 'Esc' || e.key === 'BrowserBack' || e.key === 'GoBack' || e.keyCode === 27) {
+    e.preventDefault();
+    e.stopPropagation();
+    p.clearSearch();
+  }
+});
 
 // ---------------------------------------------------------------- 配對
 
@@ -226,10 +240,204 @@ async function appsView() {
     return;
   }
   if (outdated(host)) return;
+  const nowSeconds = () => Math.floor(Date.now() / 1000);
+  const tabKey = { all: 'filterAll', vr: 'filterVr', flat: 'filterFlat', recent: 'filterRecent', new: 'filterNew' };
+  const tabLabel = (key) => t(tabKey[key] || 'filterAll');
+  const visibleTotal = list.filter((a) => !isHidden(a)).length;
+  // 過濾狀態放在重畫函式外面：切換語言重畫也不清掉；瀏覽器什麼都不記
+  const state = {
+    tab: 'all',
+    query: '',
+    raw: '',
+    pickedId: null,
+    filterShown: filterBarVisible(visibleTotal, false),
+    tabs: ['all'],
+  };
+  if (state.filterShown) {
+    const order = ['all', 'recent', 'new'];
+    state.tabs = visibleTabs(list, { canVr: false, now: nowSeconds() }).filter((k) => order.includes(k));
+  }
+  const nodes = new Map();
+  for (const app of list) {
+    const node = poster(app);
+    node.setAttribute('data-app-id', String(app.id));
+    node.addEventListener('focus', () => {
+      if (appPage && appPage.state === state) state.pickedId = app.id;
+    });
+    nodes.set(String(app.id), node);
+  }
+  let els = null;
+  let timer = 0;
+  let composing = false;
+
+  const syncClear = () => {
+    if (els && els.clearBtn && els.input) els.clearBtn.hidden = !els.input.value;
+  };
+  const computeShown = () => filterApps(list, { tab: state.tab, query: state.query, now: nowSeconds(), canVr: false });
+  const renderList = (shown) => {
+    if (!els) return;
+    const shownKeys = new Set(shown.map((a) => String(a.id)));
+    for (const [key, node] of nodes) {
+      if (!shownKeys.has(key)) node.hidden = true;
+    }
+    const ordered = [];
+    for (const app of shown) {
+      const node = nodes.get(String(app.id));
+      if (node) {
+        node.hidden = false;
+        ordered.push(node);
+      }
+    }
+    if (els.grid) els.grid.replaceChildren(...ordered);
+    if (els.empty) els.empty.hidden = !(shown.length === 0 && list.length > 0);
+    if (els.count) els.count.textContent = t('filterCount', [shown.length, visibleTotal]);
+    if (els.tabButtons) for (const [key, b] of els.tabButtons) b.setAttribute('aria-checked', String(key === state.tab));
+    syncClear();
+  };
+  const commit = (reason) => {
+    if (!els) return;
+    const focused = document.activeElement;
+    const wasSearch = focused === els.input;
+    const focusedKey = focused && focused.getAttribute ? focused.getAttribute('data-app-id') : null;
+    const shown = computeShown();
+    let targetId = null;
+    if (state.pickedId !== null && state.pickedId !== undefined && shown.some((a) => String(a.id) === String(state.pickedId))) targetId = state.pickedId;
+    else if (shown.length) targetId = shown[0].id;
+    state.pickedId = targetId;
+    renderList(shown);
+    if (reason !== 'repaint' && typeof window.scrollTo === 'function') window.scrollTo(0, 0);
+    if (reason === 'search') {
+      if (wasSearch && els.input) els.input.focus({ preventScroll: true });
+      else if (focusedKey && shown.some((a) => String(a.id) === focusedKey)) {
+        const node = nodes.get(focusedKey);
+        if (node) node.focus({ preventScroll: true });
+      }
+      return;
+    }
+    if (reason === 'clear') {
+      if (els.input) els.input.focus({ preventScroll: true });
+      return;
+    }
+    if (wasSearch && reason === 'esc') {
+      if (els.input) els.input.focus({ preventScroll: true });
+      return;
+    }
+    const targetNode = targetId !== null && targetId !== undefined ? nodes.get(String(targetId)) : null;
+    if (targetNode) targetNode.focus({ preventScroll: true });
+    else if (shown.length === 0 && els.empty) {
+      const b = els.empty.querySelector('button');
+      if (b) b.focus({ preventScroll: true });
+    }
+  };
+  const clearQuery = (reason) => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = 0;
+    }
+    state.raw = '';
+    state.query = '';
+    if (els && els.input) els.input.value = '';
+    syncClear();
+    commit(reason);
+  };
+  const resetFilter = () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = 0;
+    }
+    state.tab = 'all';
+    state.raw = '';
+    state.query = '';
+    if (els && els.input) els.input.value = '';
+    syncClear();
+    commit('showall');
+  };
+  const selectTab = (key) => {
+    if (state.tab === key) return;
+    state.tab = key;
+    commit('tab');
+  };
   const paint = () => {
     view = paint;
     document.title = `${host.host?.name || ''} · ${t('appTitle')}`;
     const owner = host.busy?.owner;
+    const prevActive = document.activeElement;
+    const prevSearch = !!(els && prevActive === els.input);
+    const prevKey = prevActive && prevActive.getAttribute ? prevActive.getAttribute('data-app-id') : null;
+    const prevTab = prevActive && prevActive.getAttribute ? prevActive.getAttribute('data-tab') : null;
+    const scrollY = window.scrollY || 0;
+    let tabButtons = null;
+    let input = null;
+    let clearBtn = null;
+    let count = null;
+    let filterBar = null;
+    if (state.filterShown && list.length) {
+      tabButtons = new Map();
+      const tabsEl = h('div.filter-tabs', { role: 'radiogroup' }, state.tabs.map((key) => {
+        const b = h('button.filter-tab', {
+          type: 'button', role: 'radio', 'aria-checked': String(key === state.tab), 'data-tab': key,
+          onclick: () => selectTab(key),
+        }, tabLabel(key));
+        tabButtons.set(key, b);
+        return b;
+      }));
+      input = h('input', {
+        type: 'text', value: state.raw, placeholder: t('filterSearch'), 'aria-label': t('filterSearch'),
+        'data-filter': 'search', autocomplete: 'off',
+      });
+      clearBtn = h('button.btn.ghost.filter-clear', { type: 'button', hidden: !state.raw, onclick: () => clearQuery('clear') }, t('filterClear'));
+      count = h('span.filter-count', null, '');
+      const schedule = () => {
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(() => {
+          timer = 0;
+          if (state.query === state.raw) return;
+          state.query = state.raw;
+          commit('search');
+        }, FILTER_DEBOUNCE_MS);
+      };
+      input.addEventListener('input', (e) => {
+        state.raw = input.value;
+        syncClear();
+        if (composing || e.isComposing) return;
+        schedule();
+      });
+      input.addEventListener('compositionstart', () => {
+        composing = true;
+        if (timer) {
+          clearTimeout(timer);
+          timer = 0;
+        }
+      });
+      input.addEventListener('compositionend', () => {
+        composing = false;
+        state.raw = input.value;
+        syncClear();
+        if (timer) {
+          clearTimeout(timer);
+          timer = 0;
+        }
+        if (state.query === state.raw) return;
+        state.query = state.raw;
+        commit('search');
+      });
+      filterBar = h('div.filters', null,
+        tabsEl,
+        h('div.filter-search', null, input, clearBtn),
+        count);
+    }
+    const grid = h('div.grid');
+    let empty = null;
+    if (state.filterShown && list.length) {
+      empty = h('div.filter-empty', { hidden: true },
+        h('p', null, t('filterNoMatch')),
+        h('button.btn.primary', { type: 'button', onclick: () => resetFilter() }, t('filterShowAll')));
+    }
+    els = { grid, empty, input, clearBtn, count, tabButtons };
+    let content;
+    if (!list.length) content = h('p.lead.empty', null, t('noApps'));
+    else if (state.filterShown) content = [grid, empty];
+    else content = grid;
     show(h('main.apps', null,
       h('header', null,
         h('div.who', null, icon('logo'), h('div', null, h('h1', null, host.host?.name || t('appTitle')),
@@ -242,7 +450,22 @@ async function appsView() {
             icon('settings'), t('settings')),
           h('button.btn.ghost', { type: 'button', onclick: askLogout }, icon('unlink'), t('logout')))),
       host.busy ? h('p.banner', null, icon('info'), owner ? t('busyBanner', { owner }) : t('busyBannerAnon')) : null,
-      list.length ? h('div.grid', null, list.map(poster)) : h('p.lead.empty', null, t('noApps'))));
+      filterBar,
+      content));
+    renderList(computeShown());
+    // 換語言重畫時保留焦點與捲動
+    if (prevSearch && input) input.focus({ preventScroll: true });
+    else if (prevKey) {
+      const node = nodes.get(prevKey);
+      if (node && !node.hidden) node.focus({ preventScroll: true });
+    } else if (prevTab && tabButtons && tabButtons.has(prevTab)) tabButtons.get(prevTab).focus({ preventScroll: true });
+    if (scrollY && typeof window.scrollTo === 'function') window.scrollTo(0, scrollY);
+  };
+  appPage = {
+    state,
+    get input() { return els ? els.input : null; },
+    hasQuery: () => state.raw.length > 0 || state.query.length > 0,
+    clearSearch: () => clearQuery('esc'),
   };
   paint();
   let nextApp = null;
