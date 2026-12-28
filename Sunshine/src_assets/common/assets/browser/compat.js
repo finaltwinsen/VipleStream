@@ -18,7 +18,7 @@
   var LAG_MAX_FRAMES = 18;
   var LAG_STEP = 0.05;
   var LAG_STABLE_MS = 15000; // 穩定這麼久沒見底就慢慢把多留的還回去
-  var LAG_FLOOR_MS = 120000; // 停過或跳過的 keep 下限記住這麼久，沒事才降一階
+  var LAG_FLOOR_MS = 120000; // 停過的 keep 下限記住這麼久，沒事才降一階
   var LAG_FAST = 0.13; // 比上面多出這麼多就放快一點追上
   var LAG_FASTER = 0.25; // 多出這麼多就放得更快
   var LAG_SLOW = 0.9; // 緩衝明顯不足時放慢補回來
@@ -33,7 +33,7 @@
   var SEEK_WAIT_MS = 2000; // 跳過去之後最多等這麼久，等到畫面恢復前不再跳
   var JUMP_WINDOW_MS = 10000;
   var RTC_WAIT_FIT_MS = 10000; // WebRTC 接通到接手之間，MSE 這條最多這麼久不判斷跟不跟得上
-  var JUMP_LIMIT = 3; // 緩衝已經加到上限，還在這段時間裡跳這麼多次就是真的跟不上
+  var JUMP_LIMIT = 3; // 這段時間裡跳這麼多次就是真的跟不上
   var FIRST_FRAME_MS = 3000; // 收到封包後第一張這麼久還不出來就救援：再要一張關鍵幀，不等 GOP 的 20 秒
   var JUMP_KEY_MS = 1500; // 跳過去時只接受這麼近的關鍵幀，太遠就等新的
   var KEY_ASK_MS = 2000; // 連續要關鍵幀至少隔這麼久
@@ -202,12 +202,6 @@
     while (list.length && at - list[0] > JUMP_WINDOW_MS) list.shift();
     return list;
   }
-  /** 跳轉時回報的顯示張數還接近收到的張數＝沒有真的丟張，只是解碼管線比較長 */
-  function jumpKeeps(recv, shown) {
-    if (typeof recv !== 'number' || !isFinite(recv) || recv <= 0) return true;
-    if (typeof shown !== 'number' || !isFinite(shown) || shown < 0) return false;
-    return shown >= recv * (1 - DROP_RATIO);
-  }
   function keepFps(fps) {
     return typeof fps === 'number' && isFinite(fps) && fps > 0 ? fps : 60;
   }
@@ -220,15 +214,12 @@
   function keepMax(fps) {
     return roundKeep(Math.max(LAG_MAX, LAG_MAX_FRAMES / keepFps(fps)));
   }
-  /** 沒有丟張的跳轉只把 keep 往上加一階（最多依 fps 算的上限），讓播放位置多留一點給解碼管線，不算播不動 */
+  /** 見底時把 keep 往上加一階（最多依 fps 算的上限），多留一點給解碼管線 */
   function raiseKeep(keep, fps) {
     if (typeof keep !== 'number' || !isFinite(keep)) keep = keepMin(fps);
     return Math.min(keepMax(fps), roundKeep(keep + LAG_STEP));
   }
-  function jumpKeep(keep, recv, shown, fps) {
-    return jumpKeeps(recv, shown) ? raiseKeep(keep, fps) : keep;
-  }
-  /** 在某個 keep 停過或跳過：記住這個值不夠，下限提高到比它多一階，之後穩定也不可以降回去 */
+  /** 在某個 keep 停過：記住這個值不夠，下限提高到比它多一階，之後穩定也不可以降回去 */
   function raiseKeepFloor(floor, keep, fps) {
     var base = keepMin(fps);
     var max = keepMax(fps);
@@ -237,7 +228,7 @@
     var next = Math.min(max, roundKeep((typeof keep === 'number' && isFinite(keep) ? keep : base) + LAG_STEP));
     return next > floor ? next : floor;
   }
-  /** 很久沒再停過或跳過，下限才慢慢降一階，最低回到依 fps 算的下限 */
+  /** 很久沒再停過，下限才慢慢降一階，最低回到依 fps 算的下限 */
   function relaxKeepFloor(floor, idleMs, fps) {
     var base = keepMin(fps);
     var max = keepMax(fps);
@@ -1815,7 +1806,7 @@
     this.arriveTimes = []; // 最近收到的時刻（算最近一段的收到節奏）
     this.seq = 0;
     this.keys = []; // 關鍵幀在時間軸上的位置（秒）
-    this.jumps = []; // 緩衝已經加到上限時，最近跳過的時間
+    this.jumps = []; // 最近跳過的時間
     this.firstPacketAt = 0; // 第一張影像封包到達的時間（第一張畫面救援的起點）
     this.seekAt = 0; // 跳過去的時間；0＝沒有在等
     this.holdAt = -1e9; // 上次為了讓解碼器超前而停下來的時間
@@ -2187,25 +2178,9 @@
           if (far) this.firstPacketAt = at;
         }
         if (far && this.started) {
-          // 跳過這個 keep 就記住：下限提高到比它多一階，之後穩定也不可以降回去
-          var cnt = this.counts();
-          var oldKeep = this.keep;
-          var shownNow = Math.max(0, cnt.dec - cnt.drop);
-          var noDrop = jumpKeeps(cnt.dec, shownNow);
-          this.keepFloor = raiseKeepFloor(this.keepFloor, oldKeep, this.fps);
-          this.floorAt = at;
-          var k = jumpKeep(oldKeep, cnt.dec, shownNow, this.fps);
-          if (k < this.keepFloor) k = this.keepFloor;
-          if (k > keepMax(this.fps)) k = keepMax(this.fps);
-          if (k !== oldKeep) {
-            this.keep = k;
-            this.keepAt = at;
-            this.cb.note('compat keep ' + Math.round(k * 1000) + ' jump dec=' + cnt.dec + ' drop=' + cnt.drop);
-          }
-          if (k === oldKeep || !noDrop) {
-            this.jumps.push(at); // 緩衝加到上限（或真的掉張）還在跳
-            trimJumps(this.jumps, at);
-          }
+          // 落後太多是播放跟不上，不是緩衝不夠：不加 keep（加了只會讓延遲變長），短時間一直跳才算播不動
+          this.jumps.push(at);
+          trimJumps(this.jumps, at);
         }
         this.dryAt = at; // 跳過去本身也會停一下，不算見底
         this.seekAt = at;
@@ -4084,7 +4059,7 @@
     lateBurst: lateBurst, seekReady: seekReady, seekState: seekState, chaseRate: chaseRate, countStep: countStep, dropWindow: dropWindow,
     compatDefaultHeight: compatDefaultHeight,
     shouldJump: shouldJump, trimJumps: trimJumps, fpsLowerReason: fpsLowerReason, fpsBehind: fpsBehind, fitStep: fitStep, rtcFitCounts: rtcFitCounts,
-    jumpKeeps: jumpKeeps, raiseKeep: raiseKeep, jumpKeep: jumpKeep, keepMin: keepMin, keepMax: keepMax,
+    raiseKeep: raiseKeep, keepMin: keepMin, keepMax: keepMax,
     raiseKeepFloor: raiseKeepFloor, relaxKeepFloor: relaxKeepFloor, firstFrameRescue: firstFrameRescue,
     fitReset: fitReset, nextFps: nextFps, nextFpsUp: nextFpsUp, nextHeightUp: nextHeightUp, climbLevel: climbLevel, lowerLevel: lowerLevel,
     capFps: capFps,

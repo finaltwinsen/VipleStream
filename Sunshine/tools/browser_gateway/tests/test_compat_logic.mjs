@@ -154,16 +154,9 @@ test('緩衝加到上限還一直跳、真的掉張、或顯示追不上才降',
   assert.equal(rules.fpsLowerReason(60, [], 8000, 0, 0, { ms: 4000, recv: 240, shown: 100 }), 'slow', '顯示追不上收到的張數才降');
   assert.equal(rules.fpsLowerReason(60, [], 8000, 10, 8), '', '開場只有幾張時不看比例');
   assert.equal(rules.fpsLowerReason(60, [], 8000, 0, 5), '');
-  assert.equal(rules.jumpKeeps(25, 25), true);
-  assert.equal(rules.jumpKeeps(25, 20), true, '剛好八成算沒丟');
-  assert.equal(rules.jumpKeeps(25, 19), false);
-  assert.equal(rules.jumpKeeps(0, 0), true, '還量不到張數時先當沒丟');
-  assert.equal(rules.jumpKeeps(100, -1), false);
   assert.equal(rules.raiseKeep(0.12), 0.17);
   assert.equal(rules.raiseKeep(0.39), 0.4);
   assert.equal(rules.raiseKeep(0.4), 0.4, 'keep 加到上限就停');
-  assert.equal(rules.jumpKeep(0.12, 25, 25), 0.17, '沒有丟張的跳轉把 keep 加一階');
-  assert.equal(rules.jumpKeep(0.12, 100, 70), 0.12, '有丟張的跳轉不加 keep');
   assert.equal(rules.nextFps(60), 30);
   assert.equal(rules.nextFps(60, 8), 30, '優先把 60 退到 30，不一開始就跳到 20');
   assert.equal(rules.nextFps(30), 0, '30 不再直接退 20，改降畫面大小');
@@ -2085,7 +2078,7 @@ test('第一張 3 秒不出現：要一張關鍵幀救援，不跳播放位置�
   assert.equal(idrCount(ws), asks, '有畫面就不再救援');
 });
 
-test('沒有丟張的跳轉只加 keep，不算播不動；真的掉張才降（60→30）', () => {
+test('跳轉不加 keep；跳過去還沒恢復前不再跳；真的掉張才降（60→30）', () => {
   const env = makeCompatEnv({ mse: true, touch: true });
   env.load();
   env.find('.poster')[0].click();
@@ -2106,22 +2099,14 @@ test('沒有丟張的跳轉只加 keep，不算播不動；真的掉張才降（
   video.currentTime = 0;
   env.advance(100);
   assert.equal(player.started, true);
-  // 跳過去之後畫面還沒恢復：不可以再跳，keep 也只加一次
+  // 跳過去之後畫面還沒恢復：不可以再跳；跳轉不是緩衝不夠，keep 不變
+  const keep = player.keep;
   for (let i = 0; i < 8; i++) {
     video.currentTime = 0;
     env.advance(100);
   }
-  assert.equal(player.keep, 0.217);
-  // 每次都恢復了又落後，才繼續加到上限
-  let seq = 61;
-  for (let i = 0; i < 24; i++) {
-    dec += 3;
-    for (let k = 0; k < 6; k++, seq++) ws.onmessage({ data: makeVideoPacket(seq, seq * 16667, false) });
-    video.currentTime = 0;
-    env.advance(100);
-  }
-  assert.equal(player.keep, 0.4, '沒有丟張的跳轉把 keep 加到上限就停');
-  assert.ok(ws.sent.some((s) => String(s).includes('compat keep ')), '要留下 keep 加高的 log');
+  assert.ok(player.seekAt > 0 && env.now() - player.seekAt >= 600, '第一次跳過去之後一直在等，沒有再跳');
+  assert.equal(player.keep, keep);
   assert.ok(!ws.sent.some((s) => /compat (fps|size) /.test(String(s))), '沒有丟張、畫面追得上就不降階');
 });
 
@@ -2243,7 +2228,7 @@ test('Player 等新的關鍵幀後面有緩衝才跳；緩衝不足時放慢補�
   end = 11.9;
   player.chase();
   assert.ok(video.currentTime >= 11.5 && end - video.currentTime >= 0.33, '累積夠了才跳，跳完還有緩衝');
-  assert.equal(player.keepFloor, 0.383, '跳過就把下限提高一階');
+  assert.equal(player.keepFloor, 0.333, '跳轉不是緩衝不夠，下限不變');
   // 緩衝只剩 0.2 秒，明顯小於 keep 0.383
   const at2 = env.now();
   video.currentTime = 11.7;
