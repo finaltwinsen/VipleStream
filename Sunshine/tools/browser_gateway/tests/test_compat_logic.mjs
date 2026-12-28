@@ -3302,4 +3302,326 @@ await testAsync('answer 有 H.264 時照舊走原本直連，不帶 audioOnly', 
   assert.equal(env.sandbox.vipleCompat.rtc.audioOnly, false);
 });
 
+function wsPacketBytes(frame, total, key) {
+  const u = new Uint8Array(total);
+  u[0] = 1;
+  u[1] = key ? 1 : 0;
+  new DataView(u.buffer).setUint32(4, frame >>> 0, true);
+  for (let i = 16; i < total; i++) u[i] = (i * 31 + frame) & 255;
+  return u;
+}
+function makeDcPieces(buf, seqStart = 0) {
+  const src = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+  const total = src.length;
+  const frame = new DataView(src.buffer, src.byteOffset, src.byteLength).getUint32(4, true);
+  const count = Math.ceil((total - 16) / 1134);
+  const out = [];
+  for (let i = 0; i < count; i++) {
+    const payload = src.subarray(i * 1134, Math.min(total, (i + 1) * 1134));
+    const piece = new ArrayBuffer(16 + payload.length);
+    const v = new DataView(piece);
+    const u = new Uint8Array(piece);
+    u[0] = 86;
+    u[1] = src[1] & 1;
+    v.setUint16(2, (seqStart + i) & 0xffff, true);
+    v.setUint16(4, i, true);
+    v.setUint16(6, count, true);
+    v.setUint32(8, frame, true);
+    v.setUint32(12, total, true);
+    u.set(payload, 16);
+    out.push(piece);
+  }
+  return out;
+}
+
+test('影像 DataChannel 拆包規則：設定、重送間隔、幀號繞回與交付判定', () => {
+  assert.equal(rules.videoDcSetting(null), false);
+  assert.equal(rules.videoDcSetting({}), false);
+  assert.equal(rules.videoDcSetting({ videoDc: true }), true);
+  assert.equal(rules.videoDcSetting({ videoDc: 1 }), false, '只有明確的 true 才算');
+  assert.equal(rules.videoDcUsable(true, false, true, true), true);
+  assert.equal(rules.videoDcUsable(false, false, true, true), false, '預設不開');
+  assert.equal(rules.videoDcUsable(true, true, true, true), false, '退回過就不-i再試');
+  assert.equal(rules.videoDcUsable(true, false, false, true), false);
+  assert.equal(rules.videoResendInterval(0), 100);
+  assert.equal(rules.videoResendInterval(20), 50);
+  assert.equal(rules.videoResendInterval(80), 160);
+  assert.equal(rules.videoResendInterval(99999), 1000);
+  assert.equal(rules.frameDiff32(0, 4294967295), 1);
+  assert.equal(rules.frameDiff32(4294967295, 0), -1);
+  assert.equal(rules.videoDcDeliverable(null, 7, false), 'deliver');
+  assert.equal(rules.videoDcDeliverable(7, 7, false), 'drop');
+  assert.equal(rules.videoDcDeliverable(7, 9, false), 'hold', '還跳著號先留著');
+  assert.equal(rules.videoDcDeliverable(7, 8, false), 'deliver');
+  assert.equal(rules.videoDcDeliverable(7, 9, true), 'deliver', '證實後照組包順序送');
+});
+
+test('影像 DataChannel 組包：亂序、重片、缺片重送兩次、流水號繞回', () => {
+  const src = wsPacketBytes(10, 16 + 3000, true);
+  const pieces = makeDcPieces(src.buffer, 65534);
+  assert.equal(pieces.length, 3);
+  assert.deepEqual([...new Uint8Array(pieces[0]).subarray(2, 4)], [254, 255]); // 65534
+  const parsed = rules.parseVideoDcPacket(pieces[2]);
+  assert.equal(parsed.seq, 0, '流水號繞回');
+  assert.equal(parsed.frame, 10);
+  assert.equal(parsed.key, true);
+  assert.equal(parsed.count, 3);
+  const r = new rules.VideoDcReassembler();
+  assert.equal(r.push(pieces[2], 1000).released.length, 0, '後面先到不放');
+  assert.equal(r.push(pieces[0], 1010).released.length, 0);
+  assert.equal(r.push(pieces[0], 1020).released.length, 0, '重片不重複計數');
+  assert.deepEqual(plain(r.tick(1025, 10000, 50).resend), [], '亂序等待內先不重送');
+  const first = r.tick(1040, 10000, 50);
+  assert.deepEqual(plain(first.resend), [[10, 1]], '缺片合併成一次要求');
+  assert.deepEqual(plain(r.tick(1100, 10000, 50).resend), [], '間隔看 rtt，沒到時間不重送');
+  assert.deepEqual(plain(r.tick(1200, 10000, 50).resend), [[10, 1]], '第二送');
+  assert.deepEqual(plain(r.tick(1400, 10000, 50).resend), [], '同一片最多要兩次');
+  const done = r.push(pieces[1], 1500);
+  assert.equal(done.released.length, 1);
+  assert.equal(done.released[0].late, true, '要過重送才組齊');
+  assert.deepEqual([...done.released[0].packet], [...src]);
+});
+
+test('影像 DataChannel 組包：壞封包不建幀、過期丟幀、缺號佔位、緩衝上限', () => {
+  const src = wsPacketBytes(20, 16 + 2500, false);
+  const pieces = makeDcPieces(src.buffer, 7);
+  const r = new rules.VideoDcReassembler();
+  const badMagic = new Uint8Array(pieces[0].slice(0));
+  badMagic[0] = 1;
+  assert.equal(r.push(badMagic.buffer, 0).bad, true);
+  assert.equal(r.push(null, 0).bad, true);
+  assert.equal(r.push(new Uint8Array(10).buffer, 0).bad, true);
+  assert.equal(r.order.length, 0, '壞封包不建幀也不放大');
+  r.push(pieces[0], 1000);
+  const t = r.tick(1400, 400, 50); // keep 緩衝到期
+  assert.deepEqual(plain(t.dropped), [20]);
+  assert.deepEqual(plain(t.resend), [], '過期就不重送');
+
+  // 中間整幀都沒到（缺號佔位）：前一幀過期後要等佔位過期才放後面
+  const r2 = new rules.VideoDcReassembler();
+  const f32 = makeDcPieces(wsPacketBytes(32, 100, false).buffer, 10);
+  r2.push(makeDcPieces(wsPacketBytes(30, 16 + 2000, false).buffer, 0)[0], 1000);
+  assert.equal(r2.push(f32[0], 1010).released.length, 0);
+  const t2 = r2.tick(1400, 400, 50);
+  assert.deepEqual(plain(t2.dropped), [30]);
+  assert.equal(t2.released.length, 0, '31 還沒過期前不跳');
+  const t3 = r2.tick(1420, 400, 50);
+  assert.deepEqual(plain(t3.dropped), [31]);
+  assert.deepEqual(plain(t3.released.map((x) => x.frame)), [32]);
+
+  const r3 = new rules.VideoDcReassembler();
+  r3.maxBytes = 2000;
+  r3.push(makeDcPieces(wsPacketBytes(40, 16 + 2000, false).buffer, 0)[0], 0);
+  const ev = r3.push(makeDcPieces(wsPacketBytes(41, 16 + 2000, false).buffer, 0)[0], 10);
+  assert.deepEqual(plain(ev.dropped), [40], '緩衝超過上限丟最舊的');
+  assert.ok(r3.bytes <= 2000);
+});
+
+test('影像 DataChannel 切換判定：連續 1 秒、靜止不誤判、退回證據、幀號繞回', () => {
+  let tr = new rules.VideoDcTracker();
+  tr.begin(0);
+  tr.open(0);
+  assert.equal(tr.complete(100, true, 0), '');
+  assert.equal(tr.complete(101, false, 500), '');
+  assert.equal(tr.complete(102, false, 1100), 'confirm', '從關鍵幀起連續收齊 1 秒');
+  tr.prove();
+  assert.equal(tr.check(99000), '', '沒有新幀的證據就不判死');
+  tr.host(999);
+  assert.equal(tr.check(2110), 'dead', '證實後主機有新幀、通道卻停滿 1 秒也要退回');
+
+  tr = new rules.VideoDcTracker();
+  tr.begin(0);
+  tr.open(0);
+  tr.complete(200, true, 0);
+  tr.complete(201, false, 100);
+  tr.drop(202);
+  assert.equal(tr.complete(203, false, 1200), '', '掉幀就斷連續，要等下一個關鍵幀重新算');
+
+  tr = new rules.VideoDcTracker();
+  tr.begin(0);
+  tr.open(0);
+  tr.complete(4294967295, true, 0);
+  assert.equal(tr.complete(0, false, 1100), 'confirm', '幀號繞回也接得起來');
+
+  tr = new rules.VideoDcTracker();
+  tr.begin(0);
+  tr.open(0);
+  tr.ws(5);
+  assert.equal(tr.check(999), '');
+  assert.equal(tr.check(1000), 'dead', 'WebSocket 有新幀、DataChannel 滿 1 秒沒有完整幀');
+
+  tr = new rules.VideoDcTracker();
+  tr.begin(0);
+  tr.open(0);
+  assert.equal(tr.check(60000), '', '主機靜止、兩邊都沒有新幀，不判死');
+
+  tr = new rules.VideoDcTracker();
+  tr.begin(0);
+  tr.open(0);
+  tr.host(9);
+  assert.equal(tr.check(1000), 'dead', '閘道 stats 說主機有新幀也算證據');
+
+  tr = new rules.VideoDcTracker();
+  tr.begin(0);
+  tr.ws(1);
+  assert.equal(tr.check(4999), '', '通道還沒開先給定位時間');
+  assert.equal(tr.check(5000), 'dead');
+
+  tr = new rules.VideoDcTracker();
+  tr.begin(0);
+  tr.open(0);
+  tr.ws(5);
+  tr.complete(50, true, 500);
+  assert.equal(tr.check(1400), '', '沒越過收齊幀號的舊封包不算證據');
+  tr.ws(51);
+  assert.equal(tr.check(1500), 'dead');
+
+  tr = new rules.VideoDcTracker();
+  tr.begin(0);
+  tr.open(0);
+  assert.equal(tr.close(), 'dead');
+  assert.equal(tr.close(), '');
+});
+
+function fakeVideoChannel() {
+  const ch = {
+    label: 'video', readyState: 'open', binaryType: '', onopen: null, onmessage: null, onclose: null, onerror: null,
+    close() { ch.readyState = 'closed'; },
+  };
+  return ch;
+}
+async function openVideoDcEnv(on) {
+  const env = makeAudioOnlyEnv();
+  const fake = installFakeAudio(env);
+  if (on) env.sandbox.localStorage.setItem('viple.compat', JSON.stringify({ videoDc: true }));
+  env.load();
+  env.find('.poster')[0].click();
+  const ws = openStreamSocket(env);
+  const compat = env.sandbox.vipleCompat;
+  compat.player.cb.first();
+  ws.onmessage({ data: JSON.stringify({ t: 'offer', sdp: OFFER_H264 }) });
+  await flush();
+  const pc = env.rtcPeers[env.rtcPeers.length - 1];
+  assert.ok(pc);
+  return { env, fake, ws, compat, pc };
+}
+function sendWsVideoFrame(ws, frame, key) {
+  ws.onmessage({ data: makeVideoPacket(frame, frame * 16667, key) });
+}
+function sendDcVideoFrame(vch, frame, key, seq) {
+  const pieces = makeDcPieces(makeVideoPacket(frame, frame * 16667, key), seq);
+  for (const p of pieces) vch.onmessage({ data: p });
+  return seq + pieces.length;
+}
+
+await testAsync('設定關閉時 answer 不帶 videoDc，DataChannel 影像不進播放器', async () => {
+  const { ws, compat, pc } = await openVideoDcEnv(false);
+  const answers = sentJson(ws).filter((m) => m.t === 'answer');
+  assert.equal(answers[0].audioOnly, true);
+  assert.equal(answers[0].videoDc, undefined);
+  assert.equal(compat.rtc.videoDc, false);
+  const vch = fakeVideoChannel();
+  pc.ondatachannel({ channel: vch });
+  ws.onmessage({ data: JSON.stringify({ t: 'video', w: 1280, h: 720, fps: 30, codec: 'avc1.4d402a', via: 'ws' }) });
+  sendWsVideoFrame(ws, 1, true);
+  const recv = compat.player.recv;
+  sendDcVideoFrame(vch, 2, false, 0);
+  assert.equal(compat.player.recv, recv, '沒談成就不收 DataChannel 影像');
+  assert.ok(!sentJson(ws).some((m) => m.t === 'video'));
+});
+
+await testAsync('連續收齊 1 秒才切到影像 DataChannel，切換不重播、退回不影響聲音', async () => {
+  const { env, ws, compat, pc } = await openVideoDcEnv(true);
+  const answers = sentJson(ws).filter((m) => m.t === 'answer');
+  assert.equal(answers[0].videoDc, true);
+  assert.equal(compat.rtc.videoDc, true);
+  const vch = fakeVideoChannel();
+  pc.ondatachannel({ channel: vch });
+  assert.ok(vch.onmessage && vch.onclose);
+  ws.onmessage({ data: JSON.stringify({ t: 'video', w: 1280, h: 720, fps: 30, codec: 'avc1.4d402a', via: 'ws' }) });
+  let seq = 500;
+  sendWsVideoFrame(ws, 1, true);
+  seq = sendDcVideoFrame(vch, 1, true, seq);
+  assert.ok(!sentJson(ws).some((m) => m.t === 'video' && m.f === 'dc'), '才剛收齊關鍵幀還不能切');
+  // 第 2 幀的 DataChannel 片先漏掉：後面第 3 幀到了才知道缺號，頁面合併要一次重送，補到才組齊
+  sendWsVideoFrame(ws, 2, false);
+  sendWsVideoFrame(ws, 3, false);
+  seq = sendDcVideoFrame(vch, 3, false, seq);
+  env.advance(200);
+  const nacks = sentJson(ws).filter((m) => m.t === 'video' && m.f === 'nack');
+  assert.equal(nacks.length, 1, '合併成一個訊息');
+  assert.deepEqual(nacks[0].p, [[2, 0]]);
+  seq = sendDcVideoFrame(vch, 2, false, seq);
+  const recvF2 = compat.player.recv;
+  for (let f = 4; f <= 14; f++) {
+    env.advance(100);
+    sendWsVideoFrame(ws, f, false);
+    seq = sendDcVideoFrame(vch, f, false, seq);
+  }
+  assert.ok(sentJson(ws).some((m) => m.t === 'video' && m.f === 'dc'), '連續 1 秒後才說 dc');
+  assert.equal(sentJson(ws).filter((m) => m.t === 'video' && m.f === 'dc').length, 1);
+  assert.ok(sentLogs(ws).includes('compat video via=dc why=dc-confirmed'));
+  assert.equal(compat.rtc.videoProven, true);
+  assert.equal(compat.player.recv, recvF2 + 11, '切換期兩邊都送，照幀號只播一次');
+  // 證實後只走 DataChannel；晚到的 WebSocket 同幀不重播
+  seq = sendDcVideoFrame(vch, 15, false, seq);
+  const recv15 = compat.player.recv;
+  sendWsVideoFrame(ws, 15, false);
+  sendWsVideoFrame(ws, 3, false);
+  assert.equal(compat.player.recv, recv15, '不重播舊幀');
+  // 聲音照舊：同一條連線的 audio 通道還能證實
+  const ach = fakeAudioChannel();
+  pc.ondatachannel({ channel: ach });
+  ach.onmessage({ data: makeAudioPacket(1, 10) });
+  assert.ok(sentJson(ws).some((m) => m.t === 'audio' && m.f === 'dc'));
+  assert.equal(compat.rtc.pc, pc);
+  // 30 秒行帶 vvia 三欄，整行不超過 400 字
+  env.advance(30000);
+  const shown = sentLogs(ws).filter((e) => e.startsWith('compat shown='));
+  const line = shown[shown.length - 1];
+  assert.match(line, / vvia=dc vlost=\d+ vresent=\d+ vlate=\d+/);
+  assert.ok(line.length <= 400, `line ${line.length}: ${line}`);
+});
+
+await testAsync('WebSocket 有新幀而 DataChannel 沒有：退回 WebSocket，這一場不再試，聲音不受影響', async () => {
+  const { env, ws, compat, pc } = await openVideoDcEnv(true);
+  const vch = fakeVideoChannel();
+  pc.ondatachannel({ channel: vch });
+  ws.onmessage({ data: JSON.stringify({ t: 'video', w: 1280, h: 720, fps: 30, codec: 'avc1.4d402a', via: 'ws' }) });
+  sendWsVideoFrame(ws, 1, true);
+  for (let f = 2; f <= 14; f++) {
+    env.advance(100);
+    sendWsVideoFrame(ws, f, false);
+  }
+  assert.ok(sentJson(ws).some((m) => m.t === 'video' && m.f === 'ws'), '要求改回 WebSocket');
+  assert.ok(sentLogs(ws).includes('compat video via=ws why=dc-timeout'));
+  assert.equal(compat.rtc.pc, pc, '影像退回不關連線');
+  assert.equal(compat.rtc.videoProven, false);
+  const recv = compat.player.recv;
+  sendDcVideoFrame(vch, 15, true, 900);
+  assert.equal(compat.player.recv, recv, '退回後不再收 DataChannel 影像');
+  assert.ok(!sentJson(ws).some((m) => m.t === 'video' && m.f === 'dc'), '這一場不再試');
+  // 聲音還能走 audio 通道
+  const ach = fakeAudioChannel();
+  pc.ondatachannel({ channel: ach });
+  ach.onmessage({ data: makeAudioPacket(1, 10) });
+  assert.ok(sentJson(ws).some((m) => m.t === 'audio' && m.f === 'dc'));
+  assert.equal(compat.rtc.pc, pc);
+});
+
+await testAsync('影像通道關掉就只退回影像：連線留著，聲音通道照常', async () => {
+  const { ws, compat, pc } = await openVideoDcEnv(true);
+  const vch = fakeVideoChannel();
+  pc.ondatachannel({ channel: vch });
+  vch.readyState = 'closed';
+  vch.onclose();
+  assert.ok(sentJson(ws).some((m) => m.t === 'video' && m.f === 'ws'));
+  assert.ok(sentLogs(ws).includes('compat video via=ws why=dc-closed'));
+  assert.equal(compat.rtc.pc, pc, '不因為影像通道關掉就收掉整條連線');
+  const ach = fakeAudioChannel();
+  pc.ondatachannel({ channel: ach });
+  ach.onmessage({ data: makeAudioPacket(1, 10) });
+  assert.ok(sentJson(ws).some((m) => m.t === 'audio' && m.f === 'dc'));
+});
+
 console.log(`compat logic: ${done} tests passed`);

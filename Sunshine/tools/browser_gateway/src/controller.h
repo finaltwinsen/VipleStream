@@ -11,6 +11,7 @@
 #include "rate_control.h"
 #include "rtc_audio.h"
 #include "rtc_peer.h"
+#include "rtc_video.h"
 #include "ws_transport.h"
 
 #include <boost/asio/io_context.hpp>
@@ -122,6 +123,10 @@ namespace gw {
       std::unique_ptr<rtc_peer_t> peer;
       bool audio_only {};  ///< answer 帶 audioOnly 且影像沒有 H.264；自動碼率照 WebSocket 算
       audio_only_route_t audio_route;  ///< 只有 DataChannel 時聲音走哪條（切換期兩邊都送）
+      bool video_dc {};  ///< answer 帶 videoDc 且談成 audioOnly：影像也走 DataChannel（設定預設關）
+      video_dc_route_t video_route;  ///< 影像路線（切換期兩邊都送）；退回不影響聲音
+      video_dc_counts_t counted_video;  ///< 每 30 秒一行的差分起點
+      uint64_t video_drop_logged {};
       uint64_t generation {};  ///< 舊連線晚到的回呼用這個認出來丟掉
       uint64_t since {};
       std::optional<uint64_t> retry_at;
@@ -191,6 +196,7 @@ namespace gw {
     void rtc_drop(uint64_t now, const char *reason, bool retry);
     void rtc_activate(uint64_t now);
     void rtc_summary(uint64_t now);
+    void rtc_video_summary(uint64_t now);
     void rtc_tick(uint64_t now);
     bool ws_video_wanted() const;
     void hold_timer();
@@ -267,5 +273,6 @@ namespace gw {
     uint32_t sent_frames {};
     int last_rtt {};
     int min_rtt {};  ///< 這一場最小的來回時間（0＝還沒量到），算送出緩衝用
+    uint32_t last_host_frame {};  ///< stats 帶出去給頁面：判斷 DataChannel 是不是真的停了（靜止畫面也要分得出來）
   };
 }  // namespace gw

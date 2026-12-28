@@ -71,6 +71,7 @@ add test_audio_convert audio_convert
 add test_nat_sim rate_control admission
 add test_rtc_timing
 add test_rtc_audio rate_control
+add test_rtc_video rate_control
 
 running=0
 reap() {  # 等到剩下不到 $1 個，任何一個失敗就停

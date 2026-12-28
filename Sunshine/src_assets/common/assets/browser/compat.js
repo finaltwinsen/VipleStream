@@ -84,6 +84,17 @@
   var AUDIO_DC_DEAD_PACKETS = 30; // 這段時間 WebSocket 送到這麼多包（0.3 秒）、DataChannel 一包都沒有＝通道壞了
   var AUDIO_DC_BACKOFF_MS = [15000, 30000, 60000, 120000, 240000, 480000, 600000]; // 和閘道 rtc_retry_t 同一套退避
   var AUDIO_DC_SLACK_MS = 1000; // 閘道重試比頁面記的時間早一點到也算同一次退避
+  var VIDEO_DC_CONFIRM_MS = 1000; // 從關鍵幀起連續收齊這麼久才停 WebSocket 影像
+  var VIDEO_DC_DEAD_MS = 1000; // 通道開著卻這麼久沒有完整幀，且 WebSocket／主機有新幀：通道壞了
+  var VIDEO_DC_NO_OPEN_MS = 5000; // 通道一直沒開這麼久（給 ICE 定位的時間）：不再等
+  var VIDEO_DC_REORDER_MS = 30; // UDP 亂序先等這麼久才要重送，免得每片都多要一次
+  var VIDEO_DC_MAX_PACKET = 1150; // 一片的總長上限
+  var VIDEO_DC_HEADER = 16;
+  var VIDEO_DC_PAYLOAD = VIDEO_DC_MAX_PACKET - VIDEO_DC_HEADER;
+  var VIDEO_DC_MAX_FRAME = 4194304; // 組包緩衝的單幀上限，壞封包不能無限放大
+  var VIDEO_DC_MAX_BYTES = 8388608; // 全部組包緩衝上限，從最舊的開始丟
+  var VIDEO_DC_NACK_MAX = 2048; // 一次合併重送要求最多幾片
+  var VIDEO_DC_RESEND_MAX = 2; // 同一片最多要兩次
   var TICK_MS = 250;
   var FILTER_DEBOUNCE_MS = 150; // 搜尋字停這麼久才套用（輸入法組字中不套）
   var TOUCH_DOT_MS = 200;
@@ -982,6 +993,308 @@
     if (n >= AUDIO_DC_BACKOFF_MS.length) n = AUDIO_DC_BACKOFF_MS.length - 1;
     return AUDIO_DC_BACKOFF_MS[n];
   }
+  /** 幀號差（32 位元繞回也算得對）：a 比 b 新回正數 */
+  function frameDiff32(a, b) { return (a - b) | 0; }
+  /** 重送間隔看來回時間：不清楚時 100 毫秒，夾在 50～1000 */
+  function videoResendInterval(rttMs) {
+    if (typeof rttMs !== 'number' || !isFinite(rttMs) || rttMs <= 0) return 100;
+    return clamp(Math.round(rttMs * 2), 50, 1000);
+  }
+  /** 相容頁設定裡的 videoDc（localStorage 的 viple.compat，預設 false；介面不加選項） */
+  function videoDcSetting(kept) { return !!(kept && kept.videoDc === true); }
+  /** 影像走 DataChannel 的條件：設定打開、這一場還沒有退回過、有 MSE、有資料通道 */
+  function videoDcUsable(setting, dead, canMse, hasDataChannel) {
+    return setting === true && !dead && audioOnlyUsable(canMse, hasDataChannel);
+  }
+  /**
+   * DataChannel 組好的幀要不要現在交給播放器：已經看過的不要重播（drop）、下一幀正好接著的才送（deliver）、
+   * 還跳著號的先留著（hold）等 WebSocket 或前一幀補上；證實走 DataChannel 後照組包順序送就好
+   */
+  function videoDcDeliverable(watermark, frame, confirmed) {
+    if (typeof watermark !== 'number' || !isFinite(watermark)) return 'deliver';
+    var diff = frameDiff32(frame, watermark);
+    if (diff <= 0) return 'drop';
+    if (confirmed || diff === 1) return 'deliver';
+    return 'hold';
+  }
+  /** 一片影像 DataChannel 封包：magic、旗標、流水號、片序、幀號、總長先驗好，不對回 null */
+  function parseVideoDcPacket(buf) {
+    var u = null;
+    if (buf instanceof Uint8Array) u = buf;
+    else if (buf && typeof buf.byteLength === 'number') {
+      try { u = new Uint8Array(buf); } catch (e) { u = buf.buffer ? new Uint8Array(buf.buffer, buf.byteOffset || 0, buf.byteLength) : null; }
+    }
+    if (!u || u.length <= VIDEO_DC_HEADER || u.length > VIDEO_DC_MAX_PACKET) return null;
+    if (u[0] !== 86 || (u[1] & ~1) !== 0) return null; // 0x56 的 'V'，旗標只收 bit0
+    var seq = u[2] | (u[3] << 8);
+    var index = u[4] | (u[5] << 8);
+    var count = u[6] | (u[7] << 8);
+    var frame = (u[8] | (u[9] << 8) | (u[10] << 16) | (u[11] << 24)) >>> 0;
+    var total = (u[12] | (u[13] << 8) | (u[14] << 16) | (u[15] << 24)) >>> 0;
+    if (!count || count > 4096 || index >= count) return null;
+    if (total <= VIDEO_DC_HEADER || total > VIDEO_DC_MAX_FRAME) return null;
+    if (count !== Math.ceil(total / VIDEO_DC_PAYLOAD)) return null;
+    var expect = index + 1 < count ? VIDEO_DC_PAYLOAD : total - index * VIDEO_DC_PAYLOAD;
+    if (u.length - VIDEO_DC_HEADER !== expect) return null;
+    return { seq: seq, index: index, count: count, frame: frame, total: total, key: (u[1] & 1) !== 0, view: u };
+  }
+  /**
+   * 影像 DataChannel 的組包：亂序、重片直接放（照幀號加片號，流水號繞回沒影響）；
+   * tick 負責要重送（合併、同一片最多兩次、間隔看 rtt）和過期丟幀（期限跟著 keep 緩衝）。
+   * 組好的幀照幀號順序放出來，中間缺的先補齊或過期才往下走。
+   */
+  function VideoDcReassembler() {
+    this.frames = {};
+    this.order = [];
+    this.bytes = 0;
+    this.next = null;
+    this.maxBytes = VIDEO_DC_MAX_BYTES;
+  }
+  VideoDcReassembler.prototype.reset = function () {
+    this.frames = {};
+    this.order = [];
+    this.bytes = 0;
+    this.next = null;
+  };
+  VideoDcReassembler.prototype.keyOf = function (frame) { return 'f' + (frame >>> 0); };
+  VideoDcReassembler.prototype.remove = function (frame) {
+    var k = this.keyOf(frame);
+    var e = this.frames[k];
+    if (!e) return null;
+    delete this.frames[k];
+    this.bytes -= e.stored || 0;
+    if (this.bytes < 0) this.bytes = 0;
+    for (var i = 0; i < this.order.length; i++) {
+      if (this.order[i] === frame) { this.order.splice(i, 1); break; }
+    }
+    return e;
+  };
+  /** next 前面有缺號但後面已經有幀了：補一個佔位，只等過期丟掉、不知道片數所以不重送 */
+  VideoDcReassembler.prototype.ensureGap = function () {
+    if (this.next === null || this.frames[this.keyOf(this.next)]) return;
+    var ref = null;
+    for (var i = 0; i < this.order.length; i++) {
+      var e = this.frames[this.keyOf(this.order[i])];
+      if (e && frameDiff32(e.frame, this.next) > 0 && (ref === null || e.firstAt < ref)) ref = e.firstAt;
+    }
+    if (ref === null) return;
+    var gap = { frame: this.next >>> 0, key: false, count: 0, total: 0, pieces: [], got: 0, stored: 0,
+      firstAt: ref, tries: {}, lastTry: {}, asked: false, absent: true, complete: false, packet: null };
+    this.frames[this.keyOf(gap.frame)] = gap;
+    this.order.push(gap.frame);
+  };
+  /** WebSocket 先送到這一幀：在此之前的缺號先補佔位（之後 DataChannel 的片到了就轉成真正的幀） */
+  VideoDcReassembler.prototype.expect = function (frame, at) {
+    if (this.next === null) { this.next = frame >>> 0; return; }
+    var guard = 0;
+    var f = this.next >>> 0;
+    while (frameDiff32(f, frame) < 0 && guard++ < 4096) {
+      if (!this.frames[this.keyOf(f)]) {
+        var gap = { frame: f, key: false, count: 0, total: 0, pieces: [], got: 0, stored: 0,
+          firstAt: at, tries: {}, lastTry: {}, asked: false, absent: true, complete: false, packet: null };
+        this.frames[this.keyOf(f)] = gap;
+        this.order.push(f);
+      }
+      f = (f + 1) >>> 0;
+    }
+  };
+  VideoDcReassembler.prototype.release = function () {
+    var out = [];
+    this.ensureGap();
+    while (this.next !== null) {
+      var e = this.frames[this.keyOf(this.next)];
+      if (!e || !e.complete) break;
+      out.push({ packet: e.packet, frame: e.frame, key: e.key, late: e.asked });
+      this.remove(e.frame);
+      this.next = (this.next + 1) >>> 0;
+      this.ensureGap();
+    }
+    return out;
+  };
+  VideoDcReassembler.prototype.evict = function () {
+    var dropped = [];
+    var guard = 0;
+    while (this.bytes > this.maxBytes && this.order.length && guard++ < 100000) {
+      var victim = null;
+      for (var i = 0; i < this.order.length; i++) {
+        var e = this.frames[this.keyOf(this.order[i])];
+        if (e && !e.complete) { victim = e; break; }
+      }
+      if (!victim) victim = this.frames[this.keyOf(this.order[0])];
+      if (!victim) break;
+      dropped.push(victim.frame);
+      var wasNext = this.next !== null && victim.frame === this.next;
+      this.remove(victim.frame);
+      if (wasNext) this.next = (this.next + 1) >>> 0;
+    }
+    return dropped;
+  };
+  VideoDcReassembler.prototype.push = function (buf, at) {
+    var empty = { released: [], dropped: [] };
+    var p = parseVideoDcPacket(buf);
+    if (!p) { empty.bad = true; return empty; }
+    var k = this.keyOf(p.frame);
+    if (this.next !== null && frameDiff32(p.frame, this.next) < 0) return empty; // 已經過期丟掉的幀，晚到的片不收
+    var e = this.frames[k];
+    if (e && e.absent) { // 佔位等到的第一片：轉成真正的幀，第一片時間留著算期限
+      e.absent = false;
+      e.total = p.total;
+      e.count = p.count;
+      e.key = p.key;
+      e.pieces = [];
+      e.got = 0;
+      e.stored = 0;
+    } else if (e && (e.total !== p.total || e.count !== p.count || e.key !== p.key)) return empty;
+    if (!e) {
+      e = { frame: p.frame, key: p.key, count: p.count, total: p.total, pieces: [], got: 0, stored: 0,
+        firstAt: at, tries: {}, lastTry: {}, asked: false, absent: false, complete: false, packet: null };
+      this.frames[k] = e;
+      this.order.push(p.frame);
+      if (this.next === null) this.next = p.frame;
+    }
+    if (e.complete || e.pieces[p.index]) return empty;
+    var payload = new Uint8Array(p.view.subarray(VIDEO_DC_HEADER));
+    e.pieces[p.index] = payload;
+    e.got++;
+    e.stored += payload.length;
+    this.bytes += payload.length;
+    var dropped = this.evict();
+    if (this.frames[k] !== e) return { released: this.release(), dropped: dropped };
+    if (e.got === e.count) {
+      var packet = new Uint8Array(e.total);
+      for (var i = 0; i < e.count; i++) packet.set(e.pieces[i], i * VIDEO_DC_PAYLOAD);
+      e.packet = packet;
+      e.complete = true;
+    }
+    return { released: this.release(), dropped: dropped };
+  };
+  VideoDcReassembler.prototype.tick = function (at, keepMs, rttMs) {
+    var resend = [];
+    var dropped = [];
+    this.ensureGap();
+    var frames = this.order.slice();
+    for (var n = 0; n < frames.length; n++) {
+      var e = this.frames[this.keyOf(frames[n])];
+      if (!e || e.complete) continue;
+      var age = at - e.firstAt;
+      if (typeof keepMs === 'number' && keepMs > 0 && age >= keepMs) {
+        dropped.push(e.frame);
+        var wasNext = this.next !== null && e.frame === this.next;
+        this.remove(e.frame);
+        if (wasNext) this.next = (this.next + 1) >>> 0;
+        continue;
+      }
+      if (age < VIDEO_DC_REORDER_MS) continue;
+      if (e.absent) {
+        // 整幀都沒到：不知道共幾片，先要第 0 片探片數（要到才知道後面缺哪些）
+        var atries = e.tries[0] || 0;
+        var alast = e.lastTry[0] || 0;
+        if (atries < VIDEO_DC_RESEND_MAX && (!alast || at - alast >= videoResendInterval(rttMs))) {
+          e.tries[0] = atries + 1;
+          e.lastTry[0] = at;
+          e.asked = true;
+          if (resend.length < VIDEO_DC_NACK_MAX) resend.push([e.frame, 0]);
+        }
+        continue;
+      }
+      var interval = videoResendInterval(rttMs);
+      for (var idx = 0; idx < e.count; idx++) {
+        if (e.pieces[idx] || resend.length >= VIDEO_DC_NACK_MAX) continue;
+        var tries = e.tries[idx] || 0;
+        if (tries >= VIDEO_DC_RESEND_MAX) continue;
+        var last = e.lastTry[idx] || 0;
+        if (last && at - last < interval) continue;
+        e.tries[idx] = tries + 1;
+        e.lastTry[idx] = at;
+        e.asked = true;
+        resend.push([e.frame, idx]);
+      }
+    }
+    dropped = dropped.concat(this.evict());
+    return { resend: resend, dropped: dropped, released: this.release() };
+  };
+  /**
+   * 影像 DataChannel 切換的證據：從關鍵幀起連續收齊（幀號不能跳），滿 1 秒才 confirm；
+   * 通道開著卻滿 1 秒沒有完整幀，而且 WebSocket（或閘道 stats 的主機幀號）有在前進，才 dead。
+   * 主機靜止、兩邊都沒有新幀時都不判死——跟 audioDcVerdict 同一個坑。
+   */
+  function VideoDcTracker() {
+    this.begunAt = null;
+    this.openedAt = null;
+    this.completeAt = null;
+    this.completeFrame = null;
+    this.runStart = null;
+    this.runFrame = null;
+    this.runAt = null;
+    this.wsFrame = null;
+    this.wsAtComplete = null;
+    this.hostFrame = null;
+    this.hostAtComplete = null;
+    this.proven = false;
+    this.dead = false;
+  }
+  VideoDcTracker.prototype.begin = function (at) { if (this.begunAt === null) this.begunAt = at; };
+  VideoDcTracker.prototype.open = function (at) { if (this.openedAt === null) this.openedAt = at; };
+  VideoDcTracker.prototype.prove = function () { this.proven = true; };
+  VideoDcTracker.prototype.giveUp = function () { this.dead = true; };
+  VideoDcTracker.prototype.ws = function (frame) {
+    if (this.wsFrame === null || frameDiff32(frame, this.wsFrame) > 0) this.wsFrame = frame >>> 0;
+  };
+  VideoDcTracker.prototype.host = function (frame) {
+    if (this.hostFrame === null || frameDiff32(frame, this.hostFrame) > 0) this.hostFrame = frame >>> 0;
+  };
+  VideoDcTracker.prototype.complete = function (frame, key, at) {
+    if (this.dead) return '';
+    this.open(at);
+    this.completeAt = at;
+    this.completeFrame = frame >>> 0;
+    this.wsAtComplete = this.wsFrame;
+    this.hostAtComplete = this.hostFrame;
+    if (key) {
+      this.runStart = frame >>> 0;
+      this.runFrame = frame >>> 0;
+      this.runAt = at;
+    } else if (this.runStart !== null && frameDiff32(frame, this.runFrame) === 1) {
+      this.runFrame = frame >>> 0;
+    } else {
+      this.runStart = null;
+      this.runFrame = null;
+    }
+    if (!this.proven && this.runStart !== null && at - this.runAt >= VIDEO_DC_CONFIRM_MS) return 'confirm';
+    return '';
+  };
+  VideoDcTracker.prototype.drop = function (frame) {
+    if (this.runStart !== null && frameDiff32(frame, this.runStart) >= 0) {
+      this.runStart = null;
+      this.runFrame = null;
+    }
+  };
+  /** 分頁在背景回來：時間重新算，不拿離開的那段當通道壞了 */
+  VideoDcTracker.prototype.pause = function (at) {
+    if (this.begunAt !== null) this.begunAt = at;
+    if (this.openedAt !== null) this.openedAt = at;
+    if (this.completeAt !== null) this.completeAt = at;
+    if (this.runStart !== null) this.runAt = at;
+    this.wsAtComplete = this.wsFrame;
+    this.hostAtComplete = this.hostFrame;
+  };
+  VideoDcTracker.prototype.close = function () {
+    if (this.dead) return '';
+    this.dead = true;
+    return 'dead';
+  };
+  VideoDcTracker.prototype.check = function (at) {
+    if (this.dead || this.begunAt === null) return '';
+    if (this.openedAt === null) {
+      return at - this.begunAt >= VIDEO_DC_NO_OPEN_MS && this.wsFrame !== null ? 'dead' : '';
+    }
+    var since = this.completeAt !== null ? this.completeAt : this.openedAt;
+    if (at - since < VIDEO_DC_DEAD_MS) return '';
+    // 證據看幀號有沒有越過最後收齊的那一幀：同一幀的另一條路先到不算（切換期兩邊都送）
+    var ahead = (this.wsFrame !== null && (this.completeFrame === null || frameDiff32(this.wsFrame, this.completeFrame) > 0)) ||
+      (this.hostFrame !== null && (this.completeFrame === null || frameDiff32(this.hostFrame, this.completeFrame) > 0));
+    return ahead ? 'dead' : '';
+  };
   function rtcStatFields(inb) {
     var out = {};
     if (!inb) return out;
@@ -1493,12 +1806,13 @@
     if (window.screen) { w = window.screen.width || w; h = window.screen.height || h; }
     return compatDefaultHeight(w, h, window.devicePixelRatio);
   })();
-  var settings = { h: screenDefault, fps: 60, touch: 'direct' };
+  var settings = { h: screenDefault, fps: 60, touch: 'direct', videoDc: false };
   try {
     var kept = JSON.parse(localStorage.getItem('viple.compat')) || {};
     if (kept.h === 2160 || kept.h === 1080 || kept.h === 720) settings.h = kept.h;
     if (kept.fps === 30) settings.fps = 30;
     if (kept.touch === 'pad' || kept.touch === 'direct') settings.touch = kept.touch;
+    settings.videoDc = videoDcSetting(kept); // 影像走 DataChannel 的開關：預設關，沒有介面選項
   } catch (e) { /* 用預設值 */ }
 
   function choice(label, key, options) {
@@ -3667,7 +3981,19 @@
       good: 0, prevTime: null, progressAt: 0, activeAt: 0, lastTime: 0,
       audioOnly: false, audioCh: null, audioChOpen: false, audioAt: 0, audioGot: false,
       audioFallback: false, audioVia: 'ws', audioDcSent: false, audioWs: 0,
+      videoDc: false, videoProven: false, videoCh: null, videoChOpen: false,
     };
+    var videoDcDead = false; // 這一場影像已經退回 WebSocket：不再試，但聲音照走、不關連線
+    var videoReassembler = new VideoDcReassembler();
+    var videoTracker = new VideoDcTracker();
+    var videoPending = {};
+    var videoPendingOrder = [];
+    var videoSeenFrame = null; // 已經交給播放器的最後一幀（兩邊共用，去重與排序看這個）
+    var videoDcSeenFrame = null; // 其中最後一幀是 DataChannel 送來的：WebSocket 又送到同一幀就不要重播
+    var videoKeyAsked = false; // 掉幀後已經要過一次關鍵幀，等下一個關鍵幀送到才清掉，不可每幀都要
+    var videoLost = 0; // 30 秒行：過期補不齊的幀
+    var videoResent = 0; // 30 秒行：要重送的片數
+    var videoLate = 0; // 30 秒行：要過重送才組齊的幀
     var audioFails = 0;
     var audioRetryAt = 0;
     var rtcTimer = 0;
@@ -3691,6 +4017,16 @@
       rtc.audioVia = 'ws';
       rtc.audioDcSent = false;
       rtc.audioWs = 0;
+      rtc.videoDc = false;
+      rtc.videoProven = false;
+      rtc.videoCh = null;
+      rtc.videoChOpen = false;
+      videoReassembler = new VideoDcReassembler();
+      videoTracker = new VideoDcTracker();
+      videoDcSeenFrame = null;
+      videoPending = {};
+      videoPendingOrder = [];
+      videoKeyAsked = false;
     }
     /** 只有 DataChannel 的聲音斷了或 500 毫秒沒收到，且 WebSocket 還活著：要求閘道改回 WebSocket；失敗一次退避一次 */
     function audioFallback(why) {
@@ -3753,6 +4089,116 @@
         rtc.audioChOpen = true;
         sound.packet(ev.data); // 切換期間 WebSocket 與 DataChannel 都送，worklet 照序號只放一次
         markAudioDc(pc, gen);
+      };
+    }
+
+    /** 影像退回 WebSocket：只停影像 DataChannel、這一場不再試；連線與聲音那條通道都不動 */
+    function videoFallback(why) {
+      if (videoDcDead) return false;
+      videoDcDead = true;
+      videoTracker.giveUp();
+      videoReassembler.reset();
+      videoPending = {};
+      videoPendingOrder = [];
+      rtc.videoProven = false;
+      json({ t: 'video', f: 'ws' });
+      note('compat video via=ws why=' + why);
+      return true;
+    }
+    function deliverVideoPacket(u, frame, key, fromDc) {
+      if (videoSeenFrame === null || frameDiff32(frame, videoSeenFrame) > 0) videoSeenFrame = frame >>> 0;
+      if (fromDc) videoDcSeenFrame = frame >>> 0;
+      if (key) videoKeyAsked = false;
+      player.packet(u.buffer, u);
+    }
+    function drainVideoPending() {
+      while (videoSeenFrame !== null) {
+        var nf = (videoSeenFrame + 1) >>> 0;
+        var p = videoPending['f' + nf];
+        if (!p) return;
+        delete videoPending['f' + nf];
+        for (var i = 0; i < videoPendingOrder.length; i++) {
+          if (videoPendingOrder[i] === nf) { videoPendingOrder.splice(i, 1); break; }
+        }
+        deliverVideoPacket(p.data, p.frame, p.key, true);
+      }
+    }
+    /**
+     * 兩條路的影像都走這裡交給同一個 MSE 播放器：照幀號去重，不重播；
+     * DataChannel 先收齊、WebSocket 還沒跟上時先留著（hold）。
+     */
+    function deliverVideo(u, frame, key, fromDc) {
+      var mode = fromDc ? videoDcDeliverable(videoSeenFrame, frame, rtc.videoProven)
+        : (videoDcSeenFrame !== null && frameDiff32(frame, videoDcSeenFrame) <= 0 ? 'drop' : 'deliver');
+      if (mode === 'drop') return false;
+      if (mode === 'hold') {
+        var k = 'f' + (frame >>> 0);
+        if (!videoPending[k]) videoPendingOrder.push(frame >>> 0);
+        videoPending[k] = { data: u, frame: frame >>> 0, key: key };
+        while (videoPendingOrder.length > 120) {
+          var old = videoPendingOrder.shift();
+          delete videoPending['f' + (old >>> 0)];
+        }
+        return false;
+      }
+      deliverVideoPacket(u, frame, key, fromDc);
+      drainVideoPending();
+      return true;
+    }
+    /** 過期補不齊：還沒有被 WebSocket 送到過才算掉幀並要一次關鍵幀；切換的連續幀也在這裡斷掉 */
+    function handleVideoDcDropped(frames, at) {
+      for (var i = 0; i < frames.length; i++) {
+        videoTracker.drop(frames[i]);
+        if (videoSeenFrame === null || frameDiff32(frames[i], videoSeenFrame) > 0) {
+          videoLost++;
+          if (!videoKeyAsked) {
+            videoKeyAsked = true;
+            askKey();
+          }
+        }
+      }
+    }
+    function onVideoDcReleased(list) {
+      for (var i = 0; i < list.length; i++) {
+        var item = list[i];
+        var verdict = videoTracker.complete(item.frame, item.key, now());
+        if (verdict === 'confirm' && !rtc.videoProven) {
+          rtc.videoProven = true;
+          videoTracker.prove();
+          json({ t: 'video', f: 'dc' });
+          note('compat video via=dc why=dc-confirmed');
+        }
+        if (item.late) videoLate++;
+        deliverVideo(item.packet, item.frame, item.key, true);
+      }
+    }
+    function bindVideoChannel(ch, pc, gen) {
+      try { ch.binaryType = 'arraybuffer'; } catch (x) { /* 舊瀏覽器 */ }
+      rtc.videoCh = ch;
+      rtc.videoChOpen = ch.readyState === 'open';
+      if (rtc.videoChOpen) videoTracker.open(now());
+      ch.onopen = function () {
+        if (rtc.pc !== pc || gen !== rtc.gen) return;
+        rtc.videoChOpen = true;
+        videoTracker.open(now());
+      };
+      ch.onclose = function () {
+        if (rtc.pc !== pc || gen !== rtc.gen) return;
+        rtc.videoChOpen = false;
+        if (rtc.videoDc) videoFallback('dc-closed');
+      };
+      ch.onerror = function () {
+        if (rtc.pc !== pc || gen !== rtc.gen) return;
+        rtc.videoChOpen = false;
+        if (rtc.videoDc) videoFallback('dc-error');
+      };
+      ch.onmessage = function (ev) {
+        if (rtc.pc !== pc || gen !== rtc.gen || !ev || !ev.data) return;
+        if (!rtc.videoDc || videoDcDead) return;
+        var res = videoReassembler.push(ev.data, now());
+        if (res.bad) return;
+        if (res.dropped && res.dropped.length) handleVideoDcDropped(res.dropped, now());
+        if (res.released && res.released.length) onVideoDcReleased(res.released);
       };
     }
 
@@ -4143,6 +4589,7 @@
         var ch = e.channel;
         if (!ch) return;
         if (ch.label === 'audio') bindAudioChannel(ch, pc, gen);
+        else if (ch.label === 'video') bindVideoChannel(ch, pc, gen);
       };
       var onState = function () {
         if (rtc.pc !== pc || gen !== rtc.gen) return;
@@ -4186,7 +4633,12 @@
             if (audioOnlyUsable(canMse, rtcChannelCanUse(pc)) && now() + AUDIO_DC_SLACK_MS >= audioRetryAt) {
               rtc.audioOnly = true;
               rtc.audioVia = 'ws';
-              json({ t: 'answer', sdp: local, audioOnly: true });
+              // 影像也走 DataChannel 是另外的開關（預設關）：只有設定打開、這一場還沒有退回過才帶 videoDc
+              rtc.videoDc = videoDcUsable(settings.videoDc, videoDcDead, canMse, rtcChannelCanUse(pc));
+              if (rtc.videoDc) videoTracker.begin(now());
+              var ans = { t: 'answer', sdp: local, audioOnly: true };
+              if (rtc.videoDc) ans.videoDc = true;
+              json(ans);
               return;
             }
             if (canMse) note('compat audio via=ws why=' + (now() < audioRetryAt ? 'backoff' : 'no-datachannel'));
@@ -4206,6 +4658,13 @@
           ach.onopen = ach.onmessage = ach.onclose = ach.onerror = null;
           ach.close();
         } catch (e) { /* 已經關了 */ }
+      }
+      var vch = rtc.videoCh;
+      if (vch) {
+        try {
+          vch.onopen = vch.onmessage = vch.onclose = vch.onerror = null;
+          vch.close();
+        } catch (e2) { /* 已經關了 */ }
       }
       if (pc) {
         rtc.gen++;
@@ -4391,6 +4850,8 @@
       player.firstPacketAt = 0;
       player.rescued = false;
       player.seekAt = 0;
+      videoSeenFrame = null;
+      videoDcSeenFrame = null;
       last = player.counts();
       mseFrames = 0;
       mseDropped = 0;
@@ -4486,6 +4947,8 @@
       player.firstPacketAt = 0;
       player.rescued = false;
       player.seekAt = 0;
+      videoSeenFrame = null;
+      videoDcSeenFrame = null;
       last = player.counts();
       resetFitWindow();
       stableMs = 0;
@@ -4511,6 +4974,7 @@
     function onRtcDead(why) {
       if (!rtc.pc) return;
       if (rtc.audioOnly) {
+        if (rtc.videoDc) videoFallback('pc-failed');
         if (!rtc.audioFallback) audioFallback('pc-failed');
         closeRtc();
         return;
@@ -4534,6 +4998,7 @@
         rtc.attachAt = rtc.progressAt = rtc.audioAt = at;
         rtc.good = 0;
         rtc.prevTime = null;
+        videoTracker.pause(at);
       }
       if (rtc.audioOnly && !rtc.audioFallback && !document.hidden) {
         var ach = rtc.audioCh;
@@ -4550,6 +5015,22 @@
         } else if (verdict === 'dead' && audioFallback('dc-timeout')) {
           closeRtc();
           return;
+        }
+      }
+      if (rtc.audioOnly && rtc.videoDc && !videoDcDead && !document.hidden) {
+        var vch = rtc.videoCh;
+        if (vch && (vch.readyState === 'closed' || vch.readyState === 'closing')) {
+          rtc.videoChOpen = false;
+          videoFallback('dc-closed');
+        } else {
+          var vtick = videoReassembler.tick(at, player.keep ? player.keep * 1000 : 0, rtt);
+          if (vtick.released.length) onVideoDcReleased(vtick.released);
+          if (vtick.dropped.length) handleVideoDcDropped(vtick.dropped, at);
+          if (vtick.resend.length) {
+            videoResent += vtick.resend.length;
+            json({ t: 'video', f: 'nack', p: vtick.resend });
+          }
+          if (videoTracker.check(at) === 'dead') videoFallback(videoTracker.openedAt === null ? 'no-channel' : 'dc-timeout');
         }
       }
       if (at - rtc.statsAt >= RTC_STATS_MS) {
@@ -4650,7 +5131,14 @@
         var type = u.length ? u[0] : 0;
         if (type === 1) {
           if (canMse && !keyAt) keyAt = now();
-          if (via === 'ws') player.packet(e.data, u);
+          if (via === 'ws' && u.length > 16) {
+            var wf = (u[4] | (u[5] << 8) | (u[6] << 16) | (u[7] << 24)) >>> 0;
+            if (rtc.videoDc && !videoDcDead) {
+              videoTracker.ws(wf);
+              videoReassembler.expect(wf, now());
+            }
+            deliverVideo(u, wf, (u[1] & 1) !== 0, false);
+          } else if (via === 'ws') player.packet(e.data, u);
         }
         else if (type === 4) {
           rtc.audioWs++;
@@ -4729,6 +5217,7 @@
           clearTimeout(rtc.earlyTimer);
           rtc.earlyTimer = 0;
           if (rtc.audioOnly) {
+            if (rtc.videoDc) note('compat video via=ws why=rtcoff');
             if (!rtc.audioFallback) {
               audioFails++;
               audioRetryAt = now() + audioBackoff(audioFails);
@@ -4746,6 +5235,7 @@
         case 'stats':
           lastStats = m;
           lastStatsAt = now();
+          if (rtc.videoDc && typeof m.vf === 'number' && isFinite(m.vf)) videoTracker.host(m.vf >>> 0);
           break;
         case 'end':
           if (m.code === 'busy') {
@@ -4818,6 +5308,9 @@
         if (typeof rtc.stats.jb === 'number') line += ' jb=' + rtc.stats.jb;
         if (typeof rtc.stats.framesDropped === 'number') line += ' framesDropped=' + rtc.stats.framesDropped;
       }
+      if (rtc.videoProven) {
+        line += ' vvia=dc vlost=' + videoLost + ' vresent=' + videoResent + ' vlate=' + videoLate;
+      }
       var as = sound.stats();
       line += ' avia=' + (rtc.audioVia === 'rtc' ? 'rtc' : 'ws')
         + ' alost=' + (typeof sound.lost === 'function' ? sound.lost() : 0);
@@ -4833,6 +5326,9 @@
       reportMouse = counts.mouse;
       reportKey = counts.key;
       busyMax = 0;
+      videoLost = 0;
+      videoResent = 0;
+      videoLate = 0;
     }, 30000);
 
     /** text＝要告訴使用者的原因；quiet＝呼叫的人自己接著換畫面 */
@@ -4896,6 +5392,9 @@
     padGain: padGain, padWheelStep: padWheelStep,
     audioResumable: audioResumable, audioOnlyUsable: audioOnlyUsable, rtcChannelCanUse: rtcChannelCanUse,
     audioPacketValid: audioPacketValid, audioDcStalled: audioDcStalled, audioDcVerdict: audioDcVerdict, audioBackoff: audioBackoff,
+    frameDiff32: frameDiff32, videoResendInterval: videoResendInterval, videoDcSetting: videoDcSetting, videoDcUsable: videoDcUsable,
+    videoDcDeliverable: videoDcDeliverable, parseVideoDcPacket: parseVideoDcPacket,
+    VideoDcReassembler: VideoDcReassembler, VideoDcTracker: VideoDcTracker,
     normalize: normalizeFilterText, normalizeFilterText: normalizeFilterText, appKind: filterKind,
     isHidden: filterHidden, hasPlayData: filterHasPlayData, matchesTab: filterMatchesTab, matchesQuery: filterMatchesQuery,
     matchesSearch: filterMatchesSearch, visibleTabs: filterVisibleTabs, tabsFor: filterVisibleTabs, filterApps: filterApps,

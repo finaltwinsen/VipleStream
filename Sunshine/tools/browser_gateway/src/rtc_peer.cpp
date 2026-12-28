@@ -8,6 +8,7 @@
 #include "log.h"
 #include "rate_control.h"
 #include "rtc_audio.h"
+#include "rtc_video.h"
 
 #include <array>
 #include <atomic>
@@ -302,6 +303,184 @@ namespace gw {
       std::thread worker;
     };
 
+    struct video_dc_counters_t {
+      std::atomic<uint64_t> frames {};
+      std::atomic<uint64_t> packets {};
+      std::atomic<uint64_t> resent {};
+      std::atomic<uint64_t> dropped {};
+      std::atomic<uint64_t> missing {};
+    };
+
+    /// 相容頁影像走 DataChannel 的送出節拍：關鍵幀一次整批送會把路上的緩衝衝掉，跟 RTP 那條
+    /// pacer_t 一樣照目前碼率的幾倍分散送；重送的片排在新幀前面。還沒送的總量有上限，
+    /// 塞滿就整幀停送（呼叫端記 dropped），不可以無限排在這裡。
+    class dc_pacer_t final {
+    public:
+      explicit dc_pacer_t(std::shared_ptr<video_dc_counters_t> c):
+          counters {std::move(c)},
+          worker {[this] {
+            run();
+          }} {
+      }
+
+      ~dc_pacer_t() {
+        stop();
+      }
+
+      void set_channel(std::shared_ptr<rtc::DataChannel> ch) {
+        std::lock_guard lock {mutex};
+        channel = std::move(ch);
+      }
+
+      void set_rate(int kbps) {
+        std::lock_guard lock {mutex};
+        limit.set_rate(kbps);
+      }
+
+      void stop() {
+        {
+          std::lock_guard lock {mutex};
+          stopped = true;
+          normal.clear();
+          urgent.clear();
+          queued = 0;
+        }
+        wake.notify_all();
+        if (worker.joinable()) {
+          worker.join();
+        }
+      }
+
+      size_t queued_bytes() {
+        std::lock_guard lock {mutex};
+        return queued;
+      }
+
+      /// 整幀的片要一起排：排不下就回 false，一片都不排（半幀送出去也組不起來）
+      bool enqueue(std::vector<std::shared_ptr<const bytes_t>> pieces) {
+        size_t total = 0;
+        for (const auto &p : pieces) {
+          total += p->size();
+        }
+        {
+          std::lock_guard lock {mutex};
+          if (stopped || queued + total > max_queued_bytes) {
+            return false;
+          }
+          for (auto &p : pieces) {
+            queued += p->size();
+            normal.push_back({std::move(p), false});
+          }
+        }
+        wake.notify_all();
+        return true;
+      }
+
+      void enqueue_resend(std::shared_ptr<const bytes_t> piece) {
+        {
+          std::lock_guard lock {mutex};
+          if (stopped || queued + piece->size() > max_queued_bytes) {
+            return;
+          }
+          queued += piece->size();
+          urgent.push_back({std::move(piece), true});
+        }
+        wake.notify_all();
+      }
+
+    private:
+      static constexpr size_t max_queued_bytes = 1024 * 1024;
+
+      struct item_t {
+        std::shared_ptr<const bytes_t> data;
+        bool resend {};
+      };
+
+      std::optional<item_t> pop_front() {
+        if (!urgent.empty()) {
+          auto item = std::move(urgent.front());
+          urgent.pop_front();
+          queued -= item.data->size();
+          return item;
+        }
+        if (!normal.empty()) {
+          auto item = std::move(normal.front());
+          normal.pop_front();
+          queued -= item.data->size();
+          return item;
+        }
+        return std::nullopt;
+      }
+
+      void run() {
+        const short_wait_t wait;
+        std::unique_lock lock {mutex};
+        for (;;) {
+          wake.wait(lock, [&] {
+            return stopped || queued > 0;
+          });
+          if (stopped) {
+            return;
+          }
+          std::vector<item_t> batch;
+          const auto now = now_us();
+          std::shared_ptr<rtc::DataChannel> channel_now = channel;
+          size_t buffered = 0;
+          try {
+            buffered = channel_now ? channel_now->bufferedAmount() : 0;
+          } catch (const std::exception &) {
+            // 正在關
+          }
+          // channel 還沒開或已經積到停送點：先不添新的，免得在 SCTP 裡越排越久
+          const bool usable = channel_now && video_dc_can_send(buffered);
+          while (usable && queued > 0) {
+            // 先看最前面那片的節拍額度，才從佇列拿
+            const auto &front = urgent.empty() ? normal.front() : urgent.front();
+            if (!limit.take(now, front.data->size())) {
+              break;
+            }
+            batch.push_back(std::move(*pop_front()));
+          }
+          lock.unlock();
+          if (usable) {
+            for (auto &item : batch) {
+              try {
+                if (channel_now->isOpen()) {
+                  channel_now->send(reinterpret_cast<const std::byte *>(item.data->data()),
+                                    item.data->size());
+                  ++counters->packets;
+                  if (item.resend) {
+                    ++counters->resent;
+                  }
+                }
+              } catch (const std::exception &) {
+                // 正在關；剩下的不送了
+                break;
+              }
+            }
+          }
+          batch.clear();
+          wait();
+          lock.lock();
+        }
+      }
+
+      static uint64_t now_us() {
+        return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+      }
+
+      std::shared_ptr<video_dc_counters_t> counters;
+      std::mutex mutex;
+      std::condition_variable wake;
+      burst_limit_t limit;
+      std::deque<item_t> normal;
+      std::deque<item_t> urgent;  ///< 重送優先：頁面等這一片才組得起畫面
+      size_t queued {};
+      bool stopped {};
+      std::thread worker;
+      std::shared_ptr<rtc::DataChannel> channel;
+    };
+
     void init_library() {
       static std::once_flag once;
       std::call_once(once, [] {
@@ -333,12 +512,19 @@ namespace gw {
     std::shared_ptr<rtc::DataChannel> audio;
     std::shared_ptr<rtc::DataChannel> input;
     std::shared_ptr<rtc::DataChannel> move;
+    std::shared_ptr<rtc::DataChannel> video_dc_channel;
+    std::shared_ptr<dc_pacer_t> video_pacer;
+    std::shared_ptr<video_dc_counters_t> video_counters {std::make_shared<video_dc_counters_t>()};
+    video_dc_history_t video_history;
+    uint16_t video_seq {};
+    bool video_dc_enabled {};  ///< answer 帶 videoDc 且談成 audioOnly；offer 裡的通道在談成前不送影像
     std::shared_ptr<rtc::RtpPacketizationConfig> rtp;
     std::shared_ptr<pacer_t> pacer;
     std::shared_ptr<counters_t> counters {std::make_shared<counters_t>()};
     std::vector<rtc::Candidate> pending;  ///< answer 之前就到的候選，先加會丟例外
     bool answered {};
-    bool audio_only {};  ///< 頁面要求只有 DataChannel 聲音（answer 帶 audioOnly，影像沒有 H.264）
+    bool audio_only {};
+    bool video_dc_flag {};  ///< 頁面要求只有 DataChannel 聲音（answer 帶 audioOnly，影像沒有 H.264）
     codec_e codec {};
 
     uint32_t sound_ssrc {};
@@ -471,6 +657,12 @@ namespace gw {
     impl->audio = impl->pc->createDataChannel("audio", lossy);
     impl->input = impl->pc->createDataChannel("input");
     impl->move = impl->pc->createDataChannel("move", lossy);
+    // 相容頁沒有 H.264 時影像也走這條（不保序、不重傳，跟聲音一樣）；頁面要在 offer 前就知道通道在，
+    // 所以一定開，answer 沒帶 videoDc 就不送任何影像，舊頁面也照舊（offers 多一條 application 段落而已）
+    impl->video_dc_channel = impl->pc->createDataChannel("video", lossy);
+    impl->video_dc_channel->onMessage([](const rtc::binary &) {}, [](const std::string &) {});
+    impl->video_pacer = std::make_shared<dc_pacer_t>(impl->video_counters);
+    impl->video_pacer->set_channel(impl->video_dc_channel);
     for (const auto &channel : {impl->input, impl->move}) {
       channel->onMessage(
         [ev](const rtc::binary &b) {
@@ -492,6 +684,7 @@ namespace gw {
 
   rtc_peer_t::~rtc_peer_t() {
     impl->pacer->stop();
+    impl->video_pacer->stop();
     try {
       impl->pc->resetCallbacks();
       impl->video->resetCallbacks();
@@ -499,13 +692,14 @@ namespace gw {
       impl->audio->resetCallbacks();
       impl->input->resetCallbacks();
       impl->move->resetCallbacks();
+      impl->video_dc_channel->resetCallbacks();
       impl->pc->close();
     } catch (const std::exception &) {
       // 已經在關了
     }
   }
 
-  bool rtc_peer_t::answer(const std::string &sdp, bool audio_only) {
+  bool rtc_peer_t::answer(const std::string &sdp, bool audio_only, bool video_dc) {
     if (impl->answered) {
       return true;
     }
@@ -537,6 +731,8 @@ namespace gw {
         return false;
       }
       impl->audio_only = rtc_answer_audio_only(audio_only, accepted);
+      impl->video_dc_enabled = rtc_answer_video_dc(video_dc, audio_only, accepted);
+      impl->video_dc_flag = impl->video_dc_enabled;
       impl->pc->setRemoteDescription(remote);
       impl->answered = true;
       for (auto &c : impl->pending) {
@@ -551,6 +747,84 @@ namespace gw {
 
   bool rtc_peer_t::audio_only() const {
     return impl->audio_only;
+  }
+
+  bool rtc_peer_t::video_dc() const {
+    return impl->video_dc_enabled;
+  }
+
+  bool rtc_peer_t::video_dc_open() const {
+    try {
+      return impl->video_dc_enabled && impl->video_dc_channel->isOpen();
+    } catch (const std::exception &) {
+      return false;
+    }
+  }
+
+  size_t rtc_peer_t::video_dc_buffered() const {
+    try {
+      return impl->video_dc_channel->bufferedAmount();
+    } catch (const std::exception &) {
+      return 0;
+    }
+  }
+
+  video_dc_counts_t rtc_peer_t::video_dc_counts() const {
+    return {impl->video_counters->frames.load(), impl->video_counters->packets.load(), impl->video_counters->resent.load(),
+            impl->video_counters->dropped.load(), impl->video_counters->missing.load()};
+  }
+
+  bool rtc_peer_t::send_video_dc(std::span<const uint8_t> packet, uint32_t frame, bool key) {
+    if (!impl->video_dc_enabled) {
+      return false;
+    }
+    try {
+      if (!impl->video_dc_channel->isOpen() || !video_dc_can_send(impl->video_dc_channel->bufferedAmount())) {
+        ++impl->video_counters->dropped;
+        return false;
+      }
+    } catch (const std::exception &) {
+      ++impl->video_counters->dropped;
+      return false;
+    }
+    const auto pieces = split_video_dc(packet, frame, key, impl->video_seq);
+    if (pieces.empty()) {
+      ++impl->video_counters->dropped;
+      return false;
+    }
+    std::vector<std::shared_ptr<const bytes_t>> shared;
+    shared.reserve(pieces.size());
+    size_t total = 0;
+    for (const auto &p : pieces) {
+      total += p.size();
+    }
+    if (impl->video_pacer->queued_bytes() + total > 1024 * 1024) {
+      ++impl->video_counters->dropped;
+      return false;
+    }
+    const auto now = now_ms();
+    for (const auto &p : pieces) {
+      impl->video_history.add(p, now);
+      shared.push_back(std::make_shared<const bytes_t>(p));
+    }
+    if (!impl->video_pacer->enqueue(std::move(shared))) {
+      ++impl->video_counters->dropped;
+      return false;
+    }
+    ++impl->video_counters->frames;
+    return true;
+  }
+
+  void rtc_peer_t::resend_video_dc(const std::vector<std::pair<uint32_t, uint16_t>> &requests) {
+    if (!impl->video_dc_enabled || requests.empty()) {
+      return;
+    }
+    uint64_t missing = 0;
+    const auto pieces = impl->video_history.take(requests, now_ms(), missing);
+    impl->video_counters->missing += missing;
+    for (const auto &p : pieces) {
+      impl->video_pacer->enqueue_resend(std::make_shared<const bytes_t>(p));
+    }
   }
 
   void rtc_peer_t::candidate(const std::string &candidate, const std::string &mid) {
@@ -617,6 +891,7 @@ namespace gw {
   void rtc_peer_t::set_rate(int stream_kbps) {
     impl->stream_kbps = stream_kbps;
     impl->pacer->set_rate(stream_kbps);
+    impl->video_pacer->set_rate(stream_kbps);
   }
 
   void rtc_peer_t::send_audio(std::span<const uint8_t> packet) {

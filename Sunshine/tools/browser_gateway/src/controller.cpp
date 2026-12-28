@@ -262,6 +262,52 @@ namespace gw {
         ask_key(now_ms());
         return;
       }
+      if (type == "video") {
+        // 相容頁影像走 DataChannel（只有 videoDc 談成的連線）：
+        // dc＝頁面證實連續收齊才停 WebSocket 影像；ws＝改回 WebSocket，這一場不再試，只停影像不影響聲音；
+        // nack＝一次合併要補的片（幀號, 片號），同一片最多要兩次是頁面那邊管的
+        const auto f = text(m, "f");
+        if (f == "dc") {
+          if (rtc.peer && rtc.video_dc && rtc.video_route.confirm_dc()) {
+            log::print(log::info, "[rtc] video dc confirmed; websocket video stopped");
+          }
+          return;
+        }
+        if (f == "ws") {
+          if (rtc.peer && rtc.video_dc && rtc.video_route.fallback_ws()) {
+            log::print(log::info, "[rtc] video dc back on WebSocket");
+          }
+          return;
+        }
+        if (f == "nack") {
+          const auto it = m.find("p");
+          if (it == m.end() || !it->is_array() || it->size() > 2048) {
+            invalid(id);
+            return;
+          }
+          std::vector<std::pair<uint32_t, uint16_t>> requests;
+          requests.reserve(it->size());
+          for (const auto &item : *it) {
+            if (!item.is_array() || item.size() != 2 || !item[0].is_number() || !item[1].is_number()) {
+              invalid(id);
+              return;
+            }
+            const double frame = item[0].get<double>();
+            const double piece = item[1].get<double>();
+            if (!std::isfinite(frame) || !std::isfinite(piece) || frame < 0 || frame > 4294967295.0 || piece < 0 || piece > 65535 ||
+                std::floor(frame) != frame || std::floor(piece) != piece) {
+              invalid(id);
+              return;
+            }
+            requests.emplace_back(static_cast<uint32_t>(frame), static_cast<uint16_t>(piece));
+          }
+          if (rtc.peer && rtc.video_dc && rtc.video_route.dc()) {
+            rtc.peer->resend_video_dc(requests);
+          }
+          return;
+        }
+        return;
+      }
       if (type == "audio") {
         auto &c = *find(id);
         if (text(m, "f") == "rtp") {
@@ -302,12 +348,17 @@ namespace gw {
       }
       if (type == "answer") {
         if (rtc.state == rtc_state_e::connecting) {
-          if (rtc.peer->answer(text(m, "sdp"), flag(m, "audioOnly"))) {
+          if (rtc.peer->answer(text(m, "sdp"), flag(m, "audioOnly"), flag(m, "videoDc"))) {
             if (!rtc.answered_at) {
               rtc.audio_only = rtc.peer->audio_only();
+              rtc.video_dc = rtc.peer->video_dc();
               if (rtc.audio_only) {
                 rtc.audio_route.begin();  // 切換期 WebSocket 與 DataChannel 兩邊都送
-                log::print(log::info, "[rtc] audio only: video stays on WebSocket");
+                if (rtc.video_dc && rtc.video_route.begin()) {
+                  log::print(log::info, "[rtc] audio only: video dc probing");
+                } else {
+                  log::print(log::info, "[rtc] audio only: video stays on WebSocket");
+                }
               } else {
                 // 舊頁面的 answer 沒有這個欄位，照舊走 DataChannel；新的頁面只在真的掛上影像 transform 才說
                 rtc.motion.on_answer(running.req.motion, flag(m, "motionRtp"));
@@ -336,7 +387,7 @@ namespace gw {
         return;
       }
     }
-    if (type == "fb" || type == "idr" || type == "answer" || type == "ice" || type == "text" || type == "audio") {
+    if (type == "fb" || type == "idr" || type == "answer" || type == "ice" || type == "text" || type == "audio" || type == "video") {
       return;  // 剛被換下來的觀看者還會送幾則，不算錯
     }
     invalid(id);
@@ -671,6 +722,7 @@ namespace gw {
     }
     sent_bytes = 0;
     sent_frames = 0;
+    last_host_frame = 0;
     rtc_reset();
     if (want.transport != transport_e::ws) {
       rtc_begin(now);
@@ -757,13 +809,33 @@ namespace gw {
     }
     auto *c = find(viewer);
     const auto now = now_ms();
+    last_host_frame = f.number;
 
     if (rtc.state == rtc_state_e::wait_key && f.key) {
       rtc.state = rtc_state_e::probing;
       rtc.since = now;
     }
     bool sent = false;
-    if (ws_video_wanted()) {
+    // 影像 DataChannel（相容頁）：同一份訊息切換期兩邊都送、頁面證實後只送 DataChannel。
+    // 碼率的時鐘照 WebSocket 那個走（頁面的 fb 帶同一顆 sendMs）：DataChannel 的量不進 RTP 的報告與時鐘
+    const bool dc_video = rtc.audio_only && rtc.video_dc && rtc.peer && rtc.video_route.dc();
+    bool stamped = false;
+    const auto stamp_packet = [&]() {
+      if (stamped) {
+        return;
+      }
+      stamped = true;
+      auto *p = f.packet->data();
+      const auto stamp = static_cast<uint32_t>(now);
+      p[0] = 1;
+      p[1] = f.key ? 1 : 0;
+      p[2] = p[3] = 0;
+      put_u32(p + 4, f.number);
+      put_u32(p + 8, static_cast<uint32_t>(f.pts_us));
+      put_u32(p + 12, stamp);
+      clock.on_sent(stamp, now, f.packet->size());
+    };
+    if (ws_video_wanted() && (!rtc.video_dc || !rtc.video_route.active() || rtc.video_route.ws())) {
       const auto backlog = std::max(c->link->video_backlog_ms(now), rate.queue_delay_ms());
       const auto verdict = gate.on_frame(now, f.key, backlog);
       if (verdict.request_idr) {
@@ -776,21 +848,26 @@ namespace gw {
           }
           send_video_info();
         }
-        auto *p = f.packet->data();
-        const auto stamp = static_cast<uint32_t>(now);
-        p[0] = 1;
-        p[1] = f.key ? 1 : 0;
-        p[2] = p[3] = 0;
-        put_u32(p + 4, f.number);
-        put_u32(p + 8, static_cast<uint32_t>(f.pts_us));
-        put_u32(p + 12, stamp);
-        clock.on_sent(stamp, now, f.packet->size());
+        stamp_packet();
         if (c->link->send_video(f.packet, f.key)) {
           // 佇列上限丟掉的畫面讓後面接不上，主動要關鍵幀並擋到它來，不等客戶端自己發現
           gate.require_key();
           ask_key(now);
         }
         sent = true;
+      }
+    }
+    if (dc_video) {
+      if (!info_sent && !codec_text.empty()) {
+        send_video_info();
+      }
+      stamp_packet();
+      if (rtc.peer->send_video_dc(*f.packet, f.number, f.key)) {
+        sent = true;
+      } else if (rtc.peer->video_dc_open() && now - rtc.video_drop_logged >= 10000) {
+        // 積太多停送新幀：記一筆就好，降碼交給既有自動碼率（頁面回報的排隊延遲）
+        rtc.video_drop_logged = now;
+        log::print(log::info, "[rtc] video dc frame stopped (buffered {} bytes)", rtc.peer->video_dc_buffered());
       }
     }
     if (rtc.state == rtc_state_e::probing || rtc.state == rtc_state_e::active) {
@@ -1093,6 +1170,8 @@ namespace gw {
         rtc.since = now_ms();
         if (rtc.audio_only) {
           rtc.state = rtc_state_e::audio_only;
+          rtc.counted_video = rtc.peer->video_dc_counts();
+          rtc.summary_at = rtc.since;
           log::print(log::info, "[rtc] connected (audio only)");
         } else {
           rtc.state = rtc_state_e::wait_key;
@@ -1155,6 +1234,21 @@ namespace gw {
     rtc.summary_at = now;
   }
 
+  void controller_t::rtc_video_summary(uint64_t now) {
+    if (!rtc.peer) {
+      return;
+    }
+    const auto c = rtc.peer->video_dc_counts();
+    const auto &d = rtc.counted_video;
+    const char *via = rtc.video_route.route() == video_route_e::dc ? "dc" : rtc.video_route.dc() ? "both" : "ws";
+    log::print(
+      log::info, "[rtc] video dc {} s: frames={} pkts={} resent={} dropped={} missing={} buffered={} via={}",
+      (now - rtc.summary_at + 500) / 1000, c.frames - d.frames, c.packets - d.packets, c.resent - d.resent, c.dropped - d.dropped,
+      c.missing - d.missing, rtc.peer->video_dc_buffered(), via);
+    rtc.counted_video = c;
+    rtc.summary_at = now;
+  }
+
   void controller_t::rtc_drop(uint64_t now, const char *reason, bool retry) {
     if (rtc.state == rtc_state_e::off) {
       return;
@@ -1178,11 +1272,16 @@ namespace gw {
     if (viewer != 0) {
       send(viewer, {{"t", "rtcoff"}}, control_e::must);
     }
+    if (rtc.state == rtc_state_e::audio_only && rtc.video_dc && rtc.peer && now - rtc.summary_at >= rtc_summary_min_ms) {
+      rtc_video_summary(now);
+    }
     rtc.peer.reset();
     ++rtc.generation;
     rtc.state = rtc_state_e::off;
     rtc.audio_only = false;
     rtc.audio_route.stop();
+    rtc.video_dc = false;
+    rtc.video_route.stop();
     rtc.motion.reset();
     rtc.key_seq.reset();
     rtc.key_received = false;
@@ -1231,6 +1330,9 @@ namespace gw {
         }
         break;
       case rtc_state_e::audio_only:
+        if (rtc.video_dc && rtc.peer && now - rtc.summary_at >= rtc_summary_ms) {
+          rtc_video_summary(now);
+        }
         break;
       case rtc_state_e::wait_key:
         if (now - rtc.since > rtc_probe_ms) {
@@ -1322,16 +1424,20 @@ namespace gw {
     second_at = now;
     if (viewer != 0 && state == state_e::streaming) {
       direct_memory.seen(now);
-      send(viewer, {
-                     {"t", "stats"},
-                     {"kbps", sent_bytes * 8 / elapsed},
-                     {"rate", rate.current_kbps()},
-                     {"keep", rate.worth_keeping()},
-                     {"fps", static_cast<int>(std::lround(sent_frames * 1000.0 / static_cast<double>(elapsed)))},
-                     {"via", rtc.state == rtc_state_e::active ? "rtc" : "ws"},
-                     {"rtt", last_rtt},
-                     {"remotes", remote_count()},
-                   });
+      json m {
+        {"t", "stats"},
+        {"kbps", sent_bytes * 8 / elapsed},
+        {"rate", rate.current_kbps()},
+        {"keep", rate.worth_keeping()},
+        {"fps", static_cast<int>(std::lround(sent_frames * 1000.0 / static_cast<double>(elapsed)))},
+        {"via", rtc.state == rtc_state_e::active ? "rtc" : "ws"},
+        {"rtt", last_rtt},
+        {"remotes", remote_count()},
+      };
+      if (rtc.video_dc) {
+        m["vf"] = last_host_frame;  // 頁面拿它跟 DataChannel 收齊的幀號比：主機有新幀、通道沒有，才算壞了
+      }
+      send(viewer, m);
     }
     sent_bytes = 0;
     sent_frames = 0;
