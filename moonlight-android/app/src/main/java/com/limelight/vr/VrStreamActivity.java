@@ -1539,7 +1539,7 @@ public class VrStreamActivity extends Activity implements NvConnectionListener, 
                 // §VR-GAME-STUCK-NOTIFY：遊戲離開 VR 後卡住，host 把它關掉並收場（只隨 IDLE 送）
                 return getString(R.string.vr_game_stuck_closed);
             case 29:
-                return getString(R.string.vr_err_steam_account_busy);
+                return getString(R.string.vr_err_steam_library_locked);
             default:
                 return getString(R.string.vr_err_unknown, code);
         }

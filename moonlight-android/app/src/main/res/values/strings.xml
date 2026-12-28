@@ -663,7 +663,7 @@
     <string name="vr_err_steamvr_not_installed">SteamVR is not installed on the host.</string>
     <string name="vr_err_nobody_signed_in">Nobody is signed in on the host.</string>
     <string name="vr_err_steamvr_timeout">SteamVR on the host did not start in time. Try again.</string>
-    <string name="vr_err_steam_account_busy">The Steam account on the host is playing a game on another device. Quit that game, then try again.</string>
+    <string name="vr_err_steam_library_locked">This game comes from the Steam Family library, and another account is playing it now. Try again when that account has quit the game.</string>
     <string name="vr_err_game_running">A VR game is already running on the host without VipleStream. Quit it, then try again.</string>
     <string name="vr_err_steam_not_signed_in">Steam is not signed in on the host. Sign in on the host, then try again.</string>
     <string name="vr_err_steamvr_restart_blocked">SteamVR on the host has to restart, but a VR game is still running there. Quit the game, then try again.</string>

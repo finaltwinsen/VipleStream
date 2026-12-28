@@ -2094,9 +2094,9 @@ QString Session::vrServerErrorText(unsigned code) const
                   "Respond to it on the host, then try again.").arg(host)
                + QStringLiteral(" ")
                + tr("If there is no dialog on the host, the same Steam account is playing a game on another device: quit that game, then try again.");
-    case VIPLE_VR_STATE_CODE_STEAM_ACCOUNT_BUSY:
-        // §VR-ACCOUNT-BUSY：Steam 直接拒絕啟動，主機桌面上沒有東西可以按
-        return tr("The Steam account on %1 is playing a game on another device. Quit that game, then try again.").arg(host);
+    case VIPLE_VR_STATE_CODE_STEAM_LIBRARY_LOCKED:
+        // §VR-LIBRARY-LOCKED：Steam 直接拒絕啟動，主機桌面上沒有東西可以按
+        return tr("This game comes from the Steam Family library, and another account is playing it now. Try again when that account has quit the game.");
     case VIPLE_VR_STATE_CODE_DUAL_GPU_FAILED:
         // §VR-DUALGPU B5：一卡一眼場次中第二張顯示卡出錯，host 收掉了這一場。§DUAL-RULES（2.1.28）：下一場用幾張卡看使用者的設定
         //（「啟用」每場都再用兩張），不可以說「下次會用一張」

@@ -1987,8 +1987,8 @@ Streaming still works, but new features need the host to be updated. On the host
         <translation>%1 上的 Steam 正在等你回應主機上的對話框（例如授權合約）。請到主機上處理後再試一次。</translation>
     </message>
     <message>
-        <source>The Steam account on %1 is playing a game on another device. Quit that game, then try again.</source>
-        <translation>%1 上的 Steam 帳號正在別台裝置上玩遊戲。請先結束那邊的遊戲再試一次。</translation>
+        <source>This game comes from the Steam Family library, and another account is playing it now. Try again when that account has quit the game.</source>
+        <translation>這款遊戲來自 Steam 家庭同享，現在有別的帳號正在玩。請等那邊結束遊戲再試一次。</translation>
     </message>
     <message>
         <source>If there is no dialog on the host, the same Steam account is playing a game on another device: quit that game, then try again.</source>

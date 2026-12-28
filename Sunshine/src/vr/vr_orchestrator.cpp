@@ -1862,7 +1862,7 @@ namespace vr::orchestrator {
 
     /// Steam 說這次啟動失敗了：告訴 client 哪一種
     uint16_t steam_launch_fail_code(const std::string &steam_err) {
-      return host_action::is_account_busy_failure(steam_err) ? VIPLE_VR_STATE_CODE_STEAM_ACCOUNT_BUSY : VIPLE_VR_STATE_CODE_STEAMVR_LAUNCH_FAILED;
+      return host_action::is_library_locked_failure(steam_err) ? VIPLE_VR_STATE_CODE_STEAM_LIBRARY_LOCKED : VIPLE_VR_STATE_CODE_STEAMVR_LAUNCH_FAILED;
     }
 
     /// 一次嘗試的結果。外層（run_with_ladder）照它決定：正常結束、同一次啟動裡改單卡重開、或回報 STATE ERROR

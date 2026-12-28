@@ -1472,7 +1472,7 @@ driver viplestream implements interfaces … IVRDriverDirectModeComponent_009 �
                                                                           沒有 reason=prewarmed＝沒沿用（job 比預先探測先到、隔超過 5 秒、或這次啟動沒有自己的
                                                                           預先探測，例如 selftest），照舊完整探測
 [VIPLE-VR-ORCH] state <ORCHESTRATING|HMD_ACTIVE|ERROR…> code=<n> …   ← 同一份 STATE 推給 client（0x5508 STATE）
-[VIPLE-VR-ORCH] error code=<n> …                               ← code 見 VipleVr.h（4–29，例 7=HMD_TIMEOUT、16=OPENXR_RUNTIME_OTHER 為警告、29=同一個 Steam 帳號正在別台裝置上玩，Steam 回 AppError_33）
+[VIPLE-VR-ORCH] error code=<n> …                               ← code 見 VipleVr.h（4–29，例 7=HMD_TIMEOUT、16=OPENXR_RUNTIME_OTHER 為警告、29=家庭同享的遊戲正被別的帳號玩，Steam 回 AppError_33）
 [VIPLE-VR-ORCH] deploy-refused reason=…                        ← secure_fs 檢查不過（owner／DACL／reparse／hash），fail closed
 [VIPLE-VR-ORCH] guard-restore skipped key=…                    ← vrserver 還在跑時不還原設定，下次 tick／啟動再補
 [VIPLE-VR-ORCH] safe-mode unblocked ver=…                      ← guard 套用時清掉 blocked_by_safe_mode（vrserver 不在跑時）

@@ -884,9 +884,11 @@ namespace vr::host_action {
     return task.starts_with("KickingOtherSession");
   }
 
-  /// Steam 直接拒絕啟動、原因是「同一個 Steam 帳號正在別台裝置上玩」：`LaunchApp failed with AppError_33 with ""`。
-  /// 2026-12-28 重現：頭盔在一台主機玩著時，從另一台主機開同一款，Steam 0.4 秒內就回這個，桌面上沒有對話框
-  inline bool is_account_busy_failure(std::string_view failure) {
+  /// Steam 直接拒絕啟動、原因是「同享遊戲庫已鎖定」（家庭同享的這款遊戲正被別的帳號玩）：`LaunchApp failed with AppError_33 with ""`。
+  /// 2026-12-28 重現：頭盔在一台主機玩著時，從另一台主機（另一個帳號）開同一款，Steam 0.4 秒內就回這個，桌面上沒有對話框、
+  /// 只有 Steam 自己的通知。三次的時間都落在 librarysharing_log.txt 的 `Shared lock for app … changed` 與 `removed` 之間。
+  /// 同一個帳號在別台玩是另一回事，見 is_session_conflict()
+  inline bool is_library_locked_failure(std::string_view failure) {
     constexpr std::string_view k_code = "AppError_33";
     const auto pos = failure.find(k_code);
     if (pos == std::string_view::npos) {

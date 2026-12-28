@@ -539,20 +539,20 @@ TEST(VrHostAction, ChangedLongTaskEdgeCases) {
   }
 }
 
-// §VR-ACCOUNT-BUSY：2026-12-28 主機 console_log 的原文
-TEST(VrHostAction, AccountBusyFailureIsRecognised) {
+// §VR-LIBRARY-LOCKED：2026-12-28 主機 console_log 的原文
+TEST(VrHostAction, LibraryLockedFailureIsRecognised) {
   detector_t d(488310);
   const auto ev = d.feed("[2026-12-28 16:02:58] GameAction [AppID 488310, ActionID 42] : LaunchApp failed with AppError_33 with \"\"", 100);
   EXPECT_EQ(ev.kind, kind::launch_failed);
-  EXPECT_TRUE(vr::host_action::is_account_busy_failure(ev.task));
+  EXPECT_TRUE(vr::host_action::is_library_locked_failure(ev.task));
 }
 
-TEST(VrHostAction, OtherLaunchFailuresAreNotAccountBusy) {
-  using vr::host_action::is_account_busy_failure;
-  EXPECT_FALSE(is_account_busy_failure("LaunchApp failed with AppError_19 with ''"));
-  EXPECT_FALSE(is_account_busy_failure("LaunchApp failed with AppError_3 with ''"));
-  EXPECT_FALSE(is_account_busy_failure("LaunchApp failed with AppError_330 with ''"));
-  EXPECT_FALSE(is_account_busy_failure("the game update did not finish (timeout)"));
-  EXPECT_FALSE(is_account_busy_failure(""));
-  EXPECT_TRUE(is_account_busy_failure("AppError_33"));
+TEST(VrHostAction, OtherLaunchFailuresAreNotLibraryLocked) {
+  using vr::host_action::is_library_locked_failure;
+  EXPECT_FALSE(is_library_locked_failure("LaunchApp failed with AppError_19 with ''"));
+  EXPECT_FALSE(is_library_locked_failure("LaunchApp failed with AppError_3 with ''"));
+  EXPECT_FALSE(is_library_locked_failure("LaunchApp failed with AppError_330 with ''"));
+  EXPECT_FALSE(is_library_locked_failure("the game update did not finish (timeout)"));
+  EXPECT_FALSE(is_library_locked_failure(""));
+  EXPECT_TRUE(is_library_locked_failure("AppError_33"));
 }
