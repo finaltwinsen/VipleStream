@@ -5,7 +5,7 @@ import { AudioOut, dropAudio, prewarmAudio, resumeAudio } from './audio.js';
 import { barVisible, metrics } from './car.js';
 import { av1OnCpu, codecName, pickCodecs, rtcCodecs } from './codecs.js';
 import { wsUrl } from './link.js';
-import { DecodeRecovery, DecodeWatch, DirectWatch, QualityWatch, SMALL_AREA, qualityStep } from './recovery.js';
+import { DecodeRecovery, DecodeWatch, DirectWatch, LoopRate, QualityWatch, SMALL_AREA, qualityStep } from './recovery.js';
 import { Rtc, bufferEarly, directRtc, rtcMode } from './rtc.js';
 import {
   HD_AREA, allowBlend, blendBlocked, blockBlend, blockCodec, codecBlocked, directLimit, directPreferred, entryLimit, fitSize, forgetDirect, hzReady, lastFit, lastRate, measuredHz, rememberDirect, rememberFit, rememberRate, shownFps as screenFps, settings, wantFps, streamSize, visits,
@@ -116,6 +116,7 @@ export class Session {
     this.preferDirect = false; // 這一場已經決定用直接播（記住了或自動換過）
     this.canDirect = false; // 這次連線有辦法用直接播（WebRTC 與解碼格式都行）
     this.directWatch = new DirectWatch();
+    this.loop = new LoopRate();
     this.directHandlers = null;
     this.directGen = 0; // 每次換新的影像軌就加一，舊的畫面回呼不算數
     this.directRvfc = 0;
@@ -690,33 +691,45 @@ export class Session {
     });
   }
 
+  /** 改用 <video> 直接播並重連；記住這台裝置，已經自動降過的還原 */
+  #goDirect(s, why) {
+    this.preferDirect = true;
+    rememberDirect();
+    this.directWatch.reset();
+    this.downgrading = true;
+    const restored = this.auto.fps || this.auto.area;
+    if (restored) {
+      // 已經自動降過張數或大小：換直接播時還原再試，不必沿用畫布撐不住的降階
+      this.note(`display direct restore fps=${this.auto.fps || 0} area=${this.auto.area || 0}`);
+      this.auto = { fps: 0, area: 0 };
+      rememberFit(this.auto);
+    }
+    this.note(`display direct switch why=${why} shown=${Math.round(s.fps || 0)} decoded=${Math.round(s.decoded || 0)} turns=${Math.round(s.turns || 0)} hz=${Math.round(s.hz || 0)} target=${Math.round(s.target || 0)} undecoded=${Math.round(s.undecoded || 0)} restored=${restored ? 1 : 0}`);
+    this.restart().catch(() => {
+      this.downgrading = false;
+    });
+  }
+
   /** 這一秒一直解不動或畫不完：降一階再連；強裝置不會觸發 */
   #quality(s) {
     if (this.closed || this.hidden || this.downgrading || this.recovering || this.linkState !== 'open' || !this.want) return;
     // 畫布連續幾秒轉不動、解碼有產出：先換直接播，趕在 QualityWatch 降張數之前；強的裝置不會觸發
     if (this.display === 'canvas' && this.canDirect && !this.want.motion) {
       if (this.directWatch.feed(s)) {
-        this.preferDirect = true;
-        rememberDirect();
-        this.directWatch.reset();
-        this.downgrading = true;
-        const restored = this.auto.fps || this.auto.area;
-        if (restored) {
-          // 已經自動降過張數或大小：換直接播時還原再試，不必沿用畫布撐不住的降階
-          this.note(`display direct restore fps=${this.auto.fps || 0} area=${this.auto.area || 0}`);
-          this.auto = { fps: 0, area: 0 };
-          rememberFit(this.auto);
-        }
-        this.note(`display direct switch shown=${Math.round(s.fps || 0)} decoded=${Math.round(s.decoded || 0)} turns=${Math.round(s.turns || 0)} hz=${Math.round(s.hz || 0)} target=${Math.round(s.target || 0)} undecoded=${Math.round(s.undecoded || 0)} restored=${restored ? 1 : 0}`);
-        this.restart().catch(() => {
-          this.downgrading = false;
-        });
+        this.#goDirect(s, 'loop');
         return;
       }
     } else this.directWatch.reset();
+    this.loop.feed(s);
+    // 要換格式、降張數或降大小之前先看是不是網頁自己畫不動：那樣降了也沒用，先換直接播
+    const pageSlow = this.display === 'canvas' && this.canDirect && !this.want.motion && this.loop.slow();
     const codec = codecName(this.info.video?.codec || '');
     const stuck = this.decodeWatch.feed(s, codec === 'av1' && av1OnCpu());
     if (stuck) {
+      if (pageSlow) {
+        this.#goDirect(s, 'decode');
+        return;
+      }
       if ((codec === 'av1' || codec === 'hevc') && !this.exclude.includes(codec)) {
         this.downgrading = true;
         this.#slowCodec(codec).catch(() => {
@@ -729,6 +742,10 @@ export class Session {
     // 沒有別的格式可換、又要超過 60 張：解不完時一直等關鍵幀，剩不到 30 張。馬上降到 60，不必等「畫不完」連續好幾秒
     const tooMany = stuck && !this.want.motion && this.want.shownFps > 60;
     if (!this.quality.feed(s) && !tooMany) return;
+    if (pageSlow) {
+      this.#goDirect(s, 'quality');
+      return;
+    }
     const cur = this.want;
     const step = qualityStep(cur.motion, cur.shownFps, cur.w * cur.h);
     if (!step) return;

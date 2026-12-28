@@ -587,7 +587,7 @@ await test('解碼積壓：解不完的連同等關鍵幀那幾張都算來不�
 if (process.env.BROWSER_DIR) process.exit(0);
 
 const { InputGate } = await load('gate.js');
-const { DecodeRecovery, DecodeWatch, DirectWatch, QualityWatch, SMALL_AREA, VectorWatch, canvasSlow, nextArea, nextFps, qualityStep } = await load('recovery.js');
+const { DecodeRecovery, DecodeWatch, DirectWatch, LoopRate, QualityWatch, SMALL_AREA, VectorWatch, canvasSlow, nextArea, nextFps, qualityStep } = await load('recovery.js');
 const { FrameWatch } = await load('rtc.js');
 const { slowBacklog } = await load('video.js');
 const { MAX_CHARS, MAX_LINES, splitText } = await load('typing.js');
@@ -3771,6 +3771,19 @@ await test('換直接播 5 秒沒有第一張就退回畫布；已經自動降�
     allowBlend();
     if (oldDirect === null) localStorage.removeItem('viple.direct'); else localStorage.setItem('viple.direct', oldDirect);
   }
+});
+
+await test('降級前先看網頁迴圈跟不跟得上螢幕：電視要 30 張、轉 30 圈也算畫不動，強裝置不算', () => {
+  const tv = new LoopRate();
+  for (let k = 0; k < 5; k++) tv.feed({ turns: 30, hz: 60, target: 30 });
+  assert.equal(tv.slow(), true);
+  const strong = new LoopRate();
+  for (let k = 0; k < 10; k++) strong.feed({ turns: 60, hz: 60 });
+  strong.feed({ turns: 20, hz: 60 }); // 一次抖動
+  assert.equal(strong.slow(), false);
+  const idle = new LoopRate(); // 直接播與背景的統計不算
+  for (let k = 0; k < 5; k++) { idle.feed({ turns: 1, hz: 60, direct: true }); idle.feed({ turns: 1, hz: 60, hidden: true }); }
+  assert.equal(idle.slow(), false);
 });
 
 console.log(`browser logic: ${done} tests passed`);

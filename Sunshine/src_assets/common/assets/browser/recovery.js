@@ -219,6 +219,25 @@ export function canvasSlow(s) {
 }
 
 /**
+ * 畫面迴圈轉得有沒有螢幕快（每秒餵一次，取平滑值）。跟要求的張數無關：60 Hz 螢幕只轉 30 圈就是網頁畫不動，
+ * 就算剛好只要 30 張也一樣。只在本來就要降級時才問，所以強的裝置一次抖動不會換。
+ */
+export class LoopRate {
+  constructor() {
+    this.ratio = 1;
+  }
+
+  feed(s) {
+    if (!s || s.direct || s.hidden || !(s.turns > 0) || !(s.hz > 0)) return;
+    this.ratio += (Math.min(1, s.turns / s.hz) - this.ratio) * 0.3;
+  }
+
+  slow() {
+    return this.ratio < V_TURNS;
+  }
+}
+
+/**
  * 每秒的統計：連續幾秒都符合 canvasSlow() 就回 true，通知主執行緒改用直接播一次。
  * 中間有一秒跟得上就重新算，避免開場或換路時的幾次抖動誤判。
  */
