@@ -60,9 +60,10 @@ int main() {
     CHECK(versioned_html("<p>no links</p>", "0123456789abcdef", has) == "<p>no links</p>");
   }
   {
-    const auto js = versioned_compat_js("request('GET', 'i18n.js', null, f); request('GET', 'lang/' + id + '.js'); request('GET', 'api/me');", "0123456789abcdef");
+    const auto js = versioned_compat_js("request('GET', 'i18n.js', null, f); request('GET', 'lang/' + id + '.js'); addModule('compat-audio.js'); request('GET', 'api/me');", "0123456789abcdef");
     CHECK(js.find("'v/0123456789abcdef/i18n.js'") != std::string::npos);
     CHECK(js.find("'v/0123456789abcdef/lang/'") != std::string::npos);
+    CHECK(js.find("'v/0123456789abcdef/compat-audio.js'") != std::string::npos);
     CHECK(js.find("'api/me'") != std::string::npos);
   }
 

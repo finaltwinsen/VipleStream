@@ -209,7 +209,7 @@ namespace gw::rules {
   std::string versioned_compat_js(std::string_view js, std::string_view version) {
     std::string out {js};
     const std::string prefix = "'v/" + std::string {version} + "/";
-    for (const std::string_view literal : {"'i18n.js'", "'lang/'"}) {
+    for (const std::string_view literal : {"'i18n.js'", "'lang/'", "'compat-audio.js'"}) {
       const std::string replacement = prefix + std::string {literal.substr(1)};
       size_t at = 0;
       while ((at = out.find(literal, at)) != std::string::npos) {

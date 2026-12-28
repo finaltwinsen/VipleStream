@@ -2243,7 +2243,7 @@
     return { dec: v.webkitDecodedFrameCount || v.mozDecodedFrames || 0, drop: v.webkitDroppedFrameCount || 0 };
   };
 
-  // ---- 聲音：ADPCM（同 adpcm.js），四包接成一段排進 AudioContext ----
+  // ---- 聲音：ADPCM（同 adpcm.js），四包接成一段排 AudioContext ----
 
   var STEPS = [
     7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173,
@@ -2266,13 +2266,131 @@
     }
   }
 
-  function Sound() {
+  // 有 AudioWorklet 時交給 compat-audio.js 的環形緩衝；沒有就退回四包一段排 AudioBufferSourceNode。
+  // 兩種都用變速吃掉時鐘差，目標緩衝見底就加、長時間穩定才慢慢減。
+
+  var AUDIO_RATE = 48000;
+  var AUDIO_TARGET_MS = 100;
+  var AUDIO_MIN_TARGET = 60;
+  var AUDIO_MAX_TARGET = 250;
+  var AUDIO_UP_MS = 20;
+  var AUDIO_DOWN_MS = 5;
+  var AUDIO_STABLE_MS = 60000;
+  var AUDIO_FADE_IN_SAMPLES = 240;
+  var AUDIO_NOTE_MS = 30000;
+
+  function audioCanWorklet(ctx) {
+    if (!ctx || !ctx.audioWorklet || typeof ctx.audioWorklet.addModule !== 'function') return false;
+    if (window.isSecureContext === false) return false;
+    return typeof window.AudioWorkletNode !== 'undefined' || typeof AudioWorkletNode !== 'undefined';
+  }
+
+  function makeAudioContext() {
     var C = window.AudioContext || window.webkitAudioContext;
-    try { this.ctx = C ? new C() : null; } catch (e) { this.ctx = null; }
+    if (!C) return null;
+    var ctx = null;
+    try { ctx = new C({ sampleRate: 48000, latencyHint: 'interactive' }); } catch (e) { ctx = null; }
+    if (!ctx) {
+      try { ctx = new C(); } catch (e2) { ctx = null; }
+    }
+    return ctx;
+  }
+
+  function Sound(note) {
+    this.ctx = makeAudioContext();
+    this.note = typeof note === 'function' ? note : null;
     this.wait = [];
-    this.at = 0;
+    this.pending = [];
+    this.mode = 'none';
+    this.node = null;
+    this.fb = null;
+    this.closed = false;
+    this.underLogged = 0;
+    this.underAt = 0;
+    this.info = { audio: 0, target: AUDIO_TARGET_MS, underruns: 0, gap: 0, rate: 0, over: 0 };
+    if (this.ctx) {
+      if (audioCanWorklet(this.ctx)) {
+        this.mode = 'pending';
+        var self = this;
+        try {
+          var p = this.ctx.audioWorklet.addModule('compat-audio.js');
+          if (p && typeof p.then === 'function') {
+            p.then(function () { self.startWorklet(); }, function () { self.startFallback(); });
+          } else {
+            this.startFallback();
+          }
+        } catch (e) {
+          this.startFallback();
+        }
+      } else {
+        this.startFallback();
+      }
+    }
     this.resume();
   }
+  Sound.prototype.startWorklet = function () {
+    if (this.closed || !this.ctx || this.mode !== 'pending') return;
+    try {
+      var Node = window.AudioWorkletNode || (typeof AudioWorkletNode !== 'undefined' ? AudioWorkletNode : null);
+      var node = new Node(this.ctx, 'compat-audio', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2] });
+      var self = this;
+      node.port.onmessage = function (e) { self.onWorklet(e.data); };
+      node.connect(this.ctx.destination);
+      this.node = node;
+      this.mode = 'worklet';
+      var q = this.pending;
+      this.pending = [];
+      for (var i = 0; i < q.length; i++) {
+        try { node.port.postMessage(q[i]); } catch (e2) { /* 載入中斷了 */ }
+      }
+    } catch (e3) {
+      this.startFallback();
+    }
+  };
+  Sound.prototype.startFallback = function () {
+    if (this.closed || this.mode === 'fallback' || this.mode === 'worklet') return;
+    this.mode = 'fallback';
+    this.fb = {
+      at: 0, started: false, targetMs: AUDIO_TARGET_MS, rate: 1, ratePpm: 0,
+      underruns: 0, gapMs: 0, overMs: 0, stableMs: 0, lastT0: 0, minRemain: 1e9,
+      batch: [], count: 0, fadeNext: true, lastSeq: -1, lastClock: undefined,
+    };
+    var q = this.pending;
+    this.pending = [];
+    for (var i = 0; i < q.length; i++) this.fallbackPacket(q[i]);
+  };
+  Sound.prototype.onWorklet = function (m) {
+    if (!m || typeof m !== 'object') return;
+    var i = this.info;
+    if (typeof m.audio === 'number') i.audio = m.audio;
+    if (typeof m.target === 'number') i.target = m.target;
+    if (typeof m.underruns === 'number') i.underruns = m.underruns;
+    if (typeof m.gap === 'number') i.gap = m.gap;
+    if (typeof m.rate === 'number') i.rate = m.rate;
+    if (typeof m.over === 'number') i.over = m.over;
+    if (m.event === 'underrun') this.logUnderrun(i);
+  };
+  Sound.prototype.logUnderrun = function (s) {
+    if (!this.note) return;
+    var at = now();
+    if (this.underLogged && at - this.underAt < AUDIO_NOTE_MS) return;
+    this.underLogged++;
+    this.underAt = at;
+    this.note('compat audio underrun underruns=' + s.underruns + ' audio=' + Math.round(s.audio)
+      + ' atarget=' + Math.round(s.target) + ' agap=' + Math.round(s.gap)
+      + ' arate=' + Math.round(s.rate) + ' aover=' + Math.round(s.over));
+  };
+  Sound.prototype.stats = function () {
+    if (this.mode === 'fallback' && this.fb) {
+      var fb = this.fb;
+      var t0 = this.ctx && typeof this.ctx.currentTime === 'number' ? this.ctx.currentTime : 0;
+      var level = fb.started ? (fb.at - t0) * 1000 : 0;
+      if (level < 0) level = 0;
+      return { audio: level, target: fb.targetMs, underruns: fb.underruns, gap: fb.gapMs, rate: fb.ratePpm, over: fb.overMs };
+    }
+    var i = this.info;
+    return { audio: i.audio, target: i.target, underruns: i.underruns, gap: i.gap, rate: i.rate, over: i.over };
+  };
   Sound.prototype.resume = function () {
     if (this.ctx && audioResumable(this.ctx.state) && typeof this.ctx.resume === 'function') {
       try {
@@ -2283,37 +2401,166 @@
   };
   Sound.prototype.packet = function (buf) {
     if (!this.ctx || (this.ctx.state && this.ctx.state !== 'running') || buf.byteLength <= 16) return;
-    this.wait.push(new Uint8Array(buf, 8));
-    if (this.wait.length < 4) return;
-    var list = this.wait;
-    this.wait = [];
-    var n = 0;
+    if (this.mode === 'worklet' && this.node) {
+      try { this.node.port.postMessage(new Uint8Array(buf)); } catch (e) { /* worklet 已關 */ }
+      return;
+    }
+    var u = new Uint8Array(buf);
+    if (this.mode === 'pending') {
+      if (this.pending.length >= 300) this.pending.shift();
+      this.pending.push(u);
+      return;
+    }
+    if (this.mode === 'fallback' && this.fb) this.fallbackPacket(u);
+  };
+  Sound.prototype.fallbackPacket = function (u) {
+    var fb = this.fb;
+    if (!fb || !u || u.length <= 16) return;
+    var flags = u[1] || 0;
+    var count = flags >> 4;
+    var at = 8 + count * 4;
     var i;
-    for (i = 0; i < list.length; i++) n += list[i].length - 8;
-    var t0 = this.ctx.currentTime;
-    if (this.at < t0 + 0.02) this.at = t0 + 0.12; // 放完了：重新留一點緩衝
-    else if (this.at > t0 + 0.4) return; // 積太多：丟掉這一段，不要越來越慢
-    var b = this.ctx.createBuffer(2, n, 48000);
+    for (i = 0; i < count; i++) {
+      var h = 8 + i * 4;
+      if (h + 2 > u.length) return;
+      at += u[h] | (u[h + 1] << 8);
+      if (at >= u.length) return;
+    }
+    var body = u.subarray(at);
+    if (body.length <= 8) return;
+    var seq = u[2] | (u[3] << 8);
+    var clock = flags & 1 ? (u[4] | (u[5] << 8) | (u[6] << 16) | (u[7] << 24)) >>> 0 : undefined;
+    if (fb.lastSeq >= 0) {
+      var delta = (seq - fb.lastSeq) & 0xffff;
+      if (delta > 1 && delta < 32768) {
+        var pause;
+        if (clock !== undefined && fb.lastClock !== undefined) pause = ((clock - fb.lastClock) >>> 0) > delta * 10 + 60;
+        else pause = delta > 30;
+        if (!pause && delta < 100) {
+          fb.batch.push({ silent: (delta - 1) * 480 });
+          fb.count += delta - 1;
+        }
+      }
+    }
+    fb.lastSeq = seq;
+    fb.lastClock = clock;
+    fb.batch.push({ body: body });
+    fb.count++;
+    if (fb.count >= 4) this.fallbackFlush();
+  };
+  Sound.prototype.fallbackFlush = function () {
+    var fb = this.fb;
+    if (!fb || !this.ctx || !fb.batch.length) return;
+    var segs = fb.batch;
+    fb.batch = [];
+    fb.count = 0;
+    var total = 0;
+    var i;
+    for (i = 0; i < segs.length; i++) total += segs[i].silent ? segs[i].silent : segs[i].body.length - 8;
+    if (total <= 0) return;
+    var b;
+    try { b = this.ctx.createBuffer(2, total, AUDIO_RATE); } catch (e) { return; }
     var l = b.getChannelData(0);
     var r = b.getChannelData(1);
     var at = 0;
-    for (i = 0; i < list.length; i++) {
-      var d = list[i];
-      adpcm(d, 0, 0, l, at);
-      adpcm(d, 4, 4, r, at);
-      at += d.length - 8;
+    for (i = 0; i < segs.length; i++) {
+      var seg = segs[i];
+      if (seg.silent) {
+        for (var k = 0; k < seg.silent; k++) {
+          l[at + k] = 0;
+          r[at + k] = 0;
+        }
+        at += seg.silent;
+      } else {
+        adpcm(seg.body, 0, 0, l, at);
+        adpcm(seg.body, 4, 4, r, at);
+        at += seg.body.length - 8;
+      }
     }
+    var t0 = this.ctx.currentTime;
+    var under = false;
+    if (fb.at < t0 + 0.02) {
+      var start = t0 + fb.targetMs / 1000;
+      if (fb.started) {
+        under = true;
+        fb.underruns++;
+        fb.gapMs += Math.max(0, (start - fb.at) * 1000);
+        fb.targetMs += AUDIO_UP_MS;
+        if (fb.targetMs > AUDIO_MAX_TARGET) fb.targetMs = AUDIO_MAX_TARGET;
+        fb.stableMs = 0;
+        fb.minRemain = 1e9;
+      } else {
+        fb.started = true;
+      }
+      fb.at = start;
+      fb.fadeNext = true;
+      fb.lastT0 = t0;
+    }
+    if (fb.fadeNext) {
+      var f = Math.min(AUDIO_FADE_IN_SAMPLES, total);
+      for (i = 0; i < f; i++) {
+        var g = i / f;
+        l[i] *= g;
+        r[i] *= g;
+      }
+      fb.fadeNext = false;
+    }
+    if (!under) {
+      var dtMs = (t0 - fb.lastT0) * 1000;
+      if (dtMs > 0 && dtMs < 1000) fb.stableMs += dtMs;
+      fb.lastT0 = t0;
+      var remainMs = (fb.at - t0) * 1000;
+      if (remainMs < fb.minRemain) fb.minRemain = remainMs;
+      if (fb.stableMs >= AUDIO_STABLE_MS) {
+        if (fb.targetMs > AUDIO_MIN_TARGET && fb.minRemain >= fb.targetMs * 0.6) {
+          fb.targetMs -= AUDIO_DOWN_MS;
+          if (fb.targetMs < AUDIO_MIN_TARGET) fb.targetMs = AUDIO_MIN_TARGET;
+        }
+        fb.stableMs = 0;
+        fb.minRemain = 1e9;
+      }
+    }
+    var frameMs = total * 1000 / AUDIO_RATE;
+    var remainNow = (fb.at - t0) * 1000;
+    var errMs = remainNow + frameMs - fb.targetMs;
+    var most = errMs > 40 ? 0.02 : errMs < -40 ? 0.01 : 0.005;
+    var trim = errMs * 0.0005;
+    if (trim > most) trim = most;
+    else if (trim < -most) trim = -most;
+    var rate = 1 + trim;
+    fb.rate = rate;
+    fb.ratePpm = Math.round(trim * 1000000);
     var s = this.ctx.createBufferSource();
     s.buffer = b;
     s.connect(this.ctx.destination);
-    if (s.start) s.start(this.at);
-    else if (s.noteOn) s.noteOn(this.at);
-    this.at += n / 48000;
+    var pr = s.playbackRate;
+    if (pr) {
+      if (typeof pr === 'object') {
+        try { pr.value = rate; } catch (e2) { /* 舊的 AudioParam */ }
+      } else {
+        try { s.playbackRate = rate; } catch (e3) { /* 不給改 */ }
+      }
+    }
+    if (s.start) s.start(fb.at);
+    else if (s.noteOn) s.noteOn(fb.at);
+    fb.at += total / (AUDIO_RATE * rate);
+    if (under) this.logUnderrun(this.stats());
   };
   Sound.prototype.close = function () {
+    this.closed = true;
+    this.pending = [];
     this.wait = [];
+    if (this.node) {
+      try {
+        this.node.port.onmessage = null;
+        this.node.disconnect();
+      } catch (e) { /* 已經關了 */ }
+      this.node = null;
+    }
+    this.fb = null;
+    this.mode = 'none';
     if (this.ctx && this.ctx.close) {
-      try { this.ctx.close(); } catch (e) { /* 已經關了 */ }
+      try { this.ctx.close(); } catch (e2) { /* 已經關了 */ }
     }
     this.ctx = null;
   };
@@ -3131,7 +3378,7 @@
         + ' mse=' + sincePlay(player.mseAt) + ' append=' + sincePlay(player.appendAt) + ' via=' + how);
     }
 
-    var sound = new Sound(); // 要在使用者點下去的當下建立，瀏覽器才准出聲
+    var sound = new Sound(note); // 要在使用者點下去的當下建立，瀏覽器才准出聲
     var player = new Player(video, {
       note: note,
       key: askKey,
@@ -4007,6 +4254,10 @@
         if (typeof rtc.stats.jb === 'number') line += ' jb=' + rtc.stats.jb;
         if (typeof rtc.stats.framesDropped === 'number') line += ' framesDropped=' + rtc.stats.framesDropped;
       }
+      var as = sound.stats();
+      line += ' audio=' + Math.round(as.audio) + ' atarget=' + Math.round(as.target)
+        + ' underruns=' + as.underruns + ' agap=' + Math.round(as.gap)
+        + ' arate=' + Math.round(as.rate) + ' aover=' + Math.round(as.over);
       note(line);
       reportAt = at;
       reportDisp = 0;
