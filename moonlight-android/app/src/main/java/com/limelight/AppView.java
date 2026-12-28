@@ -131,6 +131,9 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
             EnumSet.noneOf(AppListFilter.Tab.class);
     private AppListFilter.Tab filterTab = AppListFilter.Tab.ALL;
     private String filterAppliedQuery = "";
+    // 換分頁後原本選的不在，會先停在第一款（filterAutoAppId）。那不是使用者選的，記住原本那一款，切回來時選回它
+    private long filterWantedAppId = AdapterView.INVALID_ROW_ID;
+    private long filterAutoAppId = AdapterView.INVALID_ROW_ID;
     private boolean filterVisibilityDecided;
     private boolean filterBarVisible;
     private boolean narrowSearchExpanded;
@@ -983,16 +986,29 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
             }
         }
 
+        // 觸控模式沒有選取這回事，換分頁就是回頂端
+        if (grid != null && !grid.isInTouchMode() && filterWantedAppId != AdapterView.INVALID_ROW_ID
+                && (selectedAppId == filterAutoAppId || selectedAppId == AdapterView.INVALID_ROW_ID)) {
+            selectedAppId = filterWantedAppId;
+        }
+
         boolean changed = appGridAdapter.setFilter(filterTab, filterAppliedQuery);
         if (changed && grid != null) {
             int count = appGridAdapter.getCount();
             int targetPosition = 0;
+            filterWantedAppId = AdapterView.INVALID_ROW_ID;
+            filterAutoAppId = AdapterView.INVALID_ROW_ID;
             if (selectedAppId != AdapterView.INVALID_ROW_ID) {
+                filterWantedAppId = selectedAppId;
                 for (int i = 0; i < count; i++) {
                     if (appGridAdapter.getItemId(i) == selectedAppId) {
                         targetPosition = i;
+                        filterWantedAppId = AdapterView.INVALID_ROW_ID;
                         break;
                     }
+                }
+                if (filterWantedAppId != AdapterView.INVALID_ROW_ID && count > 0) {
+                    filterAutoAppId = appGridAdapter.getItemId(0);
                 }
             }
             // 改過濾一定回頂端；原本選的 app 還在就選它（位置可能變前面），不在就選第一個

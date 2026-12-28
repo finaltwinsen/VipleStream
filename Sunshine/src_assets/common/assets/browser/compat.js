@@ -984,7 +984,7 @@
     var targetKey = null;
     if (state.selectedKey !== null && state.selectedKey !== undefined && shownKeys[state.selectedKey]) targetKey = state.selectedKey;
     else if (shown.length) targetKey = String(shown[0].id);
-    state.selectedKey = targetKey;
+    // 自動停在第一款不算選過（selectedKey 不動）：切回來才會回到原本那一款
     page.shownKeys = shownKeys;
     page.shownNodes = shownNodes;
     // 只搬同一批海報節點，不重抓封面

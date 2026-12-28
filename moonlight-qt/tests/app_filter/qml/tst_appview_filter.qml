@@ -191,6 +191,23 @@ Item {
             compare(view.currentItem.mapToItem(view, 0, 0).x, x)
         }
 
+        function test_passingThroughATabKeepsTheOriginalApp() {
+            press(Qt.Key_Down, 2)
+            var picked = view.appModel.appIdAt(view.currentIndex)
+            verify(view.currentIndex > 0)
+            var vr = (picked - 100) % 2 === 1
+            SdlGamepadKeyNavigation.tabRequested(1)
+            if (vr) { SdlGamepadKeyNavigation.tabRequested(1) }
+            compare(view.currentIndex, 0, "the picked app is not in this tab")
+            while (view.appModel.filterTab !== "all") { SdlGamepadKeyNavigation.tabRequested(-1) }
+            compare(view.appModel.appIdAt(view.currentIndex), picked)
+            // 沒有任何結果時也一樣
+            view.applyFilter("all", "zzz", true)
+            compare(view.count, 0)
+            view.applyFilter("all", "", true)
+            compare(view.appModel.appIdAt(view.currentIndex), picked)
+        }
+
         function test_shoulderButtons() {
             SdlGamepadKeyNavigation.tabRequested(1)
             compare(view.appModel.filterTab, "vr")

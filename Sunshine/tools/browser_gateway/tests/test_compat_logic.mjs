@@ -1835,6 +1835,9 @@ test('相容版過濾列的方向鍵：最上列海報上到過濾列、下回�
   const fresh = pick(2);
   assert.equal(posters().length, 14);
   assert.equal(fresh, 'Game 3', '原本選的不在就到第一個');
+  env.byClass('filter-tab')[1].focus();
+  env.byClass('filter-tab')[1].click();
+  assert.equal(pick(0), 'Game 3', '只是經過別的分頁（那裡沒有這一款），切回來還是原本那一款');
 });
 
 console.log(`compat logic: ${done} tests passed`);

@@ -290,9 +290,17 @@ CenteredGridView {
     // 焦點在過濾列時，格線的選取先收起來、記住是哪個 app。過濾列就在格線這個 focus scope 裡面，格線重建清單時會把
     // 焦點塞給 currentItem：不收的話，在搜尋框打第一個字、清單一變，焦點就被搶走。按下回格線時再選回來
     property int parkedAppId: 0
+    // 換分頁後原本選的不在，會先停在第一格（autoAppId）。那不是使用者選的，記住原本那一個（wantedAppId），
+    // 切回來時選回它；不記的話會停在清單深處、只是剛好排第一的那一款
+    property int wantedAppId: 0
+    property int autoAppId: 0
+    function selectedAppId() {
+        var id = currentIndex >= 0 && appModel ? appModel.appIdAt(currentIndex) : 0
+        return id !== 0 && id === autoAppId && wantedAppId !== 0 ? wantedAppId : id
+    }
     function parkSelection() {
         if (currentIndex >= 0) {
-            parkedAppId = appModel ? appModel.appIdAt(currentIndex) : 0
+            parkedAppId = selectedAppId()
             currentIndex = -1
         }
     }
@@ -302,8 +310,11 @@ CenteredGridView {
     }
 
     function restoreIndexAfterFilter(prevAppId, hadSelection, userInitiated) {
+        wantedAppId = 0
+        autoAppId = 0
         if (count === 0) {
             currentIndex = -1
+            wantedAppId = prevAppId
             return
         }
         var idx = prevAppId !== 0 ? appModel.indexForAppId(prevAppId) : -1
@@ -314,6 +325,10 @@ CenteredGridView {
         else if ((hadSelection || (userInitiated && SdlGamepadKeyNavigation.getConnectedGamepads() > 0))
                  && !filterBarHasFocus()) {
             currentIndex = 0
+            if (prevAppId !== 0) {
+                wantedAppId = prevAppId
+                autoAppId = appModel.appIdAt(0)
+            }
         }
         // 都不是：開頁套記住的分頁、原本沒有選取，就不要亮起第一格（跟原本開頁的行為一樣）
         if (userInitiated) {
@@ -333,8 +348,13 @@ CenteredGridView {
         if (!appModel) {
             return
         }
-        var prevAppId = currentIndex >= 0 ? appModel.appIdAt(currentIndex) : 0
+        var prevAppId = selectedAppId()
         var hadSelection = currentIndex >= 0
+        if (!hadSelection && wantedAppId !== 0 && !filterBarHasFocus()) {
+            // 上一次過濾完沒有任何結果，選取是那時候收掉的
+            prevAppId = wantedAppId
+            hadSelection = true
+        }
         appModel.setFilter(tab, text)
         restoreIndexAfterFilter(prevAppId, hadSelection, userInitiated === true)
     }

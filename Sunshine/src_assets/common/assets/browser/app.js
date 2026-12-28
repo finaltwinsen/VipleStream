@@ -303,7 +303,7 @@ async function appsView() {
     let targetId = null;
     if (state.pickedId !== null && state.pickedId !== undefined && shown.some((a) => String(a.id) === String(state.pickedId))) targetId = state.pickedId;
     else if (shown.length) targetId = shown[0].id;
-    state.pickedId = targetId;
+    // 自動停在第一款不算選過（pickedId 不動）：切回來才會回到原本那一款
     renderList(shown);
     if (reason !== 'repaint' && typeof window.scrollTo === 'function') window.scrollTo(0, 0);
     if (reason === 'search') {
