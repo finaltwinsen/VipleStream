@@ -2077,10 +2077,47 @@ namespace nvhttp {
     return named_cert_nodes;
   }
 
+#if defined(__linux__)
+  /// §VR-LINUX-STEAM：VR 關著時編排器的維護執行緒沒在跑，委託 /applist 每 60 秒以上在背景檢查一次 Steam 收藏庫
+  /// 有沒有新裝或移除的遊戲（掃磁碟、重建清單都不在 HTTPS 這條執行緒上做）。
+  void maybe_refresh_linux_steam_list() {
+    static std::atomic<int64_t> last_check_ms {0};
+    static std::atomic<bool> running {false};
+    const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                          std::chrono::steady_clock::now().time_since_epoch())
+                          .count();
+    int64_t prev = last_check_ms.load(std::memory_order_relaxed);
+    if (prev != 0 && now_ms - prev < 60'000) {
+      return;
+    }
+    if (!last_check_ms.compare_exchange_strong(prev, now_ms, std::memory_order_relaxed)) {
+      return;
+    }
+    if (running.exchange(true, std::memory_order_acq_rel)) {
+      return;
+    }
+    try {
+      std::thread([]() {
+        try {
+          proc::refresh_steam_if_changed();
+        } catch (...) {
+        }
+        running.store(false, std::memory_order_release);
+      }).detach();
+    } catch (...) {
+      running.store(false, std::memory_order_release);
+      last_check_ms.store(0, std::memory_order_relaxed);
+    }
+  }
+#endif
+
   template <class T>
   void applist(std::shared_ptr<typename SimpleWeb::ServerBase<T>::Response> response,
                std::shared_ptr<typename SimpleWeb::ServerBase<T>::Request> request) {
     print_req<T>(request);
+#if defined(__linux__)
+    maybe_refresh_linux_steam_list();
+#endif
 
     pt::ptree tree;
 
