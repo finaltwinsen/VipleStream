@@ -25,6 +25,7 @@ Part of the [VipleStream README](../README.md). What VipleStream adds on top of 
 
 **Steam & host**
 - Steam library auto-import with playtime and last-played sorting; switch the host's Steam account from the client.
+- Find a game in a long list: from 2.1.243, tabs for VR, flat screen, recently played and not played, plus a search box, on the desktop, headset, Android and browser clients.
 - Ending an app closes the Steam game gracefully; Steam Controller native HID passthrough; automatic updates on every platform (host, PC, Android, Steam Frame); file transfer during a stream.
 - [Streaming in a web browser](usage.md#streaming-in-a-web-browser-cars-tvs-someone-elses-computer), for devices that cannot install a client (a car's browser, a TV): off by default; pairing with an 8-digit code, touch, keyboard and gamepads, a phone as the remote; video goes over HTTPS and moves to WebRTC when a direct path exists. From 2.1.232 the compatibility page also avoids features that Chrome 60 and Safari 11 lack (not yet tried on those browsers).
 - A random shortcut or gesture tip while a stream starts or reconnects, chosen for the device in use (keyboard, gamepad, touch, glasses, headset controllers); in the headset it stays up on the loading screen (from 2.1.188).

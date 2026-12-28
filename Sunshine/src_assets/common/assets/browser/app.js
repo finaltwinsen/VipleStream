@@ -314,6 +314,7 @@ async function appsView() {
       }
       return;
     }
+    if (reason === 'tab') return; // 焦點留在分頁上，才能接著換下一個
     if (reason === 'clear') {
       if (els.input) els.input.focus({ preventScroll: true });
       return;

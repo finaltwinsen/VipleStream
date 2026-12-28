@@ -1821,12 +1821,20 @@ test('相容版過濾列的方向鍵：最上列海報上到過濾列、下回�
   assert.equal(env.document.activeElement, input);
   assert.ok(env.document.dispatchKey(40, 'ArrowDown').prevented);
   assert.ok(posters().includes(env.document.activeElement), '輸入框按下回海報');
-  env.byClass('filter-tab')[1].click();
+  const pick = (i) => {
+    const tab = env.byClass('filter-tab')[i];
+    tab.focus();
+    tab.click();
+    assert.equal(env.document.activeElement, tab, '換分頁後焦點留在分頁上，才能接著換下一個');
+    env.document.dispatchKey(40, 'ArrowDown');
+    return env.document.activeElement.textContent;
+  };
+  const recent = pick(1);
   assert.deepEqual(posters().map((p) => p.textContent), ['Recent Newer', 'Recent Older'], '最近玩過依時間新到舊');
-  assert.equal(env.document.activeElement.textContent, 'Recent Older', '原本選的海報還在就選它');
-  env.byClass('filter-tab')[2].click();
+  assert.equal(recent, 'Recent Older', '原本選的海報還在，按下就回到它');
+  const fresh = pick(2);
   assert.equal(posters().length, 14);
-  assert.equal(env.document.activeElement.textContent, 'Game 3', '原本選的不在就選第一個');
+  assert.equal(fresh, 'Game 3', '原本選的不在就到第一個');
 });
 
 console.log(`compat logic: ${done} tests passed`);

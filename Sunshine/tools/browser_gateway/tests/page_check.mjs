@@ -100,12 +100,13 @@ try {
   await cdp('Page.reload');
   check('filter bar shows with 12 or more apps', await until(`document.querySelectorAll('button.poster').length === 16 && !!document.querySelector('.filters')`));
   check('filter buttons are not posters', (await js(`document.querySelectorAll('.filters button.poster').length`)) === 0);
+  if (shot) writeFileSync(shot.replace(/(\.\w+)?$/, '_list$1'), Buffer.from((await cdp('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
   check('only all, recent and not played tabs', await js(`!!document.querySelector('.filters [data-tab="recent"]') && !!document.querySelector('.filters [data-tab="new"]') && !document.querySelector('.filters [data-tab="vr"]') && !document.querySelector('.filters [data-tab="flat"]')`));
   await js(`document.querySelector('.filters [data-tab="recent"]').click()`);
   check('recent tab is newest first', await until(`document.querySelectorAll('button.poster').length === 2 && document.querySelector('button.poster .name').textContent === 'Newer'`));
   await js(`document.querySelector('.filters [data-tab="new"]').click()`);
   check('not played tab has 14 games', await until(`document.querySelectorAll('button.poster').length === 14`));
-  await js(`(() => { const i = document.querySelector('.filters input'); i.focus(); i.value = 'Game 1'; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+  await js(`(() => { const i = document.querySelector('.filters input'); i.focus(); i.value = 'Game 11'; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
   check('typing filters after the debounce', await until(`document.querySelectorAll('button.poster').length === 7`, 2000));
   await js(`(() => { const i = document.querySelector('.filters input'); i.value = 'zzz'; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
   check('empty result keeps focus in the search box', await until(`document.querySelectorAll('button.poster').length === 0 && !document.querySelector('.filter-empty').hidden && document.activeElement === document.querySelector('.filters input')`, 2000));

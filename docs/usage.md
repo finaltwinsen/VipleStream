@@ -34,6 +34,13 @@ Pick the host, then an app (**Desktop** streams the whole screen). If the host h
 
 In all three, tapping with three fingers shows or hides the keyboard. **Enable Mouse Input** in the host's settings covers touch as well: when it is off, touch does nothing. With both sides at 2.1.242 or later, the app tells you which inputs the host has turned off when a stream starts.
 
+**Finding a game in a long list:** from 2.1.243, when a host lists 12 games or more, tabs and a search box appear above the list.
+
+- **VR** and **Flat screen** appear only on devices that can start VR. A game that supports both is in both. **Recent** is games played in the last 30 days, and **Not played** is games you have never started. A tab that would show everything or nothing is left out, and a running game is in every tab.
+- Search ignores case, accents and punctuation, and the words can be in any order: `half life` finds `Half-Life`. Esc or Back clears the search first.
+- With a controller, the left and right shoulder buttons change tabs. Press up from the top row to reach the tabs and search.
+- The app remembers **VR** or **Flat screen** for each host. The rest is cleared when you leave the list. The browser remembers nothing.
+
 ## When the host is older than the app
 
 From 2.1.196, the app marks a host that runs an older VipleStream Server than the app itself: its card shows **Update the host to use new features** and the version number turns amber. Opening such a host shows a reminder, once per host each time you run the app. Streaming keeps working; only the features that need a newer server are missing. A host that is offline or runs Sunshine is not marked.

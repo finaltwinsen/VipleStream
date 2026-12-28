@@ -90,7 +90,7 @@ server 的 HTTP 埠新增只給閘道用的身分：來源是 loopback 且帶標
 | `POST /api/pair` `{"code":"12345678","name":"..."}` | 8 位＝配對碼，6 位＝驗證器。成功 → 204＋cookie `__Host-viple=<id>.<token>`（Secure、HttpOnly、SameSite=Strict、一年） |
 | `GET /api/me` | 已登入 → `{"device":{"name"},"host":{"name","version"},"busy":null\|{"owner":"..."}}`；未登入 → 401，不透露任何主機資訊 |
 | `POST /api/logout` | 撤銷自己，cookie 立刻失效 → 204；裝置檔這次刪不掉 → 500 `{"error":"storage"}`（cookie 一樣立刻失效，閘道每 5 秒再刪一次） |
-| `GET /api/apps` | `[{"id":123,"title":"..."}]` |
+| `GET /api/apps` | `[{"id":123,"title":"..."}]`；有值時另帶 `source`、`lastPlayed`（Unix 秒）、`playtime`（分鐘），給清單的分頁用（規則見 `app_filter.md`） |
 | `GET /api/apps/<id>/art` | 封面（PNG 或 JPEG，依檔頭判斷） |
 | `GET /compat.html` | 相容版頁面（§7.1） |
 | `GET /api/ws` | WebSocket（要 cookie，且 `Origin` 要是 https、主機等於 `Host`；http 只在主機本機開 `http://localhost:48019`、`127.0.0.1` 或 `[::1]` 時收） |

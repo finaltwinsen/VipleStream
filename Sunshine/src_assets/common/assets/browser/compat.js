@@ -1011,6 +1011,8 @@
         var fk = focused.getAttribute('data-app-id');
         if (fk && shownKeys[fk] && page.nodes[fk] && focused !== document.body) page.nodes[fk].focus();
       }
+    } else if (reason === 'tab') {
+      return; // 焦點留在分頁上，遙控器才能接著換下一個；按下就到海報
     } else if (reason === 'clear') {
       if (page.input) page.input.focus();
     } else if (reason === 'esc' && wasInput && page.input) {
