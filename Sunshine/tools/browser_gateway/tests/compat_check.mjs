@@ -1117,7 +1117,7 @@ async function runChecks(args, tempDir, state) {
     check('a device that keeps up is not stepped down', !/"fps":(20|30)/.test(kept), kept);
     check('reconnects without MediaSource', again.ok, `elapsed=${Date.now() - cutAt}ms ${streamDetail(again.value)}`);
 
-    // 畫得出來的張數遠少於收到的：要一次降到 20 張，下一場直接從 20 張開始
+    // 畫得出來的張數遠少於收到的：先降到 30 張（優先守 30 張，不直跳 20），下一場直接從記住的等級開始
     await navigate(marionette, `${baseUrl}/compat-weak.html`);
     await waitForValue(marionette, 8000, LIST_BODY, listOk);
     const weakMark = harness.lines.length;
@@ -1126,17 +1126,17 @@ async function runChecks(args, tempDir, state) {
     const weakBy = Date.now() + 20000;
     while (Date.now() < weakBy && !weakLines(/compat fps /).length) await sleep(250);
     const lowered = weakLines(/compat fps /);
-    check('steps straight down to 20 fps', lowered.length === 1 && /compat fps 20 slow/.test(lowered[0]), lowered.join(' | '));
+    check('steps down to 30 fps first', lowered.length === 1 && /compat fps 30 slow/.test(lowered[0]), lowered.join(' | '));
     await sleep(500);
     const saved = await evaluate(marionette, fitText);
-    check('remembers the level that fits', /"fps":20/.test(saved) && /"fails":1/.test(saved), saved);
+    check('remembers the level that fits', /"fps":30/.test(saved) && /"fails":1/.test(saved), saved);
     await navigate(marionette, `${baseUrl}/compat-weak.html`);
     await waitForValue(marionette, 8000, LIST_BODY, listOk);
     await clickSelector(marionette, 'button.poster');
     const startBy = Date.now() + 5000;
     while (Date.now() < startBy && weakLines(/ start=\d+p/).length < 2) await sleep(250);
     const starts = weakLines(/ start=\d+p/).map((line) => (/ start=(\S+)/.exec(line) || [])[1]);
-    check('next session starts at the remembered level', starts.length === 2 && /p60$/.test(starts[0]) && /p20$/.test(starts[1]), starts.join(' '));
+    check('next session starts at the remembered level', starts.length === 2 && /p60$/.test(starts[0]) && /p30$/.test(starts[1]), starts.join(' '));
 
         console.log(`compat check finished in ${Math.round((Date.now() - started) / 1000)} s`);
       })(),
