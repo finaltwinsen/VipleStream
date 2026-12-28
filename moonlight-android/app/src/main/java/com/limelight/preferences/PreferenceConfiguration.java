@@ -520,21 +520,21 @@ public class PreferenceConfiguration {
                     .apply();
         }
 
-        String str = prefs.getString(FRAME_PACING_PREF_STRING, DEFAULT_FRAME_PACING);
-        if (str.equals("latency")) {
-            return FRAME_PACING_MIN_LATENCY;
-        }
-        else if (str.equals("balanced")) {
+        return parseFramePacing(prefs.getString(FRAME_PACING_PREF_STRING, DEFAULT_FRAME_PACING));
+    }
+
+    // latency｜balanced｜cap-fps｜smoothness；認不得的當 latency
+    public static int parseFramePacing(String str) {
+        if ("balanced".equals(str)) {
             return FRAME_PACING_BALANCED;
         }
-        else if (str.equals("cap-fps")) {
+        else if ("cap-fps".equals(str)) {
             return FRAME_PACING_CAP_FPS;
         }
-        else if (str.equals("smoothness")) {
+        else if ("smoothness".equals(str)) {
             return FRAME_PACING_MAX_SMOOTHNESS;
         }
         else {
-            // Should never get here
             return FRAME_PACING_MIN_LATENCY;
         }
     }

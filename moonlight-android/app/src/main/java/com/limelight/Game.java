@@ -8367,6 +8367,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             pref.touchMode = TouchMode.sanitize(intent.getStringExtra("cli_touchMode"));
             pref.touchscreenTrackpad = TouchMode.TRACKPAD.equals(pref.touchMode);
         }
+        if (intent.hasExtra("cli_framePacing")) {
+            pref.framePacing = PreferenceConfiguration.parseFramePacing(intent.getStringExtra("cli_framePacing"));
+            LimeLog.info("[VIPLE-CLI] framePacing=" + pref.framePacing);
+        }
         if (intent.hasExtra("cli_perfOverlay")) {
             pref.enablePerfOverlay = intent.getBooleanExtra("cli_perfOverlay", false);
             LimeLog.info("[VIPLE-CLI] perfOverlay=" + pref.enablePerfOverlay);
