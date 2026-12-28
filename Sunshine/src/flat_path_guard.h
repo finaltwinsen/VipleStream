@@ -22,6 +22,7 @@
  */
 #pragma once
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 
@@ -113,9 +114,20 @@ namespace flat_path {
   constexpr uint32_t k_late_ack_mult = 4;
   constexpr uint32_t k_late_ack_excess_ms = 200;
   /// 不管有沒有偵測到路徑問題，ENet RTT 高於這個絕對值（5 秒）就不可能是現在該拿來降碼的訊號：
-  /// 2.0.450 的遲到 ACK 樣本是 17～30 秒；一般 bufferbloat 的決策門檻在 1 秒以內。這個值讓漏掉
+  /// 2.0.450 的遲到 ACK 樣本是 17～30 秒；一般 bufferbloat 的決策門檻在 1 秒以內（真的塞到 5 秒以上的另外用
+  /// k_real_congestion_run 分辨）。這個值讓漏掉
   /// 送出卡住／丟包回報的場次也能啟動防護，不會一路停在地板。
   constexpr uint32_t k_late_ack_abs_ms = 5000;
+
+  /// §ABR-RTT-GUARD-REAL（2026-12-28）：真的塞車和遲到的舊 ACK 看「怎麼漲上來的」分得出來。遲到的舊 ACK 是從正常值
+  /// 一下子跳上去；塞車是 RTT 已經膨脹一段時間、而且一直有新的量測值。膨脹滿這麼久、期間至少換過這麼多次值，
+  /// 就認定是真的塞車，不管之後漲到多高都不擋。4 Mbps 的瓶頸實測：204 ms 爬到 5.2 秒花了 11 秒，舊規則在 5 秒那一刻把樣本
+  /// 全部丟掉，壅塞等級從 L3 歸零、碼率從 1.5 一路加到 10.8 Mbps，延遲漲到 12 秒。
+  /// 要換過值：ENet 的平滑值沒有新 ACK 時會停著不動，停著不動的一筆不能證明什麼。
+  constexpr std::chrono::milliseconds k_real_congestion_run {3000};
+  constexpr int k_real_congestion_changes = 2;
+  /// 防護啟動後這麼久內的最高值當成「舊 ACK 那一批」；之後還往上超過它一成且多 200 ms，就不是舊 ACK（那只會往下掉）
+  constexpr std::chrono::milliseconds k_guard_peak_settle {3000};
 
   /// 路徑最近一次出問題（影像送出卡住，或 2D 單一路徑的大量丟包回報）是否還在 k_rtt_guard_hold 內
   inline bool trouble_recent(steady::time_point last_trouble, steady::time_point now) {
@@ -142,20 +154,30 @@ namespace flat_path {
     /// @return true＝這一輪的樣本要當成遲到的舊 ACK，不交給 ABR 的延遲判斷
     bool update(bool path_trouble_recent, uint32_t rtt_ms, uint32_t baseline_ms, steady::time_point now) {
       const bool inflated = rtt_inflated(rtt_ms, baseline_ms);
+      note_run(inflated, rtt_ms, now);
       if (!active_) {
-        if (!inflated || (!path_trouble_recent && rtt_ms < k_late_ack_abs_ms)) {
+        if (!inflated || real_congestion(now) || (!path_trouble_recent && rtt_ms < k_late_ack_abs_ms)) {
           return false;
         }
         active_ = true;
         since_ = now;
+        peak_ms_ = rtt_ms;
         return true;
       }
       // 時間倒退：從現在重新起算，仍照這一輪的樣本決定
       if (now < since_) {
         since_ = now;
+        peak_ms_ = rtt_ms;
         return inflated;
       }
       if (!inflated || now - since_ >= k_rtt_guard_max) {
+        active_ = false;
+        return false;
+      }
+      // 路徑又出問題（再卡一次）會有新的一批舊 ACK：最高值重新記，不當成塞車
+      if (path_trouble_recent || now - since_ < k_guard_peak_settle) {
+        peak_ms_ = std::max(peak_ms_, rtt_ms);
+      } else if (rtt_ms >= peak_ms_ + peak_ms_ / 10 && rtt_ms - peak_ms_ >= k_late_ack_excess_ms && real_congestion(now)) {
         active_ = false;
         return false;
       }
@@ -164,6 +186,8 @@ namespace flat_path {
 
     void reset() {
       active_ = false;
+      run_ = false;
+      changes_ = 0;
     }
 
     bool active() const {
@@ -171,8 +195,34 @@ namespace flat_path {
     }
 
   private:
+    /// 連續膨脹從什麼時候開始、期間換過幾次值
+    void note_run(bool inflated, uint32_t rtt_ms, steady::time_point now) {
+      if (!inflated) {
+        run_ = false;
+        changes_ = 0;
+        return;
+      }
+      if (!run_ || now < run_since_) {
+        run_ = true;
+        run_since_ = now;
+        changes_ = 0;
+      } else if (rtt_ms != run_last_ms_ && changes_ < k_real_congestion_changes) {
+        ++changes_;
+      }
+      run_last_ms_ = rtt_ms;
+    }
+
+    bool real_congestion(steady::time_point now) const {
+      return run_ && changes_ >= k_real_congestion_changes && now - run_since_ >= k_real_congestion_run;
+    }
+
     bool active_ = false;
     steady::time_point since_ {};
+    uint32_t peak_ms_ = 0;
+    bool run_ = false;
+    steady::time_point run_since_ {};
+    uint32_t run_last_ms_ = 0;
+    int changes_ = 0;
   };
 
 }  // namespace flat_path

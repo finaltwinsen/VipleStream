@@ -12,6 +12,9 @@
  */
 #include "../tests_common.h"
 
+#include <algorithm>
+#include <utility>
+
 #include <src/flat_path_guard.h>
 
 namespace fp = flat_path;
@@ -163,6 +166,59 @@ TEST(AbrRttGuard, StaysActiveWhileSampleInflated) {
   r.reset();                                             // 控制連線重連：新 peer 的樣本可以信任
   EXPECT_FALSE(r.active());
   EXPECT_FALSE(r.update(false, 1000, 2, at(5000)));
+}
+
+// §ABR-RTT-GUARD-REAL：2026-12-28 在 4 Mbps 瓶頸量到的序列（時刻 ms、RTT ms）。延遲一步一步爬過 5 秒是真的塞車，
+// 一筆都不能丟；舊規則從 5185 那一筆開始擋。
+TEST(AbrRttGuard, SteadyClimbIsRealCongestion) {
+  const std::pair<int, uint32_t> climb[] = {{57900, 204}, {61900, 589}, {62900, 1034}, {63500, 1426}, {64000, 1825}, {64500, 2226},
+                                            {66000, 3083}, {68500, 4051}, {69000, 5185}, {72000, 7300}, {80000, 9867}, {90000, 12000}};
+  fp::rtt_guard_t g;
+  for (const auto &[t, rtt] : climb) {
+    EXPECT_FALSE(g.update(false, rtt, 1, at(t))) << rtt;
+  }
+  // 塞到開始掉包也一樣：丟包回報不能讓已經確定的塞車變成「遲到的舊 ACK」
+  EXPECT_FALSE(g.update(true, 11000, 1, at(91000)));
+  // 回到正常之後重新算：下一次從正常值直接跳上去，照舊要擋
+  EXPECT_FALSE(g.update(false, 3, 1, at(95000)));
+  EXPECT_TRUE(g.update(false, 17000, 1, at(95500)));
+}
+
+// 膨脹得不夠久、或值一直沒換過（沒有新的 ACK），都還不能證明是塞車
+TEST(AbrRttGuard, ShortOrFrozenRunIsNotProof) {
+  fp::rtt_guard_t shortRun;
+  EXPECT_FALSE(shortRun.update(false, 900, 1, at(1000)));
+  EXPECT_FALSE(shortRun.update(false, 2100, 1, at(1500)));
+  EXPECT_FALSE(shortRun.update(false, 4000, 1, at(2000)));
+  EXPECT_TRUE(shortRun.update(false, 6000, 1, at(2500)));  // 1.5 秒內跳上來：遲到的舊 ACK
+
+  fp::rtt_guard_t frozen;
+  for (int t = 1000; t <= 9000; t += 500) {
+    EXPECT_FALSE(frozen.update(false, 2100, 1, at(t)));
+  }
+  EXPECT_TRUE(frozen.update(false, 6000, 1, at(9500)));  // 只換過一次值
+}
+
+// 防護已經啟動：舊 ACK 那一批過了之後值只會往下掉，還一直往上漲就是真的塞車，要放行而且不再擋回去
+TEST(AbrRttGuard, KeepsRisingAfterActivationReleases) {
+  fp::rtt_guard_t g;
+  EXPECT_TRUE(g.update(true, 800, 1, at(1000)));
+  EXPECT_TRUE(g.update(true, 1500, 1, at(2000)));   // 前 3 秒的最高值
+  EXPECT_TRUE(g.update(false, 1600, 1, at(12000)));  // 只多 100 ms：還不算
+  EXPECT_FALSE(g.update(false, 1800, 1, at(12500)));
+  EXPECT_FALSE(g.active());
+  EXPECT_FALSE(g.update(false, 5500, 1, at(13000)));
+
+  fp::rtt_guard_t falling;
+  EXPECT_TRUE(falling.update(true, 17000, 1, at(1000)));
+  for (int t = 1500, rtt = 16000; t <= 20000; t += 500, rtt = rtt * 9 / 10) {
+    EXPECT_TRUE(falling.update(t < 11000, (uint32_t) std::max(rtt, 300), 1, at(t))) << t;  // 慢慢往下掉：照舊一直擋
+  }
+
+  fp::rtt_guard_t again;
+  EXPECT_TRUE(again.update(true, 2000, 1, at(1000)));
+  EXPECT_TRUE(again.update(true, 9000, 1, at(15000)));   // 又卡一次的新一批舊 ACK：不當成塞車
+  EXPECT_TRUE(again.update(false, 8000, 1, at(26000)));
 }
 
 // §ABR-RTT-GUARD 的時間序列：阻塞 7 秒、解除後 RTT 仍停在 17 秒。
