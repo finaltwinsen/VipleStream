@@ -42,7 +42,10 @@ public final class TouchModePanel {
     private static void option(View body, int id, int text, String mode, String current, AlertDialog dialog, Consumer<String> onPick) {
         RadioButton button = body.findViewById(id);
         button.setText(twoLines(body.getContext().getString(text)));
-        button.setChecked(mode.equals(current));
+        if (mode.equals(current)) {
+            button.setChecked(true);
+            button.requestFocus(); // 遙控器與手把從目前這個開始選
+        }
         // 不用 RadioGroup 的變更通知：點已經選著的那個也算選了
         button.setOnClickListener(v -> {
             onPick.accept(mode);
