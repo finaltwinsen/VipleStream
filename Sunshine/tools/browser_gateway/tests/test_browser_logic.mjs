@@ -587,7 +587,7 @@ await test('解碼積壓：解不完的連同等關鍵幀那幾張都算來不�
 if (process.env.BROWSER_DIR) process.exit(0);
 
 const { InputGate } = await load('gate.js');
-const { DecodeRecovery, DecodeWatch, QualityWatch, SMALL_AREA, VectorWatch, nextArea, nextFps, qualityStep } = await load('recovery.js');
+const { DecodeRecovery, DecodeWatch, DirectWatch, QualityWatch, SMALL_AREA, VectorWatch, canvasSlow, nextArea, nextFps, qualityStep } = await load('recovery.js');
 const { FrameWatch } = await load('rtc.js');
 const { slowBacklog } = await load('video.js');
 const { MAX_CHARS, MAX_LINES, splitText } = await load('typing.js');
@@ -608,7 +608,7 @@ await test('走直連時只列 WebRTC 也收得了的格式，H.264 一定留著
   assert.deepEqual(rtcCodecs(['hevc']), []);
   if (old) globalThis.RTCRtpReceiver = old;
 });
-const { BLEND_VERSION, allowBlend, blendBlocked, blockBlend, blockCodec, codecBlocked, entryLimit, fpsForScreen, lanHost, lastRate, screenHz, shownFps } = await load('settings.js');
+const { BLEND_VERSION, allowBlend, blendBlocked, blockBlend, blockCodec, codecBlocked, directPreferred, entryLimit, forgetDirect, fpsForScreen, lanHost, lastRate, rememberDirect, screenHz, shownFps } = await load('settings.js');
 const { needsPacing, refreshHz } = await load('hz.js');
 const RELEASE = kinds([packReleaseAll()])[0];
 
@@ -1260,6 +1260,70 @@ await test('品質看門狗：開場、網路掉包、解碼延遲長都不算�
   for (let i = 0; i < 30; i++) assert.equal(b.feed(stat({ fps: 3, behind: 2 })), false); // 畫面本來就少
   for (let i = 0; i < 5; i++) b.feed(stat(slow));
   for (let i = 0; i < 9; i++) assert.equal(b.feed(stat({ ...slow, source: 'rtc' })), false); // 換路重新算
+});
+
+await test('畫布畫不動才直接播：實測會換、強的裝置／解碼慢／線路慢／畫面靜止都不換', () => {
+  const measured = { source: 'rtc', target: 60, fps: 20, decoded: 60, drawMs: 4.8, drawMax: 90, behind: 40, dropped: 40, undecoded: 0, stalls: 0 };
+  assert.equal(canvasSlow(measured), true);
+  assert.equal(canvasSlow({ ...measured, drawMs: 90, drawMax: 90 }), true); // 平均畫一張就超過間隔
+  assert.equal(canvasSlow({ ...measured, fps: 59, drawMs: 1, drawMax: 8 }), false); // 強裝置：桌機 Chrome、手機
+  assert.equal(canvasSlow({ ...measured, fps: 59, drawMs: 30, drawMax: 90 }), false); // 來得及畫就不算
+  assert.equal(canvasSlow({ ...measured, decoded: 25, undecoded: 35, stalls: 1 }), false); // 解碼慢：照舊降階
+  assert.equal(canvasSlow({ ...measured, decoded: 49 }), false); // 解不出目標的九成
+  assert.equal(canvasSlow({ ...measured, fps: 20, decoded: 60, undecoded: 4 }), false);
+  assert.equal(canvasSlow({ ...measured, stalls: 1 }), false);
+  assert.equal(canvasSlow({ ...measured, dropped: 60, behind: 0, drawMs: 1, drawMax: 5 }), false); // 線路慢：掉張不是畫布造成
+  assert.equal(canvasSlow({ ...measured, decoded: 30, fps: 30, dropped: 30, behind: 0 }), false);
+  assert.equal(canvasSlow({ ...measured, fps: 5, decoded: 5, behind: 0, dropped: 0 }), false); // 主機畫面靜止
+  assert.equal(canvasSlow({ ...measured, target: 15, fps: 4, decoded: 15 }), false); // 本來就很少張
+  assert.equal(canvasSlow(null), false);
+
+  const w = new DirectWatch();
+  for (let i = 0; i < 4; i++) assert.equal(w.feed(measured), false); // 開場暖機
+  assert.equal(w.feed(measured), false);
+  assert.equal(w.feed(measured), false);
+  assert.equal(w.feed({ ...measured, fps: 60, drawMs: 2, drawMax: 10, behind: 0, dropped: 0 }), false); // 中間好了就重新算
+  assert.equal(w.feed(measured), false);
+  assert.equal(w.feed(measured), false);
+  assert.equal(w.feed(measured), true); // 連續三秒才換
+  assert.equal(w.feed(measured), false); // 換過就重新算
+
+  const strong = new DirectWatch();
+  for (let i = 0; i < 60; i++) {
+    assert.equal(strong.feed({ source: 'rtc', target: 120, fps: 119, decoded: 120, drawMs: 1.2, drawMax: 9, behind: 1, dropped: 1 }), false);
+  }
+  const decodeSlow = new DirectWatch();
+  let switched = false;
+  for (let i = 0; i < 60; i++) {
+    switched ||= decodeSlow.feed({ source: 'rtc', target: 60, fps: 20, decoded: 20, drawMs: 2, drawMax: 12, undecoded: 40, stalls: 1, behind: 0, dropped: 40 });
+  }
+  assert.equal(switched, false);
+  const networkSlow = new DirectWatch();
+  switched = false;
+  for (let i = 0; i < 60; i++) networkSlow.feed({ source: 'ws', target: 60, fps: 20, decoded: 20, drawMs: 2, drawMax: 10, behind: 0, dropped: 40 }) && (switched = true);
+  assert.equal(switched, false);
+  const still = new DirectWatch();
+  switched = false;
+  for (let i = 0; i < 60; i++) still.feed({ source: 'rtc', target: 60, fps: 5, decoded: 5, drawMs: 2, drawMax: 10, behind: 0, dropped: 0 }) && (switched = true);
+  assert.equal(switched, false);
+});
+
+await test('記住這台裝置用直接播；過期、壞掉或忘掉就不再用', () => {
+  localStorage.removeItem('viple.direct');
+  assert.equal(directPreferred(), false);
+  const now = Date.now();
+  rememberDirect(now);
+  assert.equal(directPreferred(now), true);
+  assert.equal(directPreferred(now + 7 * 864e5 - 1), true);
+  assert.equal(directPreferred(now + 7 * 864e5), false); // 七天後失效
+  assert.equal(directPreferred(now - 1), false); // 時間在未來不算
+  forgetDirect();
+  assert.equal(directPreferred(now), false);
+  localStorage.setItem('viple.direct', '{bad');
+  assert.equal(directPreferred(now), false);
+  localStorage.setItem('viple.direct', JSON.stringify({ on: false, at: now }));
+  assert.equal(directPreferred(now), false);
+  localStorage.removeItem('viple.direct');
 });
 
 await test('解碼看門狗：暖機不算，解不完或積壓連續幾秒才算，單張慢但滿張不算', () => {

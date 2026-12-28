@@ -183,3 +183,72 @@ export class DecodeWatch {
     return true;
   }
 }
+
+
+// ---- 一般頁的自動改用 <video> 直接播：畫布畫不動、解碼跟得上時才換 ----
+const V_WARMUP = 4; // 開場與換路的前幾秒不算
+const V_STREAK = 3; // 連續這麼多秒都畫不動才換；先換直接播，再談降張數
+const V_MIN_TARGET = 20; // 張數本來就很少時分不出是畫布慢還是主機送得少
+const V_SHOWN = 0.8; // 畫出來的張數不到目標的八成
+const V_DECODE = 0.9; // 解出的張數要幾乎跟得上主機送的
+
+/**
+ * 這一秒是不是「畫布畫不動，解碼本身跟得上」。
+ * 畫一張的時間超過一張的間隔（平均或最長一次），顯示的張數掉到目標的八成以下；
+ * 解出的張數要幾乎等於目標、沒有解不完的張數或解碼積壓；網路造成的掉張超過一成也不算。
+ * 畫面靜止時解出的張數本來就少，不算；解碼慢時 decoded／undecoded／stalls 會擋下來。
+ * @param {{target: number, fps: number, decoded: number, drawMs?: number, drawMax?: number,
+ *          undecoded?: number, stalls?: number, dropped?: number, behind?: number}} s
+ */
+export function canvasSlow(s) {
+  if (!s || !(s.target >= V_MIN_TARGET)) return false;
+  const target = s.target;
+  const frameMs = 1000 / target;
+  const fps = s.fps > 0 ? s.fps : 0;
+  if (fps >= target * V_SHOWN) return false;
+  const drawMs = s.drawMs > 0 ? s.drawMs : 0;
+  const drawMax = s.drawMax > 0 ? s.drawMax : 0;
+  if (!(drawMs > frameMs || drawMax > frameMs)) return false;
+  const decoded = s.decoded > 0 ? s.decoded : 0;
+  const undecoded = s.undecoded > 0 ? s.undecoded : 0;
+  const stalls = s.stalls > 0 ? s.stalls : 0;
+  if (!(decoded >= target * V_DECODE) || undecoded > target * 0.05 || stalls > 0) return false;
+  const dropped = s.dropped > 0 ? s.dropped : 0;
+  const behind = s.behind > 0 ? s.behind : 0;
+  if (Math.max(0, dropped - behind) > target * 0.1) return false; // 不是畫布造成的掉張：線路的問題
+  return true;
+}
+
+/**
+ * 每秒的統計：連續幾秒都符合 canvasSlow() 就回 true，通知主執行緒改用直接播一次。
+ * 中間有一秒跟得上就重新算，避免開場或換路時的幾次抖動誤判。
+ */
+export class DirectWatch {
+  constructor() {
+    this.reset();
+  }
+
+  reset() {
+    this.warm = 0;
+    this.streak = 0;
+    this.source = '';
+  }
+
+  /** @param {object} s 每秒統計，同 canvasSlow() @returns {boolean} */
+  feed(s) {
+    if (!s || !(s.target > 0)) return false;
+    if (s.source !== this.source) {
+      this.source = s.source || '';
+      this.warm = 0;
+      this.streak = 0;
+    }
+    if (this.warm < V_WARMUP) {
+      this.warm++;
+      return false;
+    }
+    this.streak = canvasSlow(s) ? this.streak + 1 : 0;
+    if (this.streak < V_STREAK) return false;
+    this.reset();
+    return true;
+  }
+}

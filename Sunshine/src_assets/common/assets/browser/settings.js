@@ -245,6 +245,37 @@ export function lastFit() {
   }
 }
 
+const DIRECT = 'viple.direct';
+const DIRECT_DAYS = RATE_DAYS; // 跟線路能力一樣記七天；太久沒用就再從畫布試一次
+
+/** 這台裝置的畫布畫不動，記下以後直接用 <video> 播；寫不進去就下次再量 */
+export function rememberDirect(now = Date.now()) {
+  try {
+    localStorage.setItem(DIRECT, JSON.stringify({ on: true, at: now }));
+  } catch {
+    // 存不了就每次開始時再量一次
+  }
+}
+
+/** 使用者或硬體換了、直接播失敗：忘掉，重新從畫布判斷 */
+export function forgetDirect() {
+  try {
+    localStorage.removeItem(DIRECT);
+  } catch {
+    // 同上
+  }
+}
+
+/** 這台裝置上次畫布畫不動、改成直接播，而且還沒過期 */
+export function directPreferred(now = Date.now()) {
+  try {
+    const r = JSON.parse(localStorage.getItem(DIRECT));
+    return !!r && r.on === true && Number.isFinite(r.at) && now - r.at >= 0 && now - r.at < DIRECT_DAYS * 864e5;
+  } catch {
+    return false;
+  }
+}
+
 /** 上次這條線路撐得住多少，下次從附近開始；太舊的不算。直連常是經過入口的好幾倍，分開記（§REVIEW-1224 P10-6） */
 export function lastRate(direct = false) {
   try {
