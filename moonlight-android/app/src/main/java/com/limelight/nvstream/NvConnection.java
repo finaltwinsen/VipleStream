@@ -589,6 +589,13 @@ public class NvConnection {
         }
         // §LAT-2D：host 收不收累計位移的相對滑鼠封包
         context.serverVipleStreamInput = h.getVipleStreamInput(serverInfo);
+        String inputOff = HostInputPolicy.turnedOff(context.serverVipleStreamInput,
+                appContext.getString(R.string.conn_host_input_mouse), appContext.getString(R.string.conn_host_input_keyboard),
+                appContext.getString(R.string.conn_host_input_gamepad), appContext.getString(R.string.conn_host_input_separator));
+        if (!inputOff.isEmpty()) {
+            LimeLog.warning("[VIPLE-INPUT] turned off in the host's settings (VipleStreamInput=" + context.serverVipleStreamInput + ")");
+            context.connListener.displayTransientMessage(appContext.getString(R.string.conn_host_input_off, inputOff));
+        }
 
         // May be missing for older servers
         context.serverGfeVersion = h.getGfeVersion(serverInfo);

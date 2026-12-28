@@ -3964,6 +3964,7 @@ bool Session::validateLaunch(SDL_Window* testWindow)
     int hostCodecModes = 0;
     int hostVrCaps = 0;
     int hostMaxLumaPixelsHevc = 0;
+    int hostInputCaps = 0;
     bool hostIsNvidia = false;
     {
         QReadLocker computerLock(&m_Computer->lock);
@@ -3975,10 +3976,29 @@ bool Session::validateLaunch(SDL_Window* testWindow)
         hostVrCaps = m_Computer->vipleStreamVr;
         hostMaxLumaPixelsHevc = m_Computer->maxLumaPixelsHEVC;
         hostIsNvidia = m_Computer->isNvidiaServerSoftware;
+        hostInputCaps = m_Computer->vipleStreamInput;
     }
     if (!hostSupported) {
         emit displayLaunchError(tr("The version of GeForce Experience on %1 is not supported by this build of Moonlight. You must update Moonlight to stream from %1.").arg(hostName));
         return false;
+    }
+
+    // §INPUT-OFF：主機設定關掉的輸入，封包送過去也不執行，在這一端看起來像滑鼠或鍵盤壞了。位元的意思見 server 的
+    // nvhttp.cpp（舊主機沒有這幾個位元）。VR 遊戲不靠這幾種輸入，不提
+    if (!m_XrPcvr) {
+        QStringList off;
+        if (hostInputCaps & 4) {
+            off << tr("mouse and touch");
+        }
+        if (hostInputCaps & 2) {
+            off << tr("keyboard");
+        }
+        if (hostInputCaps & 8) {
+            off << tr("gamepad");
+        }
+        if (!off.isEmpty()) {
+            emitLaunchWarning(tr("Turned off in the host's settings: %1. It does nothing in this stream.").arg(off.join(tr(", ", "between items in a list"))));
+        }
     }
 
     // §SF-ABSMOUSE：Steam Frame 上絕對滑鼠是預設值（SteamVR 雷射給的是絕對位置），不是使用者特意選的，不警告

@@ -1988,6 +1988,32 @@ Streaming still works, but new features need the host to be updated. On the host
         <translation>您選取啟動遠端桌面游標模式可能會導致遊戲出現問題。</translation>
     </message>
     <message>
+        <location filename="../streaming/session.cpp" line="3983"/>
+        <source>mouse and touch</source>
+        <translation>滑鼠與觸控</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="3983"/>
+        <source>keyboard</source>
+        <translation>鍵盤</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="3983"/>
+        <source>gamepad</source>
+        <translation>手把</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="3983"/>
+        <source>, </source>
+        <comment>between items in a list</comment>
+        <translation>、</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="3983"/>
+        <source>Turned off in the host&apos;s settings: %1. It does nothing in this stream.</source>
+        <translation>主機的設定關掉了%1，這一場不會有作用。</translation>
+    </message>
+    <message>
         <location filename="../streaming/session.cpp" line="3763"/>
         <source>Your settings selection to force software decoding may cause poor streaming performance.</source>
         <translation>您選取強制軟體解碼的設定可能會導致串流媒體效能不佳。</translation>

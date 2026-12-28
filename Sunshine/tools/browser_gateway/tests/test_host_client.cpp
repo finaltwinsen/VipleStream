@@ -52,6 +52,10 @@ int main() {
   CHECK(info && info->display_w == 0 && !info->soft_encoder);
   const auto screen = parse_server_info(xml(ok_status, "<hostname>PC</hostname><DisplayMode><Width>1920</Width><Height>1080</Height><RefreshRate>30</RefreshRate></DisplayMode><DisplayMode><Width>1920</Width><Height>1080</Height><RefreshRate>60</RefreshRate></DisplayMode><SoftwareEncoder>1</SoftwareEncoder>"));
   CHECK(screen && screen->display_w == 1920 && screen->display_h == 1080 && screen->display_hz == 60 && screen->soft_encoder);
+  const auto normal = parse_server_info(xml(ok_status, "<hostname>PC</hostname><VipleStreamInput>1</VipleStreamInput>"));
+  CHECK(normal && !normal->keys_off && !normal->mouse_off && !normal->pad_off);
+  const auto muted = parse_server_info(xml(ok_status, "<hostname>PC</hostname><VipleStreamInput>13</VipleStreamInput>"));
+  CHECK(muted && !muted->keys_off && muted->mouse_off && muted->pad_off);
   CHECK(!parse_server_info(""));
   CHECK(!parse_server_info("<root"));
   CHECK(!parse_server_info(xml(R"(status_code="401")", "")));

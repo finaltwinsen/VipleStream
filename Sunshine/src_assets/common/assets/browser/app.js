@@ -304,13 +304,15 @@ async function launch(app) {
   if (launching || stream) return;
   launching = true;
   wakeAudio(); // 還在使用者點擊的手勢裡：把清單頁先建好的 AudioContext 叫起來
-  const go = await notice() && !outdated(await api.me(2000).catch(() => ({})), app);
+  const seen = await notice();
+  const me = seen ? await api.me(2000).catch(() => ({})) : {};
+  const go = seen && !outdated(me, app);
   launching = false;
   if (!go) {
     suspendAudio();
     return;
   }
-  stream = new StreamView(app);
+  stream = new StreamView(app, me.host?.off);
   await stream.start();
 }
 
@@ -320,6 +322,9 @@ const combo = (k) => `Ctrl+${APPLE ? 'Option' : 'Alt'}+Shift+${k}`;
 const DESKTOP = /desktop|桌面/i; // 主機預設的桌面項目，不是遊戲
 /** 補幀停用的原因 → 說明 */
 const BLEND_WHY = { slow: 'blendSlow', gl: 'blendGl', data: 'blendData' };
+
+/** /api/me 的 host.off → 說明 */
+const OFF_LABEL = { mouse: 'offMouse', keys: 'offKeys', pad: 'offPad' };
 
 /** 轉場時隨機顯示一條操作說明；怎麼結束的機會加倍 */
 function pickTip() {
@@ -332,8 +337,9 @@ function pickTip() {
 }
 
 class StreamView {
-  constructor(app) {
+  constructor(app, off) {
     this.app = app;
+    this.off = Array.isArray(off) ? off.filter((k) => OFF_LABEL[k]) : []; // 主機設定關掉的輸入，有畫面時提醒一次
     this.vw = 1280;
     this.vh = 720;
     this.gate = new InputGate({ send: (b, mv) => this.session.input(b, mv), release: () => this.input.releaseAll() });
@@ -538,7 +544,10 @@ class StreamView {
     if (on) {
       this.hadPicture = true;
       // 接通得快時那一條只閃一下：同一條再留幾秒
-      if (this.tip && performance.now() - this.tipAt < TIP_READ_MS) toast(`${t('tip')} ${this.tip}`, TIP_READ_MS);
+      if (this.off.length) {
+        toast(t('inputOff', { list: this.off.map((k) => t(OFF_LABEL[k])).join(t('listSep')) }), 8000);
+        this.off = [];
+      } else if (this.tip && performance.now() - this.tipAt < TIP_READ_MS) toast(`${t('tip')} ${this.tip}`, TIP_READ_MS);
       this.tip = null; // 下次轉場換一條
       this.cover.hidden = true;
     } else this.setStage('stConnecting');

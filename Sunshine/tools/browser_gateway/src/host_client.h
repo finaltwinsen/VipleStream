@@ -30,6 +30,9 @@ namespace gw {
     int display_h {};
     int display_hz {};
     bool soft_encoder {};  ///< 只能用處理器編碼
+    bool keys_off {};  ///< 主機設定關掉了鍵盤：封包照收但不執行
+    bool mouse_off {};  ///< 滑鼠與觸控
+    bool pad_off {};  ///< 手把
   };
 
   struct app_t {

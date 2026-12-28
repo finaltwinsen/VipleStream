@@ -3037,6 +3037,14 @@ namespace input {
     }
 #endif
 
+    // §INPUT-OFF：設定關掉的輸入，封包照收、照計數，但不執行。不記這一行的話，看 log 會以為是送到了卻沒反應
+    if (!config::input.mouse || !config::input.keyboard || !config::input.controller) {
+      BOOST_LOG(info) << "[VIPLE-INPUT] turned off in the settings, so ignored in this session:"sv
+                      << (config::input.mouse ? ""sv : " mouse, touch and pen;"sv)
+                      << (config::input.keyboard ? ""sv : " keyboard;"sv)
+                      << (config::input.controller ? ""sv : " gamepad;"sv);
+    }
+
     // Workaround to ensure new frames will be captured when a client connects
     task_pool.pushDelayed([]() {
       platf::move_mouse(platf_input, 1, 1);

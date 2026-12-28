@@ -63,6 +63,10 @@ namespace gw {
     s.has_owner = !root->get("SessionOwnerUuid", "").empty();
     s.owned = root->get("SessionOwnedByCaller", 0) == 1;
     s.soft_encoder = root->get("SoftwareEncoder", 0) == 1;
+    const int input = root->get("VipleStreamInput", 0);  // 位元的意思見 server 的 nvhttp.cpp（§INPUT-OFF）
+    s.keys_off = (input & 2) != 0;
+    s.mouse_off = (input & 4) != 0;
+    s.pad_off = (input & 8) != 0;
     for (const auto &[tag, node] : *root) {  // 同一台主機可能列好幾個：取最大的，一樣大取更新最快的
       if (tag != "DisplayMode") {
         continue;
