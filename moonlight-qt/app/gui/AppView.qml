@@ -960,6 +960,8 @@ CenteredGridView {
                 text: model.videoShortcut === true ? qsTr("Video") : model.name
                 delay: 1000
                 timeout: 5000
+                // 放在這一格裡面的下緣；預設在格子上方，第一排的提示會蓋住過濾列的分頁
+                y: appIcon.height - height - 8
                 visible: (appIcon.parent.hovered || appIcon.parent.highlighted) && (!appNameText || appNameText.truncated)
                 width: Math.min(implicitWidth, 400 + leftPadding + rightPadding)
                 Component.onCompleted: {
