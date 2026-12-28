@@ -15,6 +15,7 @@ let restartTimer = 0;
 let hidden = false; // 分頁在背景
 let wake = { until: 0, decoded: 0 }; // 剛回到前景：解碼器還沒重新開始
 let direct = false; // 畫面由頁面的 <video> 直接播（WebRTC 影像軌），worker 不解碼也不畫圖
+let mse = false; // 直接播改走 MediaSource：WebSocket 的編碼影格轉傳頁面，不進解碼器
 let directOn = false; // 這次連線的 <video> 已經出現過畫面
 let directFrames = 0; // 頁面回報 <video> 顯示過的張數（累計；fb 用差額）
 let directLast = 0;
@@ -84,6 +85,12 @@ const video = new VideoPipe({
   onNoRtpTime: () => post({ k: 'noRtpTime' }),
   onFatal: (codec) => post({ k: 'fatal', codec }),
   onEvent: event,
+  // 一整包（含 16 位元組標頭）直接 transfer 給頁面，不複製：頁面自己拆標頭，subarray 就是編碼資料
+  onEncoded: (_f, buf, config) => {
+    if (!mse) return;
+    const whole = buf.byteOffset === 0 && buf.byteLength === buf.buffer.byteLength ? buf.buffer : buf.slice().buffer;
+    post({ k: 'mseFrame', b: whole, config }, [whole]);
+  },
 });
 
 function openLink(url) {
@@ -113,7 +120,7 @@ function openLink(url) {
       const u = new Uint8Array(b);
       const type = u[0];
       if (type === 1) {
-        if (!direct) video.packet(u);
+        if (!direct || mse) video.packet(u);
       } else if (type === 2 || type === 4) audio.packet(b);
     },
     onState: (s) => {
@@ -207,7 +214,7 @@ setInterval(() => {
       loss: rtc ? rtc.loss : 0,
       rtt: Math.round(rtc && rtc.rtt ? rtc.rtt : link.rtt),
       jb: 0,
-      via: directOn ? 'rtc' : 'ws',
+      via: mse ? (directOn ? 'mse' : 'ws') : directOn ? 'rtc' : 'ws',
     };
     directLast = directFrames;
   } else {
@@ -277,7 +284,7 @@ setInterval(() => {
         const ds = directSum.secs;
         const avg = (k) => directSum[k] / ds;
         // 閘道只留前 400 個字（util.cpp 的 clean_note）；直接播沒有 worker 畫圖，畫一張的時間記 0
-        note(`display=direct shown=${avg('fps').toFixed(1)}fps decoded=${avg('decoded').toFixed(1)} missed=0 empty=0 dropped=${Math.round(directSum.dropped)} undecoded=${Math.round(directSum.undecoded)} stalls=${Math.round(directSum.stalls)} target=${Math.round(avg('target'))} late=0 hz=${Math.round(1000 / video.refresh)} via=rtc mv=none`
+        note(`display=direct${mse ? ' direct=mse' : ''} shown=${avg('fps').toFixed(1)}fps decoded=${avg('decoded').toFixed(1)} missed=0 empty=0 dropped=${Math.round(directSum.dropped)} undecoded=${Math.round(directSum.undecoded)} stalls=${Math.round(directSum.stalls)} target=${Math.round(avg('target'))} late=0 hz=${Math.round(1000 / video.refresh)} via=${mse ? 'mse' : 'rtc'} mv=none`
           + ` loss=${net.lost > 0 ? Math.round((net.lost * 1000) / (net.got + net.lost)) : 0} jb=${net.emitted ? Math.round(net.waited / net.emitted) : 0} rtt=${Math.round(rtc?.rtt || link.rtt)} decode=${avg('decodeMs').toFixed(1)} turns=0 work=${avg('drawMs').toFixed(1)}+${Math.round(directSum.drawMax)} size=${Math.floor(directSize / 65536)}x${directSize % 65536}`
           + ` audio=${Math.round(audio.info.level)} atarget=${Math.round(audio.info.target)} underruns=${audio.info.underruns} alost=${audio.info.lost}`);
       }
@@ -300,11 +307,12 @@ self.onmessage = (ev) => {
   switch (d.k) {
     case 'init':
       direct = !!d.direct;
+      mse = d.directKind === 'mse';
       directOn = false;
       directFrames = directLast = 0;
       directSize = directBytes = 0;
       clearDirectSum();
-      if (direct) video.enterDirect();
+      if (direct) { video.enterDirect(); video.tapEncoded = mse; }
       else video.attach(d.canvas, !!d.start.motion);
       if (d.audioPort) audio.setPort(d.audioPort);
       start = d.start;
@@ -352,7 +360,7 @@ self.onmessage = (ev) => {
     case 'hidden':
       if (hidden && !d.on) wake = { until: performance.now() + WAKE_MS, decoded: video.count.decoded };
       hidden = d.on;
-      if (!direct) video.setHidden(d.on);
+      if (!direct || mse) video.setHidden(d.on);
       break;
     case 'pace':
       video.pace(d.at - performance.timeOrigin);
@@ -360,19 +368,23 @@ self.onmessage = (ev) => {
     case 'retry':
       link?.retryNow();
       break;
+    case 'idr':
+      link?.json({ t: 'idr' });
+      break;
     case 'restart': {
       // 換設定：照協定先正常離開，再用新參數開始。舊的先送完 stop 才連新的，
       // 不然閘道會看到同一個裝置同時有兩個場次。
       const url = link.url;
       link.stop({ t: 'stop', quit: false });
       direct = !!d.direct;
+      mse = d.directKind === 'mse';
       directOn = false;
       directFrames = directLast = 0;
       directSize = directBytes = 0;
       clearDirectSum();
       lastDecoded = video.count.decoded;
       lastDropped = video.count.dropped;
-      if (direct) video.enterDirect();
+      if (direct) { video.enterDirect(); video.tapEncoded = mse; }
       else if (d.canvas) video.attach(d.canvas, !!d.start.motion);
       start = d.start;
       clearTimeout(restartTimer);
@@ -396,7 +408,9 @@ self.onmessage = (ev) => {
             pictured = true;
           }
         }
-        video.directFrame();
+        // MediaSource 時不能叫 directFrame：它會把來源標成 rtc，後面的 WebSocket 影格就被當成舊路丟掉
+        if (mse) video.shownAt = performance.now();
+        else video.directFrame();
       }
       break;
     }
@@ -425,7 +439,7 @@ self.onmessage = (ev) => {
         wsKbps,
         decodeMs: ds.decodeMs || 0,
         accel: 0,
-        source: 'rtc',
+        source: ds.source === 'mse' ? 'mse' : 'rtc',
         direct: true,
         rtt: link ? link.rtt : 0,
         audio: audio.info,

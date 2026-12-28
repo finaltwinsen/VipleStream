@@ -167,7 +167,8 @@ export function slowBacklog(elapsedMs, decoded, gapMs, fps) {
 
 export class VideoPipe {
   /** @param {{requestKey: () => void, onFirst: (via: string) => void, onSize: (w: number, h: number) => void, onCanvasLost: () => void,
-   *           onBlendOff: (why: 'gl' | 'slow' | 'data') => void, onNoRtpTime: () => void, onFatal: (codec: string) => void, onEvent: (e: string) => void}} cb */
+   *           onBlendOff: (why: 'gl' | 'slow' | 'data') => void, onNoRtpTime: () => void, onFatal: (codec: string) => void, onEvent: (e: string) => void,
+   *           onEncoded?: (f: object, buf: Uint8Array, config: object | null) => void}} cb */
   constructor(cb) {
     this.cb = cb;
     this.canvas = null;
@@ -232,6 +233,7 @@ export class VideoPipe {
     this.chunkInit = { type: 'delta', timestamp: 0, data: null };
     this.rafPending = false; // 已經向瀏覽器要了下一次螢幕更新
     this.pacedAt = -1e9; // 上一次由頁面送來的節拍（見 pace()）
+    this.tapEncoded = false; // 只走 WebSocket 直接播：編碼影格從 packet() 接出去給頁面的 MediaSource，不在這裡解碼
     this.onTick = (t) => {
       this.rafPending = false;
       if (!this.drawPending) return;
@@ -430,6 +432,15 @@ export class VideoPipe {
       this.count.dropped++;
       if (this.slowDecode) this.#undecoded(); // 因為解不完才在等關鍵幀，這些也是來不及解的
       this.#askKey(now);
+      return;
+    }
+
+    // MediaSource 直接播（只有 WebSocket 時才開）：worker 與直接實例都從這裡拿同一張編碼影格，
+    // 不經過 VideoDecoder。data 是 buf 的 subarray，下一包進來就換掉了，呼叫端要馬上用（轉傳整包）；
+    // 補幀開著時不會開（session.js 決定），所以不用在這裡切掉尾端的向量。
+    if (this.tapEncoded) {
+      if (p.key) this.needKey = this.slowDecode = false;
+      this.cb.onEncoded?.({ key: p.key, frame: p.frame, ptsUs: p.ptsUs, sendMs: p.sendMs, data: p.data }, buf instanceof Uint8Array ? buf : new Uint8Array(buf), this.config && { ...this.config });
       return;
     }
 
@@ -995,6 +1006,7 @@ export class VideoPipe {
 
   /** 改用頁面的 <video> 直接播：不再從 worker 解碼或畫圖，畫布上最後一張留著當切換前的畫面 */
   enterDirect() {
+    this.tapEncoded = false;
     this.generation++;
     this.reader?.cancel().catch(() => {});
     this.reader = null;
