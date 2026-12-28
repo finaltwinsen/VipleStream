@@ -100,6 +100,47 @@ test('聲音跟著畫面的落後走，扣掉喇叭自己的延遲', () => {
   assert.equal(rules.soundHold(5000, 0), 1000);
 });
 
+test('有資料、播放位置卻不動：馬上要關鍵幀，後面有緩衝就跳過去', () => {
+  assert.equal(rules.decoderStuck(300, 1, 0.3), false);
+  assert.equal(rules.decoderStuck(400, 0.2, 0.3), false, '見底不是卡住');
+  assert.equal(rules.decoderStuck(400, 0.6, 0.3), true);
+  assert.equal(rules.stuckTarget([9, 10.2], 10, 10.4, 0.33), null, '後面緩衝還不夠');
+  assert.equal(rules.stuckTarget([9, 10.2, 10.5], 10, 10.9, 0.33), 10.5);
+  assert.equal(rules.stuckTarget([9], 10, 11, 0.33), null);
+  const env = makeCompatEnv({ mse: true, touch: true });
+  env.load();
+  env.find('.poster')[0].click();
+  const ws = env.sockets[0];
+  ws.readyState = 1;
+  ws.onopen();
+  ws.onmessage({ data: JSON.stringify({ t: 'video', w: 1280, h: 720, fps: 30, codec: 'avc1.4d402a' }) });
+  ws.onmessage({ data: makeVideoPacket(0, 0, true) });
+  const player = env.sandbox.vipleCompat.player;
+  const video = env.find('video')[0];
+  let end = 10.5;
+  Object.assign(video, { readyState: 3, videoWidth: 1280, videoHeight: 720, currentTime: 10, paused: false });
+  video.buffered = { length: 1, start: () => 0, end: () => end };
+  player.counts = () => ({ dec: 100, drop: 0 });
+  player.started = true;
+  player.keep = player.keepFloor = 0.333;
+  player.keys = [8];
+  player.was = 9.9;
+  const asks = () => ws.sent.filter((m) => /"idr"/.test(String(m))).length;
+  const step = (ms, grow) => { env.advance(ms); end += grow; const at = env.now(); player.arriveTimes = Array.from({ length: 30 }, (_, i) => at - 967 + i * 32); video.currentTime = video.currentTime; player.chase(); };
+  player.chase();
+  player.keyAskAt = -1e9;
+  const before = asks();
+  step(200, 0.1);
+  assert.equal(video.currentTime, 10);
+  step(200, 0.2);
+  assert.ok(asks() > before, '要關鍵幀');
+  player.keys.push(10.8);
+  step(100, 0.1);
+  assert.equal(video.currentTime, 10, '後面還不夠');
+  step(300, 0.3);
+  assert.equal(video.currentTime, 10.8);
+});
+
 test('解出來幾乎全丟掉時停一下讓解碼器超前，之後自己恢復播放且不再高倍速追', () => {
   assert.equal(rules.lateBurst(5, 5), false);
   assert.equal(rules.lateBurst(8, 8), true);

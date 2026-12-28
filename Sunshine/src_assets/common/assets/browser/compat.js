@@ -30,6 +30,7 @@
   var HOLD_MS = 300; // 停這麼久讓解碼器跑到播放位置前面
   var HOLD_GAP_MS = 1500;
   var RATE_CAP_MS = 60000; // 追趕時發生過，這段時間不再放快超過 1.05
+  var STUCK_MS = 350; // 有資料、播放位置卻這麼久沒動：解碼器被瀏覽器清空了，直接跳到新的關鍵幀
   var SEEK_WAIT_MS = 2000; // 跳過去之後最多等這麼久，等到畫面恢復前不再跳
   var JUMP_WINDOW_MS = 10000;
   var RTC_WAIT_FIT_MS = 10000; // WebRTC 接通到接手之間，MSE 這條最多這麼久不判斷跟不跟得上
@@ -115,6 +116,19 @@
   function seekState(seeking, newFrames, elapsedMs) {
     if (!seeking && newFrames > 0) return 'done';
     return elapsedMs < SEEK_WAIT_MS ? 'wait' : '';
+  }
+  /**
+   * 資料一時沒接上時，Firefox 會把解碼器排空，之後從上一個關鍵幀重新解起，弱裝置追不上，畫面停一秒多。
+   * 緩衝夠、播放位置卻不動就是這樣，不必等落後到要跳的程度
+   */
+  function decoderStuck(stillMs, lag, need) { return stillMs >= STUCK_MS && lag >= need; }
+  /** 停住時跳去哪：播放位置之後、後面已經有 need 秒的最新關鍵幀；沒有回 null（先要一張） */
+  function stuckTarget(keys, current, end, need) {
+    var best = null;
+    for (var i = 0; i < keys.length; i++) {
+      if (keys[i] > current && end - keys[i] >= need && (best === null || keys[i] > best)) best = keys[i];
+    }
+    return best;
   }
   /** 關鍵幀剛到、後面還沒有緩衝時先不跳：跳過去解碼器馬上又沒東西可解，會一直停 */
   function seekReady(seek, target, end, keep) { return seek <= target || end - seek >= keep; }
@@ -1809,6 +1823,7 @@
     this.jumps = []; // 最近跳過的時間
     this.firstPacketAt = 0; // 第一張影像封包到達的時間（第一張畫面救援的起點）
     this.seekAt = 0; // 跳過去的時間；0＝沒有在等
+    this.movedAt = now(); // 播放位置上次有動的時間
     this.holdAt = -1e9; // 上次為了讓解碼器超前而停下來的時間
     this.lateAt = 0;
     this.lateBase = null;
@@ -2150,6 +2165,7 @@
       this.keepAt = at;
       this.dry = true;
     }
+    if (v.currentTime !== this.was || v.paused || !this.started) this.movedAt = at;
     this.was = v.currentTime;
     var liveRate = arrivalsSince(this.arriveTimes, at, STALL_RATE_MS) * 1000 / STALL_RATE_MS;
     var liveFps = this.config && this.config.fps ? this.config.fps : 0;
@@ -2165,7 +2181,22 @@
     }
     var far = !seekWait && (this.started || this.rescued) && shouldJump(lag, this.keep, this.fps)
       && (!this.started || shouldJumpLive(lag, this.keep, liveRate, liveFps));
-    if ((v.currentTime < from && !seekWait) || far) {
+    var need = keepMin(this.fps);
+    var stuck = !far && !seekWait && !v.seeking && !document.hidden && v.currentTime >= from
+      && decoderStuck(at - this.movedAt, lag, need) && !sparseLive(this.arriveTimes, at, liveFps);
+    if (stuck) {
+      var sk = stuckTarget(this.keys, v.currentTime, end, need);
+      if (sk === null) {
+        if (!(this.keys.length && this.keys[this.keys.length - 1] > v.currentTime)) this.requestKey(at);
+      } else {
+        this.cb.note('compat stuck ms=' + Math.round(at - this.movedAt) + ' lag=' + Math.round(lag * 1000));
+        this.jumps.push(at);
+        trimJumps(this.jumps, at);
+        this.dryAt = this.seekAt = this.movedAt = at;
+        this.seekDec = this.counts().dec;
+        v.currentTime = sk;
+      }
+    } else if ((v.currentTime < from && !seekWait) || far) {
       var target = Math.max(from, end - this.keep);
       var seek = jumpTarget(this.keys, target, JUMP_KEY_MS / 1000);
       if (seek !== null && v.currentTime >= from && !seekReady(seek, target, end, this.keep)) {
@@ -4322,7 +4353,7 @@
   }
 
   window.vipleCompatRules = {
-    soundHold: soundHold, lateBurst: lateBurst, seekReady: seekReady, seekState: seekState, chaseRate: chaseRate, countStep: countStep, dropWindow: dropWindow,
+    soundHold: soundHold, decoderStuck: decoderStuck, stuckTarget: stuckTarget, lateBurst: lateBurst, seekReady: seekReady, seekState: seekState, chaseRate: chaseRate, countStep: countStep, dropWindow: dropWindow,
     compatDefaultHeight: compatDefaultHeight,
     shouldJump: shouldJump, trimJumps: trimJumps, fpsLowerReason: fpsLowerReason, fpsBehind: fpsBehind, fitStep: fitStep, rtcFitCounts: rtcFitCounts,
     raiseKeep: raiseKeep, keepMin: keepMin, keepMax: keepMax,
