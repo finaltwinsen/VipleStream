@@ -74,17 +74,17 @@ test('第一張畫面就緒（readyState 至少 2、有影片大小）才顯示�
   assert.equal(rules.firstPicture(4, 720), true);
 });
 
-test('跳轉沒丟張只加 keep 不算播不動；真的掉張或顯示追不上才降', () => {
+test('緩衝加到上限還一直跳、真的掉張、或顯示追不上才降', () => {
   const jumps = [1000, 4000, 8000];
   assert.equal(rules.fpsLowerReason(60, [1000, 4000], 8000, 0, 0), '');
-  assert.equal(rules.fpsLowerReason(60, jumps, 8000, 0, 0), '', 'shown 接近 recv 的跳轉不算播不動');
+  assert.equal(rules.fpsLowerReason(60, jumps, 8000, 0, 0), 'jumps', '記進來的都是緩衝已經加到上限的跳轉');
   assert.equal(rules.fpsLowerReason(60, jumps.slice(), 18001, 0, 0), ''); // 最早那次已經超過十秒
-  assert.equal(rules.fpsLowerReason(30, jumps, 8000, 0, 0), '', '30 張跳轉也不降');
+  assert.equal(rules.fpsLowerReason(30, jumps, 8000, 0, 0), 'jumps');
   assert.equal(rules.fpsLowerReason(20, jumps, 8000, 0, 0), '', '已經 20 張就不再降');
   assert.equal(rules.fpsLowerReason(60, [], 8000, 200, 40), '');
   assert.equal(rules.fpsLowerReason(60, [], 8000, 200, 41), 'drops');
-  assert.equal(rules.fpsLowerReason(60, jumps, 8000, 200, 41), 'drops', '真的掉張才降');
-  assert.equal(rules.fpsLowerReason(60, jumps, 8000, 0, 0, { ms: 4000, recv: 240, shown: 100 }), 'slow', '顯示追不上收到的張數才降');
+  assert.equal(rules.fpsLowerReason(60, [], 8000, 200, 41), 'drops', '真的掉張才降');
+  assert.equal(rules.fpsLowerReason(60, [], 8000, 0, 0, { ms: 4000, recv: 240, shown: 100 }), 'slow', '顯示追不上收到的張數才降');
   assert.equal(rules.fpsLowerReason(60, [], 8000, 10, 8), '', '開場只有幾張時不看比例');
   assert.equal(rules.fpsLowerReason(60, [], 8000, 0, 5), '');
   assert.equal(rules.jumpKeeps(25, 25), true);

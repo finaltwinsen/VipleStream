@@ -19,6 +19,8 @@
   var LAG_FAST = 0.13; // 比上面多出這麼多就放快一點追上
   var JUMP_EXTRA = 0.25; // 最新影像比播放位置多出 keep + 這麼多秒就跳過去
   var JUMP_WINDOW_MS = 10000;
+  var RTC_WAIT_FIT_MS = 10000; // WebRTC 接通到接手之間，MSE 這條最多這麼久不判斷跟不跟得上
+  var JUMP_LIMIT = 3; // 緩衝已經加到上限，還在這段時間裡跳這麼多次就是真的跟不上
   var FIRST_FRAME_MS = 3000; // 收到封包後第一張這麼久還不出來就救援：再要一張關鍵幀，不等 GOP 的 20 秒
   var JUMP_KEY_MS = 1500; // 跳過去時只接受這麼近的關鍵幀，太遠就等新的
   var KEY_ASK_MS = 2000; // 連續要關鍵幀至少隔這麼久
@@ -119,10 +121,11 @@
     return sample.ms >= FPS_BEHIND_MS && sample.recv >= FPS_BEHIND_MIN_RECV
       && sample.shown < sample.recv * (1 - DROP_RATIO);
   }
-  /** 真的掉張（drops）或顯示追不上收到的張數（slow）才降；跳轉本身不算，沒有丟張時外面只把 keep 加高 */
+  /** 真的掉張（drops）、顯示追不上收到的張數（slow）、或緩衝加到上限還一直跳（jumps）才降；還能加緩衝的跳轉不會記進 jumps */
   function fpsLowerReason(fps, jumps, at, frames, dropped, sample) {
     if (fps <= 20) return '';
     trimJumps(jumps, at);
+    if (jumps.length >= JUMP_LIMIT) return 'jumps';
     if (frames >= DROP_MIN_FRAMES && dropped > frames * DROP_RATIO) return 'drops';
     if (fpsBehind(sample)) return 'slow';
     return '';
@@ -1602,8 +1605,9 @@
     this.lastPts = null;
     this.seq = 0;
     this.keys = []; // 關鍵幀在時間軸上的位置（秒）
-    this.jumps = []; // 最近跳過的時間（只留給紀錄與測試；跳轉本身不算播不動）
+    this.jumps = []; // 緩衝已經加到上限時，最近跳過的時間
     this.firstPacketAt = 0; // 第一張影像封包到達的時間（第一張畫面救援的起點）
+    this.rescued = false; // 已經為第一張要過新的關鍵幀，等著跳過去
     this.gopAt = now();
     this.gopBytes = 0;
     this.lastDisp = null;
@@ -1857,8 +1861,9 @@
     var b = v.buffered;
     var at = now();
     // 第一張還沒出來之前落後不算：解碼器還在起步，每次跳都要重來（見 cb9ae8976）。
-    // 滿 3 秒仍沒有畫面就改要一張新的關鍵幀，不跳、不重建，等新的關鍵幀到了再從那裡起播。
+    // 滿 3 秒仍沒有畫面就要一張新的關鍵幀，到了就跳到那裡起播；跳一次之後再給它 3 秒。
     if (!this.started && firstFrameRescue(false, this.recv, this.firstPacketAt ? at - this.firstPacketAt : -1, at - this.keyAskAt)) {
+      this.rescued = true;
       if (this.requestKey(at)) this.cb.note('compat first rescue key recv=' + this.recv + ' wait=' + Math.round(at - this.firstPacketAt));
     }
     if (!this.sb || !b.length) return;
@@ -1880,23 +1885,28 @@
       this.dry = true;
     }
     this.was = v.currentTime;
-    var far = this.started && shouldJump(lag, this.keep);
+    var far = (this.started || this.rescued) && shouldJump(lag, this.keep);
     if (v.currentTime < from || far) {
       var target = Math.max(from, end - this.keep);
       var seek = jumpTarget(this.keys, target, JUMP_KEY_MS);
       if (seek === null) {
         this.requestKey(at); // 附近沒有關鍵幀：先要一張，等它到了再跳
       } else {
+        if (!this.started) {
+          this.rescued = false;
+          if (far) this.firstPacketAt = at;
+        }
         if (far && this.started) {
-          this.jumps.push(at);
-          trimJumps(this.jumps, at);
           // 沒有丟張的跳轉只是解碼管線較長：先把 keep 往上加，不記成播不動
           var cnt = this.counts();
           var k = jumpKeep(this.keep, cnt.dec, Math.max(0, cnt.dec - cnt.drop));
           if (k !== this.keep) {
             this.keep = k;
             this.keepAt = at;
-            this.cb.note('compat keep ' + Math.round(k * 1000) + ' jump recv=' + cnt.dec + ' shown=' + Math.max(0, cnt.dec - cnt.drop));
+            this.cb.note('compat keep ' + Math.round(k * 1000) + ' jump dec=' + cnt.dec + ' drop=' + cnt.drop);
+          } else {
+            this.jumps.push(at); // 緩衝加到上限（或真的掉張）還在跳
+            trimJumps(this.jumps, at);
           }
         }
         this.dryAt = at; // 跳過去本身也會停一下，不算見底
@@ -3238,8 +3248,8 @@
       }
       fitSeenAt = at;
       var pathOk = via === 'rtc' || (via === 'ws' && !rtcOnGateway);
-      // WebRTC 已接通、還沒接手時先不降 MSE：跳轉或開場的短暫落後不算，接手後由直連那條重新量
-      if (!pathOk || (via === 'ws' && rtc.attached && !rtc.active)) {
+      // WebRTC 已接通、還沒接手時先不降 MSE：跳轉或開場的短暫落後不算，接手後由直連那條重新量；一直沒接手就照常判斷
+      if (!pathOk || (via === 'ws' && rtc.attached && !rtc.active && at - rtc.attachAt < RTC_WAIT_FIT_MS)) {
         fitState = null;
         fitHealthy = false;
         return;
@@ -3301,6 +3311,7 @@
       player.ack = null;
       player.jumps = [];
       player.firstPacketAt = 0;
+      player.rescued = false;
       last = { dec: 0, drop: 0 };
       mseFrames = 0;
       mseDropped = 0;
@@ -3390,6 +3401,7 @@
       player.frame = undefined;
       player.ack = null;
       player.firstPacketAt = 0;
+      player.rescued = false;
       last = { dec: 0, drop: 0 };
       resetFitWindow();
       stableMs = 0;
