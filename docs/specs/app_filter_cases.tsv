@@ -1,0 +1,73 @@
+# 三個平台共用的過濾測試資料，規則見 app_filter.md。欄位以 tab 分隔；<e>＝空字串。現在時間固定 1800000000。
+# norm	輸入	正規化結果
+norm	Assassin's Creed® Shadows	assassins creed shadows
+norm	Pokémon™	pokemon
+norm	ＤＯＯＭ　Eternal	doom eternal
+norm	Half-Life: Alyx	half life alyx
+norm	  A   B 	a b
+norm	…!?·	<e>
+norm	《法師之塔》	法師之塔
+norm	ΟΔΥΣΣΕΥΣ	οδυσσευσ
+norm	İstanbul	istanbul
+norm	NieR:Automata™	nier automata
+norm	Tom Clancy’s Rainbow Six® Siege	tom clancys rainbow six siege
+norm	Ⅱ	ii
+norm	A​B	ab
+norm	Ōkami – HD	okami hd
+# match	搜尋字	名稱	要不要出現
+match	pokemon	Pokémon™	1
+match	POKÉMON	pokemon	1
+match	doom	ＤＯＯＭ	1
+match	assassins creed	Assassin's Creed® Shadows	1
+match	assassin's	Assassins Creed	1
+match	2 portal	Portal 2	1
+match	portal 3	Portal 2	0
+match	法師	《法師之塔》	1
+match	halflife	Half-Life: Alyx	1
+match	half life	Half-Life: Alyx	1
+match	half-life	Half-Life: Alyx	1
+match	fea	Half Ea	0
+match	...	Portal 2	1
+match	<e>	Portal 2	1
+match	remnant	Portal 2	0
+match	ii	Remnant Ⅱ	1
+match	lyx	Half-Life: Alyx	1
+# tab	分頁	IsVr	VrKind	Source	幾秒前玩過（-＝沒有）	Playtime	要不要出現
+tab	all	0	<e>	steam-auto	-	0	1
+tab	all	1	only	steam-auto	-	0	1
+tab	all	1	optional	steam-auto	-	0	1
+tab	all	1	<e>	steam-auto	-	0	1
+tab	all	0	optional	steam-auto	-	0	1
+tab	vr	0	<e>	steam-auto	-	0	0
+tab	vr	1	only	steam-auto	-	0	1
+tab	vr	1	optional	steam-auto	-	0	1
+tab	vr	1	<e>	steam-auto	-	0	1
+tab	vr	0	optional	steam-auto	-	0	1
+tab	flat	0	<e>	steam-auto	-	0	1
+tab	flat	1	only	steam-auto	-	0	0
+tab	flat	1	optional	steam-auto	-	0	1
+tab	flat	1	<e>	steam-auto	-	0	1
+tab	flat	0	optional	steam-auto	-	0	1
+tab	recent	0	<e>	steam-auto	-	0	0
+tab	recent	0	<e>	steam-auto	60	5	1
+tab	recent	0	<e>	steam-auto	2592000	5	1
+tab	recent	0	<e>	steam-auto	2592001	5	0
+tab	recent	0	<e>	steam-auto	-3600	5	1
+tab	recent	0	<e>	steam-auto	-	90	0
+tab	new	0	<e>	steam-auto	-	0	1
+tab	new	0	<e>	steam-auto	-	90	0
+tab	new	0	<e>	steam-auto	60	0	0
+tab	new	0	<e>	<e>	-	0	0
+# tabs	裝置能開VR	項目（IsVr,VrKind,Source,幾秒前,Playtime；以 ; 分隔，空的就空著）	要出現的分頁（以 , 分隔）
+tabs	1	0,,steam-auto,-,0;1,only,steam-auto,-,0	all,vr,flat
+tabs	0	0,,steam-auto,-,0;1,only,steam-auto,-,0	all
+tabs	1	0,,steam-auto,-,0;0,,steam-auto,-,0	all
+tabs	1	1,optional,steam-auto,-,0;1,optional,steam-auto,-,0	all
+tabs	1	1,optional,steam-auto,-,0;0,,steam-auto,-,0	all,vr
+tabs	1	1,optional,steam-auto,-,0;1,only,steam-auto,-,0	all,flat
+tabs	0	0,,steam-auto,-,0;0,,steam-auto,60,30	all,recent,new
+tabs	0	0,,steam-auto,60,30;0,,steam-auto,60,30	all
+tabs	0	0,,steam-auto,-,0;0,,steam-auto,-,0;0,,,-,0	all
+tabs	0	0,,steam-auto,-,0;0,,steam-auto,9999999,30	all,new
+tabs	0	0,,,-,0;0,,steam-auto,60,30	all,recent
+tabs	1	0,,,-,0;0,,steam-auto,-,0;1,only,steam-auto,-,0;0,,steam-auto,60,30	all,vr,flat,recent,new
