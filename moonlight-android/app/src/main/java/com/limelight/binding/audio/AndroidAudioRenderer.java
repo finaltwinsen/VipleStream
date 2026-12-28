@@ -28,6 +28,7 @@ public class AndroidAudioRenderer implements AudioRenderer {
     // §PERF-1113：音訊解碼／播放執行緒是 common-c 用 pthread 開的（nice 0），第一次進 playDecodedAudio
     // 時提到 THREAD_PRIORITY_AUDIO（−16，Android 給音訊執行緒的標準級距），CPU 有競爭時不被背景工作擠掉
     private boolean playThreadPriorityRaised = false;
+    private AudioBacklogPolicy backlog = new AudioBacklogPolicy(5);  // §AUDIO-BACKLOG：播放執行緒專用，setup 時照封包長度重建
     private final TrackRetry trackRetry = new TrackRetry();  // §REVIEW-1223 R8 L5：播放執行緒專用
 
     public AndroidAudioRenderer(Context context, boolean enableAudioFx) {
@@ -104,6 +105,7 @@ public class AndroidAudioRenderer implements AudioRenderer {
         LimeLog.info("Audio channel config: "+String.format("0x%X", channelConfig));
 
         bytesPerFrame = audioConfiguration.channelCount * samplesPerFrame * 2;
+        backlog = new AudioBacklogPolicy(samplesPerFrame * 1000 / sampleRate);
 
         // We're not supposed to request less than the minimum
         // buffer size for our buffer, but it appears that we can
@@ -218,11 +220,13 @@ public class AndroidAudioRenderer implements AudioRenderer {
                 LimeLog.warning("[VIPLE-THREAD-PRIO] audio play thread priority not changed: " + t);
             }
         }
-        // Only queue up to 40 ms of pending audio data in addition to what AudioTrack is buffering for us.
-        if (MoonBridge.getPendingAudioDuration() < 40) {
+        // Bound the pending audio data in addition to what AudioTrack is buffering for us.
+        // §AUDIO-BACKLOG：平常 40 ms，網路反覆停頓時放寬
+        final int pendingMs = MoonBridge.getPendingAudioDuration();
+        if (backlog.shouldPlay(pendingMs, android.os.SystemClock.uptimeMillis())) {
             // This will block until the write is completed. That can cause a backlog
             // of pending audio data, so we do the above check to be able to bound
-            // latency at 40 ms in that situation.
+            // latency in that situation.
             // §REVIEW-1104：檢查 write() 回傳值處理短寫，遇 dead object 等錯誤則重建 track 再寫
             int offset = 0;
             int retryCount = 0;
@@ -263,13 +267,12 @@ public class AndroidAudioRenderer implements AudioRenderer {
         else {
             // §LOGDROP-1126：原本每個被丟的封包都印一行（一次網路停頓就幾百行，使用者上傳的 log 單檔 348 行）。
             // 改成第一次立刻印、之後每 10 秒彙總一次：丟了幾包、期間最大積壓。
-            final int pendingMs = MoonBridge.getPendingAudioDuration();
             final long now = android.os.SystemClock.uptimeMillis();
             overflowDropped++;
             overflowMaxMs = Math.max(overflowMaxMs, pendingMs);
             if (overflowLogAt == 0 || now - overflowLogAt >= 10000) {
                 LimeLog.info("Too much pending audio data: " + pendingMs + " ms (dropped " + overflowDropped
-                        + " packets, max " + overflowMaxMs + " ms since last report)");
+                        + " packets, max " + overflowMaxMs + " ms since last report, limit " + backlog.limitMs() + " ms)");
                 overflowLogAt = now;
                 overflowDropped = 0;
                 overflowMaxMs = 0;
