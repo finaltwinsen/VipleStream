@@ -185,37 +185,36 @@ export class DecodeWatch {
 }
 
 
-// ---- 一般頁的自動改用 <video> 直接播：畫布畫不動、解碼跟得上時才換 ----
+// ---- 一般頁的自動改用 <video> 直接播：畫布畫不完、解碼有跟上時才換 ----
 const V_WARMUP = 4; // 開場與換路的前幾秒不算
-const V_STREAK = 3; // 連續這麼多秒都畫不動才換；先換直接播，再談降張數
+const V_STREAK = 3; // 連續這麼多秒都畫不完才換；先換直接播，再談降張數
 const V_MIN_TARGET = 20; // 張數本來就很少時分不出是畫布慢還是主機送得少
 const V_SHOWN = 0.8; // 畫出來的張數不到目標的八成
-const V_DECODE = 0.9; // 解出的張數要幾乎跟得上主機送的
+const V_TURNS = 0.75; // 畫面迴圈每秒轉不到 min(螢幕 Hz, target) 的這個比例
+const V_HZ = 60; // 統計沒帶螢幕更新率時當作 60 Hz
 
 /**
- * 這一秒是不是「畫布畫不動，解碼本身跟得上」。
- * 畫一張的時間超過一張的間隔（平均或最長一次），顯示的張數掉到目標的八成以下；
- * 解出的張數要幾乎等於目標、沒有解不完的張數或解碼積壓；網路造成的掉張超過一成也不算。
- * 畫面靜止時解出的張數本來就少，不算；解碼慢時 decoded／undecoded／stalls 會擋下來。
- * @param {{target: number, fps: number, decoded: number, drawMs?: number, drawMax?: number,
- *          undecoded?: number, stalls?: number, dropped?: number, behind?: number}} s
+ * 這一秒是不是「畫面迴圈轉不動、畫布來不及畫，但解碼還有產出」。
+ * turns 低於 min(螢幕 Hz, target) 的 V_TURNS 倍、顯示張數不到目標的八成，
+ * 而且有解出來卻沒顯示的張數（decoded 比 fps 多）或 undecoded > 0 才算。
+ * 不看單次畫圖尖峰，也不要求 decoded 幾乎等於 target 或 stalls 為 0：GPU 忙時解碼也會變慢。
+ * 網路掉張時解出多少就顯示多少、沒有解出來沒顯示的；主機畫面靜止時 decoded 和 fps 一樣少；
+ * 解碼慢但迴圈照常轉（turns 接近螢幕 Hz）也不算；直接播自己的統計不算。
+ * @param {{target: number, fps: number, turns?: number, hz?: number, decoded?: number,
+ *          undecoded?: number, stalls?: number, behind?: number, dropped?: number, direct?: boolean}} s
  */
 export function canvasSlow(s) {
-  if (!s || !(s.target >= V_MIN_TARGET)) return false;
+  if (!s || s.direct || s.hidden) return false;
+  if (!(s.target >= V_MIN_TARGET)) return false;
   const target = s.target;
-  const frameMs = 1000 / target;
   const fps = s.fps > 0 ? s.fps : 0;
   if (fps >= target * V_SHOWN) return false;
-  const drawMs = s.drawMs > 0 ? s.drawMs : 0;
-  const drawMax = s.drawMax > 0 ? s.drawMax : 0;
-  if (!(drawMs > frameMs || drawMax > frameMs)) return false;
+  const hz = s.hz > 0 ? s.hz : V_HZ;
+  const turns = s.turns > 0 ? s.turns : 0;
+  if (!(turns > 0) || turns >= Math.min(hz, target) * V_TURNS) return false;
   const decoded = s.decoded > 0 ? s.decoded : 0;
   const undecoded = s.undecoded > 0 ? s.undecoded : 0;
-  const stalls = s.stalls > 0 ? s.stalls : 0;
-  if (!(decoded >= target * V_DECODE) || undecoded > target * 0.05 || stalls > 0) return false;
-  const dropped = s.dropped > 0 ? s.dropped : 0;
-  const behind = s.behind > 0 ? s.behind : 0;
-  if (Math.max(0, dropped - behind) > target * 0.1) return false; // 不是畫布造成的掉張：線路的問題
+  if (!(decoded - fps > 1e-6) && !(undecoded > 0)) return false; // 沒有解出來卻沒顯示的，也沒有來不及解的
   return true;
 }
 
@@ -237,6 +236,10 @@ export class DirectWatch {
   /** @param {object} s 每秒統計，同 canvasSlow() @returns {boolean} */
   feed(s) {
     if (!s || !(s.target > 0)) return false;
+    if (s.direct || s.hidden) {
+      this.streak = 0;
+      return false;
+    }
     if (s.source !== this.source) {
       this.source = s.source || '';
       this.warm = 0;

@@ -243,6 +243,8 @@ setInterval(() => {
   const s = (now - last.at) / 1000;
   const bytes = link ? link.bytes : 0;
   const draw = video.takeDraw();
+  const turns = video.takeTurns();
+  const hz = video.refresh > 0 ? 1000 / video.refresh : 0;
   if (!direct) {
     post({
       k: 'stats',
@@ -263,6 +265,8 @@ setInterval(() => {
       audioLost: audio.info.lost,
       drawMs: draw.ms,
       drawMax: draw.max,
+      turns,
+      hz,
     });
   }
   if (now - past.at >= REPORT_MS) {
