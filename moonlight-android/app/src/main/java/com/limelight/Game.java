@@ -193,6 +193,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     // 結束時記一行，事後看 log 才分得出「沒收到觸控」和「收到了、主機沒反應」
     private int touchGestures;
     private int nativeTouchGestures;
+    // 開場已經出過提醒（主機關掉滑鼠之類）：沒看完的操作說明就不補了，會接在提醒後面，講的可能正好是不能用的那一項
+    private boolean launchNoticeShown;
 
     private static final int REFERENCE_HORIZ_RES = 1280;
     private static final int REFERENCE_VERT_RES = 720;
@@ -5633,7 +5635,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 connected = true;
                 connecting = false;
                 // §TIPS：接通得快時對話框只閃一下，同一條再留幾秒。眼鏡與 VR 畫面裡看不到手機的提示，不做
-                if (unreadTip != null && !glassesVr && !vrEmulate && qxrVideoTestHandle == 0) {
+                if (unreadTip != null && !launchNoticeShown && !glassesVr && !vrEmulate && qxrVideoTestHandle == 0) {
                     Toast.makeText(Game.this, unreadTip, Toast.LENGTH_LONG).show();
                 }
                 if (!glassesVr) {
@@ -6007,6 +6009,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             runOnUiThread(new Runnable() {
                 @Override
                 public void run() {
+                    launchNoticeShown = true;
                     Toast.makeText(Game.this, message, Toast.LENGTH_LONG).show();
                 }
             });

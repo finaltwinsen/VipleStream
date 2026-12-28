@@ -3997,6 +3997,7 @@ bool Session::validateLaunch(SDL_Window* testWindow)
             off << tr("gamepad");
         }
         if (!off.isEmpty()) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-INPUT] turned off in the host's settings (VipleStreamInput=%d)", hostInputCaps);
             emitLaunchWarning(tr("Turned off in the host's settings: %1. It does nothing in this stream.").arg(off.join(tr(", ", "between items in a list"))));
         }
     }
