@@ -3322,5 +3322,155 @@ await test('比 1080p 大的先降張數到 60，再降大小，不會變成 4K 
   assert.deepEqual(qualityStep(false, 60, 1920 * 1080), { fps: 30 });
 });
 
+await test('畫布畫不動時自動換直接播、不降張數；記住裝置，記得的直接播下次一開始就用', async () => {
+  const kept = { res: settings.res, fps: settings.fps, blend: settings.blend, auto: settings.auto, transport: settings.transport };
+  const oldVD = globalThis.VideoDecoder;
+  const oldPC = globalThis.RTCPeerConnection;
+  const oldMS = globalThis.MediaStream;
+  const oldRaf = globalThis.requestAnimationFrame;
+  const oldDirect = localStorage.getItem('viple.direct');
+  allowBlend();
+  Object.assign(settings, { res: '1080', fps: 60, blend: false, auto: false, transport: 'auto' });
+  localStorage.removeItem('viple.direct');
+  allowBlend();
+  globalThis.VideoDecoder = { isConfigSupported: async (c) => ({ supported: /^avc/.test(c.codec) }) };
+  globalThis.RTCPeerConnection = class {};
+  globalThis.MediaStream = class {
+    constructor(tracks) {
+      this.tracks = tracks;
+    }
+  };
+  globalThis.requestAnimationFrame = () => 1;
+  const fakeVideo = () => {
+    const on = new Map();
+    const v = {
+      hidden: true, videoWidth: 0, videoHeight: 0, readyState: 0, paused: true, srcObject: null, frames: 0, dropped: 0, rvfc: null,
+      addEventListener(n, f) { on.set(n, [...(on.get(n) || []), f]); },
+      removeEventListener(n, f) { on.set(n, (on.get(n) || []).filter((x) => x !== f)); },
+      fire(n) { for (const f of on.get(n) || []) f(); },
+      play() { this.paused = false; return Promise.resolve(); },
+      pause() { this.paused = true; },
+      requestVideoFrameCallback(f) { this.rvfc = f; return 1; },
+      getVideoPlaybackQuality() { return { totalVideoFrames: this.frames, droppedVideoFrames: this.dropped }; },
+      frame(w = 1920, h = 1080) {
+        this.videoWidth = w;
+        this.videoHeight = h;
+        this.readyState = 2;
+        this.paused = false;
+        this.frames++;
+        const f = this.rvfc;
+        this.rvfc = null;
+        f?.(performance.now(), { width: w, height: h });
+      },
+    };
+    return v;
+  };
+  const make = (video) => {
+    const events = [];
+    const sent = [];
+    const on = new Proxy({}, { get: (_, k) => (...a) => events.push([k, ...a]) });
+    const canvas = { hidden: false, transferControlToOffscreen: () => ({}), cloneNode: () => canvas, replaceWith() {} };
+    const s = new Session(canvas, on, { video });
+    s.worker = {
+      postMessage: (m) => {
+        if (['init', 'restart', 'halt'].includes(m.k)) sent.push([m.k, m.start, m.direct]);
+        else if (m.k === 'directFrame') sent.push(['frame', m.n]);
+        else if (m.k === 'directStats') sent.push(['dstats', m.s]);
+      },
+      terminate() {},
+    };
+    s.mode = Promise.resolve('0');
+    s.linkState = 'open';
+    return { s, sent, events, canvas };
+  };
+  try {
+    // 第一個場次：先走畫布，連續幾秒畫不動就換直接播，不先降張數
+    const video = fakeVideo();
+    const { s, sent, events, canvas } = make(video);
+    await s.restart();
+    assert.deepEqual([s.display, s.want.direct, s.canDirect], ['canvas', false, true]);
+    sent.length = 0;
+    const slow = (o = {}) => s.fromWorker({ k: 'stats', source: 'ws', fps: 20, decoded: 60, drawMs: 4.8, drawMax: 90, behind: 40, dropped: 40, undecoded: 0, stalls: 0, target: 60, ...o });
+    for (let i = 0; i < 6; i++) {
+      slow();
+      await settle();
+    }
+    assert.equal(sent.filter((x) => x[0] === 'restart').length, 0, '還沒連續三秒不換');
+    slow();
+    for (let i = 0; i < 8; i++) await settle();
+    assert.equal(s.display, 'direct');
+    assert.equal(s.want.direct, true);
+    assert.deepEqual([s.auto.fps, s.auto.area], [0, 0], '先換直接播，沒有先降張數或解析度');
+    assert.equal(directPreferred(), true, '記住這台裝置要直接播');
+    assert.equal(events.filter((e) => e[0] === 'giveUp').length, 0);
+    assert.equal(s.rtc.direct, true);
+    assert.equal(s.rtc.mode, '1');
+    const start = sent.filter((x) => x[0] === 'restart').at(-1);
+    assert.equal(start[2], true);
+    assert.deepEqual([start[1].w, start[1].h, start[1].fps], [1920, 1080, 60]);
+    assert.equal(typeof start[1].direct, 'number'); // start.direct 原本就是直連碼率，沒有加欄位
+    assert.equal('display' in start[1], false, '主機協定不變');
+
+    // 直接播收到影像軌：<video> 接 srcObject，第一張出現才換掉畫布；尺寸、輸入、音第一張事件照常
+    video.videoWidth = 0;
+    video.readyState = 0;
+    const track = { stop() {} };
+    s.rtc.cb.onDirectTrack(track);
+    assert.equal(video.srcObject.tracks[0], track);
+    video.frame(1920, 1080);
+    assert.equal(s.shownMode, 'direct');
+    assert.equal(video.hidden, false);
+    assert.equal(canvas.hidden, true);
+    assert.equal(events.filter((e) => e[0] === 'first').length, 1);
+    assert.deepEqual([s.info.w, s.info.h], [1920, 1080]);
+    await pass(250);
+    assert.ok(sent.some((x) => x[0] === 'frame' && x[1] > 0));
+
+    // 直接播跟不上（4K 或螢幕慢）時照既有規則降一階，仍留在直接播
+    const dslow = { k: 'stats', source: 'rtc', direct: true, fps: 20, decoded: 60, behind: 40, dropped: 40, undecoded: 0, stalls: 0, target: 60 };
+    for (let i = 0; i < 14; i++) {
+      s.fromWorker(dslow);
+      await settle();
+    }
+    for (let i = 0; i < 8; i++) await settle();
+    assert.equal(s.auto.fps, 30);
+    assert.equal(s.display, 'direct');
+    assert.equal(s.want.direct, true);
+
+    // 再開一場：記住了就直接用直接播開始，不必等畫布慢下來
+    const video2 = fakeVideo();
+    const second = make(video2);
+    await second.s.restart();
+    assert.deepEqual([second.s.display, second.s.want.direct], ['direct', true]);
+    const start2 = second.sent.filter((x) => x[0] === 'restart').at(-1);
+    assert.equal(start2[2], true);
+    assert.equal(second.s.want.direct, true);
+    assert.equal(directPreferred(), true);
+
+    // 直接播明明沒畫面就出錯：這場回畫布，不再來回換，也不重新配對
+    second.s.rtc.direct = true;
+    video2.videoWidth = 1920;
+    video2.videoHeight = 1080;
+    video2.readyState = 2;
+    second.s.rtc.cb.onDirectTrack({ stop() {} });
+    video2.fire('error');
+    for (let i = 0; i < 8; i++) await settle();
+    assert.equal(second.s.display, 'canvas');
+    assert.equal(second.s.want.direct, false);
+    assert.equal(second.s.directBroken, true);
+    assert.equal(directPreferred(), false, '沒看到畫面就出錯：忘掉直接播');
+    await pass(300);
+    assert.equal(second.s.directTimer, 0, '回畫布後直接播的計時器要收掉');
+  } finally {
+    globalThis.requestAnimationFrame = oldRaf;
+    if (oldVD === undefined) delete globalThis.VideoDecoder; else globalThis.VideoDecoder = oldVD;
+    if (oldPC === undefined) delete globalThis.RTCPeerConnection; else globalThis.RTCPeerConnection = oldPC;
+    if (oldMS === undefined) delete globalThis.MediaStream; else globalThis.MediaStream = oldMS;
+    Object.assign(settings, kept);
+    allowBlend();
+    if (oldDirect === null) localStorage.removeItem('viple.direct'); else localStorage.setItem('viple.direct', oldDirect);
+  }
+});
+
 console.log(`browser logic: ${done} tests passed`);
 process.exit(0);

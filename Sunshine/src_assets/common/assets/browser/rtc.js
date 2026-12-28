@@ -30,6 +30,9 @@ export const rtcMode = (env, worker) => {
   return worker?.track ? 'worker' : '0';
 };
 
+/** 能不能把 WebRTC 的影像軌直接交給頁面的 <video>：不需要 MediaStreamTrackProcessor */
+export const directRtc = (env) => !!(env?.RTCPeerConnection && env?.MediaStream);
+
 /** 緩衝由編碼端與遊戲節奏決定就好，瀏覽器預設會為了平順多壓幾十毫秒。兩個屬性都沒有的，靠閘道在封包裡帶的 playout-delay */
 export function lowLatency(receiver) {
   try {
@@ -162,7 +165,8 @@ export class FrameWatch {
 
 export class Rtc {
   /** @param {{send: (m: object) => void, onReadable: (s: ReadableStream) => void,
-   *           onTrack: (t: MediaStreamTrack, id: number) => void, onTrackEnd: () => void, onInput: () => void, onAudio: (b: ArrayBuffer) => void,
+   *           onTrack: (t: MediaStreamTrack, id: number) => void, onTrackEnd: () => void, onDirectTrack?: (t: MediaStreamTrack, r: RTCRtpReceiver) => void,
+   *           onDirectEnd?: () => void, onDirectFailed?: (why: string) => void, onInput: () => void, onAudio: (b: ArrayBuffer) => void,
    *           onSound: (r: RTCRtpReceiver) => void, onMotion?: (r: RTCRtpReceiver) => boolean,
    *           onStats: (s: object) => void, onEvent: (e: string) => void, onStep: (s: string) => void}} cb */
   constructor(cb) {
@@ -170,6 +174,8 @@ export class Rtc {
     this.mode = '0'; // 見 rtcMode()，由 session.js 問過 worker 之後填
     this.track = 0; // 交給 worker 的那條軌的編號，0＝沒有
     this.tracks = 0;
+    this.direct = false; // 影像軌直接給頁面的 <video>，不經過 worker 的畫布
+    this.directTrack = null;
     this.videoMotion = false; // 這條連線的影像 receiver 掛上向量 transform 了
     this.motionReceiver = null;
     this.broken = false; // 軌交不過去：再試也一樣
@@ -220,6 +226,20 @@ export class Rtc {
       if (e.track.kind !== 'video') return;
       lowLatency(e.receiver);
       this.cb.onStep('rtc-track');
+      if (this.direct) {
+        // 直接播：整條軌交給頁面的 <video>（srcObject），worker 不解碼也不畫圖
+        this.directTrack = e.track;
+        try {
+          this.cb.onDirectTrack?.(e.track, e.receiver);
+        } catch (x) {
+          this.cb.onEvent('rtc direct-track-failed ' + (x && x.name));
+          this.#refuse();
+          this.close();
+          return;
+        }
+        this.#watch(pc, e.receiver);
+        return;
+      }
       // 在產 answer 之前先掛好影像的向量 transform；掛得上才在 answer 說讀得到，
       // 掛不上就不要說，閘道照舊把向量走 DataChannel。
       this.#attachMotion(e.receiver);
@@ -252,7 +272,10 @@ export class Rtc {
       if (pc !== this.pc) return;
       this.cb.onEvent('rtc ' + pc.connectionState);
       // disconnected 可能幾秒後自己好，留給 ICE；failed 才收掉，讓閘道退回 WSS
-      if (pc.connectionState === 'failed' || pc.connectionState === 'closed') this.close();
+      if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+        if (this.direct) this.cb.onDirectFailed?.(pc.connectionState);
+        this.close();
+      }
     };
     try {
       this.cb.onStep('rtc-offer');
@@ -376,6 +399,10 @@ export class Rtc {
       // 交出去的軌不會跟著 pc.close() 結束（WebKit 會為了 worker 那一份留著來源），要另外叫它停
       this.track = 0;
       this.cb.onTrackEnd();
+    }
+    if (this.directTrack) {
+      this.directTrack = null;
+      this.cb.onDirectEnd?.();
     }
     if (pc) {
       pc.onicecandidate = pc.ontrack = pc.ondatachannel = pc.onconnectionstatechange = null;
