@@ -85,7 +85,7 @@ function packet(seq, timeMs, body) {
  * 跑模擬。時鐘差：裝置比主機快 ppm（正數＝裝置時鐘快，一秒跑 48000*(1+ppm*1e-6) 個樣本）。
  * 停頓：每 stallEvery 秒一次，在 [開始, 開始+stallMs) 送出的包晚 stallMs 才到（舊包加上新流一起到，像 TCP 塞住後一次補送）。
  */
-function simulate({ secs = 3600, ppm = 200, jitterMax = 0.08, stallEvery = 120, stallMs = 300, seed = 1, freq = 440, amp = 0.35 }) {
+function simulate({ secs = 3600, ppm = 200, jitterMax = 0.08, stallEvery = 120, stallMs = 300, seed = 1, freq = 440, amp = 0.35, hold = null }) {
   const proc = new Processor();
   const stats = { audio: 0, target: 100, underruns: 0, gap: 0, rate: 0, over: 0 };
   const port = proc.port;
@@ -144,6 +144,7 @@ function simulate({ secs = 3600, ppm = 200, jitterMax = 0.08, stallEvery = 120, 
   const blocks = Math.floor(secs / blockReal);
   for (let b = 0; b < blocks; b++) {
     real = b * blockReal;
+    if (hold && b % 94 === 0) port.onmessage({ data: { hold: hold(real) } });
     while (nextArrival < arrivals.length && arrivals[nextArrival].arrive <= real) {
       const p = arrivals[nextArrival++];
       port.onmessage({ data: packet(p.seq, p.timeMs, p.body) });
@@ -226,6 +227,17 @@ test('長時間穩定且抖動很小：目標緩衝慢慢縮小，仍不見底',
   assert.ok(r.stats.target < 100 && r.stats.target >= 60, `atarget ${r.stats.target}`);
   assert.equal(r.stats.gap, 0);
   assert.ok(r.maxDiff < r.maxDiffLimit, `jump ${r.maxDiff} >= ${r.maxDiffLimit}`);
+});
+
+test('畫面晚 0.5 秒：聲音跟著留 0.5 秒，300 ms 的停頓聽不出來；畫面變快時也不丟聲音', () => {
+  const r = simulate({ secs: 600, ppm: 200, jitterMax: 0.05, stallEvery: 100, stallMs: 300, seed: 5, hold: (t) => (t < 330 ? 500 : 150) });
+  assert.equal(r.stats.underruns, r.stalls.filter(([a]) => a > 330).length, JSON.stringify(r.stats));
+  assert.ok(r.maxDiff < r.maxDiffLimit, `jump ${r.maxDiff} >= ${r.maxDiffLimit}`);
+  const s = simulate({ secs: 120, ppm: 0, jitterMax: 0.02, stallEvery: 0, seed: 6, hold: (t) => (t < 60 ? 500 : 120) });
+  assert.equal(s.stats.underruns, 0);
+  assert.equal(s.stats.over, 0, JSON.stringify(s.stats));
+  assert.equal(Math.round(s.stats.target), 120);
+  assert.ok(Math.abs(s.stats.audio - 120) < 40, JSON.stringify(s.stats));
 });
 
 test('序號跳號不會卡住，後面的聲音照樣放出來', () => {

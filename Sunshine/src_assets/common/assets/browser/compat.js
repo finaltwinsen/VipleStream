@@ -2328,6 +2328,18 @@
     }
     this.resume();
   }
+  /** 畫面晚多少（毫秒），聲音就至少留這麼多，嘴形才對得上 */
+  function soundHold(lagMs, outMs) {
+    if (!(lagMs > 0)) return 0;
+    return Math.max(0, Math.min(1000, Math.round(lagMs - (outMs > 0 ? outMs : 0) - 40)));
+  }
+  Sound.prototype.sync = function (lagMs) {
+    if (!this.ctx || this.closed) return;
+    var hold = soundHold(lagMs, (this.ctx.outputLatency || this.ctx.baseLatency || 0) * 1000);
+    // 平滑：畫面的落後每一刻都在跳，聲音不要跟著來回變速
+    this.hold = this.hold === undefined || !hold ? hold : this.hold + (hold - this.hold) * 0.2;
+    if (this.mode === 'worklet' && this.node) this.node.port.postMessage({ hold: this.hold });
+  };
   Sound.prototype.startWorklet = function () {
     if (this.closed || !this.ctx || this.mode !== 'pending') return;
     try {
@@ -2338,6 +2350,7 @@
       node.connect(this.ctx.destination);
       this.node = node;
       this.mode = 'worklet';
+      if (this.hold) node.port.postMessage({ hold: this.hold });
       var q = this.pending;
       this.pending = [];
       for (var i = 0; i < q.length; i++) {
@@ -2522,7 +2535,7 @@
     }
     var frameMs = total * 1000 / AUDIO_RATE;
     var remainNow = (fb.at - t0) * 1000;
-    var errMs = remainNow + frameMs - fb.targetMs;
+    var errMs = remainNow + frameMs - Math.max(fb.targetMs, this.hold || 0);
     var most = errMs > 40 ? 0.02 : errMs < -40 ? 0.01 : 0.005;
     var trim = errMs * 0.0005;
     if (trim > most) trim = most;
@@ -4235,6 +4248,7 @@
         ping.at = ping.last = n;
         json({ t: 'ping', id: ping.id });
       }
+      sound.sync(via === 'rtc' ? 0 : (player.started ? player.lag : player.keep) * 1000);
       sendFeedback();
     }, TICK_MS);
     var report = setInterval(function () {
@@ -4307,7 +4321,7 @@
   }
 
   window.vipleCompatRules = {
-    lateBurst: lateBurst, seekReady: seekReady, seekState: seekState, chaseRate: chaseRate, countStep: countStep, dropWindow: dropWindow,
+    soundHold: soundHold, lateBurst: lateBurst, seekReady: seekReady, seekState: seekState, chaseRate: chaseRate, countStep: countStep, dropWindow: dropWindow,
     compatDefaultHeight: compatDefaultHeight,
     shouldJump: shouldJump, trimJumps: trimJumps, fpsLowerReason: fpsLowerReason, fpsBehind: fpsBehind, fitStep: fitStep, rtcFitCounts: rtcFitCounts,
     raiseKeep: raiseKeep, keepMin: keepMin, keepMax: keepMax,

@@ -19,6 +19,7 @@ var MAX_TARGET_MS = 250;
 var TARGET_UP_MS = 20; // 每次見底多留一點
 var TARGET_DOWN_MS = 5; // 長時間穩定才慢慢收回來
 var STABLE_DECREASE_MS = 60000;
+var HOLD_MAX_MS = 1000;
 var DROP_OVER_MS = 250; // 超過目標這麼多才真的丟一段，之前先用變速追
 var START_WAIT_MS = 150; // 只在短音後面沒有下一包時才不等滿目標
 var SAFE_ARRIVAL_MS = 55; // 最近收到的封包離播放點至少還有這麼久才敢把目標縮小
@@ -86,6 +87,7 @@ class CompatAudioProcessor extends AudioWorkletProcessor {
     this.gapSamples = 0;
     this.overFrames = 0;
     this.targetMs = START_TARGET_MS;
+    this.holdMs = 0; // 畫面比聲音晚多少：聲音至少留這麼多，才會跟畫面對上
     this.trim = 0;
     this.ratePpm = 0;
     this.rateAcc = 0;
@@ -109,6 +111,11 @@ class CompatAudioProcessor extends AudioWorkletProcessor {
     if (!d) return;
     if (d.reset) {
       this.reset();
+      return;
+    }
+    if (typeof d.hold === 'number') {
+      // 變大馬上採用（用變速慢慢補），變小一次最多 5 ms（每秒 20 ms，變速追得上），才不會超過上限而丟掉一段
+      this.holdMs = Math.max(0, Math.min(HOLD_MAX_MS, Math.max(d.hold, this.holdMs - 5)));
       return;
     }
     var u = null;
@@ -242,6 +249,11 @@ class CompatAudioProcessor extends AudioWorkletProcessor {
     return a + (b - a) * (pos - i);
   }
 
+  /** 平常要留的緩衝；見底後只等 targetMs 就恢復，不等滿這個，免得靜音更久 */
+  goalMs() {
+    return Math.max(this.targetMs, this.holdMs);
+  }
+
   flushRate() {
     if (this.rateN > 0) {
       this.ratePpm = Math.round(this.rateAcc / this.rateN * 1000000);
@@ -274,7 +286,7 @@ class CompatAudioProcessor extends AudioWorkletProcessor {
     if (avail < 0) avail = 0;
     return {
       audio: avail / MS,
-      target: this.targetMs,
+      target: this.goalMs(),
       underruns: this.underCount,
       gap: this.gapSamples * 1000 / this.sr,
       rate: this.ratePpm,
@@ -302,7 +314,7 @@ class CompatAudioProcessor extends AudioWorkletProcessor {
       chain = this.chainEnd(0);
       var avail0 = chain > 0 ? chain : 0;
       var quiet0 = this.lastDataClock >= 0 ? this.clock - this.lastDataClock : 0;
-      if (avail0 >= targetFrames || (avail0 > 0 && quiet0 >= this.startWait)) {
+      if (avail0 >= this.goalMs() * MS || (avail0 > 0 && quiet0 >= this.startWait)) {
         this.started = true;
         this.readPos = 0;
         this.dry = false;
@@ -392,7 +404,7 @@ class CompatAudioProcessor extends AudioWorkletProcessor {
       }
     }
 
-    var errMs = levelMs - this.targetMs;
+    var errMs = levelMs - this.goalMs();
     var most = errMs > 40 ? 0.02 : errMs < -40 ? 0.01 : 0.005;
     var trim = errMs * 0.0005;
     if (trim > most) trim = most;
@@ -403,7 +415,7 @@ class CompatAudioProcessor extends AudioWorkletProcessor {
     this.rateN += n;
     var step = (SR / sr) * (1 + trim);
 
-    targetFrames = this.targetMs * MS;
+    targetFrames = this.goalMs() * MS;
     if (this.xfLeft === 0 && levelFrames > targetFrames + DROP_OVER_MS * MS) {
       var drop = Math.floor(levelFrames - targetFrames - XFADE_FRAMES * step);
       if (drop > 0) {

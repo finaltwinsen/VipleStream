@@ -92,6 +92,14 @@ test('跳過去要等畫面恢復才能再跳；能用放快追上就不跳', ()
   assert.equal(rules.chaseRate(0.2, 0.25, 1.2), 1, '追上就回到原速');
 });
 
+test('聲音跟著畫面的落後走，扣掉喇叭自己的延遲', () => {
+  assert.equal(rules.soundHold(540, 0), 500);
+  assert.equal(rules.soundHold(540, 60), 440);
+  assert.equal(rules.soundHold(30, 0), 0);
+  assert.equal(rules.soundHold(undefined, 0), 0);
+  assert.equal(rules.soundHold(5000, 0), 1000);
+});
+
 test('解出來幾乎全丟掉時停一下讓解碼器超前，之後自己恢復播放且不再高倍速追', () => {
   assert.equal(rules.lateBurst(5, 5), false);
   assert.equal(rules.lateBurst(8, 8), true);
