@@ -21,6 +21,7 @@ const REPORT_MS = 30000;
 const past = { at: performance.now(), drawn: 0, decoded: 0, dropped: 0, undecoded: 0, stalls: 0, empty: 0, blended: 0, still: 0, jam: 0, unsure: 0, lost: 0, gap: 0 };
 let net = { got: 0, lost: 0, waited: 0, emitted: 0 }; // 這 30 秒 WebRTC 收到與掉的封包、在瀏覽器裡等了多久
 const unread = new Unread();
+let pictured = false; // 這一場出過畫面了
 
 const post = (m, t) => self.postMessage(m, t || []);
 
@@ -61,7 +62,12 @@ const audio = new AudioPipe(event, plainAudio, () => post({ k: 'noAudio' }));
 audio.probe();
 const video = new VideoPipe({
   requestKey: () => link?.json({ t: 'idr' }),
-  onFirst: (via) => post({ k: 'first', via }),
+  onFirst: (via) => {
+    // 這支在清單頁就先開好了：第一個 30 秒從第一張畫面算起，不然等待的時間會把張數拉低
+    if (!pictured) past.at = performance.now();
+    pictured = true;
+    post({ k: 'first', via });
+  },
   onSize: (w, h) => post({ k: 'size', w, h }),
   onCanvasLost: () => post({ k: 'canvasLost' }),
   onBlendOff: (why) => post({ k: 'blendOff', why }),
