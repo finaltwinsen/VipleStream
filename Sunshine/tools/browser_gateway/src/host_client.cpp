@@ -46,6 +46,12 @@ namespace gw {
     int status_of(const pt::ptree &root) {
       return root.get<int>("<xmlattr>.status_code", 0);
     }
+
+    /// 數字欄位：讀不到、格式不對、負數都當 0
+    std::int64_t non_negative(const pt::ptree &node, const char *key) {
+      const auto value = node.get<std::int64_t>(key, 0);
+      return value > 0 ? value : 0;
+    }
   }  // namespace
 
   std::optional<server_info_t> parse_server_info(std::string_view xml) {
@@ -95,7 +101,12 @@ namespace gw {
       if (tag != "App") {
         continue;
       }
-      app_t a {node.get("ID", 0), node.get("AppTitle", "")};
+      app_t a;
+      a.id = node.get("ID", 0);
+      a.title = node.get("AppTitle", "");
+      a.source = node.get("Source", "");
+      a.last_played = non_negative(node, "LastPlayed");
+      a.playtime = non_negative(node, "Playtime");
       if (a.id > 0 && !a.title.empty()) {
         apps.push_back(std::move(a));
       }

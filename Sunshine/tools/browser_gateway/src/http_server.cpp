@@ -455,7 +455,17 @@ namespace gw {
             }
             auto list = json::array();
             for (const auto &a : *apps) {
-              list.push_back({{"id", a.id}, {"title", a.title}});
+              json item = {{"id", a.id}, {"title", a.title}};
+              if (!a.source.empty()) {
+                item["source"] = a.source;
+              }
+              if (a.last_played > 0) {
+                item["lastPlayed"] = a.last_played;
+              }
+              if (a.playtime > 0) {
+                item["playtime"] = a.playtime;
+              }
+              list.push_back(std::move(item));
             }
             reply(make_json(http::status::ok, list));
           }

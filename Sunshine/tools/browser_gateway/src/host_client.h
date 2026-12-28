@@ -38,6 +38,9 @@ namespace gw {
   struct app_t {
     int id {};
     std::string title;
+    std::string source;  ///< 空＝沒有來源（手動加入的 app）
+    std::int64_t last_played {};  ///< 上次遊玩的時間（Unix 秒）；0＝沒有
+    std::int64_t playtime {};  ///< 累計遊玩時間（分鐘）；0＝沒有
   };
 
   struct launch_params_t {

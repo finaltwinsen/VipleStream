@@ -358,13 +358,19 @@ int main(int, char **argv) {
   CHECK(moved.starts_with("HTTP/1.1 307") && moved.find("Location: https://a.example/\r\n") != std::string::npos);
 
   // 登入後反覆問主機：每次都在工作執行緒另開一個 io_context，都要有結果
-  upstream.answer = R"(<root status_code="200"><hostname>PC</hostname><App><AppTitle>Desktop</AppTitle><ID>11</ID></App></root>)";
+  upstream.answer = R"(<root status_code="200"><hostname>PC</hostname><App><AppTitle>Desktop</AppTitle><ID>11</ID><Source>steam-auto</Source><LastPlayed>1800000000</LastPlayed><Playtime>90</Playtime></App><App><AppTitle>Manual</AppTitle><ID>12</ID></App></root>)";
   const auto reader = auth.add_device("Reader", unix_seconds()).cookie;
   for (int i = 0; i < 20; ++i) {
     const auto me = get("Host: a.example\r\nCookie: __Host-viple=" + reader + "\r\n", "/api/me");
     CHECK(me.starts_with("HTTP/1.1 200") && me.find(R"("name":"PC")") != std::string::npos);
     const auto apps = get("Host: a.example\r\nCookie: __Host-viple=" + reader + "\r\n", "/api/apps");
     CHECK(apps.starts_with("HTTP/1.1 200") && apps.find(R"("title":"Desktop")") != std::string::npos);
+    const auto body = apps.substr(apps.find("\r\n\r\n") + 4);
+    const auto j = nlohmann::json::parse(body, nullptr, false);
+    CHECK(j.is_array() && j.size() == 2);
+    CHECK(j.is_array() && j.size() == 2 && j[0]["id"] == 11 && j[0]["title"] == "Desktop" && j[0]["source"] == "steam-auto" && j[0]["lastPlayed"] == 1800000000 && j[0]["playtime"] == 90);
+    CHECK(j.is_array() && j.size() == 2 && j[1]["id"] == 12 && j[1]["title"] == "Manual");
+    CHECK(j.is_array() && j.size() == 2 && j[1].find("source") == j[1].end() && j[1].find("lastPlayed") == j[1].end() && j[1].find("playtime") == j[1].end());
   }
 
   // 登出：檔案刪不掉要回失敗，而且同一個 cookie 馬上不能用

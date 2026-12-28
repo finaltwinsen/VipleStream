@@ -61,8 +61,13 @@ int main() {
   CHECK(!parse_server_info(xml(R"(status_code="401")", "")));
   CHECK(!parse_server_info("<html/>"));
 
-  const auto apps = parse_app_list(xml(ok_status, "<App><AppTitle>Desktop</AppTitle><ID>1</ID></App><App><AppTitle></AppTitle><ID>2</ID></App><App><AppTitle>X</AppTitle><ID>bad</ID></App><App><AppTitle>桌面</AppTitle><ID>7</ID></App>"));
-  CHECK(apps && apps->size() == 2 && (*apps)[1].id == 7 && (*apps)[1].title == "桌面");
+  const auto apps = parse_app_list(xml(ok_status, "<App><AppTitle>Desktop</AppTitle><ID>1</ID><Source>steam-auto</Source><LastPlayed>1800000000</LastPlayed><Playtime>90</Playtime></App><App><AppTitle></AppTitle><ID>2</ID></App><App><AppTitle>X</AppTitle><ID>bad</ID></App><App><AppTitle>桌面</AppTitle><ID>7</ID><Source>steam-auto</Source><LastPlayed>bad</LastPlayed><Playtime>-5</Playtime></App><App><AppTitle>手動</AppTitle><ID>8</ID><Source></Source><LastPlayed>0</LastPlayed><Playtime>12</Playtime></App>"));
+  CHECK(apps && apps->size() == 3 && (*apps)[0].id == 1 && (*apps)[0].title == "Desktop");
+  CHECK(apps && (*apps)[0].source == "steam-auto" && (*apps)[0].last_played == 1800000000 && (*apps)[0].playtime == 90);
+  CHECK(apps && (*apps)[1].id == 7 && (*apps)[1].title == "桌面" && (*apps)[1].source == "steam-auto");
+  CHECK(apps && (*apps)[1].last_played == 0 && (*apps)[1].playtime == 0);  // 壞值與負數當 0
+  CHECK(apps && (*apps)[2].id == 8 && (*apps)[2].title == "手動" && (*apps)[2].source.empty());
+  CHECK(apps && (*apps)[2].last_played == 0 && (*apps)[2].playtime == 12);
 
   auto r = parse_launch({200, xml(ok_status, "<sessionUrl0>rtsp://127.0.0.1:48010</sessionUrl0><gamesession>1</gamesession>")});
   CHECK(r.ok && !r.busy && r.session_url == "rtsp://127.0.0.1:48010");
