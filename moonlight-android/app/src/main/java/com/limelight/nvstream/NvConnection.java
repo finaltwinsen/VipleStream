@@ -1326,7 +1326,10 @@ public class NvConnection {
                     // VipleStream: if ComputerManagerService didn't pre-populate stunAddress
                     // (happens when LAN direct connect succeeds and the fallback branch never
                     // runs), do an on-demand relay lookup so hole punch can still be attempted.
-                    if ((context.stunAddress == null || context.stunAddress.isEmpty())
+                    // §PUNCH-LOOKUP（2026-12-28）：直連私有位址時下面不會打洞，就不要問：原本設了 relay 的人每次在區網開場
+                    // 都多等這一次（relay 連不上時最多 5 秒）。走 relay 時 UDP 要靠這個位址，照問
+                    boolean stunAddressUseful = relayTunnel != null || !isPrivateOrLoopbackAddress(context.serverAddress.address);
+                    if (stunAddressUseful && (context.stunAddress == null || context.stunAddress.isEmpty())
                             && context.relayUrl != null && !context.relayUrl.isEmpty()
                             && context.serverUuid != null) {
                         LimeLog.info("[VIPLE-NAT] stunAddress empty — on-demand relay lookup");
