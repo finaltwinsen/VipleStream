@@ -18,7 +18,6 @@ let direct = false; // 畫面由頁面的 <video> 直接播（WebRTC 影像軌�
 let directOn = false; // 這次連線的 <video> 已經出現過畫面
 let directFrames = 0; // 頁面回報 <video> 顯示過的張數（累計；fb 用差額）
 let directLast = 0;
-let directStat = null; // 主執行緒最近一次每秒的直接播統計
 let directSize = 0;
 let directBytes = 0;
 const directSum = { secs: 0, fps: 0, decoded: 0, dropped: 0, undecoded: 0, stalls: 0, drawMs: 0, drawMax: 0, decodeMs: 0, target: 0 };
@@ -95,7 +94,6 @@ function openLink(url) {
       if (direct) {
         directOn = false;
         directFrames = directLast = 0;
-        directStat = null;
         directBytes = 0;
         clearDirectSum();
       }
@@ -300,7 +298,6 @@ self.onmessage = (ev) => {
       direct = !!d.direct;
       directOn = false;
       directFrames = directLast = 0;
-      directStat = null;
       directSize = directBytes = 0;
       clearDirectSum();
       if (direct) video.enterDirect();
@@ -367,7 +364,6 @@ self.onmessage = (ev) => {
       direct = !!d.direct;
       directOn = false;
       directFrames = directLast = 0;
-      directStat = null;
       directSize = directBytes = 0;
       clearDirectSum();
       lastDecoded = video.count.decoded;
@@ -404,7 +400,6 @@ self.onmessage = (ev) => {
       if (!direct) break;
       const ds = d.s || {};
       const secs = d.secs > 0 ? d.secs : 1;
-      directStat = ds;
       directSize = ((ds.w || 0) << 16) + (ds.h || 0);
       directSum.secs += secs;
       for (const k of ['fps', 'decoded', 'decodeMs', 'target', 'drawMs']) directSum[k] += (ds[k] || 0) * secs;

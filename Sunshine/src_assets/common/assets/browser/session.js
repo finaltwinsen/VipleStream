@@ -124,7 +124,6 @@ export class Session {
     this.directStatSeen = 0;
     this.directStatDecoded = null;
     this.directStatDropped = 0;
-    this.directQualitySeen = 0;
     this.directEverShown = false;
     this.directNative = false; // 這個 <video> 有 requestVideoFrameCallback
     this.size = null; // 這一場照螢幕算出來的解析度
@@ -208,7 +207,7 @@ export class Session {
         loadeddata: () => this.#directReady(),
         playing: () => this.#directReady(),
         resize: () => this.#directMeta(this.video.videoWidth, this.video.videoHeight),
-        error: () => this.#directFail('video error'),
+        error: () => this.#directFail('video error', true),
       };
       for (const [k, f] of Object.entries(this.directHandlers)) this.video.addEventListener(k, f);
     }
@@ -419,7 +418,7 @@ export class Session {
       else if ('mozSrcObject' in v) v.mozSrcObject = ms || track;
     } catch (e) {
       this.note('display direct attach failed ' + ((e && e.name) || ''));
-      this.#directFail('srcObject');
+      this.#directFail('srcObject', true);
       return;
     }
     v.muted = true;
@@ -437,7 +436,6 @@ export class Session {
     this.directStatSeen = 0;
     this.directStatDecoded = null;
     this.directStatDropped = 0;
-    this.directQualitySeen = 0;
     this.directNative = typeof v.requestVideoFrameCallback === 'function';
     if (this.directNative) {
       const onFrame = () => {
@@ -484,6 +482,13 @@ export class Session {
   /** 收掉舊連線的直接播監看；畫面上最後一張留著，等新的顯示方式真的有畫面再換 */
   #detachDirect() {
     this.directGen++;
+    if (this.directRvfc && this.video?.cancelVideoFrameCallback) {
+      try {
+        this.video.cancelVideoFrameCallback(this.directRvfc);
+      } catch {
+        // 已經沒有了
+      }
+    }
     this.directRvfc = 0;
     if (this.directTimer) {
       clearInterval(this.directTimer);
@@ -595,11 +600,11 @@ export class Session {
   }
 
   /** 直接播在這一場不行（RTC 掉、video 出錯）：忘掉或這次改用畫布，不重新配對 */
-  #directFail(why) {
+  #directFail(why, forget = false) {
     if (this.closed || this.display !== 'direct' || this.downgrading) return;
     this.directBroken = true;
     this.preferDirect = false;
-    if (!this.directEverShown) forgetDirect();
+    if (forget || !this.directEverShown) forgetDirect();
     this.directWatch.reset();
     this.note(`display direct fail ${why}`);
     this.downgrading = true;

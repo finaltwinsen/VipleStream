@@ -3499,10 +3499,10 @@ await test('畫布畫不動時自動換直接播、不降張數；記住裝置�
 
     // 直接播明明沒畫面就出錯：這場回畫布，不再來回換，也不重新配對
     second.s.rtc.direct = true;
-    video2.videoWidth = 1920;
-    video2.videoHeight = 1080;
-    video2.readyState = 2;
     second.s.rtc.cb.onDirectTrack({ stop() {} });
+    video2.frame(1920, 1080);
+    assert.equal(second.s.shownMode, 'direct');
+    assert.equal(directPreferred(), true);
     video2.fire('error');
     for (let i = 0; i < 8; i++) await settle();
     assert.equal(second.s.display, 'canvas');
