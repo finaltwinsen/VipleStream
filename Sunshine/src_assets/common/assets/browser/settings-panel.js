@@ -59,7 +59,7 @@ export async function openSettings(o) {
     h('div.col', null,
       row(t('sRes'), segmented([
         { value: '720', label: '720p' }, { value: '900', label: '900p' }, { value: '1080', label: '1080p' },
-        { value: 'screen', label: t('sScreen') },
+        { value: '2160', label: '4K' }, { value: 'screen', label: t('sScreen') },
       ], draft.res, set('res'), t('sRes'))),
       row(t('sFps'), segmented(fpsChoices().map((value) => ({ value, label: value === SCREEN_FPS ? t('sScreen') : String(value) })), draft.fps, set('fps'), t('sFps'))),
       toggle(t('sBlend'), t('sBlendHint'), draft.blend, (v) => {

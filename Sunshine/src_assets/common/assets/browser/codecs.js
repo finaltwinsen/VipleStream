@@ -135,9 +135,10 @@ export function rtcCodecs(codecs) {
  * 順序固定 AV1 → HEVC → H.264。AV1／HEVC 只有硬體解得動才列（isConfigSupported 要 prefer-hardware，
  * decodingInfo 有的時候還要 smooth 且 powerEfficient）：軟體解 1080p60 會吃掉整顆 CPU，畫面反而更卡。
  * 例外：兩種的 powerEfficient 都是 false（硬體解碼完全不能用、H.264 本來就是處理器解）且核心數等條件
- * 都成立時也列 AV1，見 softwareAv1Ok。比 1080p 大時連 H.264 也只列硬體的。
+ * 都成立時也列 AV1，見 softwareAv1Ok。比 1080p 大時連 H.264 也只列硬體的；hardwareOnly 時 H.264 也要求
+ * decodingInfo 的 powerEfficient，直接播要更高的解析度時不挑只有處理器解的格式。
  */
-export async function pickCodecs({ w, h, fps, exclude = [], cores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency : undefined, fine = finePointer() }) {
+export async function pickCodecs({ w, h, fps, exclude = [], hardwareOnly = false, cores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency : undefined, fine = finePointer() }) {
   if (typeof VideoDecoder === 'undefined') return [];
   const big = w * h > 1920 * 1088;
   const probe = fps > 60 || big ? FAST : PROBE;
@@ -154,13 +155,13 @@ export async function pickCodecs({ w, h, fps, exclude = [], cores = typeof navig
     if (exclude.includes(name)) return false;
     for (const c of probe[name]) {
       if (!(await supported(c, w, h, fps, 'prefer-hardware'))) continue;
-      if (name === 'h264' || (await mediaCapable(w, h, fps, c))) return true;
+      if ((name === 'h264' && !hardwareOnly) || (await mediaCapable(w, h, fps, c))) return true;
     }
-    if (name === 'av1' && (await softwareAv1())) {
+    if (name === 'av1' && !hardwareOnly && (await softwareAv1())) {
       cpuAv1 = true;
       return true;
     }
-    if (name !== 'h264' || big) return false;
+    if (name !== 'h264' || big || hardwareOnly) return false;
     for (const c of probe[name]) if (await supported(c, w, h, fps, 'no-preference')) return true;
     return false;
   };

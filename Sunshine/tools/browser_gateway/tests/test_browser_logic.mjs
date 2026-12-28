@@ -2566,6 +2566,55 @@ await test('軟體 AV1 太慢時：既有的解碼看門狗記下並換回 H.264
   }
 });
 
+await test('設定可以選 4K（2160），就算螢幕回報成 1080p 也照選的送', async () => {
+  const was = localStorage.getItem('viple.settings');
+  try {
+    localStorage.setItem('viple.settings', JSON.stringify({ v: 2, res: '2160' }));
+    const S = await import('../../../src_assets/common/assets/browser/settings.js?res2160');
+    assert.equal(S.settings.res, '2160');
+    assert.deepEqual(S.streamSize(), { w: 3840, h: 2160 });
+  } finally {
+    if (was === null) localStorage.removeItem('viple.settings');
+    else localStorage.setItem('viple.settings', was);
+  }
+});
+
+await test('4K 只用硬體解得動的格式，順序仍是 AV1→HEVC→H.264', async () => {
+  const { pickCodecs } = await load('codecs.js');
+  const fresh = () => {
+    globalThis.VideoDecoder = class { static isConfigSupported = async () => ({ supported: true }); };
+  };
+  try {
+    fresh();
+    navigator.mediaCapabilities = {
+      decodingInfo: async ({ video: v }) => ({ supported: true, smooth: true, powerEfficient: !/hev1|hvc1/.test(v.contentType) }),
+    };
+    assert.deepEqual(await pickCodecs({ w: 3840, h: 2160, fps: 60, hardwareOnly: true }), ['av1', 'h264']);
+    fresh();
+    navigator.mediaCapabilities = {
+      decodingInfo: async ({ video: v }) => ({ supported: true, smooth: true, powerEfficient: !/av01|avc/.test(v.contentType) }),
+    };
+    assert.deepEqual(await pickCodecs({ w: 3840, h: 2160, fps: 60, hardwareOnly: true }), ['hevc']);
+    fresh();
+    navigator.mediaCapabilities = {
+      decodingInfo: async () => ({ supported: true, smooth: true, powerEfficient: false }),
+    };
+    assert.deepEqual(await pickCodecs({ w: 3840, h: 2160, fps: 60, hardwareOnly: true }), []);
+    fresh(); // 沒有 decodingInfo 的舊瀏覽器照原本 prefer-hardware 的查詢
+    delete navigator.mediaCapabilities;
+    assert.deepEqual(await pickCodecs({ w: 3840, h: 2160, fps: 60, hardwareOnly: true }), ['av1', 'hevc', 'h264']);
+    fresh();
+    navigator.mediaCapabilities = {
+      decodingInfo: async () => ({ supported: true, smooth: true, powerEfficient: false }),
+    };
+    assert.deepEqual(await pickCodecs({ w: 1920, h: 1080, fps: 60, cores: 12, fine: true, hardwareOnly: true }), []); // 不列軟體 AV1
+    assert.deepEqual(await pickCodecs({ w: 1920, h: 1080, fps: 60, cores: 12, fine: true }), ['av1', 'h264']); // 原本的規則不變
+  } finally {
+    delete navigator.mediaCapabilities;
+    delete globalThis.VideoDecoder;
+  }
+});
+
 await test('舊的省流量設定存過的值會被忽略，設定檔沒有 saver 欄位', async () => {
   assert.equal('saver' in settings, false);
   localStorage.setItem('viple.settings', JSON.stringify({ saver: true, res: '900', fps: 30 }));
@@ -3239,6 +3288,7 @@ await test('預設的大小與張數跟螢幕一樣，但不超過主機給得�
     S.setHost({ display: { w: 1920, h: 1080, hz: 144 }, soft: true });
     assert.deepEqual([S.streamSize(), S.wantFps(0, 144)], [{ w: 1280, h: 720 }, 60]);
     assert.deepEqual([S.streamSize('1080'), S.wantFps(120, 144)], [{ w: 1920, h: 1080 }, 120]); // 自己選的照選的
+    assert.deepEqual(S.streamSize('2160'), { w: 3840, h: 2160 }); // 4K 不受螢幕回報限制
     S.setHost(null);
     assert.equal(S.wantFps(0, 120), 120);
   } finally {

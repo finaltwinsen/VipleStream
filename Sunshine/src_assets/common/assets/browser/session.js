@@ -271,9 +271,9 @@ export class Session {
   }
 
   /** 這台裝置之前解不動的格式（同樣或更重的負載）先不列；負載輕一點還可以再試 */
-  #codecPick(w, h, fps, extra = []) {
+  #codecPick(w, h, fps, extra = [], hardwareOnly = false) {
     const slow = ['av1', 'hevc'].filter((c) => codecBlocked(c, w * h, fps));
-    return pickCodecs({ w, h, fps, exclude: [...this.exclude, ...extra, ...slow] });
+    return pickCodecs({ w, h, fps, exclude: [...this.exclude, ...extra, ...slow], hardwareOnly });
   }
 
   async #params(takeover) {
@@ -287,7 +287,9 @@ export class Session {
     this.info.blendOff = settings.blend ? this.blendOff || blendBlocked(w * h, motionFps) : '';
     let motion = settings.blend && !this.info.blendOff;
     let fps = motion ? motionFps : shownFps;
-    const pick = () => this.#codecPick(w, h, fps);
+    // 直接播要更高解析度時只用硬體解得動的格式（4K 的 H.264 也一樣）
+    const directIntent = () => !motion && !!this.video && !!directRtc(self) && settings.transport !== 'ws' && !this.directBroken && (this.preferDirect || directPreferred());
+    const pick = () => this.#codecPick(w, h, fps, [], directIntent() && w * h > HD_AREA);
     let codecs = await pick();
     if (!codecs.length && w * h > HD_AREA && !motion && fps > 60) { // 又大又快解不動：先試同樣大小的 60 張
       const was = fps;
@@ -866,7 +868,7 @@ export class Session {
   #others(name) {
     const { w, h } = this.info.video || this.size;
     const fps = this.motion ? Math.max(30, Math.floor(wantFps() / 2)) : wantFps();
-    return this.#codecPick(w, h, fps, [name]);
+    return this.#codecPick(w, h, fps, [name], !!this.want?.direct && w * h > HD_AREA);
   }
 
   /** 等畫面出來；時間到還沒有就停下來，讓使用者選 */
