@@ -706,4 +706,16 @@
     <string name="pcview_menu_update_host">How to Update the Host</string>
     <string name="pcview_host_outdated_message">%1$s is running an older VipleStream Server than this app.\n\nHost: %2$s\nThis app: %3$s\n\nStreaming still works, but new features need the host to be updated. On the host, open the menu of the VipleStream icon in the notification area and choose \"Check for updates...\", or download the latest version from %4$s.</string>
     <string name="pcview_host_outdated_toast">%1$s is running an older VipleStream Server (%2$s). Update the host to use new features.</string>
+
+    <!-- App list filter strings -->
+    <string name="app_filter_all">All</string>
+    <string name="app_filter_vr">VR</string>
+    <string name="app_filter_flat">Flat screen</string>
+    <string name="app_filter_recent">Recent</string>
+    <string name="app_filter_new">Not played</string>
+    <string name="app_filter_search">Search games</string>
+    <string name="app_filter_count">%1$d of %2$d</string>
+    <string name="app_filter_no_results">No games match</string>
+    <string name="app_filter_show_all">Show all</string>
+    <string name="app_filter_clear_search">Clear search</string>
 </resources>

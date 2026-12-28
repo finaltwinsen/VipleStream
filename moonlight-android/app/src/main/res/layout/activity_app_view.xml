@@ -86,6 +86,78 @@
             android:minHeight="44dp" />
     </LinearLayout>
 
+    <!--
+        app 選單的過濾列：分頁可以橫向捲動；直式手機右側是搜尋鈕，
+        按了展開輸入框蓋住分頁，寬度 >= 600dp 時直接並排顯示輸入框。
+        第一次拿到清單且未被隱藏的項目達 12 個才顯示。
+    -->
+    <LinearLayout
+        android:id="@+id/appFilterBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_below="@+id/steamProfileBar"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:paddingLeft="16dp"
+            android:paddingRight="16dp"
+            android:paddingTop="4dp"
+            android:paddingBottom="4dp">
+
+            <HorizontalScrollView
+                android:id="@+id/appFilterTabsScroll"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:scrollbars="none"
+                android:focusable="false">
+
+                <LinearLayout
+                    android:id="@+id/appFilterTabs"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal" />
+            </HorizontalScrollView>
+
+            <EditText
+                android:id="@+id/appFilterSearchInput"
+                android:layout_width="0dp"
+                android:layout_height="48dp"
+                android:layout_weight="1"
+                android:minWidth="48dp"
+                android:minHeight="48dp"
+                android:paddingLeft="12dp"
+                android:paddingRight="12dp"
+                android:background="@drawable/app_filter_search_bg"
+                android:inputType="textNoSuggestions|textFilter"
+                android:imeOptions="actionSearch|flagNoExtractUi"
+                android:hint="@string/app_filter_search"
+                android:textColor="@color/vs_paper"
+                android:textColorHint="@color/vs_mute"
+                android:textSize="13sp"
+                android:fontFamily="@font/inter"
+                android:maxLines="1"
+                android:visibility="gone" />
+
+            <ImageButton
+                android:id="@+id/appFilterSearchButton"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:minWidth="48dp"
+                android:minHeight="48dp"
+                android:padding="12dp"
+                android:src="@drawable/ic_app_filter_search"
+                android:contentDescription="@string/app_filter_search"
+                android:background="?android:attr/selectableItemBackgroundBorderless"
+                android:scaleType="fitCenter" />
+        </LinearLayout>
+    </LinearLayout>
+
     <FrameLayout
         android:id="@+id/appFragmentContainer"
         android:layout_width="fill_parent"
@@ -96,6 +168,47 @@
         android:layout_alignParentRight="true"
         android:layout_alignParentEnd="true"
         android:layout_alignParentBottom="true"
-        android:layout_below="@+id/steamProfileBar" />
+        android:layout_below="@+id/appFilterBar" />
+
+    <!-- 過濾後沒有結果的空畫面，和主機真的沒有 app 的空白格線分開。 -->
+    <LinearLayout
+        android:id="@+id/appFilterEmpty"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_below="@+id/appFilterBar"
+        android:orientation="vertical"
+        android:gravity="center_horizontal"
+        android:paddingLeft="24dp"
+        android:paddingRight="24dp"
+        android:paddingTop="48dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/appFilterEmptyText"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/app_filter_no_results"
+            android:textColor="@color/vs_paper2"
+            android:textSize="13sp"
+            android:fontFamily="@font/inter"
+            android:gravity="center" />
+
+        <Button
+            android:id="@+id/appFilterShowAllButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:minWidth="48dp"
+            android:minHeight="48dp"
+            android:paddingLeft="20dp"
+            android:paddingRight="20dp"
+            android:text="@string/app_filter_show_all"
+            android:textColor="@color/vs_lime_ink"
+            android:textSize="13sp"
+            android:textStyle="bold"
+            android:fontFamily="@font/inter"
+            android:background="@drawable/app_filter_button_bg"
+            android:stateListAnimator="@null" />
+    </LinearLayout>
 
 </RelativeLayout>

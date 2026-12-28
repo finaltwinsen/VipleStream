@@ -5,15 +5,19 @@ import java.io.IOException;
 import java.io.StringReader;
 import java.security.cert.CertificateEncodingException;
 import java.util.ArrayList;
+import java.util.EnumMap;
+import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Map;
 
 import com.limelight.binding.PlatformBinding;
 import com.limelight.computers.ComputerManagerListener;
 import com.limelight.computers.ComputerManagerService;
 import com.limelight.glasses.GlassesVrLaunch;
 import com.limelight.grid.AppGridAdapter;
+import com.limelight.grid.AppListFilter;
 import com.limelight.grid.assets.CachedAppAssetLoader;
 import com.limelight.nvstream.http.ComputerDetails;
 import com.limelight.nvstream.http.HostHttpResponseException;
@@ -48,18 +52,32 @@ import android.graphics.Bitmap;
 import android.graphics.drawable.BitmapDrawable;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.os.SystemClock;
+import android.text.Editable;
+import android.text.TextWatcher;
 import android.view.ContextMenu;
+import android.view.KeyEvent;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewParent;
 import android.view.ContextMenu.ContextMenuInfo;
+import android.view.inputmethod.BaseInputConnection;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.AbsListView;
 import android.widget.AdapterView;
 import android.widget.AdapterView.OnItemClickListener;
 import android.widget.ArrayAdapter;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.GridView;
+import android.widget.HorizontalScrollView;
+import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.ProgressBar;
 import android.widget.LinearLayout;
@@ -67,6 +85,8 @@ import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 import android.widget.AdapterView.AdapterContextMenuInfo;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 
 import org.xmlpull.v1.XmlPullParserException;
 
@@ -95,6 +115,29 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
     private final ArrayList<AppObject> allApps = new ArrayList<>();
     private boolean showHiddenApps;
     private HashSet<Integer> hiddenAppIds = new HashSet<>();
+
+    // app 選單過濾列與搜尋狀態（只在 UI 執行緒用）
+    private View appFilterBar;
+    private HorizontalScrollView appFilterTabsScroll;
+    private LinearLayout appFilterTabs;
+    private EditText appFilterSearchInput;
+    private ImageButton appFilterSearchButton;
+    private View appFilterEmpty;
+    private Button appFilterShowAllButton;
+    private final Map<AppListFilter.Tab, TextView> filterTabViews =
+            new EnumMap<>(AppListFilter.Tab.class);
+    private final EnumSet<AppListFilter.Tab> filterShownTabs =
+            EnumSet.noneOf(AppListFilter.Tab.class);
+    private AppListFilter.Tab filterTab = AppListFilter.Tab.ALL;
+    private String filterAppliedQuery = "";
+    private boolean filterVisibilityDecided;
+    private boolean filterBarVisible;
+    private boolean narrowSearchExpanded;
+    private boolean updatingSearchText;
+    private Handler filterHandler;
+    private Runnable pendingSearchApply;
+    private boolean backCallbackRegistered;
+    private OnBackInvokedCallback onBackInvokedCallback;
 
     // 這一頁建立的時刻，[VIPLE-APPLIST] 的時間從這裡算
     private long createdAtMs;
@@ -131,6 +174,8 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
     public final static String HIDDEN_APPS_PREF_FILENAME = "HiddenApps";
     // uuid → 上次打開遊戲頁時這台主機有沒有 Steam 帳號清單
     public final static String STEAM_PROFILE_PREF_FILENAME = "SteamProfileHosts";
+    // uuid → 上次記住的 app 選單分頁（只存 all／vr／flat）
+    public final static String APP_FILTER_PREF_FILENAME = "AppFilterTabs";
 
     public final static String NAME_EXTRA = "Name";
     public final static String UUID_EXTRA = "UUID";
@@ -229,6 +274,16 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
+
+        if (appFilterBar != null) {
+            // 過濾狀態保留；寬度跨過 600dp 時切換直式搜尋鈕／直接顯示輸入框
+            if (newConfig.screenWidthDp >= 600) {
+                narrowSearchExpanded = false;
+            } else if (hasSearchText()) {
+                narrowSearchExpanded = true;
+            }
+            updateFilterUiState();
+        }
 
         // If appGridAdapter is initialized, let it know about the configuration change.
         // If not, it will pick it up when it initializes.
@@ -404,6 +459,19 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
         showHiddenApps = getIntent().getBooleanExtra(SHOW_HIDDEN_APPS_EXTRA, false);
         uuidString = getIntent().getStringExtra(UUID_EXTRA);
 
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            onBackInvokedCallback = new OnBackInvokedCallback() {
+                @Override
+                public void onBackInvoked() {
+                    // 只有有搜尋字時才註冊，所以這裡先清搜尋字；清完會解註冊，下一次返回才離開頁面。
+                    if (hasSearchText()) {
+                        clearSearchAndApply();
+                    }
+                }
+            };
+        }
+        setupFilterViews();
+
         SharedPreferences hiddenAppsPrefs = getSharedPreferences(HIDDEN_APPS_PREF_FILENAME, MODE_PRIVATE);
         for (String hiddenAppIdStr : hiddenAppsPrefs.getStringSet(uuidString, new HashSet<String>())) {
             hiddenAppIds.add(Integer.parseInt(hiddenAppIdStr));
@@ -449,6 +517,533 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
                 .apply();
 
         appGridAdapter.updateHiddenApps(hiddenAppIds, hideImmediately);
+        updateVisibleFilterTabs();
+        updateFilterUiState();
+    }
+
+    // ── app 選單過濾列（分頁、搜尋、空結果） ───────────────────────────────
+
+    private void setupFilterViews() {
+        appFilterBar = findViewById(R.id.appFilterBar);
+        appFilterTabsScroll = findViewById(R.id.appFilterTabsScroll);
+        appFilterTabs = findViewById(R.id.appFilterTabs);
+        appFilterSearchInput = findViewById(R.id.appFilterSearchInput);
+        appFilterSearchButton = findViewById(R.id.appFilterSearchButton);
+        appFilterEmpty = findViewById(R.id.appFilterEmpty);
+        appFilterShowAllButton = findViewById(R.id.appFilterShowAllButton);
+        filterHandler = new Handler(Looper.getMainLooper());
+
+        filterTab = loadRememberedFilterTab();
+
+        for (final AppListFilter.Tab tab : AppListFilter.Tab.values()) {
+            TextView tabView = (TextView) getLayoutInflater()
+                    .inflate(R.layout.item_app_filter_tab, appFilterTabs, false);
+            tabView.setText(getFilterTabLabelRes(tab));
+            tabView.setId(View.generateViewId());
+            tabView.setVisibility(View.GONE);
+            tabView.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    onFilterTabChosenByUser(tab);
+                }
+            });
+            appFilterTabs.addView(tabView);
+            filterTabViews.put(tab, tabView);
+        }
+
+        appFilterSearchButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (isWideFilterLayout()) {
+                    return;
+                }
+                if (!narrowSearchExpanded) {
+                    narrowSearchExpanded = true;
+                    updateFilterSearchControlsUi();
+                    updateGridFocusLinks();
+                    appFilterSearchInput.requestFocus();
+                    appFilterSearchInput.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (appFilterSearchInput == null || isFinishing() || isDestroyed()) {
+                                return;
+                            }
+                            InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+                            if (imm != null) {
+                                imm.showSoftInput(appFilterSearchInput, InputMethodManager.SHOW_IMPLICIT);
+                            }
+                        }
+                    });
+                } else {
+                    closeNarrowSearchAndClear();
+                }
+            }
+        });
+
+        appFilterSearchInput.setOnEditorActionListener(new TextView.OnEditorActionListener() {
+            @Override
+            public boolean onEditorAction(TextView v, int actionId, KeyEvent event) {
+                boolean enter = event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER
+                        && event.getAction() == KeyEvent.ACTION_DOWN;
+                if (actionId == EditorInfo.IME_ACTION_SEARCH || enter) {
+                    cancelPendingSearchApply();
+                    applyUserFilter(filterTab, appFilterSearchInput.getText().toString());
+                    return true;
+                }
+                return false;
+            }
+        });
+
+        appFilterSearchInput.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+            }
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                refreshBackDispatchState();
+                if (updatingSearchText) {
+                    return;
+                }
+                scheduleSearchApply(s);
+            }
+        });
+
+        appFilterShowAllButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                cancelPendingSearchApply();
+                setSearchTextSilently("");
+                refreshBackDispatchState();
+                narrowSearchExpanded = false;
+                applyUserFilter(AppListFilter.Tab.ALL, "");
+                saveRememberedFilterTab(AppListFilter.Tab.ALL);
+                updateFilterSearchControlsUi();
+                updateGridFocusLinks();
+                hideKeyboard();
+                AbsListView grid = findViewById(R.id.fragmentView);
+                if (grid != null && appGridAdapter != null && appGridAdapter.getCount() > 0) {
+                    grid.requestFocus();
+                } else {
+                    View target = getFilterPrimaryFocusView();
+                    if (target != null) {
+                        target.requestFocus();
+                    }
+                }
+            }
+        });
+
+        updateFilterSearchControlsUi();
+        updateFilterUiState();
+    }
+
+    private int getFilterTabLabelRes(AppListFilter.Tab tab) {
+        switch (tab) {
+            case VR:
+                return R.string.app_filter_vr;
+            case FLAT:
+                return R.string.app_filter_flat;
+            case RECENT:
+                return R.string.app_filter_recent;
+            case NEW:
+                return R.string.app_filter_new;
+            case ALL:
+            default:
+                return R.string.app_filter_all;
+        }
+    }
+
+    private AppListFilter.Tab loadRememberedFilterTab() {
+        if (uuidString == null) {
+            return AppListFilter.Tab.ALL;
+        }
+        String saved = getSharedPreferences(APP_FILTER_PREF_FILENAME, MODE_PRIVATE)
+                .getString(uuidString, AppListFilter.Tab.ALL.key);
+        if (AppListFilter.Tab.VR.key.equals(saved)) {
+            return AppListFilter.Tab.VR;
+        }
+        if (AppListFilter.Tab.FLAT.key.equals(saved)) {
+            return AppListFilter.Tab.FLAT;
+        }
+        return AppListFilter.Tab.ALL;
+    }
+
+    private void saveRememberedFilterTab(AppListFilter.Tab tab) {
+        if (uuidString == null) {
+            return;
+        }
+        if (tab != AppListFilter.Tab.ALL && tab != AppListFilter.Tab.VR
+                && tab != AppListFilter.Tab.FLAT) {
+            return;
+        }
+        getSharedPreferences(APP_FILTER_PREF_FILENAME, MODE_PRIVATE)
+                .edit()
+                .putString(uuidString, tab.key)
+                .apply();
+    }
+
+    private boolean isWideFilterLayout() {
+        return getResources().getConfiguration().screenWidthDp >= 600;
+    }
+
+    private void updateFilterSearchControlsUi() {
+        if (appFilterSearchInput == null || appFilterTabsScroll == null
+                || appFilterSearchButton == null) {
+            return;
+        }
+        if (isWideFilterLayout()) {
+            appFilterSearchInput.setVisibility(View.VISIBLE);
+            appFilterTabsScroll.setVisibility(View.VISIBLE);
+            appFilterSearchButton.setVisibility(View.GONE);
+            return;
+        }
+        appFilterSearchButton.setVisibility(View.VISIBLE);
+        boolean expanded = narrowSearchExpanded;
+        appFilterTabsScroll.setVisibility(expanded ? View.GONE : View.VISIBLE);
+        appFilterSearchInput.setVisibility(expanded ? View.VISIBLE : View.GONE);
+        if (expanded) {
+            appFilterSearchButton.setImageResource(R.drawable.ic_app_filter_close);
+            appFilterSearchButton.setContentDescription(getString(R.string.app_filter_clear_search));
+        } else {
+            appFilterSearchButton.setImageResource(R.drawable.ic_app_filter_search);
+            appFilterSearchButton.setContentDescription(getString(R.string.app_filter_search));
+        }
+    }
+
+    private void updateFilterUiState() {
+        if (appFilterBar == null || filterTabViews.isEmpty() || appFilterTabs == null) {
+            return;
+        }
+        boolean barVisible = filterVisibilityDecided && filterBarVisible;
+        appFilterBar.setVisibility(barVisible ? View.VISIBLE : View.GONE);
+
+        for (Map.Entry<AppListFilter.Tab, TextView> entry : filterTabViews.entrySet()) {
+            TextView tabView = entry.getValue();
+            tabView.setVisibility(filterShownTabs.contains(entry.getKey()) ? View.VISIBLE : View.GONE);
+            boolean selected = entry.getKey() == filterTab;
+            tabView.setSelected(selected);
+            tabView.setTextColor(getResources().getColor(
+                    selected ? R.color.vs_lime_ink : R.color.vs_paper));
+        }
+
+        boolean showEmpty = barVisible && !allApps.isEmpty() && appGridAdapter != null
+                && appGridAdapter.getCount() == 0 && appGridAdapter.isFilterActive();
+        if (appFilterEmpty != null) {
+            appFilterEmpty.setVisibility(showEmpty ? View.VISIBLE : View.GONE);
+        }
+        if (showEmpty) {
+            AbsListView grid = findViewById(R.id.fragmentView);
+            if (grid != null && grid.hasFocus() && appFilterShowAllButton != null) {
+                appFilterShowAllButton.requestFocus();
+            }
+        }
+
+        updateFilterSearchControlsUi();
+        updateGridFocusLinks();
+    }
+
+    private void updateVisibleFilterTabs() {
+        if (appFilterBar == null || !filterVisibilityDecided || !filterBarVisible) {
+            return;
+        }
+        List<AppListFilter.Item> items = new ArrayList<>();
+        for (AppObject object : allApps) {
+            items.add(new AppListFilter.Item(
+                    object.app.getAppName(),
+                    object.app.isVr(),
+                    object.app.getVrKind(),
+                    object.app.getSource(),
+                    object.app.getLastPlayed(),
+                    object.app.getPlaytimeMinutes(),
+                    object.isRunning,
+                    hiddenAppIds.contains(object.app.getAppId())));
+        }
+        boolean canVr = QuestSupport.isQuest(this) || GlassesVrLaunch.canShowMenu(this);
+        List<AppListFilter.Tab> available = AppListFilter.visibleTabs(
+                items, canVr, System.currentTimeMillis() / 1000L);
+        filterShownTabs.add(AppListFilter.Tab.ALL);
+        filterShownTabs.addAll(available);
+    }
+
+    private void cancelPendingSearchApply() {
+        if (filterHandler != null && pendingSearchApply != null) {
+            filterHandler.removeCallbacks(pendingSearchApply);
+        }
+        pendingSearchApply = null;
+    }
+
+    private void scheduleSearchApply(Editable editable) {
+        cancelPendingSearchApply();
+        if (filterHandler == null || editable == null) {
+            return;
+        }
+        int spanStart = BaseInputConnection.getComposingSpanStart(editable);
+        int spanEnd = BaseInputConnection.getComposingSpanEnd(editable);
+        boolean composing = spanStart >= 0 && spanEnd >= 0 && spanStart != spanEnd;
+        long delayMs;
+        if (composing) {
+            int from = Math.max(0, Math.min(spanStart, spanEnd));
+            int to = Math.min(editable.length(), Math.max(spanStart, spanEnd));
+            String composingText = editable.subSequence(from, to).toString();
+            if (!isAsciiAlphanumeric(composingText)) {
+                // 組字中（例如注音）先不套用，等組字結束的 150ms 那次再套
+                return;
+            }
+            // 英文鍵盤會一直停在組字狀態，全是英數時停 600ms 照樣套用
+            delayMs = 600;
+        } else {
+            delayMs = 150;
+        }
+        pendingSearchApply = new Runnable() {
+            @Override
+            public void run() {
+                pendingSearchApply = null;
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
+                applyUserFilter(filterTab, appFilterSearchInput.getText().toString());
+            }
+        };
+        filterHandler.postDelayed(pendingSearchApply, delayMs);
+    }
+
+    private static boolean isAsciiAlphanumeric(String text) {
+        if (text == null || text.isEmpty()) {
+            return false;
+        }
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            boolean digit = c >= '0' && c <= '9';
+            boolean upper = c >= 'A' && c <= 'Z';
+            boolean lower = c >= 'a' && c <= 'z';
+            if (!digit && !upper && !lower) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean hasSearchText() {
+        return appFilterSearchInput != null && appFilterSearchInput.getText().length() > 0;
+    }
+
+    private void setSearchTextSilently(String text) {
+        if (appFilterSearchInput == null) {
+            return;
+        }
+        updatingSearchText = true;
+        try {
+            appFilterSearchInput.setText(text);
+            if (text != null && !text.isEmpty()) {
+                appFilterSearchInput.setSelection(appFilterSearchInput.getText().length());
+            }
+        } finally {
+            updatingSearchText = false;
+        }
+    }
+
+    private void clearSearchAndApply() {
+        cancelPendingSearchApply();
+        setSearchTextSilently("");
+        refreshBackDispatchState();
+        applyUserFilter(filterTab, "");
+    }
+
+    private void closeNarrowSearchAndClear() {
+        cancelPendingSearchApply();
+        setSearchTextSilently("");
+        refreshBackDispatchState();
+        narrowSearchExpanded = false;
+        applyUserFilter(filterTab, "");
+        hideKeyboard();
+        AbsListView grid = findViewById(R.id.fragmentView);
+        if (grid != null && appGridAdapter != null && appGridAdapter.getCount() > 0) {
+            grid.requestFocus();
+        } else {
+            View target = getFilterPrimaryFocusView();
+            if (target != null) {
+                target.requestFocus();
+            }
+        }
+    }
+
+    private void hideKeyboard() {
+        if (appFilterSearchInput == null) {
+            return;
+        }
+        InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+        if (imm != null) {
+            imm.hideSoftInputFromWindow(appFilterSearchInput.getWindowToken(), 0);
+        }
+    }
+
+    private void refreshBackDispatchState() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || onBackInvokedCallback == null) {
+            return;
+        }
+        boolean wantRegistered = hasSearchText();
+        if (wantRegistered && !backCallbackRegistered) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT, onBackInvokedCallback);
+            backCallbackRegistered = true;
+        } else if (!wantRegistered && backCallbackRegistered) {
+            getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(onBackInvokedCallback);
+            backCallbackRegistered = false;
+        }
+    }
+
+    private void onFilterTabChosenByUser(AppListFilter.Tab tab) {
+        if (!filterBarVisible || !filterVisibilityDecided
+                || !filterShownTabs.contains(tab)) {
+            return;
+        }
+        cancelPendingSearchApply();
+        String query = appFilterSearchInput != null
+                ? appFilterSearchInput.getText().toString() : "";
+        applyUserFilter(tab, query);
+        saveRememberedFilterTab(tab);
+        scrollSelectedFilterTabIntoView();
+    }
+
+    private void applyUserFilter(AppListFilter.Tab newTab, String newQuery) {
+        if (newTab == null) {
+            newTab = AppListFilter.Tab.ALL;
+        }
+        if (newQuery == null) {
+            newQuery = "";
+        }
+        filterTab = newTab;
+        filterAppliedQuery = newQuery;
+        if (appGridAdapter == null) {
+            updateFilterUiState();
+            return;
+        }
+
+        AbsListView grid = findViewById(R.id.fragmentView);
+        long selectedAppId = AdapterView.INVALID_ROW_ID;
+        if (grid != null) {
+            int selectedPosition = grid.getSelectedItemPosition();
+            if (selectedPosition >= 0 && selectedPosition < appGridAdapter.getCount()) {
+                selectedAppId = appGridAdapter.getItemId(selectedPosition);
+            }
+        }
+
+        boolean changed = appGridAdapter.setFilter(filterTab, filterAppliedQuery);
+        if (changed && grid != null) {
+            int count = appGridAdapter.getCount();
+            int targetPosition = 0;
+            if (selectedAppId != AdapterView.INVALID_ROW_ID) {
+                for (int i = 0; i < count; i++) {
+                    if (appGridAdapter.getItemId(i) == selectedAppId) {
+                        targetPosition = i;
+                        break;
+                    }
+                }
+            }
+            // 改過濾一定回頂端；原本選的 app 還在就選它（位置可能變前面），不在就選第一個
+            if (count > 0) {
+                grid.setSelection(targetPosition);
+            } else {
+                grid.setSelection(0);
+            }
+        }
+        updateFilterUiState();
+    }
+
+    private void scrollSelectedFilterTabIntoView() {
+        final TextView selected = filterTabViews.get(filterTab);
+        if (selected == null || appFilterTabsScroll == null) {
+            return;
+        }
+        appFilterTabsScroll.post(new Runnable() {
+            @Override
+            public void run() {
+                if (appFilterTabsScroll == null || selected.getVisibility() != View.VISIBLE) {
+                    return;
+                }
+                int target = Math.max(0, selected.getLeft() - 16);
+                appFilterTabsScroll.smoothScrollTo(target, 0);
+            }
+        });
+    }
+
+    private View getFilterPrimaryFocusView() {
+        if (!filterVisibilityDecided || !filterBarVisible) {
+            return null;
+        }
+        if (!isWideFilterLayout() && narrowSearchExpanded && appFilterSearchInput != null
+                && appFilterSearchInput.getVisibility() == View.VISIBLE) {
+            return appFilterSearchInput;
+        }
+        TextView tabView = filterTabViews.get(filterTab);
+        if (tabView == null || tabView.getVisibility() != View.VISIBLE) {
+            tabView = filterTabViews.get(AppListFilter.Tab.ALL);
+        }
+        return tabView;
+    }
+
+    private void updateGridFocusLinks() {
+        AbsListView grid = findViewById(R.id.fragmentView);
+        View primary = getFilterPrimaryFocusView();
+        if (grid != null) {
+            // 旋轉會換掉 fragment，新的格線要重新設定往上到過濾列的連結
+            grid.setNextFocusUpId(primary != null ? primary.getId() : View.NO_ID);
+        }
+        boolean emptyVisible = appFilterEmpty != null
+                && appFilterEmpty.getVisibility() == View.VISIBLE;
+        int downId = emptyVisible && appFilterShowAllButton != null
+                ? appFilterShowAllButton.getId() : R.id.fragmentView;
+        for (TextView tabView : filterTabViews.values()) {
+            tabView.setNextFocusDownId(downId);
+        }
+        if (appFilterSearchButton != null) {
+            appFilterSearchButton.setNextFocusDownId(downId);
+        }
+        if (appFilterSearchInput != null) {
+            appFilterSearchInput.setNextFocusDownId(downId);
+        }
+        if (appFilterShowAllButton != null) {
+            int upId = primary != null ? primary.getId() : View.NO_ID;
+            appFilterShowAllButton.setNextFocusUpId(upId);
+            appFilterShowAllButton.setNextFocusDownId(upId);
+        }
+    }
+
+    private static boolean isViewInside(View focused, View container) {
+        if (focused == null || container == null) {
+            return false;
+        }
+        if (focused == container) {
+            return true;
+        }
+        ViewParent parent = focused.getParent();
+        while (parent != null) {
+            if (parent == container) {
+                return true;
+            }
+            parent = parent.getParent();
+        }
+        return false;
+    }
+
+    private boolean isGridTopRowFocused(AbsListView grid) {
+        View focused = getCurrentFocus();
+        if (focused == null || !isViewInside(focused, grid)) {
+            return false;
+        }
+        int selected = grid.getSelectedItemPosition();
+        if (selected < 0) {
+            return false;
+        }
+        if (grid instanceof GridView) {
+            int columns = ((GridView) grid).getNumColumns();
+            return columns <= 0 || selected < columns;
+        }
+        return selected == 0;
     }
 
     // ── VipleStream H.4: Steam profile dropdown + async switch ─────────────
@@ -798,6 +1393,15 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
 
     @Override
     protected void onDestroy() {
+        if (filterHandler != null) {
+            filterHandler.removeCallbacksAndMessages(null);
+        }
+        pendingSearchApply = null;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                && backCallbackRegistered && onBackInvokedCallback != null) {
+            getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(onBackInvokedCallback);
+            backCallbackRegistered = false;
+        }
         super.onDestroy();
 
         // §REVIEW-1215 R034：Activity 銷毀時立即取消 Steam 帳號切換背景執行緒，避免操作已銷毀 Activity
@@ -865,6 +1469,11 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
             }
         }
 
+        if (appGridAdapter != null) {
+            updateVisibleFilterTabs();
+            updateFilterUiState();
+        }
+
         resumedAtMs = SystemClock.elapsedRealtime();
         LimeLog.info("[VIPLE-APPTAP] app list resumed running=" + lastRunningAppId);
         inForeground = true;
@@ -914,10 +1523,107 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
     }
 
     @Override
+    public void onBackPressed() {
+        // Android 13 以上走 OnBackInvokedCallback；舊版回到這裡，有搜尋字先清掉，再按才離開
+        if (hasSearchText()) {
+            clearSearchAndApply();
+            return;
+        }
+        super.onBackPressed();
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        int action = event.getAction();
+        int keyCode = event.getKeyCode();
+        if (action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_ESCAPE) {
+            if (hasSearchText()) {
+                clearSearchAndApply();
+            } else {
+                onBackPressed();
+            }
+            return true;
+        }
+
+        if (action == KeyEvent.ACTION_DOWN
+                && (keyCode == KeyEvent.KEYCODE_BUTTON_L1 || keyCode == KeyEvent.KEYCODE_BUTTON_R1)) {
+            // 焦點在輸入框時不處理，留給輸入框自己
+            if (appFilterSearchInput != null && appFilterSearchInput.hasFocus()) {
+                return super.dispatchKeyEvent(event);
+            }
+            if (filterBarVisible && filterVisibilityDecided) {
+                if (event.getRepeatCount() != 0) {
+                    return true;
+                }
+                List<AppListFilter.Tab> tabs = new ArrayList<>();
+                for (AppListFilter.Tab tab : AppListFilter.Tab.values()) {
+                    if (filterShownTabs.contains(tab)) {
+                        tabs.add(tab);
+                    }
+                }
+                int index = tabs.indexOf(filterTab);
+                int nextIndex = keyCode == KeyEvent.KEYCODE_BUTTON_L1 ? index - 1 : index + 1;
+                if (nextIndex >= 0 && nextIndex < tabs.size()) {
+                    onFilterTabChosenByUser(tabs.get(nextIndex));
+                }
+                return true;
+            }
+        }
+
+        if (action == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0 && filterBarVisible) {
+            if (keyCode == KeyEvent.KEYCODE_DPAD_UP) {
+                if (appFilterEmpty != null && appFilterEmpty.getVisibility() == View.VISIBLE
+                        && appFilterShowAllButton != null && appFilterShowAllButton.hasFocus()) {
+                    View target = getFilterPrimaryFocusView();
+                    if (target != null && target.requestFocus()) {
+                        return true;
+                    }
+                }
+                AbsListView grid = findViewById(R.id.fragmentView);
+                if (grid != null && isGridTopRowFocused(grid)) {
+                    View target = getFilterPrimaryFocusView();
+                    if (target != null && target.requestFocus()) {
+                        return true;
+                    }
+                }
+            } else if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
+                View focused = getCurrentFocus();
+                if (isViewInside(focused, appFilterBar)) {
+                    if (appFilterEmpty != null && appFilterEmpty.getVisibility() == View.VISIBLE) {
+                        if (appFilterShowAllButton != null && appFilterShowAllButton.requestFocus()) {
+                            return true;
+                        }
+                    } else {
+                        AbsListView grid = findViewById(R.id.fragmentView);
+                        if (grid != null && grid.requestFocus()) {
+                            if (appGridAdapter != null && appGridAdapter.getCount() > 0
+                                    && grid.getSelectedItemPosition() < 0) {
+                                grid.setSelection(0);
+                            }
+                            return true;
+                        }
+                    }
+                } else if (appFilterEmpty != null && appFilterEmpty.getVisibility() == View.VISIBLE
+                        && appFilterShowAllButton != null && appFilterShowAllButton.hasFocus()) {
+                    View target = getFilterPrimaryFocusView();
+                    if (target != null && target.requestFocus()) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    @Override
     public void onCreateContextMenu(ContextMenu menu, View v, ContextMenuInfo menuInfo) {
         super.onCreateContextMenu(menu, v, menuInfo);
 
         AdapterContextMenuInfo info = (AdapterContextMenuInfo) menuInfo;
+        if (info == null || info.position < 0 || info.position >= appGridAdapter.getCount()) {
+            return;
+        }
+        // info.position 是過濾後 adapter 的位置，getItem 拿到的就是長按的同一筆 app
         AppObject selectedApp = (AppObject) appGridAdapter.getItem(info.position);
 
         // §REVIEW-1104：開啟選單時記下 appId，避免背景輪詢重排後索引錯位或越界崩潰
@@ -1157,7 +1863,10 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
                 }
 
                 if (updated) {
+                    appGridAdapter.resort();
                     appGridAdapter.notifyDataSetChanged();
+                    updateVisibleFilterTabs();
+                    updateFilterUiState();
                 }
             }
         });
@@ -1209,6 +1918,14 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
                                 existingApp.app.setSource(app.getSource());
                                 updated = true;
                             }
+                            // 主機背景查到分類後會補上 IsVr／VrKind（例如 optional 變成 only），
+                            // 這兩個欄位也要同步更新，過濾分頁才會跟著變。
+                            if (existingApp.app.isVr() != app.isVr()
+                                    || !existingApp.app.getVrKind().equals(app.getVrKind())) {
+                                existingApp.app.setVrKind(app.getVrKind());
+                                existingApp.app.setVr(app.isVr());
+                                updated = true;
+                            }
 
                             foundExistingApp = true;
                             break;
@@ -1229,14 +1946,6 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
                         updated = true;
                     }
                 }
-
-                if (!addedObjects.isEmpty()) {
-                    appGridAdapter.addApps(addedObjects);
-                }
-
-                // AppView 每次建立，整份清單（Steam 匯入時上百款）都算新 app；
-                // 逐個啟用是每個 app 3 次跨行程呼叫，批次只要 3 次
-                shortcutHelper.enableAppShortcuts(computer, addedApps);
 
                 // Next handle app removals
                 int i = 0;
@@ -1269,6 +1978,37 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
                     i++;
                 }
 
+                // 過濾列第一次拿到清單時就決定顯示與否；之後頁面關掉前不改，避免版面跳動。
+                if (!filterVisibilityDecided && !allApps.isEmpty()) {
+                    filterVisibilityDecided = true;
+                    int nonHiddenCount = 0;
+                    for (AppObject object : allApps) {
+                        if (!hiddenAppIds.contains(object.app.getAppId())) {
+                            nonHiddenCount++;
+                        }
+                    }
+                    filterBarVisible = nonHiddenCount >= AppListFilter.MIN_FILTER_ROW_APPS;
+                    if (filterBarVisible) {
+                        updateVisibleFilterTabs();
+                        if (!filterShownTabs.contains(filterTab)) {
+                            // 記住的分頁這次沒有出現就用 all，不改存檔
+                            filterTab = AppListFilter.Tab.ALL;
+                        }
+                        appGridAdapter.setFilter(filterTab, filterAppliedQuery);
+                    } else {
+                        filterTab = AppListFilter.Tab.ALL;
+                        filterAppliedQuery = "";
+                    }
+                }
+
+                if (!addedObjects.isEmpty()) {
+                    appGridAdapter.addApps(addedObjects);
+                }
+
+                // AppView 每次建立，整份清單（Steam 匯入時上百款）都算新 app；
+                // 逐個啟用是每個 app 3 次跨行程呼叫，批次只要 3 次
+                shortcutHelper.enableAppShortcuts(computer, addedApps);
+
                 if (updated) {
                     // VipleStream H Phase 2: re-sort before notify so
                     // the fresh playtime / lastPlayed values reposition
@@ -1276,6 +2016,8 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
                     // stale ordering until the user re-enters settings).
                     appGridAdapter.resort();
                     appGridAdapter.notifyDataSetChanged();
+                    updateVisibleFilterTabs();
+                    updateFilterUiState();
                     focusGridOnFirstContent();
                 }
             }
@@ -1333,6 +2075,7 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
         });
         UiHelper.applyStatusBarPadding(listView);
         registerForContextMenu(listView);
+        updateGridFocusLinks();
         listView.requestFocus();
         gridHadContent |= appGridAdapter.getCount() > 0;
     }

@@ -677,4 +677,16 @@
     <string name="pcview_menu_update_host">如何更新主機</string>
     <string name="pcview_host_outdated_message">%1$s 的 VipleStream Server 版本比這個 App 舊。\n\n主機：%2$s\n這個 App：%3$s\n\n串流仍可正常使用，但要更新主機才能使用新功能。請在主機上開啟通知區域裡 VipleStream 圖示的選單，選擇「Check for updates...」，或從 %4$s 下載最新版本。</string>
     <string name="pcview_host_outdated_toast">%1$s 的 VipleStream Server 版本較舊（%2$s），更新主機後才能使用新功能。</string>
+
+    <!-- App list filter strings -->
+    <string name="app_filter_all">全部</string>
+    <string name="app_filter_vr">VR</string>
+    <string name="app_filter_flat">平面</string>
+    <string name="app_filter_recent">最近玩過</string>
+    <string name="app_filter_new">沒玩過</string>
+    <string name="app_filter_search">搜尋遊戲</string>
+    <string name="app_filter_count">%1$d／%2$d</string>
+    <string name="app_filter_no_results">沒有符合的遊戲</string>
+    <string name="app_filter_show_all">顯示全部</string>
+    <string name="app_filter_clear_search">清除搜尋</string>
 </resources>

@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- app 選單分頁按鈕：選取時用 lime 底，焦點時加 lime 外框，其餘沿用這頁的深色卡片底色。 -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_selected="true">
+        <shape android:shape="rectangle">
+            <solid android:color="@color/vs_lime" />
+            <corners android:radius="2dp" />
+        </shape>
+    </item>
+    <item android:state_focused="true">
+        <shape android:shape="rectangle">
+            <solid android:color="@color/vs_ink3" />
+            <stroke android:width="1dp" android:color="@color/vs_lime" />
+            <corners android:radius="2dp" />
+        </shape>
+    </item>
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="@color/vs_ink2" />
+            <stroke android:width="1dp" android:color="@color/vs_line2" />
+            <corners android:radius="2dp" />
+        </shape>
+    </item>
+</selector>

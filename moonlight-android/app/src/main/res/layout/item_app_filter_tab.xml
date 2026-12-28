@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 過濾列單一分頁，程式建立時填入文字與點擊動作；最小觸控目標 48dp。 -->
+<TextView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="wrap_content"
+    android:layout_height="48dp"
+    android:minWidth="48dp"
+    android:minHeight="48dp"
+    android:paddingLeft="12dp"
+    android:paddingRight="12dp"
+    android:layout_marginRight="4dp"
+    android:gravity="center"
+    android:maxLines="1"
+    android:clickable="true"
+    android:focusable="true"
+    android:background="@drawable/app_filter_tab_bg"
+    android:textColor="@color/vs_paper"
+    android:textSize="13sp"
+    android:textStyle="bold"
+    android:fontFamily="@font/inter" />

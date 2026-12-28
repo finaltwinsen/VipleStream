@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 空結果畫面的「顯示全部」按鈕：lime 底、深色字，焦點或按下時換色。 -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_pressed="true">
+        <shape android:shape="rectangle">
+            <solid android:color="@color/vs_lime_dim" />
+            <corners android:radius="2dp" />
+        </shape>
+    </item>
+    <item android:state_focused="true">
+        <shape android:shape="rectangle">
+            <solid android:color="@color/vs_lime" />
+            <stroke android:width="2dp" android:color="@color/vs_paper" />
+            <corners android:radius="2dp" />
+        </shape>
+    </item>
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="@color/vs_lime" />
+            <corners android:radius="2dp" />
+        </shape>
+    </item>
+</selector>
