@@ -20,6 +20,7 @@
   var JUMP_EXTRA = 0.25; // 最新影像比播放位置多出 keep + 這麼多秒就跳過去
   var JUMP_WINDOW_MS = 10000;
   var JUMP_LIMIT = 3;
+  var EARLY_JUMP_MS = 3000;
   var JUMP_KEY_MS = 1500; // 跳過去時只接受這麼近的關鍵幀，太遠就等新的
   var KEY_ASK_MS = 2000; // 連續要關鍵幀至少隔這麼久
   var STALL_SHOW_MS = 700; // 有包在到、畫面卻這麼久沒換才算卡住
@@ -1546,6 +1547,7 @@
     this.lastPts = null;
     this.seq = 0;
     this.keys = []; // 關鍵幀在時間軸上的位置（秒）
+    this.earlyJumpAt = now(); // 第一張出來之前上次跳的時間
     this.jumps = []; // 最近跳過的時間，看是否連續落後
     this.gopAt = now();
     this.gopBytes = 0;
@@ -1817,13 +1819,18 @@
     }
     this.was = v.currentTime;
     var far = shouldJump(lag, this.keep);
+    // 第一張還沒出來就一直跳，解碼器每次都要重來，慢的電視因此 20 秒以上沒畫面：這段隔久一點才跳一次
+    if (far && !this.started) {
+      if (at - this.earlyJumpAt < EARLY_JUMP_MS) far = false;
+      else this.earlyJumpAt = at;
+    }
     if (v.currentTime < from || far) {
       var target = Math.max(from, end - this.keep);
       var seek = jumpTarget(this.keys, target, JUMP_KEY_MS);
       if (seek === null) {
         this.requestKey(at); // 附近沒有關鍵幀：先要一張，等它到了再跳
       } else {
-        // 第一張還沒出來不算：慢的解碼器要半秒以上才起得來，這段的追趕不是播不動（電視實測開場 1.2 秒就從 60 降到 30）
+        // 第一張出來之前的追趕不是播不動，不算
         if (far && this.started) {
           this.jumps.push(at);
           trimJumps(this.jumps, at);
