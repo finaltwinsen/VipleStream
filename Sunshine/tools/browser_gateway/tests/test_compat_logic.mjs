@@ -92,6 +92,41 @@ test('跳過去要等畫面恢復才能再跳；能用放快追上就不跳', ()
   assert.equal(rules.chaseRate(0.2, 0.25, 1.2), 1, '追上就回到原速');
 });
 
+test('解出來幾乎全丟掉時停一下讓解碼器超前，之後自己恢復播放且不再高倍速追', () => {
+  assert.equal(rules.lateBurst(5, 5), false);
+  assert.equal(rules.lateBurst(8, 8), true);
+  assert.equal(rules.lateBurst(20, 5), false);
+  const env = makeCompatEnv({ mse: true, touch: true });
+  env.load();
+  env.find('.poster')[0].click();
+  const ws = env.sockets[0];
+  ws.readyState = 1;
+  ws.onopen();
+  ws.onmessage({ data: JSON.stringify({ t: 'video', w: 1280, h: 720, fps: 30, codec: 'avc1.4d402a' }) });
+  ws.onmessage({ data: makeVideoPacket(0, 0, true) });
+  const player = env.sandbox.vipleCompat.player;
+  const video = env.find('video')[0];
+  let dec = 100, drop = 0;
+  player.counts = () => ({ dec, drop });
+  Object.assign(video, { readyState: 2, videoWidth: 1280, videoHeight: 720, currentTime: 10, paused: false });
+  video.pause = () => { video.paused = true; };
+  video.play = () => { video.paused = false; };
+  video.buffered = { length: 1, start: () => 0, end: () => video.currentTime + 0.9 };
+  player.started = true;
+  player.keep = player.keepFloor = 0.333;
+  const step = (d, x) => { dec += d; drop += x; video.currentTime += 0.1; const at = env.now(); player.arriveTimes = Array.from({ length: 30 }, (_, i) => at - 967 + i * 32); player.chase(); };
+  step(0, 0);
+  assert.ok(video.playbackRate > 1.05);
+  step(4, 4);
+  step(4, 4);
+  assert.equal(video.paused, true, '全都過期：停一下');
+  env.advance(350);
+  step(4, 0);
+  assert.equal(video.paused, false, '自己恢復');
+  step(4, 0);
+  assert.ok(video.playbackRate <= 1.05, '之後不再高倍速追');
+});
+
 test('重開串流不把舊的掉張再算一次；緩衝期不累積；很久以前的掉張會淡掉', () => {
   const plain = (o) => JSON.parse(JSON.stringify(o));
   assert.deepEqual(plain(rules.countStep({ dec: 148, drop: 50 }, { dec: 160, drop: 50 })), { dec: 12, drop: 0 });

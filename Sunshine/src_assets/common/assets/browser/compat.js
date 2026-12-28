@@ -25,6 +25,11 @@
   var LAG_SLOW_GAP = 0.08; // 比 keep 少這麼多才算明顯不足
   var JUMP_EXTRA = 0.6; // 多出這麼多才跳過去：慢的電視跳一次要停 0.5～2 秒，能用放快追上就不跳
   var JUMP_EXTRA_FRAMES = 36;
+  var LATE_MIN = 6; // 至少解出這麼多張才看是不是全都過期
+  var LATE_RATIO = 0.6;
+  var HOLD_MS = 300; // 停這麼久讓解碼器跑到播放位置前面
+  var HOLD_GAP_MS = 1500;
+  var RATE_CAP_MS = 60000; // 追趕時發生過，這段時間不再放快超過 1.05
   var SEEK_WAIT_MS = 2000; // 跳過去之後最多等這麼久，等到畫面恢復前不再跳
   var JUMP_WINDOW_MS = 10000;
   var RTC_WAIT_FIT_MS = 10000; // WebRTC 接通到接手之間，MSE 這條最多這麼久不判斷跟不跟得上
@@ -113,6 +118,11 @@
   }
   /** 關鍵幀剛到、後面還沒有緩衝時先不跳：跳過去解碼器馬上又沒東西可解，會一直停 */
   function seekReady(seek, target, end, keep) { return seek <= target || end - seek >= keep; }
+  /**
+   * 解出來的幾乎全被丟掉＝播放時鐘跑在解碼前面，每一張都過期。放快或照原速都救不回來（電視 4K 每秒只解得出約 34 張），
+   * 要停一下讓解碼器超前
+   */
+  function lateBurst(decoded, dropped) { return decoded >= LATE_MIN && dropped >= decoded * LATE_RATIO; }
   /** 追趕的播放速度：緩衝明顯不足時放慢到 0.9 補回 keep，到了才回 1；落後不多用 1.1，較多用 1.2 */
   function chaseRate(lag, keep, current, sparse, sparseFlag) {
     if (typeof sparse === 'number') sparse = !!sparseFlag; // (lag, keep, current, fps, sparse)
@@ -1808,6 +1818,9 @@
     this.jumps = []; // 緩衝已經加到上限時，最近跳過的時間
     this.firstPacketAt = 0; // 第一張影像封包到達的時間（第一張畫面救援的起點）
     this.seekAt = 0; // 跳過去的時間；0＝沒有在等
+    this.holdAt = -1e9; // 上次為了讓解碼器超前而停下來的時間
+    this.lateAt = 0;
+    this.lateBase = null;
     this.seekDec = 0;
     this.rescued = false; // 已經為第一張要過新的關鍵幀，等著跳過去
     this.gopAt = now();
@@ -2203,6 +2216,7 @@
     else {
       var sparse = sparseLive(this.arriveTimes, at, liveFps);
       var rate = chaseRate(lag, this.keep, v.playbackRate, sparse);
+      if (rate > 1.05 && this.lateAt && at - this.lateAt < RATE_CAP_MS) rate = 1.05;
       if (v.playbackRate !== rate) {
         var oldRate = v.playbackRate;
         v.playbackRate = rate;
@@ -2210,7 +2224,20 @@
       }
     }
     this.lag = lag;
-    if (v.paused) {
+    if (this.started && !document.hidden) {
+      var ct = this.counts();
+      if (!this.lateBase || ct.dec < this.lateBase.dec || at - this.lateBase.at > 1000) this.lateBase = { dec: ct.dec, drop: ct.drop, at: at };
+      else if (lateBurst(ct.dec - this.lateBase.dec, ct.drop - this.lateBase.drop) && !seekWait && at - this.holdAt > HOLD_GAP_MS) {
+        this.holdAt = this.lateAt = at;
+        this.lateBase = null;
+        this.cb.note('compat hold lag=' + Math.round(lag * 1000) + ' dec=' + ct.dec + ' drop=' + ct.drop);
+        try { v.pause(); } catch (e) { /* 還沒開始播 */ }
+      }
+    }
+    if (v.paused && at - this.holdAt < HOLD_MS) {
+      this.dryAt = at; // 自己停的，不算見底
+      this.playAt = 0;
+    } else if (v.paused) {
       try {
         var p = v.play();
         if (p && p.catch) p.catch(function (e) {
@@ -4054,7 +4081,7 @@
   }
 
   window.vipleCompatRules = {
-    seekReady: seekReady, seekState: seekState, chaseRate: chaseRate, countStep: countStep, dropWindow: dropWindow,
+    lateBurst: lateBurst, seekReady: seekReady, seekState: seekState, chaseRate: chaseRate, countStep: countStep, dropWindow: dropWindow,
     compatDefaultHeight: compatDefaultHeight,
     shouldJump: shouldJump, trimJumps: trimJumps, fpsLowerReason: fpsLowerReason, fpsBehind: fpsBehind, fitStep: fitStep, rtcFitCounts: rtcFitCounts,
     jumpKeeps: jumpKeeps, raiseKeep: raiseKeep, jumpKeep: jumpKeep, keepMin: keepMin, keepMax: keepMax,
