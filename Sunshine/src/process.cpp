@@ -2721,6 +2721,10 @@ namespace proc {
         // 含名稱衝突、250820：有掃到就不算「沒安裝」
         std::set<std::string> shortcut_installed;
         for (const auto &sa : steam_result->apps) {
+          // 只認這一個編號。Linux 用的名稱比對（Proton 開頭等）在 Windows 沒有對象，只會誤傷同名的遊戲
+          if (sa.app_id == ::vr::list_fresh::k_steamworks_common_app_id) {
+            continue;
+          }
           if (vr_apps) {
             shortcut_installed.insert(sa.app_id);
           }

@@ -30,6 +30,8 @@ namespace vr::list_fresh {
 
   /// SteamVR 本身。清單把它合成「SteamVR Home」，不查商店
   inline constexpr const char *k_steamvr_app_id = "250820";
+  /// Steamworks Common Redistributables：遊戲共用的執行元件，有安裝清單檔但不是能玩的東西
+  inline constexpr const char *k_steamworks_common_app_id = "228980";
 
   /// §VR-LIST-FRESH：移除 Steam app 名稱前後的空白（含 ASCII 空白、NBSP U+00A0、全形空白 U+3000 等常見 UTF-8 空白）。
   inline std::string trim_app_name(std::string_view s) {
@@ -154,7 +156,7 @@ namespace vr::list_fresh {
 
   /// §VR-LINUX-STEAM：判斷 Steam app 是否為平台工具（250820 SteamVR、228980 共用元件、或名稱符合工具前綴）
   inline bool is_steam_tool(std::string_view app_id, std::string_view name) {
-    if (app_id == k_steamvr_app_id || app_id == "228980") {
+    if (app_id == k_steamvr_app_id || app_id == k_steamworks_common_app_id) {
       return true;
     }
     return is_steam_tool_name(name);
