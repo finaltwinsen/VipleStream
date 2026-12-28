@@ -551,6 +551,8 @@
     "wan_encryption_mode_desc": "This determines when encryption will be used when streaming over the Internet. Encryption can reduce streaming performance, particularly on less powerful hosts and clients."
   },
   "index": {
+    "cpu_encoding_desc": "Streams run slower and less smoothly this way. Updating the graphics driver usually fixes it. Restart VipleStream-Server afterwards.",
+    "cpu_encoding_title": "No graphics card encoder is working, so the processor encodes the video",
     "description": "VipleStream-Server is a self-hosted game stream host for VipleStream.",
     "download": "Download",
     "fix_now": "Fix Now",

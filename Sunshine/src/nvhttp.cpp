@@ -7449,6 +7449,8 @@ namespace nvhttp {
 
   nlohmann::json get_current_session() {
     nlohmann::json out;
+    // §QSV-OLD-DRIVER：顯示卡的編碼器都不能用、退回處理器編碼。使用者自己選處理器的不算
+    out["cpu_encoding"] = video::active_encoder_is_software() && config::video.encoder != "software";
     auto app_id = proc::proc.running();
     if (app_id <= 0) {
       out["active"] = false;

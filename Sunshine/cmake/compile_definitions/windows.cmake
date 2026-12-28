@@ -160,6 +160,9 @@ set(PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/windows/vr_fruc_mv.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/gpu_priority.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/gpu_priority.cpp"
+        # §QSV-OLD-DRIVER：FFmpeg 開不成 Quick Sync 時自己開
+        "${CMAKE_SOURCE_DIR}/src/platform/windows/qsv_session.h"
+        "${CMAKE_SOURCE_DIR}/src/platform/windows/qsv_session.cpp"
         # §VR-GPU-STATE：停頓降級時查開機多久與開機以來 nvlddmkm／Display 4101 的系統事件
         "${CMAKE_SOURCE_DIR}/src/platform/windows/gpu_state.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/gpu_state.cpp"
@@ -236,6 +239,18 @@ set(PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/third-party/ViGEmClient/include/ViGEm/Util.h"
         "${CMAKE_SOURCE_DIR}/third-party/ViGEmClient/include/ViGEm/km/BusShared.h"
         ${NVPREFS_FILES})
+
+# §QSV-OLD-DRIVER：oneVPL 的標頭。FFmpeg 已經連結了它的派工程式；找不到標頭（MSVC）時這個檔只轉呼叫 FFmpeg
+if(NOT MSVC)
+    find_path(VIPLE_VPL_INCLUDE_DIR mfx.h PATH_SUFFIXES vpl)
+    if(VIPLE_VPL_INCLUDE_DIR)
+        set_source_files_properties("${CMAKE_SOURCE_DIR}/src/platform/windows/qsv_session.cpp" PROPERTIES
+                COMPILE_DEFINITIONS "VIPLE_HAVE_VPL"
+                INCLUDE_DIRECTORIES "${VIPLE_VPL_INCLUDE_DIR}")
+    else()
+        message(STATUS "oneVPL headers not found: old Intel drivers will use the CPU to encode")
+    endif()
+endif()
 
 if(NOT MSVC)
     # 指定了 OPENSSL_ROOT_DIR（建置腳本自己編的那一份）就用完整路徑，不讓連結器從 MSYS2 的目錄挑到另一個版本

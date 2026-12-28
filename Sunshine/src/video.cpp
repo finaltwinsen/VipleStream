@@ -93,6 +93,7 @@ extern "C" {
 extern "C" {
   #include <libavutil/hwcontext_d3d11va.h>
 }
+  #include "platform/windows/qsv_session.h"  // §QSV-OLD-DRIVER
 #  include "platform/windows/sleep_clock.h"  // §PROBE-SLEEP
 #endif
 
@@ -3052,7 +3053,14 @@ namespace video {
             return nullptr;
           }
 
+#ifdef _WIN32
+          // §QSV-OLD-DRIVER：Intel 的舊驅動過不了 FFmpeg 的裝置比對，要自己開工作階段
+          auto err = platform_formats->avcodec_derived_dev_type == AV_HWDEVICE_TYPE_QSV ?
+                       platf::qsv::derive_device(&derived_context, encoding_stream_context.get()) :
+                       av_hwdevice_ctx_create_derived(&derived_context, platform_formats->avcodec_derived_dev_type, encoding_stream_context.get(), 0);
+#else
           auto err = av_hwdevice_ctx_create_derived(&derived_context, platform_formats->avcodec_derived_dev_type, encoding_stream_context.get(), 0);
+#endif
           if (err) {
             char err_str[AV_ERROR_MAX_STRING_SIZE] {0};
             BOOST_LOG(error) << "Failed to derive device context: "sv << av_make_error_string(err_str, AV_ERROR_MAX_STRING_SIZE, err);

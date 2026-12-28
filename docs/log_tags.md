@@ -5625,3 +5625,32 @@ client（Qt `SDL_Log`／Android logcat）：
 - **協商**：client 在 ANNOUNCE 的 SDP 帶 `x-viple-audio-fec-delay:1`，主機照做時在回應標頭帶 `X-Viple-Audio-Fec-Delay: 1`，client 收到才改等待規則。任何一邊是舊版都維持原樣：舊 client 看到下一組的封包就放棄缺包的那一組，主機不可以自行延後。
 - **client 等多久**：等到該來的同位包都過了（下一組第 3 包已到，或再下一組出現）就放棄；上限是整組時間＋10 ms＋`RTPQ_OOS_WAIT_TIME_MS`（5 ms 封包共 40 ms）。看過亂序的場次（多連線）只看時間上限，同位包可能被後面的封包超前。
 - 效果看 client 的 `[VIPLE-AUDIO-GAP]`：`gaps` 是補回之前量的，不會變；同樣的掉包下 `recovered` 會增加，`Unable to recover audio data block` 的行數會減少。實測（每分鐘約 100 次 5～20 ms 的短斷，兩組各 60 秒）：放棄的組 47、53 降到 19、17。低碼率（10 ms 封包）25、26 降到 11、4。
+
+### `[VIPLE-QSV]`：Intel 舊驅動的硬體編碼（Windows host，§QSV-OLD-DRIVER，2.1.235 起）
+
+```
+[VIPLE-QSV] opened Quick Sync without FFmpeg's device check (<same adapter|any Intel adapter|any Intel adapter, any interface>): <執行元件> api=<主.次> accel=<n> device=<id>/<序號> idMatch=<0|1> luidMatch=<0|1|unknown>
+[VIPLE-QSV] no Quick Sync session on this Intel adapter - <每一步的結果>. Runtimes found: [<執行元件>] … Updating the Intel graphics driver usually fixes this.
+```
+
+- 第一行＝FFmpeg 開不成（前面有 `Error creating a MFX session: -9`），主機自己開成了，照常用硬體編碼。同樣的內容只印一次。FFmpeg 的錯誤也只會有一次：之後直接自己開。
+- 第二行＝都開不成，退回處理器編碼。`Runtimes found: none`＝驅動沒有附執行元件。
+- `luidMatch=0`：舊的 Media SDK 執行元件（`mfxhw64`）只認得系統裡另一張同名的顯示卡（有虛擬螢幕驅動時 DXGI 會列出兩張），FFmpeg 要求 LUID 完全一致所以開不成；同一張實體顯示卡，照樣能編。
+- 退回處理器編碼時，主機網頁的首頁會有一則提醒（`/api/current-session` 的 `cpu_encoding`）；使用者自己把編碼器選成 `software` 時不提醒。
+
+### `[VIPLE-TOUCH]`：觸控方式（Android client，§TOUCH-MODE，2.1.235 起）
+
+```
+[VIPLE-TOUCH] mode=<trackpad|mouse|touch> external=<0|1> touchscreen=<0|1> battery=<0|1> tv=<0|1> sw=<n>dp diag=<n>in fixed=<0|1>
+[VIPLE-TOUCH] the host takes no touch input; a finger acts as the mouse from here on
+[VIPLE-TOUCH] gestures=<n> native=<n>
+```
+
+- 第一行每場開始印一次。`fixed=1`＝固定擺著的觸控螢幕（沒有電池、電視、或 17 吋以上），沒選過觸控方式時預設 `touch`。
+- 最後一行每場結束印一次：`gestures`＝手指放下幾次，`native`＝其中直接當觸控送給主機的。`gestures=0`＝裝置根本沒收到觸控。
+
+### `[VIPLE-INPUT] turned off …`：主機設定關掉的輸入（§INPUT-OFF，2.1.235 起）
+
+- host：`[VIPLE-INPUT] turned off in the settings, so ignored in this session: mouse, touch and pen; keyboard; gamepad;`，每場一行，只列關掉的；都開著不印。輸入統計裡「收到」照樣會增加，「送進系統」是 0。
+- Android client：`[VIPLE-INPUT] turned off in the host's settings (VipleStreamInput=<n>)`。`VipleStreamInput` 是位元：1＝收累計位移滑鼠、2＝鍵盤關、4＝滑鼠關（觸控與筆也算）、8＝手把關。2.1.234 以前的主機只會是 1。
+- `[VIPLE-VR-UNIFY]` 行尾的 `hiddenNoSteam=<n>`：這台沒有裝 Steam，沒列給用戶端的 `steam://` 項目數（§NO-STEAM）。

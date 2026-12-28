@@ -71,6 +71,17 @@
       </div>
     </div>
 
+    <!-- §QSV-OLD-DRIVER：沒有可用的顯示卡編碼器。不說的話只會覺得串流很卡 -->
+    <div class="alert alert-warning my-4" v-if="currentSession && currentSession.cpu_encoding">
+      <div class="d-flex align-items-center">
+        <alert-triangle :size="32" class="icon-lg me-3"></alert-triangle>
+        <div>
+          <p class="mb-1"><strong>{{ $t('index.cpu_encoding_title') }}</strong></p>
+          <p class="mb-0">{{ $t('index.cpu_encoding_desc') }}</p>
+        </div>
+      </div>
+    </div>
+
     <!-- Version -->
     <div class="card my-4">
       <div class="card-body" v-if="version">
