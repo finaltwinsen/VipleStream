@@ -74,6 +74,19 @@ test('第一張畫面就緒（readyState 至少 2、有影片大小）才顯示�
   assert.equal(rules.firstPicture(4, 720), true);
 });
 
+test('跳過去要等畫面恢復才能再跳；跳一次很貴的裝置改用放快追上', () => {
+  assert.equal(rules.seekState(true, 5, 100), 'wait', '還在跳');
+  assert.equal(rules.seekState(false, 0, 900), 'wait', '跳完還沒有新畫面');
+  assert.equal(rules.seekState(false, 1, 900), 'done');
+  assert.equal(rules.seekState(false, 0, 2000), '', '等太久就放行，不會永遠不跳');
+  assert.equal(rules.shouldJump(0.6, 0.25, false), true);
+  assert.equal(rules.shouldJump(0.6, 0.25, true), false);
+  assert.equal(rules.shouldJump(0.9, 0.25, true), true, '落後太多還是要跳');
+  assert.equal(rules.chaseRate(0.6, 0.25, 1, true), 1.2);
+  assert.equal(rules.chaseRate(0.6, 0.25, 1, false), 1.1);
+  assert.equal(rules.chaseRate(0.2, 0.25, 1.2, true), 1, '追上就回到原速');
+});
+
 test('重開串流不把舊的掉張再算一次；緩衝期不累積；很久以前的掉張會淡掉', () => {
   const plain = (o) => JSON.parse(JSON.stringify(o));
   assert.deepEqual(plain(rules.countStep({ dec: 148, drop: 50 }, { dec: 160, drop: 50 })), { dec: 12, drop: 0 });
@@ -1973,7 +1986,8 @@ test('沒有丟張的跳轉只加 keep，不算播不動；真的掉張才降（
   for (let i = 1; i <= 40; i++) ws.onmessage({ data: makeVideoPacket(i, i * 16667, false) });
   const video = env.find('video')[0];
   const player = env.sandbox.vipleCompat.player;
-  video.getVideoPlaybackQuality = () => ({ totalVideoFrames: 40, droppedVideoFrames: 0 });
+  let dec = 40;
+  video.getVideoPlaybackQuality = () => ({ totalVideoFrames: dec, droppedVideoFrames: 0 });
   video.buffered = { length: 1, start: () => 0, end: () => player.time / 1e6 };
   video.readyState = 2;
   video.videoWidth = 1280;
@@ -1981,7 +1995,17 @@ test('沒有丟張的跳轉只加 keep，不算播不動；真的掉張才降（
   video.currentTime = 0;
   env.advance(100);
   assert.equal(player.started, true);
+  // 跳過去之後畫面還沒恢復：不可以再跳，keep 也只加一次
   for (let i = 0; i < 8; i++) {
+    video.currentTime = 0;
+    env.advance(100);
+  }
+  assert.equal(player.keep, 0.17);
+  // 每次都恢復了又落後，才繼續加到上限
+  let seq = 41;
+  for (let i = 0; i < 24; i++) {
+    dec += 3;
+    for (let k = 0; k < 6; k++, seq++) ws.onmessage({ data: makeVideoPacket(seq, seq * 16667, false) });
     video.currentTime = 0;
     env.advance(100);
   }

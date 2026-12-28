@@ -18,6 +18,9 @@
   var LAG_STABLE_MS = 15000; // 穩定這麼久沒見底就慢慢把多留的還回去
   var LAG_FAST = 0.13; // 比上面多出這麼多就放快一點追上
   var JUMP_EXTRA = 0.25; // 最新影像比播放位置多出 keep + 這麼多秒就跳過去
+  var JUMP_EXTRA_SLOW = 0.6; // 跳一次要停很久的裝置：落後這麼多才跳，其餘用放快追上
+  var SEEK_SLOW_MS = 300; // 跳過去到下一張畫面超過這麼久就算「跳一次很貴」
+  var SEEK_WAIT_MS = 2000; // 跳過去之後最多等這麼久，等到畫面恢復前不再跳
   var JUMP_WINDOW_MS = 10000;
   var RTC_WAIT_FIT_MS = 10000; // WebRTC 接通到接手之間，MSE 這條最多這麼久不判斷跟不跟得上
   var JUMP_LIMIT = 3; // 緩衝已經加到上限，還在這段時間裡跳這麼多次就是真的跟不上
@@ -93,10 +96,20 @@
     var h = typeof height === 'number' && isFinite(height) && height > 0 ? height * scale : 0;
     return Math.max(w, h) >= 1920 && Math.min(w, h) >= 1080 ? 1080 : 720;
   }
-  function shouldJump(lag, keep) { return lag > keep + JUMP_EXTRA; }
+  function shouldJump(lag, keep, slowSeek) { return lag > keep + (slowSeek ? JUMP_EXTRA_SLOW : JUMP_EXTRA); }
+  /** 跳過去之後的狀態：wait＝還沒有新畫面，不可以再跳（每跳一次解碼器都要重來）；done＝恢復了；'' ＝等太久，放行 */
+  function seekState(seeking, newFrames, elapsedMs) {
+    if (!seeking && newFrames > 0) return 'done';
+    return elapsedMs < SEEK_WAIT_MS ? 'wait' : '';
+  }
+  /** 追趕的播放速度：落後不多用 1.1，跳轉很貴的裝置落後較多時用 1.2，免得久久追不上 */
+  function chaseRate(lag, keep, current, slowSeek) {
+    if (slowSeek && lag > keep + JUMP_EXTRA) return 1.2;
+    return lag > keep + LAG_FAST || (lag > keep && current > 1) ? 1.1 : 1;
+  }
   /** 稀疏時不要跳過還沒顯示的畫面：最近收到的節奏至少要有要求張數的一半才允許追趕跳轉 */
-  function shouldJumpLive(lag, keep, rate, fps) {
-    if (!shouldJump(lag, keep)) return false;
+  function shouldJumpLive(lag, keep, rate, fps, slowSeek) {
+    if (!shouldJump(lag, keep, slowSeek)) return false;
     if (typeof fps === 'number' && isFinite(fps) && fps > 0) {
       if (typeof rate !== 'number' || !isFinite(rate) || rate < fps * STALL_RATE_RATIO) return false;
     }
@@ -1684,6 +1697,9 @@
     this.keys = []; // 關鍵幀在時間軸上的位置（秒）
     this.jumps = []; // 緩衝已經加到上限時，最近跳過的時間
     this.firstPacketAt = 0; // 第一張影像封包到達的時間（第一張畫面救援的起點）
+    this.seekAt = 0; // 跳過去的時間；0＝沒有在等
+    this.seekDec = 0;
+    this.slowSeek = false; // 這台跳一次要停很久
     this.rescued = false; // 已經為第一張要過新的關鍵幀，等著跳過去
     this.gopAt = now();
     this.gopBytes = 0;
@@ -1979,9 +1995,23 @@
     this.was = v.currentTime;
     var liveRate = arrivalsSince(this.arriveTimes, at, STALL_RATE_MS) * 1000 / STALL_RATE_MS;
     var liveFps = this.config && this.config.fps ? this.config.fps : 0;
-    var far = (this.started || this.rescued) && shouldJump(lag, this.keep)
-      && (!this.started || shouldJumpLive(lag, this.keep, liveRate, liveFps));
-    if (v.currentTime < from || far) {
+    var seekWait = false;
+    if (this.seekAt) {
+      var got = this.counts().dec - this.seekDec;
+      var st = seekState(!!v.seeking, got, at - this.seekAt);
+      if (st === 'wait') seekWait = true;
+      else {
+        var cost = at - this.seekAt;
+        if (this.started) {
+          this.slowSeek = cost > SEEK_SLOW_MS;
+          this.cb.note('compat jump cost=' + Math.round(cost) + ' lag=' + Math.round(lag * 1000));
+        }
+        this.seekAt = 0;
+      }
+    }
+    var far = !seekWait && (this.started || this.rescued) && shouldJump(lag, this.keep, this.slowSeek)
+      && (!this.started || shouldJumpLive(lag, this.keep, liveRate, liveFps, this.slowSeek));
+    if ((v.currentTime < from && !seekWait) || far) {
       var target = Math.max(from, end - this.keep);
       var seek = jumpTarget(this.keys, target, JUMP_KEY_MS);
       if (seek === null) {
@@ -2005,11 +2035,13 @@
           }
         }
         this.dryAt = at; // 跳過去本身也會停一下，不算見底
+        this.seekAt = at;
+        this.seekDec = this.counts().dec;
         v.currentTime = Math.max(from, seek);
       }
     }
     else {
-      var rate = lag > this.keep + LAG_FAST || (lag > this.keep && v.playbackRate > 1) ? 1.1 : 1;
+      var rate = chaseRate(lag, this.keep, v.playbackRate, this.slowSeek);
       if (v.playbackRate !== rate) v.playbackRate = rate;
     }
     this.lag = lag;
@@ -3411,6 +3443,7 @@
       player.jumps = [];
       player.firstPacketAt = 0;
       player.rescued = false;
+      player.seekAt = 0;
       last = player.counts();
       mseFrames = 0;
       mseDropped = 0;
@@ -3501,6 +3534,7 @@
       player.ack = null;
       player.firstPacketAt = 0;
       player.rescued = false;
+      player.seekAt = 0;
       last = player.counts();
       resetFitWindow();
       stableMs = 0;
@@ -3845,7 +3879,7 @@
   }
 
   window.vipleCompatRules = {
-    countStep: countStep, dropWindow: dropWindow,
+    seekState: seekState, chaseRate: chaseRate, countStep: countStep, dropWindow: dropWindow,
     compatDefaultHeight: compatDefaultHeight,
     shouldJump: shouldJump, trimJumps: trimJumps, fpsLowerReason: fpsLowerReason, fpsBehind: fpsBehind, fitStep: fitStep, rtcFitCounts: rtcFitCounts,
     jumpKeeps: jumpKeeps, raiseKeep: raiseKeep, jumpKeep: jumpKeep, firstFrameRescue: firstFrameRescue,
