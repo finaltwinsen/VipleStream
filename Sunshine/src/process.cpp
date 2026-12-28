@@ -388,11 +388,13 @@ namespace proc {
     return closing;
   }
 
-  // §STEAM-QUIT-EARLY：最近一次送出的啟動要求（見 steam_relaunch.h）。不解構的理由同上
+#ifdef _WIN32
+  // §STEAM-QUIT-EARLY：最近一次送出的啟動要求（見 steam_relaunch.h）。不解構的理由同上。只有 Windows 路徑用到
   static steam_launch_mark_t &steam_launches() {
     static auto &launches = *new steam_launch_mark_t;
     return launches;
   }
+#endif
 
   /// 不是數字就回 0（0 不會有紀錄）
   static uint32_t parse_steam_app_id(const std::string &steam_app_id) {
