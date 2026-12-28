@@ -8298,6 +8298,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             pref.frucServerTriple = intent.getBooleanExtra("cli_frucServerTriple", false);
             LimeLog.info("[VIPLE-CLI] frucServerTriple=" + pref.frucServerTriple);
         }
+        if (intent.hasExtra("cli_touchMode")) {
+            pref.touchMode = TouchMode.sanitize(intent.getStringExtra("cli_touchMode"));
+            pref.touchscreenTrackpad = TouchMode.TRACKPAD.equals(pref.touchMode);
+        }
         if (intent.hasExtra("cli_perfOverlay")) {
             pref.enablePerfOverlay = intent.getBooleanExtra("cli_perfOverlay", false);
             LimeLog.info("[VIPLE-CLI] perfOverlay=" + pref.enablePerfOverlay);

@@ -344,6 +344,8 @@ public class CliStreamActivity extends Activity {
             gameIntent.putExtra("cli_enableFrucServerAssist", in.getBooleanExtra("enableFrucServerAssist", false));
         if (in.hasExtra("frucServerTriple"))
             gameIntent.putExtra("cli_frucServerTriple", in.getBooleanExtra("frucServerTriple", false));
+        if (in.hasExtra("touchMode"))
+            gameIntent.putExtra("cli_touchMode", in.getStringExtra("touchMode"));  // trackpad｜mouse｜touch，只管這一場
         if (in.hasExtra("perfOverlay"))
             gameIntent.putExtra("cli_perfOverlay", in.getBooleanExtra("perfOverlay", false));
         if (in.hasExtra("external_display"))
