@@ -82,8 +82,6 @@
   var RTC_AWAY_MS = 1500; // 檢查隔了這麼久才跑一次＝剛才被瀏覽器暫停（切走分頁、關螢幕）
   var AUDIO_DC_STALL_MS = 500; // DataChannel 聲音這麼久沒收到就退回 WebSocket
   var AUDIO_DC_DEAD_PACKETS = 30; // 這段時間 WebSocket 送到這麼多包（0.3 秒）、DataChannel 一包都沒有＝通道壞了
-  var AUDIO_DC_BACKOFF_MS = [15000, 30000, 60000, 120000, 240000, 480000, 600000]; // 和閘道 rtc_retry_t 同一套退避
-  var AUDIO_DC_SLACK_MS = 1000; // 閘道重試比頁面記的時間早一點到也算同一次退避
   var TICK_MS = 250;
   var FILTER_DEBOUNCE_MS = 150; // 搜尋字停這麼久才套用（輸入法組字中不套）
   var TOUCH_DOT_MS = 200;
@@ -936,6 +934,10 @@
     }
     return false;
   }
+  /** 閘道重提的 offer：只有 DataChannel，沒有影像 */
+  function offerDataOnly(sdp) {
+    return /(^|\n)m=application /.test(String(sdp || '')) && !/(^|\n)m=video /.test(String(sdp || ''));
+  }
   /** answer 沒有 H.264 時，還能不能留下只有 DataChannel 的連線（影片照舊走 WebSocket＋MSE） */
   function audioOnlyUsable(canMse, hasDataChannel) { return !!(canMse && hasDataChannel); }
   function rtcChannelCanUse(pc) {
@@ -974,13 +976,6 @@
     if (!audioDcStalled(open, elapsedMs)) return '';
     if (only) return 'ask';
     return wsPackets >= AUDIO_DC_DEAD_PACKETS ? 'dead' : '';
-  }
-  /** 退回 WebSocket 之後隔多久才再試 DataChannel；失敗次數愈多隔愈久，最長 10 分鐘 */
-  function audioBackoff(failures) {
-    var n = typeof failures === 'number' && failures > 1 ? Math.floor(failures) - 1 : 0;
-    if (n < 0) n = 0;
-    if (n >= AUDIO_DC_BACKOFF_MS.length) n = AUDIO_DC_BACKOFF_MS.length - 1;
-    return AUDIO_DC_BACKOFF_MS[n];
   }
   function rtcStatFields(inb) {
     var out = {};
@@ -3668,8 +3663,6 @@
       audioOnly: false, audioCh: null, audioChOpen: false, audioAt: 0, audioGot: false,
       audioFallback: false, audioVia: 'ws', audioDcSent: false, audioWs: 0,
     };
-    var audioFails = 0;
-    var audioRetryAt = 0;
     var rtcTimer = 0;
     /** 有 PeerConnection 才排直連檢查；關掉或換路（closeRtc）就停，重連有新 offer 再開 */
     function syncRtcTimer() {
@@ -3692,14 +3685,12 @@
       rtc.audioDcSent = false;
       rtc.audioWs = 0;
     }
-    /** 只有 DataChannel 的聲音斷了或 500 毫秒沒收到，且 WebSocket 還活著：要求閘道改回 WebSocket；失敗一次退避一次 */
+    /** 只有 DataChannel 的聲音斷了或 500 毫秒沒收到，且 WebSocket 還活著：要求閘道改回 WebSocket；什麼時候再試由閘道退避 */
     function audioFallback(why) {
       if (!ws || ws.readyState !== 1 || rtc.audioFallback) return false;
       rtc.audioFallback = true;
       rtc.audioDcSent = false;
       rtc.audioVia = 'ws';
-      audioFails++;
-      audioRetryAt = now() + audioBackoff(audioFails);
       json({ t: 'audio', f: 'ws' });
       note('compat audio via=ws why=' + why);
       return true;
@@ -4110,7 +4101,8 @@
         return;
       }
       if (!canRtc) { sendEmptyAnswer('no rtc'); return; }
-      if (!offerHasH264(sdp)) { sendEmptyAnswer('no h264'); return; }
+      var dataOnly = canMse && offerDataOnly(sdp);
+      if (!dataOnly && !offerHasH264(sdp)) { sendEmptyAnswer('no h264'); return; }
       var pc;
       try {
         pc = new window.RTCPeerConnection({ iceServers: ICE_SERVERS, bundlePolicy: 'max-bundle' });
@@ -4121,6 +4113,7 @@
       rtc.pc = pc;
       syncRtcTimer();
       var gen = ++rtc.gen;
+      rtc.audioOnly = dataOnly;
       rtc.pendingIce = carriedIce;
       rtc.attached = false;
       rtc.attachAt = 0;
@@ -4177,19 +4170,22 @@
           if (rtc.pc !== pc || gen !== rtc.gen) return;
           try {
             var local = pc.localDescription && pc.localDescription.sdp;
+            if (rtc.audioOnly) {
+              json({ t: 'answer', sdp: local, audioOnly: true });
+              return;
+            }
             if (answerHasH264(local)) {
               json({ t: 'answer', sdp: local });
               return;
             }
-            // 這個瀏覽器的 WebRTC 不收 H.264：留著只有 DataChannel 的 PeerConnection 送聲音，影像照舊走 WebSocket＋MSE。
-            // 舊閘道不認得 audioOnly 會拒絕並送 rtcoff，頁面就留在 WebSocket 的聲音。
-            if (audioOnlyUsable(canMse, rtcChannelCanUse(pc)) && now() + AUDIO_DC_SLACK_MS >= audioRetryAt) {
-              rtc.audioOnly = true;
-              rtc.audioVia = 'ws';
-              json({ t: 'answer', sdp: local, audioOnly: true });
+            // 這個瀏覽器的 WebRTC 不收 H.264：請閘道重提一個只有 DataChannel 的來送聲音，影像照舊走 WebSocket＋MSE。
+            // 直接拒絕影像那一段在 Firefox 98 連不起來。舊閘道不認得 audioOnly，會當成拒絕，頁面就留在 WebSocket 的聲音。
+            if (audioOnlyUsable(canMse, rtcChannelCanUse(pc))) {
+              closeRtc();
+              json({ t: 'answer', sdp: '', audioOnly: true });
               return;
             }
-            if (canMse) note('compat audio via=ws why=' + (now() < audioRetryAt ? 'backoff' : 'no-datachannel'));
+            if (canMse) note('compat audio via=ws why=no-datachannel');
             fail('no h264 answer');
           } catch (e) { fail('no local'); }
         }, function (e) { fail(e && e.name || 'error'); });
@@ -4511,7 +4507,7 @@
     function onRtcDead(why) {
       if (!rtc.pc) return;
       if (rtc.audioOnly) {
-        if (!rtc.audioFallback) audioFallback('pc-failed');
+        if (!rtc.audioFallback) audioFallback('pc-failed ' + why);
         closeRtc();
         return;
       }
@@ -4730,8 +4726,6 @@
           rtc.earlyTimer = 0;
           if (rtc.audioOnly) {
             if (!rtc.audioFallback) {
-              audioFails++;
-              audioRetryAt = now() + audioBackoff(audioFails);
               rtc.audioVia = 'ws';
               note('compat audio via=ws why=' + (rtc.audioChOpen || rtc.audioGot ? 'rtcoff' : 'audio-only-rejected'));
             }
@@ -4894,8 +4888,8 @@
     moveDelay: moveDelay, padPollDelay: padPollDelay, chaseDelay: chaseDelay, rtcCheckDelay: rtcCheckDelay,
     padDragStart: padDragStart, padClickButton: padClickButton, padClickOk: padClickOk, padSlopSkip: padSlopSkip,
     padGain: padGain, padWheelStep: padWheelStep,
-    audioResumable: audioResumable, audioOnlyUsable: audioOnlyUsable, rtcChannelCanUse: rtcChannelCanUse,
-    audioPacketValid: audioPacketValid, audioDcStalled: audioDcStalled, audioDcVerdict: audioDcVerdict, audioBackoff: audioBackoff,
+    audioResumable: audioResumable, audioOnlyUsable: audioOnlyUsable, offerDataOnly: offerDataOnly, rtcChannelCanUse: rtcChannelCanUse,
+    audioPacketValid: audioPacketValid, audioDcStalled: audioDcStalled, audioDcVerdict: audioDcVerdict,
     normalize: normalizeFilterText, normalizeFilterText: normalizeFilterText, appKind: filterKind,
     isHidden: filterHidden, hasPlayData: filterHasPlayData, matchesTab: filterMatchesTab, matchesQuery: filterMatchesQuery,
     matchesSearch: filterMatchesSearch, visibleTabs: filterVisibleTabs, tabsFor: filterVisibleTabs, filterApps: filterApps,

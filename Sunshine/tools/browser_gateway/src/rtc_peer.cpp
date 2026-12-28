@@ -352,7 +352,7 @@ namespace gw {
     audio_spare_t spare;
   };
 
-  rtc_peer_t::rtc_peer_t(const rtc_config_t &config, codec_e codec, rtc_events_t events):
+  rtc_peer_t::rtc_peer_t(const rtc_config_t &config, codec_e codec, rtc_events_t events, bool data_only):
       impl {std::make_unique<impl_t>()} {
     init_library();
     rtc::Configuration rc;
@@ -373,6 +373,7 @@ namespace gw {
     }
 
     impl->codec = codec;
+    impl->audio_only = data_only;
     impl->pc = std::make_shared<rtc::PeerConnection>(rc);
 
     // 這些回呼可能在解構後才輪到：全部只抓自己的一份 events，不抓 this
@@ -399,6 +400,14 @@ namespace gw {
       }
     });
 
+    if (!data_only) {
+      add_tracks(codec, ev);
+    }
+    add_channels(ev);
+    impl->pc->setLocalDescription(rtc::Description::Type::Offer);
+  }
+
+  void rtc_peer_t::add_tracks(codec_e codec, const std::shared_ptr<rtc_events_t> &ev) {
     const uint32_t ssrc = random_u32() | 1;
     rtc::Description::Video media {"video", rtc::Description::Direction::SendOnly};
     int payload = 96;
@@ -464,7 +473,9 @@ namespace gw {
         *loss = permille;
       }
     }));
+  }
 
+  void rtc_peer_t::add_channels(const std::shared_ptr<rtc_events_t> &ev) {
     rtc::DataChannelInit lossy;
     lossy.reliability.unordered = true;
     lossy.reliability.maxRetransmits = 0;
@@ -487,15 +498,18 @@ namespace gw {
       );
     }
     impl->audio->onMessage([](const rtc::binary &) {}, [](const std::string &) {});
-    impl->pc->setLocalDescription(rtc::Description::Type::Offer);
   }
 
   rtc_peer_t::~rtc_peer_t() {
-    impl->pacer->stop();
+    if (impl->pacer) {
+      impl->pacer->stop();
+    }
     try {
       impl->pc->resetCallbacks();
-      impl->video->resetCallbacks();
-      impl->sound->resetCallbacks();
+      if (impl->video) {
+        impl->video->resetCallbacks();
+        impl->sound->resetCallbacks();
+      }
       impl->audio->resetCallbacks();
       impl->input->resetCallbacks();
       impl->move->resetCallbacks();
@@ -515,7 +529,7 @@ namespace gw {
     try {
       const rtc::Description remote {sdp, rtc::Description::Type::Answer};
       bool accepted = false;
-      for (int i = 0; i < remote.mediaCount(); ++i) {
+      for (int i = 0; impl->video && i < remote.mediaCount(); ++i) {
         const auto entry = remote.media(i);
         const auto *m = std::get_if<const rtc::Description::Media *>(&entry);
         if (!m || (*m)->mid() != "video" || (*m)->isRemoved()) {
@@ -598,7 +612,7 @@ namespace gw {
   }
 
   std::optional<uint16_t> rtc_peer_t::send_video(std::span<const uint8_t> bitstream, uint64_t pts_us) {
-    if (!impl->video->isOpen()) {
+    if (!impl->video || !impl->video->isOpen()) {
       return std::nullopt;
     }
     try {
@@ -616,7 +630,9 @@ namespace gw {
 
   void rtc_peer_t::set_rate(int stream_kbps) {
     impl->stream_kbps = stream_kbps;
-    impl->pacer->set_rate(stream_kbps);
+    if (impl->pacer) {
+      impl->pacer->set_rate(stream_kbps);
+    }
   }
 
   void rtc_peer_t::send_audio(std::span<const uint8_t> packet) {

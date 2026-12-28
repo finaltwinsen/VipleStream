@@ -3116,6 +3116,7 @@ test('實際 4K60 串流跟不上降到 2160p30：沿用 fit 記錄並把量測�
   assert.equal(fit.fps, 30, '沿用現有 fit 記錄');
 });
 
+const OFFER_DATA = 'v=0\r\na=group:BUNDLE 0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=mid:0\r\n';
 test('audioOnly 協商與退回的規則', () => {
   assert.equal(rules.audioOnlyUsable(true, true), true);
   assert.equal(rules.audioOnlyUsable(false, true), false, '沒有 MSE 不能只留 DataChannel：畫面會不見');
@@ -3135,12 +3136,9 @@ test('audioOnly 協商與退回的規則', () => {
   assert.equal(rules.audioDcVerdict(true, 60000, false, 29), '');
   assert.equal(rules.audioDcVerdict(true, 900, false, 30), 'dead');
   assert.equal(rules.audioDcVerdict(false, 900, false, 30), '');
-  assert.equal(rules.audioBackoff(1), 15000);
-  assert.equal(rules.audioBackoff(2), 30000);
-  assert.equal(rules.audioBackoff(3), 60000);
-  assert.equal(rules.audioBackoff(7), 600000);
-  assert.equal(rules.audioBackoff(99), 600000);
-  assert.equal(rules.audioBackoff(0), 15000);
+  assert.equal(rules.offerDataOnly(OFFER_DATA), true);
+  assert.equal(rules.offerDataOnly(OFFER_H264), false);
+  assert.equal(rules.offerDataOnly(''), false);
   assert.equal(rules.audioPacketValid(makeAudioPacket(7, 70)), true);
   const packed = new ArrayBuffer(8 + 4 + 24 + 24);
   const v = new DataView(packed);
@@ -3189,8 +3187,18 @@ const openAudioOnly = async (env) => {
   assert.equal(compat.rtc.ready, true);
   ws.onmessage({ data: JSON.stringify({ t: 'offer', sdp: OFFER_H264 }) });
   await flush();
+  // 影像談不成：不套用那份答覆，請閘道重提只有 DataChannel 的 offer
+  const asked = sentJson(ws).filter((m) => m.t === 'answer');
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0].sdp, '');
+  assert.equal(asked[0].audioOnly, true);
+  assert.equal(compat.rtc.pc, null);
+  assert.equal(compat.rtc.refused, false);
+  ws.onmessage({ data: JSON.stringify({ t: 'offer', sdp: OFFER_DATA }) });
+  await flush();
   const pc = env.rtcPeers[env.rtcPeers.length - 1];
   assert.ok(pc);
+  assert.equal(compat.rtc.pc, pc);
   return { fake, ws, compat, pc };
 };
 
@@ -3201,9 +3209,9 @@ await testAsync('沒有 H.264 的 answer 帶 audioOnly 留著 DataChannel，收�
   assert.equal(compat.via, 'ws', '影像留在 WebSocket＋MSE');
   assert.equal(env.sandbox.document.body.classList.contains('streaming'), true);
   const answers = sentJson(ws).filter((m) => m.t === 'answer');
-  assert.equal(answers.length, 1);
-  assert.equal(answers[0].audioOnly, true);
-  assert.equal(rules.answerHasH264(answers[0].sdp), false);
+  assert.equal(answers.length, 2);
+  assert.equal(answers[1].audioOnly, true);
+  assert.ok(answers[1].sdp);
   const ch = fakeAudioChannel();
   pc.ondatachannel({ channel: ch });
   assert.equal(compat.rtc.audioCh, ch);
@@ -3273,14 +3281,11 @@ await testAsync('DataChannel 關掉就退回 WebSocket；舊閘道拒絕 audioOn
   assert.equal(opened.compat.rtc.pc, null);
   assert.equal(opened.compat.via, 'ws');
   assert.ok(old.sandbox.document.body.classList.contains('streaming'));
-  // 退避期間再收到沒有 H.264 的 offer：不再切 DataChannel
-  const answersBefore = sentJson(opened.ws).filter((m) => m.t === 'answer').length;
-  opened.ws.onmessage({ data: JSON.stringify({ t: 'offer', sdp: OFFER_H264 }) });
+  // 閘道退避之後再提一次：照樣接上
+  opened.ws.onmessage({ data: JSON.stringify({ t: 'offer', sdp: OFFER_DATA }) });
   await flush();
-  const later = sentJson(opened.ws).filter((m) => m.t === 'answer').slice(answersBefore);
-  assert.equal(later.length, 1);
-  assert.equal(later[0].audioOnly, undefined, '退避期間不反覆切換');
-  assert.ok(sentLogs(opened.ws).includes('compat audio via=ws why=backoff'));
+  assert.equal(opened.compat.rtc.audioOnly, true);
+  assert.ok(opened.compat.rtc.pc);
 });
 
 await testAsync('answer 有 H.264 時照舊走原本直連，不帶 audioOnly', async () => {

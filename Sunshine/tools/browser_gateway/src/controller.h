@@ -120,6 +120,7 @@ namespace gw {
     struct rtc_link_t {
       rtc_state_e state {rtc_state_e::off};
       std::unique_ptr<rtc_peer_t> peer;
+      bool data_only {};  ///< 頁面說它的 WebRTC 不收這種影像：這一場之後都只提 DataChannel
       bool audio_only {};  ///< answer 帶 audioOnly 且影像沒有 H.264；自動碼率照 WebSocket 算
       audio_only_route_t audio_route;  ///< 只有 DataChannel 時聲音走哪條（切換期兩邊都送）
       uint64_t generation {};  ///< 舊連線晚到的回呼用這個認出來丟掉

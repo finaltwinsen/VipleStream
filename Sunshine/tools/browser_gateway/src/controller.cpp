@@ -302,6 +302,13 @@ namespace gw {
       }
       if (type == "answer") {
         if (rtc.state == rtc_state_e::connecting) {
+          if (!rtc.data_only && flag(m, "audioOnly") && text(m, "sdp").empty()) {
+            // 拒絕影像那一段的答覆在舊 Firefox 上連不起來（候選都掛在被拒絕的那一段）：重提一個只有 DataChannel 的
+            log::print(log::info, "[rtc] the browser takes no video here; offering data channels only");
+            rtc.data_only = true;
+            rtc_begin(now_ms());
+            return;
+          }
           if (rtc.peer->answer(text(m, "sdp"), flag(m, "audioOnly"))) {
             if (!rtc.answered_at) {
               rtc.audio_only = rtc.peer->audio_only();
@@ -1059,10 +1066,12 @@ namespace gw {
 
   void controller_t::rtc_begin(uint64_t now) {
     const auto retry = rtc.retry;
+    const bool data_only = rtc.data_only;
     rtc_reset();
     inputs.channel_reset(viewer);
     const auto generation = rtc.generation;
     rtc.retry = retry;
+    rtc.data_only = data_only;
     rtc.since = now;
     rtc.state = rtc_state_e::connecting;
     const auto on_main = [this, generation](auto handler) {
@@ -1117,7 +1126,7 @@ namespace gw {
       std::rotate(rtc_config.stun.begin(), rtc_config.stun.begin() + 1, rtc_config.stun.end());
     }
     try {
-      rtc.peer = std::make_unique<rtc_peer_t>(rtc_config, codec, std::move(ev));
+      rtc.peer = std::make_unique<rtc_peer_t>(rtc_config, codec, std::move(ev), data_only);
       rtc.peer->set_rate(rate.current_kbps());
     } catch (const std::exception &e) {
       log::print(log::warning, "[rtc] cannot start: {}", e.what());

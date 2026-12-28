@@ -50,7 +50,8 @@ namespace gw {
   class rtc_peer_t {
   public:
     /// 建立並產生 offer。失敗丟例外。
-    rtc_peer_t(const rtc_config_t &config, codec_e codec, rtc_events_t events);
+    /// data_only＝瀏覽器的 WebRTC 不收這種影像：只開 DataChannel，不提影像與聲音的軌
+    rtc_peer_t(const rtc_config_t &config, codec_e codec, rtc_events_t events, bool data_only = false);
     ~rtc_peer_t();
     rtc_peer_t(const rtc_peer_t &) = delete;
     rtc_peer_t &operator=(const rtc_peer_t &) = delete;
@@ -76,6 +77,8 @@ namespace gw {
     void set_rate(int stream_kbps);  ///< 影像現在的碼率；關鍵幀照它的幾倍分散送出
 
   private:
+    void add_tracks(codec_e codec, const std::shared_ptr<rtc_events_t> &ev);
+    void add_channels(const std::shared_ptr<rtc_events_t> &ev);
     void send_sound(std::span<const uint8_t> body);
     void send_data(std::span<const uint8_t> packet, size_t limit);
 
