@@ -1711,6 +1711,18 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     }
 
     private void notifyFrucStopped(FrucSession.Reason reason) {
+        // §FRUC-SLOW：這一場這個大小與張數補不動，記起來讓下一場同樣或更重的設定開場直接要全幀
+        if (reason == FrucSession.Reason.WarpTooSlow && context != null) {
+            final int fps;
+            synchronized (frucFallbackLock) {
+                fps = frucFullFps;
+            }
+            if (initialWidth > 0 && initialHeight > 0 && fps > 0) {
+                FrucSlowMemo.record(context, initialWidth, initialHeight, fps);
+                LimeLog.info("[VIPLE-FRUC] remembered " + initialWidth + "x" + initialHeight + "@" + fps
+                        + " fps as too slow for interpolation: next session with the same or heavier settings asks for the full frame rate");
+            }
+        }
         final FrucRenderer.StopListener listener = frucStopListener;
         if (listener != null) {
             listener.onInterpolationStopped(reason);

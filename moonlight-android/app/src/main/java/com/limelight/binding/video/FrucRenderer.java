@@ -511,18 +511,31 @@ public class FrucRenderer {
 
     /** 拿一張可以寫的貼圖；顯示端最後一次讀它的指令還沒做完時，讓 GPU 先等。0＝一直沒有空的。 */
     private long texWaitNs = 0L;  // 10 秒內等空貼圖的總時間
+    // §FRUC-SLOW：等 GPU／空貼圖的總時間與每秒樣本（只有繪製執行緒用）
+    private long gpuWaitTotalNs = 0L;
+    private final FrucSlowPolicy slowPolicy = new FrucSlowPolicy();
+    private boolean slowPolicyActive = false;
+    private long slowSampleStartMs = 0L;
+    private int slowSampleRealFrames = 0;
+    private int slowSampleHostFrames = 0;
+    private long slowSampleGpuWaitBaseNs = 0L;
 
     private int acquireTexture() {
         final long t0 = System.nanoTime();
         final int tex = texPool.acquire(100);
-        texWaitNs += System.nanoTime() - t0;
+        final long t1 = System.nanoTime();
+        texWaitNs += t1 - t0;
+        long waitNs = t1 - t0;
         if (tex != 0) {
             final long fence = texPool.takeFence(tex);
             if (fence != 0L) {
+                final long f0 = System.nanoTime();
                 GLES30.glWaitSync(fence, 0, GLES30.GL_TIMEOUT_IGNORED);
+                waitNs += System.nanoTime() - f0;
                 GLES30.glDeleteSync(fence);
             }
         }
+        gpuWaitTotalNs += Math.max(0L, waitNs);
         return tex;
     }
 
@@ -746,6 +759,7 @@ public class FrucRenderer {
             lastArrivalNs = frameArrivalNs;
             logToFile("frame=1: first frame stored, no interp");
             logPaceReport();
+            noteSlowPolicyFrame(lostFrames);
             return false;
         }
 
@@ -772,6 +786,7 @@ public class FrucRenderer {
                 logToFile("frame=" + frameCount + " SKIPPED (late=" + gapNs / 1_000_000L + "ms, poor=" + connectionPoor + ")");
             }
             logPaceReport();
+            noteSlowPolicyFrame(lostFrames);
             return false;
         }
 
@@ -821,6 +836,7 @@ public class FrucRenderer {
             if (interpFrameTex == 0) {
                 present(currFrameTex, frameArrivalNs, false);
                 swapFrameTextures();
+                noteSlowPolicyFrame(lostFrames);
                 return false;
             }
         }
@@ -900,6 +916,7 @@ public class FrucRenderer {
         if (frameCount % 300 == 0) {
             logDisplayRate();
         }
+        noteSlowPolicyFrame(lostFrames);
 
         return true;
     }
@@ -913,6 +930,13 @@ public class FrucRenderer {
         final double hostIntervalMs = fpsBefore > 0 ? 1000.0 / fpsBefore : 0.0;
         final FlatMvStore.FrameDecision d =
                 FlatMvStore.evaluateFrame(field, !srvFieldBroken, playRatio, hostIntervalMs);
+        if (d.state == FrucSession.State.Running) {
+            if (!slowPolicyActive && !FlatMvStore.isStopped()) {
+                beginSlowPolicy(System.nanoTime() / 1_000_000L);
+            }
+        } else {
+            slowPolicyActive = false;
+        }
         serverAssistedActive = d.interpolate && d.state != FrucSession.State.Waiting;
         if (d.hostRatio != srvHostRatio) {
             requestHostFps(d.hostRatio, d.reason.code);
@@ -926,6 +950,59 @@ public class FrucRenderer {
             stopListener.onInterpolationStopped(d.notify);
         }
         return d.interpolate;
+    }
+
+    /** §FRUC-SLOW：開始一場補幀吃的下的判斷；暖機從 nowMs 起算。 */
+    private void beginSlowPolicy(long nowMs) {
+        slowPolicy.begin(nowMs);
+        slowPolicyActive = true;
+        slowSampleStartMs = nowMs;
+        slowSampleRealFrames = 0;
+        slowSampleHostFrames = 0;
+        slowSampleGpuWaitBaseNs = gpuWaitTotalNs;
+    }
+
+    /**
+     * §FRUC-SLOW：每張處理完的真實畫面累計一次，滿一秒把樣本交給 FrucSlowPolicy。
+     * lostFrames＝這張之前主機送出但沒進到這裡的張數，加到主機送出張數裡。
+     * 判定跟不上時沿用 WarpTooSlow 的停補流程：FlatMvStore.stopSlow 會讓下一步請主機改送
+     * 完整幀率並提示使用者；目前這張照常顯示，不會黑畫面。
+     */
+    private void noteSlowPolicyFrame(int lostFrames) {
+        if (!slowPolicyActive) {
+            return;
+        }
+        final long nowMs = System.nanoTime() / 1_000_000L;
+        slowSampleRealFrames++;
+        slowSampleHostFrames += 1 + Math.max(0, lostFrames);
+        final long elapsedMs = nowMs - slowSampleStartMs;
+        if (elapsedMs < FrucSlowPolicy.SAMPLE_MS) {
+            return;
+        }
+        final long waitNs = gpuWaitTotalNs - slowSampleGpuWaitBaseNs;
+        final long gpuWaitMs = Math.max(0L, waitNs) / 1_000_000L;
+        final boolean stop = slowPolicy.sample(slowSampleStartMs, nowMs,
+                slowSampleRealFrames, slowSampleHostFrames, gpuWaitMs);
+        slowSampleStartMs = nowMs;
+        slowSampleRealFrames = 0;
+        slowSampleHostFrames = 0;
+        slowSampleGpuWaitBaseNs = gpuWaitTotalNs;
+        if (!stop) {
+            return;
+        }
+        slowPolicyActive = false;
+        final String summary = String.format(java.util.Locale.US,
+                "client interpolation cannot keep up: real_fps=%.1f host_fps=%.1f ratio=%.2f"
+                        + " gpu_wait_ms=%d/%dms (%d%%) bad_seconds=%d warmup_ms=%d"
+                        + " (limits ratio<%.2f, gpu_wait>=%.0f%%)",
+                slowPolicy.lastRealFps(), slowPolicy.lastHostFps(), slowPolicy.lastRatio(),
+                slowPolicy.lastGpuWaitMs(), slowPolicy.lastElapsedMs(),
+                Math.round(slowPolicy.lastGpuWaitFraction() * 100.0),
+                slowPolicy.badSeconds(), FrucSlowPolicy.WARMUP_MS,
+                FrucSlowPolicy.MAX_REAL_PER_HOST, FrucSlowPolicy.MIN_GPU_WAIT_FRAC * 100.0);
+        Log.i(TAG, "[VIPLE-FRUC-SLOW] " + summary
+                + " - stopping interpolation and asking the host for the full frame rate");
+        FlatMvStore.stopSlow(summary);
     }
 
     /**
@@ -1292,7 +1369,9 @@ public class FrucRenderer {
         }
         if (finishSample) {
             GLES31.glFinish();
-            noteSrvPassMs((System.nanoTime() - finishT0) / 1_000_000.0, srvPlan.count, true);
+            final long finishNs = Math.max(0L, System.nanoTime() - finishT0);
+            noteSrvPassMs(finishNs / 1_000_000.0, srvPlan.count, true);
+            gpuWaitTotalNs += finishNs;
         }
     }
 

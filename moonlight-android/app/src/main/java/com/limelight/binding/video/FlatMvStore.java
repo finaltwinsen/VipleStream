@@ -125,6 +125,8 @@ public final class FlatMvStore {
     private static int windowId;
     private static int hostRateChanges;
     private static String slowWarpDetail = "";
+    // §FRUC-SLOW：繪製端直接請狀態機停補時，下一步回報 change 之前的狀態（log 才不會從 stopped_full 變 stopped_full）
+    private static FrucSession.State stopFromState = null;
     private static final int GPU_RING = 32;
     private static final double[] gpuRing = new double[GPU_RING];
     private static int gpuRingN;
@@ -191,6 +193,7 @@ public final class FlatMvStore {
             windowId = 0;
             hostRateChanges = 0;
             slowWarpDetail = "";
+            stopFromState = null;
             machine.begin(false);
             hostAutoOff = false;
             stopped = false;
@@ -251,6 +254,10 @@ public final class FlatMvStore {
             decision.reason = machine.reason();
             decision.notify = out.notify;
             if (out.changed) {
+                if (stopFromState != null) {
+                    decision.from = stopFromState;
+                    stopFromState = null;
+                }
                 stopped = isStopped(decision.state);
                 if (decision.state == FrucSession.State.StoppedFull) {
                     if (decision.reason == FrucSession.Reason.NoVectors) {
@@ -280,6 +287,22 @@ public final class FlatMvStore {
     public static void stop(FrucSession.Reason why) {
         synchronized (LOCK) {
             machine.stop(why, true);
+            stopped = isStopped(machine.state());
+        }
+    }
+
+    /**
+     * §FRUC-SLOW：繪製執行緒判定補幀持續跟不上時，沿著既有的 WarpTooSlow 停補流程走：
+     * 狀態機進 StoppedFull、下一步請主機改送完整幀率並提示使用者。
+     */
+    public static void stopSlow(String reasonDetail) {
+        synchronized (LOCK) {
+            if (machine.state() != FrucSession.State.Running) {
+                return;
+            }
+            slowWarpDetail = reasonDetail != null ? reasonDetail : "";
+            stopFromState = machine.state();
+            machine.stop(FrucSession.Reason.WarpTooSlow, true);
             stopped = isStopped(machine.state());
         }
     }

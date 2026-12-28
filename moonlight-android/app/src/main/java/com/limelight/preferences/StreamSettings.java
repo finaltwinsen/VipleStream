@@ -41,6 +41,7 @@ import com.limelight.LimeLog;
 import com.limelight.PcView;
 import com.limelight.R;
 import com.limelight.glasses.GlassesDiagnosticsActivity;
+import com.limelight.binding.video.FrucSlowMemo;
 import com.limelight.binding.video.MediaCodecHelper;
 import com.limelight.utils.Dialog;
 import com.limelight.utils.LogDrop;
@@ -346,6 +347,27 @@ public class StreamSettings extends Activity {
             super.onCreate(savedInstanceState);
 
             addPreferencesFromResource(R.xml.preferences);
+            // §FRUC-SLOW：使用者重新開關補幀設定時清掉「這台補不動」的記錄，下一場重新試。
+            Preference frucToggle = findPreference("checkbox_enable_fruc");
+            if (frucToggle != null) {
+                frucToggle.setOnPreferenceChangeListener(new Preference.OnPreferenceChangeListener() {
+                    @Override
+                    public boolean onPreferenceChange(Preference preference, Object newValue) {
+                        FrucSlowMemo.clear(preference.getContext());
+                        return true;
+                    }
+                });
+            }
+            Preference frucTripleToggle = findPreference("checkbox_fruc_server_triple");
+            if (frucTripleToggle != null) {
+                frucTripleToggle.setOnPreferenceChangeListener(new Preference.OnPreferenceChangeListener() {
+                    @Override
+                    public boolean onPreferenceChange(Preference preference, Object newValue) {
+                        FrucSlowMemo.clear(preference.getContext());
+                        return true;
+                    }
+                });
+            }
             // §VITURE：XML intent 會寫死 applicationId，debug 後綴對不上，所以用明確 Intent 開診斷畫面。
             Preference glassesDiagnostics = findPreference("glasses_diagnostics");
             if (glassesDiagnostics != null) {

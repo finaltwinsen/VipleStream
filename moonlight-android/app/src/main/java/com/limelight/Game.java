@@ -22,6 +22,7 @@ import com.limelight.binding.video.CrashListener;
 import com.limelight.binding.video.DisplayRateMemo;
 import com.limelight.binding.video.FrucFailureMemo;
 import com.limelight.binding.video.FrucSession;
+import com.limelight.binding.video.FrucSlowMemo;
 import com.limelight.binding.video.FrucSrvTriple;
 import com.limelight.binding.video.FrucStartupPolicy;
 import com.limelight.binding.video.MediaCodecDecoderRenderer;
@@ -1024,18 +1025,29 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         // §FRUC-FULLFPS-ANDROID（2026-12-14）：補幀確定起不來（GLES 不到 3.1、編碼選了 PyroWave）就不砍半。
         // 補幀是在 /launch 之後設定解碼器時才建立，原本失敗時主機已經只送一半（12-13 模擬器實測 90 Hz 只剩 45 fps）。
         // 這裡當成這一場沒開補幀（prefConfig 是這個 Activity 的副本，不寫回設定）；/launch 之後才失敗的由解碼器補救。
+        // §FRUC-SLOW：上次同樣或更重的解析度與目標張數補不動時，開場就別再補（見 FrucSlowMemo）。
+        int frucTargetFps = Math.min(prefConfig.fps, roundedRefreshRate);
         if (prefConfig.enableFruc) {
-            FrucSession.Reason frucBlocker = frucPreLaunchBlocker(supportedVideoFormats);
+            FrucSession.Reason frucBlocker = frucPreLaunchBlocker(supportedVideoFormats,
+                    prefConfig.width, prefConfig.height, frucTargetFps);
             if (frucBlocker != FrucSession.Reason.None) {
                 prefConfig.enableFruc = false;
-                LimeLog.warning("[VIPLE-FRUC] not interpolating this session (reason=" + frucBlocker.code
-                        + "): asking the host for the full " + prefConfig.fps + " fps");
+                if (frucBlocker == FrucSession.Reason.WarpTooSlow) {
+                    frucDirectFallback = true;
+                    chosenFrameRate = frucTargetFps;
+                    LimeLog.warning("[VIPLE-FRUC-SLOW] " + prefConfig.width + "x" + prefConfig.height + "@"
+                            + frucTargetFps + " fps was too slow for interpolation earlier (remembered "
+                            + FrucSlowMemo.describe(this) + "): not interpolating this session, asking the host for the full "
+                            + chosenFrameRate + " fps");
+                } else {
+                    LimeLog.warning("[VIPLE-FRUC] not interpolating this session (reason=" + frucBlocker.code
+                            + "): asking the host for the full " + prefConfig.fps + " fps");
+                }
                 showInterpolationNotice(frucBlocker);
             }
         }
         if (prefConfig.enableFruc) {
             // Auto-cap to display refresh rate (FRUC will double it locally)
-            int frucTargetFps = Math.min(prefConfig.fps, roundedRefreshRate);
             if (StreamRefreshRate.tooSlowToInterpolate(prefConfig.fps, roundedRefreshRate)) {
                 // §FRUC-RATE：系統真的把畫面鎖在這麼低時，補幀只會向主機要不到一半、畫面更抖。
                 // 這一場不補幀，直接要螢幕跑得到的幀率。prefConfig 是這個 Activity 自己的副本，不會寫回設定。
@@ -8276,7 +8288,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     // §FRUC-FULLFPS-ANDROID：送 /launch 前判斷補幀確定起不來的原因；可以試時回 None。純判斷在 FrucStartupPolicy。
-    private FrucSession.Reason frucPreLaunchBlocker(int supportedVideoFormats) {
+    // §FRUC-SLOW：上次這個大小與張數補不動（FrucSlowMemo）也當成這一場不補，回 WarpTooSlow。
+    private FrucSession.Reason frucPreLaunchBlocker(int supportedVideoFormats, int width, int height, int targetFps) {
         int glEsVersion = FrucFailureMemo.deviceGlEsVersion(this);
         // PyroWave 只在使用者指定、而且主機與這台裝置都支援時才留在清單裡，留著就會選它
         boolean pyroWave = (supportedVideoFormats & MoonBridge.VIDEO_FORMAT_MASK_PYROWAVE) != 0;
@@ -8284,9 +8297,14 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         boolean probeSkipped = "1".equals(readSystemProperty("debug.viplestream.fruc_noprobe"));
         // 之前的場次（同 app 版本、同 GLES 版本）在 /launch 之後才失敗過：這一場直接要全幀，不必再中途改一次
         boolean failedEarlier = FrucFailureMemo.failedEarlier(this, glEsVersion);
+        boolean slowEarlier = FrucSlowMemo.blocksEarlier(this, width, height, targetFps);
         FrucSession.Reason blocker = FrucStartupPolicy.preLaunchBlocker(glEsVersion, pyroWave, probeSkipped, failedEarlier);
+        if (blocker == FrucSession.Reason.None && slowEarlier && !probeSkipped) {
+            blocker = FrucSession.Reason.WarpTooSlow;
+        }
         LimeLog.info("[VIPLE-FRUC] pre-launch check: GLES=0x" + Integer.toHexString(glEsVersion)
                 + " pyrowave=" + pyroWave + " probeSkipped=" + probeSkipped + " failedEarlier=" + failedEarlier
+                + " slowEarlier=" + slowEarlier
                 + " -> " + (blocker == FrucSession.Reason.None ? "try interpolation" : blocker.code));
         return blocker;
     }
