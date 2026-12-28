@@ -341,6 +341,55 @@ namespace {
     }
     return sum;
   }
+  /// 2026-12-28 車機紀錄的樣子：平常夠寬，但每二三十秒就有一兩秒只剩一半。碼率停在高處的話，每次都多等三四百毫秒
+  link_t dip_link(unsigned seed, int limit) {
+    std::mt19937 g {seed};
+    std::uniform_real_distribution<double> u {0, 1};
+    std::vector<double> wide(3300, 16000.0);  // 每 100 毫秒一個值
+    for (size_t i = 900; i < wide.size(); i += 200 + static_cast<size_t>(200 * u(g))) {
+      const double low = 6500 + 3000 * u(g);
+      for (size_t n = 8 + static_cast<size_t>(12 * u(g)), k = i; k < std::min(i + n, wide.size()); ++k) {
+        wide[k] = low;
+      }
+    }
+    link_t l;
+    l.limit = limit;
+    l.from = 13000;
+    l.one_way = 18;
+    l.buffer_ms = 1500;
+    l.capacity = [wide](uint64_t t) {
+      return wide[std::min<size_t>(t / 100, wide.size() - 1)];
+    };
+    l.jitter = [](std::mt19937 &r) {
+      return std::exponential_distribution<double> {1 / 8.0}(r);
+    };
+    return l;
+  }
+
+  struct dips_t {
+    double rate {};  ///< 開始反覆變窄之後的平均碼率
+    double hitches {};  ///< 每分鐘有幾次排隊超過 200 毫秒
+    double p95 {};
+  };
+
+  dips_t dip_runs(bool udp, int limit) {
+    constexpr int runs = 12;
+    dips_t sum;
+    for (unsigned seed = 1; seed <= runs; ++seed) {
+      const auto r = run(dip_link(seed, limit), udp, 330);
+      const auto n = static_cast<double>(r.queues.size() - 900) * runs;
+      bool in = false;
+      for (size_t i = 900; i < r.queues.size(); ++i) {
+        sum.rate += r.rates[i] / n;
+        if (r.queues[i] > 200 && !in) {
+          sum.hitches += 600 / n;
+        }
+        in = r.queues[i] > (in ? 100 : 200);
+      }
+      sum.p95 += static_cast<double>(r.queue_p95) / runs;
+    }
+    return sum;
+  }
 }  // namespace
 
 int main(int argc, char **) {
@@ -351,6 +400,14 @@ int main(int argc, char **) {
     CHECK(p.p95 < 140 && p.over < 6.5);
     CHECK(p.start < 900);
     CHECK(p.rate > 7500);
+  }
+  for (const bool udp : {false, true}) {
+    for (const int limit : {13179, 32947}) {
+      const auto d = dip_runs(udp, limit);
+      std::printf("  %s, 16 Mbps with short dips, limit %d: avg %.0f, %.2f hitches a minute, queue p95 %.0f ms\n", udp ? "udp" : "tcp", limit, d.rate, d.hitches, d.p95);
+      // 改之前：1.65、1.73、1.79、2.00 次
+      CHECK(d.hitches < (udp ? 1.75 : 0.95) && d.rate > 7300);
+    }
   }
   if (argc < 2) {
     link_t l;

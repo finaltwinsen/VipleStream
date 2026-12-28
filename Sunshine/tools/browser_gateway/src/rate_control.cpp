@@ -232,6 +232,8 @@ namespace gw {
     spare_since.reset();
     ramp = false;
     jams.clear();
+    dips.clear();
+    stay_until = stay_for = 0;
   }
 
   void rate_controller_t::recall(int from_kbps) {
@@ -263,6 +265,8 @@ namespace gw {
     spare_since.reset();
     ramp = false;
     jams.clear();
+    dips.clear();
+    stay_until = stay_for = 0;
     // §REVIEW-1223 R2 M4：上次塞住的位置是另一條路的寬度，跟著帶過來的話，在新的路上會白白停在那裡好幾分鐘
     ceiling = 0;
     ceiling_ms = ceiling_memory_ms;
@@ -449,6 +453,35 @@ namespace gw {
     }
   }
 
+  void rate_controller_t::note_dip(const feedback_t &fb) {
+    while (!dips.empty() && fb.now - dips.front().now > dip_ms) {
+      dips.pop_front();
+    }
+    if (!fb.delivered_kbps || current < *fb.delivered_kbps * dip_over || (ever_down && fb.now - last_down < dip_settle_ms)) {
+      return;  // 同一次塞住的第二刀不算
+    }
+    dips.push_back({fb.now, static_cast<double>(*fb.delivered_kbps)});
+    const bool again = stay_for > 0 && fb.now < stay_until + dip_ms;
+    if (dips.size() < 2 && !again) {
+      stay_for = 0;
+      return;
+    }
+    stay_for = again ? std::min(stay_for * 2, stay_max_ms) : stay_ms;
+    stay_until = fb.now + stay_for;
+  }
+
+  double rate_controller_t::stay_cap(uint64_t now) const {
+    if (now >= stay_until || dips.empty()) {
+      return limit;
+    }
+    double sum = 0;
+    for (const auto &d : dips) {
+      sum += d.kbps;
+    }
+    const double typical = sum / static_cast<double>(dips.size());
+    return typical < proven * stay_least ? limit : std::max(typical * jam_near, current);
+  }
+
   double rate_controller_t::jam_cap() const {
     if (jams.size() < 2) {
       return limit;  // 只塞過一次可能是一時的，照原本的步伐
@@ -481,6 +514,10 @@ namespace gw {
       queue_delay = 0;
     }
     const bool over = queue_delay > queue_limit_ms + slack();
+    if (over && fb.delivered_kbps && !dips.empty() && fb.now - dips.back().now < dip_settle_ms) {
+      // 剛塞住時「最近一秒送到的」還混著塞之前的量；一直塞著的時候送到的才是線路當時的寬度
+      dips.back().kbps = std::min<double>(dips.back().kbps, *fb.delivered_kbps);
+    }
     if (fb.advanced && (fb.delay_ms || (fb.drained && fb.flowing))) {
       // 畫面在動、送出去的又都收到了＝沒有排隊。區網的來回不到一格，回報到的時候下一幀多半還沒送，幾乎都是這一種；
       // 不當樣本的話，最好的線路反而永遠湊不到「確認沒有排隊」
@@ -534,6 +571,7 @@ namespace gw {
         const bool only_loss = lossy && !congested && lasting <= standing_limit_ms && burst.innocent;
         if (congested) {
           note_jam(fb);
+          note_dip(fb);
         }
         back_off(fb.now, factor);
         if (lossy) {
@@ -572,7 +610,7 @@ namespace gw {
         carried_at = fb.now;
       }
     }
-    const double cap = used_cap(fb.now);
+    const double cap = std::min(used_cap(fb.now), stay_cap(fb.now));
     if (current <= cap) {
       spare_since.reset();
     } else if (!spare_since) {

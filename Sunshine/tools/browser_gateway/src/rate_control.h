@@ -349,6 +349,16 @@ namespace gw {
     static constexpr double jam_near = 0.9;
     static constexpr double jam_step = 0.05;
     static constexpr double jam_passed = 1.05;  ///< 比最近塞住時送到的都高出這麼多還順：線路變寬了，忘掉
+    /**
+     * 平常夠寬、每二三十秒就有一兩秒只剩一半的線路：變窄之前完全看不出來，碼率停在高處的話每次都多等三四百毫秒，聲音也斷。
+     * dip_ms 內在比線路高 dip_over 倍以上的地方塞住兩次，就先待在塞住時送得到的量，過 stay_ms 再往上試；試了又塞就待久一倍
+     */
+    static constexpr uint64_t dip_ms = 120000;
+    static constexpr double dip_over = 1.1;
+    static constexpr uint64_t dip_settle_ms = 3000;
+    static constexpr uint64_t stay_ms = 60000;
+    static constexpr uint64_t stay_max_ms = 240000;
+    static constexpr double stay_least = 0.4;  ///< 塞住時只剩平常的幾成以下：進了弱訊號的地方，出來之後要很快回去，不用待
 
     /// limit_kbps＝使用者要的上限；adaptive 為 false 時固定在上限
     /// from_kbps＝上次這條線路撐得住的碼率，0＝不知道
@@ -482,6 +492,11 @@ namespace gw {
     double used_cap(uint64_t now) const;  ///< 照現在的用量，碼率最多到多少
     void note_jam(const feedback_t &fb);
     double jam_cap() const;  ///< 到這裡以上只小步往上；沒有塞過就是上限
+    std::deque<jam_t> dips;  ///< 碼率比線路高很多時塞住的那幾次
+    uint64_t stay_until {0};
+    uint64_t stay_for {0};
+    void note_dip(const feedback_t &fb);
+    double stay_cap(uint64_t now) const;  ///< 反覆塞住之後先待在哪裡；不用待的時候就是上限
     void note_sample(const feedback_t &fb);
     double noise() const;  ///< 抖動超過平常畫面大小不一造成的部分
     int64_t slack() const;  ///< 抖動大時各個門檻放寬多少
