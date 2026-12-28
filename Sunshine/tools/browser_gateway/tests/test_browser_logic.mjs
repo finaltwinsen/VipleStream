@@ -609,7 +609,7 @@ await test('走直連時只列 WebRTC 也收得了的格式，H.264 一定留著
   if (old) globalThis.RTCRtpReceiver = old;
 });
 const { BLEND_VERSION, allowBlend, blendBlocked, blockBlend, blockCodec, codecBlocked, entryLimit, fpsForScreen, lanHost, lastRate, screenHz, shownFps } = await load('settings.js');
-const { needsPacing } = await load('hz.js');
+const { needsPacing, refreshHz } = await load('hz.js');
 const RELEASE = kinds([packReleaseAll()])[0];
 
 // ── 影像 ──
@@ -937,6 +937,20 @@ await test('量到的螢幕更新率太低就少要張數；50 Hz 以上照原�
   assert.equal(screenHz(Array.from({ length: 40 }, () => 33.3)), 30);
   const oneMissed = Array.from({ length: 40 }, (_, i) => (i === 5 || i === 9 ? 33.4 : 16.7));
   assert.equal(screenHz(oneMissed), 60); // 偶爾慢一格不算更新率低
+  // 照螢幕真正的節拍產生時間戳記：skip＝漏掉的格、grid＝時間戳記的精細度、jit＝時間戳記自己的抖動
+  const stamps = (hz, { skip = [], grid = 0.1, jit = 0 } = {}) => {
+    const at = [];
+    for (let k = 0; at.length < 40; k++) if (!skip.includes(k)) at.push(Math.round(((k * 1000) / hz + (k % 2 ? jit : -jit)) / grid) * grid);
+    return at.slice(1).map((v, i) => v - at[i]);
+  };
+  for (const hz of [24, 30, 50, 60, 75, 90, 120, 144, 165, 180, 240]) {
+    for (const o of [{}, { grid: 1 }, { skip: [5, 6, 20] }, { skip: [5, 6, 20, 21, 30], grid: 1 }, { skip: Array.from({ length: 12 }, (_, k) => k + 8) }]) {
+      assert.ok(Math.abs(refreshHz(stamps(hz, o)) - hz) <= hz * 0.03, `${hz} ${JSON.stringify(o)} -> ${refreshHz(stamps(hz, o))}`);
+    }
+  }
+  assert.equal(refreshHz(stamps(60, { jit: 1 })), 60);
+  assert.equal(refreshHz(stamps(60, { skip: Array.from({ length: 30 }, (_, k) => 2 * k + 8) })), 60); // 多半都漏一格
+  assert.equal(refreshHz([16, 17]), 0);
   assert.equal(fpsForScreen(60, 30), 30);
   assert.equal(fpsForScreen(90, 27), 30);
   assert.equal(fpsForScreen(60, 26), 24);

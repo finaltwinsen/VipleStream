@@ -10,6 +10,27 @@ export function screenHz(gaps) {
   return Math.round(1000 / Math.max(1, d[Math.floor(d.length / 5)]));
 }
 
+/**
+ * 整段時間實際過了幾格。時間戳記可能只準到 1 毫秒（180 Hz 的間隔在 5 與 6 之間跳），挑一格不準，要看整段；
+ * 開頁時忙，常漏掉兩三格：漏的那幾格也要算進去，不然 90 Hz 會量成 84。停很久的那一格不可靠，不看
+ */
+export function refreshHz(gaps) {
+  if (!screenHz(gaps)) return 0;
+  const d = gaps.slice().sort((a, b) => a - b);
+  const fast = Math.max(1, d[Math.floor(d.length / 5)]);
+  const mid = d[Math.floor(d.length / 2)];
+  const one = mid < 1.5 * fast ? mid : fast; // 慢的電視多半都漏一格：中間那一格不能當一格
+  let ticks = 0;
+  let ms = 0;
+  for (const g of gaps) {
+    const k = Math.round(g / one);
+    if (k > 4) continue;
+    ticks += k;
+    ms += g;
+  }
+  return Math.round((1000 * ticks) / Math.max(1, ms));
+}
+
 /** 量一次就停。背景分頁量不到，done 就不會被叫 */
 export function sampleHz(done) {
   const at = [];
@@ -19,11 +40,7 @@ export function sampleHz(done) {
       requestAnimationFrame(step);
       return;
     }
-    // 時間戳記可能只準到 1 毫秒：180 Hz 的間隔會在 5 與 6 之間跳，看整段的平均比挑一格準；中途卡過才用快的那一群
-    const gaps = at.slice(1).map((v, i) => v - at[i]);
-    const fast = screenHz(gaps);
-    const mean = Math.round((1000 * gaps.length) / Math.max(1, at.at(-1) - at[0]));
-    const hz = fast && mean > 0.8 * fast ? mean : fast;
+    const hz = refreshHz(at.slice(1).map((v, i) => v - at[i]));
     if (hz) done(hz);
   };
   requestAnimationFrame(step);
