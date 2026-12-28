@@ -2003,6 +2003,16 @@ Streaming still works, but new features need the host to be updated. On the host
         <translation>您的用戶端 GPU 不支援以 Vulkan 1.3 解碼 PyroWave，將改用 HEVC/H.264。</translation>
     </message>
     <message>
+        <location filename="../streaming/session.cpp" line="3121"/>
+        <source>The host&apos;s screen is %1x%2, so the stream uses that instead of %3x%4. To let the host switch its resolution, open Audio/Video in the host&apos;s web settings and set Device configuration to &quot;Activate the display automatically&quot;.</source>
+        <translation>主機的螢幕是 %1x%2，所以串流用這個解析度，不是 %3x%4。想讓主機切換解析度，請到主機網頁設定的「Audio/Video」，把「裝置組態」設成「自動啟用顯示器」。</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="3123"/>
+        <source>The host&apos;s screen is %1x%2, so the stream uses that instead of %3x%4.</source>
+        <translation>主機的螢幕是 %1x%2，所以串流用這個解析度，不是 %3x%4。</translation>
+    </message>
+    <message>
         <location filename="../streaming/session.cpp" line="3801"/>
         <source>PyroWave needs a much higher bitrate than other codecs and is meant for a wired LAN. At %1 Mbps the picture will be blurry: raise the bitrate to at least %2 Mbps, or set the video codec to Automatic.</source>
         <translation>PyroWave 需要的位元率遠高於其他編解碼器，適合有線區域網路使用。以 %1 Mbps 串流畫面會模糊：請將位元率調高到至少 %2 Mbps，或將視訊編解碼器改為「自動」。</translation>

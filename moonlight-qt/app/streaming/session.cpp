@@ -3069,6 +3069,7 @@ bool Session::initialize(QQuickWindow* qtWindow)
     bool hostIsNvidia = false;
     bool hostSwitchable = false;
     QVector<NvDisplayMode> hostModes;
+    QString hostPlatform;
     QString hostGpuModel;
     QString hostGfeVersion;
     int hostCodecModes = 0;
@@ -3085,6 +3086,7 @@ bool Session::initialize(QQuickWindow* qtWindow)
         if (!m_VrRequested) {
             hostSwitchable = m_Computer->displayModeSwitchable;
             hostModes = m_Computer->displayModes;
+            hostPlatform = m_Computer->vipleStreamPlatform;
         }
     }
     if (!m_VrRequested && !hostIsNvidia && !hostModes.isEmpty()) {
@@ -3112,6 +3114,15 @@ bool Session::initialize(QQuickWindow* qtWindow)
                         "[VIPLE-RES] Requested %dx%d exceeds host display max %dx%d — "
                         "clamping stream to host maximum to avoid silent letterbox",
                         m_StreamConfig.width, m_StreamConfig.height, hostMaxW, hostMaxH);
+            // §RES-CLAMP-NOTE：以前只寫進 log，選了 4K 卻一直看到 1280x800 的人不知道為什麼、也不知道哪裡可以改。
+            // 自動解析度本來就是配合兩端挑的，不必說；主機已經會切換顯示模式時，這就是它的上限，也沒有設定可以改
+            if (!m_Preferences->effectiveAutoResolution() && !hostSwitchable) {
+                emitLaunchWarning(hostPlatform == QLatin1String("windows")
+                    ? tr("The host's screen is %1x%2, so the stream uses that instead of %3x%4. To let the host switch its resolution, open Audio/Video in the host's web settings and set Device configuration to \"Activate the display automatically\".")
+                          .arg(hostMaxW).arg(hostMaxH).arg(m_StreamConfig.width).arg(m_StreamConfig.height)
+                    : tr("The host's screen is %1x%2, so the stream uses that instead of %3x%4.")
+                          .arg(hostMaxW).arg(hostMaxH).arg(m_StreamConfig.width).arg(m_StreamConfig.height));
+            }
             m_StreamConfig.width = hostMaxW;
             m_StreamConfig.height = hostMaxH;
         }
