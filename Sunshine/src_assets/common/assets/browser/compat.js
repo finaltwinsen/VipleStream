@@ -2289,7 +2289,8 @@
     var C = window.AudioContext || window.webkitAudioContext;
     if (!C) return null;
     var ctx = null;
-    try { ctx = new C({ sampleRate: 48000, latencyHint: 'interactive' }); } catch (e) { ctx = null; }
+    // 這頁的聲音本來就要等畫面，不必要最小的輸出緩衝：弱裝置會來不及供應，每秒少播好幾 %
+    try { ctx = new C({ sampleRate: 48000, latencyHint: 'playback' }); } catch (e) { ctx = null; }
     if (!ctx) {
       try { ctx = new C(); } catch (e2) { ctx = null; }
     }

@@ -2530,7 +2530,7 @@ test('相容版聲音：沒有 AudioWorklet 時退回排程，AudioContext 先�
   const sound = env.sandbox.vipleCompat.sound;
   assert.equal(sound.mode, 'fallback');
   assert.equal(fake.contexts.length, 1);
-  assert.deepEqual(JSON.parse(JSON.stringify(fake.attempts[0])), { sampleRate: 48000, latencyHint: 'interactive' });
+  assert.deepEqual(JSON.parse(JSON.stringify(fake.attempts[0])), { sampleRate: 48000, latencyHint: 'playback' });
   for (let i = 0; i < 4; i++) {
     env.advance(10);
     sound.packet(makeAudioPacket(i, i * 10));
