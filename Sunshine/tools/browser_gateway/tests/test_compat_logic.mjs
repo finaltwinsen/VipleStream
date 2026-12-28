@@ -61,8 +61,8 @@ test('offer 前先收到的 ICE 候選要留著，舊 offer 由新的取代', ()
 });
 
 test('落後 keep + 0.25 秒才跳', () => {
-  assert.equal(rules.shouldJump(0.37, 0.12), false);
-  assert.equal(rules.shouldJump(0.371, 0.12), true);
+  assert.equal(rules.shouldJump(0.7, 0.12), false);
+  assert.equal(rules.shouldJump(0.73, 0.12), true);
   assert.equal(rules.shouldJump(0.25, 0.4), false);
 });
 
@@ -74,17 +74,16 @@ test('第一張畫面就緒（readyState 至少 2、有影片大小）才顯示�
   assert.equal(rules.firstPicture(4, 720), true);
 });
 
-test('跳過去要等畫面恢復才能再跳；跳一次很貴的裝置改用放快追上', () => {
+test('跳過去要等畫面恢復才能再跳；能用放快追上就不跳', () => {
   assert.equal(rules.seekState(true, 5, 100), 'wait', '還在跳');
   assert.equal(rules.seekState(false, 0, 900), 'wait', '跳完還沒有新畫面');
   assert.equal(rules.seekState(false, 1, 900), 'done');
   assert.equal(rules.seekState(false, 0, 2000), '', '等太久就放行，不會永遠不跳');
-  assert.equal(rules.shouldJump(0.6, 0.25, false), true);
-  assert.equal(rules.shouldJump(0.6, 0.25, true), false);
-  assert.equal(rules.shouldJump(0.9, 0.25, true), true, '落後太多還是要跳');
-  assert.equal(rules.chaseRate(0.6, 0.25, 1, true), 1.2);
-  assert.equal(rules.chaseRate(0.6, 0.25, 1, false), 1.1);
-  assert.equal(rules.chaseRate(0.2, 0.25, 1.2, true), 1, '追上就回到原速');
+  assert.equal(rules.shouldJump(0.6, 0.25), false);
+  assert.equal(rules.shouldJump(0.9, 0.25), true, '落後太多還是要跳');
+  assert.equal(rules.chaseRate(0.6, 0.25, 1), 1.2);
+  assert.equal(rules.chaseRate(0.4, 0.25, 1), 1.1);
+  assert.equal(rules.chaseRate(0.2, 0.25, 1.2), 1, '追上就回到原速');
 });
 
 test('重開串流不把舊的掉張再算一次；緩衝期不累積；很久以前的掉張會淡掉', () => {
@@ -1983,7 +1982,7 @@ test('沒有丟張的跳轉只加 keep，不算播不動；真的掉張才降（
   ws.onopen();
   ws.onmessage({ data: JSON.stringify({ t: 'video', w: 1280, h: 720, fps: 60, codec: 'avc1.4d402a' }) });
   ws.onmessage({ data: makeVideoPacket(0, 0, true) });
-  for (let i = 1; i <= 40; i++) ws.onmessage({ data: makeVideoPacket(i, i * 16667, false) });
+  for (let i = 1; i <= 60; i++) ws.onmessage({ data: makeVideoPacket(i, i * 16667, false) });
   const video = env.find('video')[0];
   const player = env.sandbox.vipleCompat.player;
   let dec = 40;
@@ -2002,7 +2001,7 @@ test('沒有丟張的跳轉只加 keep，不算播不動；真的掉張才降（
   }
   assert.equal(player.keep, 0.17);
   // 每次都恢復了又落後，才繼續加到上限
-  let seq = 41;
+  let seq = 61;
   for (let i = 0; i < 24; i++) {
     dec += 3;
     for (let k = 0; k < 6; k++, seq++) ws.onmessage({ data: makeVideoPacket(seq, seq * 16667, false) });
