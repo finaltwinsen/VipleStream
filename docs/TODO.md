@@ -33,6 +33,8 @@
 - **桌面 Vulkan 補幀：真幀與補幀各停多久** — 120 Hz 螢幕開 `VIPLE_VKFRUC_PRESENT_HOLD=1` 跑一場，`[VIPLE-PRESENT-HOLD]` 的 `ratio` 不接近 1 才調。
 - **舊版淘汰後** — 關掉中繼的寬鬆規則與共用 token；picoquic fork 直接提供純 ACK 逾時的計數。
 
+- **Windows client 視窗模式補幀每 2 秒跳一張** — 匿名 log：同一台螢幕，視窗時每分鐘跳 27～28 張、全螢幕 0～7 張，推測是合成器漏掉更新，改主機的張數救不回來。先在真的螢幕上用視窗重現，看 `[VIPLE-FRUC-QUEUE] skipped interp`。
+
 ## C. 還要驗
 
 開發機＋主機先跑 `scripts/regress/quick.sh`（瀏覽器、VR、丟包、桌面、Linux 主機、差網路），這裡只列它涵蓋不到的。
@@ -50,7 +52,7 @@
 
 - **BenQ 電視（Firefox 98）** — 主機 log 每 30 秒一行的 `[page] compat shown=` 要有 `via=rtc`、`fps=` 25 以上；聽聲音、試遙控器與手把。
 - **大型觸控螢幕與它的主機（新版的匿名 log）** — 第一次串流選「直接觸控」後，結束行的 `[VIPLE-TOUCH] … native=` 不是 0；主機（Intel UHD 630、2019 年驅動）要有 `[VIPLE-QSV] opened`、不再用 libx264。它的瀏覽器解碼器固定壓 4～8 張才吐（22 張/秒時 210 ms、62 張/秒時 131 ms），看主機張數上來之後 `decode=` 有沒有降。
-- **車機** — 流暢度、停車時的操作延遲、自動碼率、補幀（`[page] blend ok|off`）、聲音、多點觸控、斷網後能不能離開、手把直接接車；經 Cloudflare 時看 `via=ws` 的張數（模擬中繼已過）。
+- **車機** — 流暢度、停車時的操作延遲、自動碼率、補幀（`[page] blend ok|off`）、聲音、多點觸控、斷網後能不能離開、手把直接接車；經 Cloudflare 時看 `via=ws` 的張數（模擬中繼已過）。2.1.239 起走直連時 `missed` 要接近 0，還有就看 `work=`（每張平均＋最久幾毫秒）；一再短暫變窄時不再每半分鐘頓一次。
 - **iPhone** — 新版走直連、切到背景再回來；沒有 MediaSource 的舊機；直橫式按鍵列都按得到。
 - **弱裝置自動降張數** — 弱的裝置要出現 `quality down`，強的裝置與掉包時不可以。
 - **真的電腦** — 90／120 Hz 玩遊戲看 `lost`、`gap`；切全螢幕沒有黑邊；桌面裡的遊戲會自動鎖滑鼠。
