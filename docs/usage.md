@@ -8,7 +8,7 @@ Part of the [VipleStream README](../README.md). Pairing, streaming, the Steam Fr
 
 1. In the client, add the host. It usually appears by itself on the same network; otherwise press **+** (*Add PC manually*) and type the host's address.
 2. The client shows a 4-digit PIN. On the host's Web UI (`https://<host>:47990`) open **PIN** and enter it.
-3. The host appears with its apps; installed Steam games are listed automatically (on Linux hosts too starting with 2.1.244). Each device pairs once.
+3. The host appears with its apps; installed Steam games are listed automatically (on Linux hosts too starting with 2.1.245). Each device pairs once.
 
 If the host's identity changes (its certificate was recreated, for example after its settings were reset), the paired devices no longer trust it: the host shows as unpaired (a lock icon), and selecting it explains why. Choose **Pair Again** there (**Pair with PC** on Android) and enter the new PIN. After a complete reinstall the host appears as a new, unpaired entry instead: pair that one and delete the old one, which stays offline.
 
@@ -24,17 +24,17 @@ Pick the host, then an app (**Desktop** streams the whole screen). If the host h
 
 `Ctrl+Alt+Shift+S` shows or hides the performance stats (on Android from 2.1.139). From 2.1.205 the Android client also fixes starting on Android 8 to 10, falls back to H.264 when a vendor decoder fails its capability check, and handles touch cancel events correctly on Android 12 and older.
 
-**Keyboard on an Android device:** from 2.1.244, **Settings** → **Input Settings** → **Capture system keyboard shortcuts** (on by default) sends Alt+Tab, Win and Esc to the host instead of letting the device handle them. Alt+Tab and Win need Android 16 QPR2 or later. Keyboards that send Back for their Esc key work too. Turn it off if you want the keyboard's Back key to leave the stream; `Ctrl+Alt+Shift+Z` releases or captures the keyboard and mouse while streaming.
+**Keyboard on an Android device:** from 2.1.245, **Settings** → **Input Settings** → **Capture system keyboard shortcuts** (on by default) sends Alt+Tab, Win and Esc to the host instead of letting the device handle them. Alt+Tab and Win need Android 16 QPR2 or later. Keyboards that send Back for their Esc key work too. Turn it off if you want the keyboard's Back key to leave the stream; `Ctrl+Alt+Shift+Z` releases or captures the keyboard and mouse while streaming.
 
-**Touch on Android:** from 2.1.244, the app asks how touch should work the first time you stream. To change it later, tap the picture with four fingers, or go to **Settings** → **Input Settings** → **Touchscreen**. There are three ways:
+**Touch on Android:** from 2.1.245, the app asks how touch should work the first time you stream. To change it later, tap the picture with four fingers, or go to **Settings** → **Input Settings** → **Touchscreen**. There are three ways:
 
 - **Trackpad** (preselected on phones and tablets): slide to move the pointer, tap for a left click, tap with two fingers for a right click, slide two fingers to scroll.
 - **Mouse:** click where you touch, hold for a right click. Use this for games that only understand a mouse.
 - **Direct touch** (preselected on touchscreens that stay in one place, such as TVs, whiteboards and car units): your fingers work on the host as they do on a tablet, with scrolling and pinch to zoom. The host needs Windows 10 1809 or later, or Linux; with a host that takes no touch input, the app switches to **Mouse** by itself.
 
-In all three, tapping with three fingers shows or hides the keyboard. **Enable Mouse Input** in the host's settings covers touch as well: when it is off, touch does nothing. With both sides at 2.1.244 or later, the app tells you which inputs the host has turned off when a stream starts.
+In all three, tapping with three fingers shows or hides the keyboard. **Enable Mouse Input** in the host's settings covers touch as well: when it is off, touch does nothing. With both sides at 2.1.245 or later, the app tells you which inputs the host has turned off when a stream starts.
 
-**Finding a game in a long list:** from 2.1.244, when a host lists 12 games or more, tabs and a search box appear above the list.
+**Finding a game in a long list:** from 2.1.245, when a host lists 12 games or more, tabs and a search box appear above the list.
 
 - **VR** and **Flat screen** appear only on devices that can start VR. A game that supports both is in both. **Recent** is games played in the last 30 days, and **Not played** is games you have never started. A tab that would show everything or nothing is left out, and a running game is in every tab.
 - Search ignores case, accents and punctuation, and the words can be in any order: `half life` finds `Half-Life`. Esc or Back clears the search first.
@@ -68,7 +68,7 @@ Devices that cannot install a client can stream in their web browser. This is of
 
 1. On the host, open the **PIN** page of the web settings, turn on **Browser streaming** and press **Create pairing code**. On a Linux host without a desktop, `viplestream-server --browser-code` prints a code too.
 2. On a device in the same network, open `https://<host address>:48019/`, enter the code and pick an application. Without your own certificate the browser shows a certificate warning the first time; continue past it. A code works once and expires after 10 minutes; a paired browser does not need it again, and you can remove it on the same page. The code can also come from an authenticator app, see below.
-3. Touch, mouse, a physical keyboard and gamepads all work. The toolbar on the picture has a trackpad, a key bar, text input, gamepad, settings and leave. A second paired device, such as a phone, can open `/remote.html` and act as a remote control (trackpad, keyboard, virtual gamepad). From 2.1.182 a physical mouse, keyboard or gamepad connected to the phone works too; keep the phone on this page with the screen on. For a keyboard on the phone, tap the full-screen button at the top right (from 2.1.244): only then do Esc, Alt+Tab and Win reach the host. Hold Esc to leave full screen.
+3. Touch, mouse, a physical keyboard and gamepads all work. The toolbar on the picture has a trackpad, a key bar, text input, gamepad, settings and leave. A second paired device, such as a phone, can open `/remote.html` and act as a remote control (trackpad, keyboard, virtual gamepad). From 2.1.182 a physical mouse, keyboard or gamepad connected to the phone works too; keep the phone on this page with the screen on. For a keyboard on the phone, tap the full-screen button at the top right (from 2.1.245): only then do Esc, Alt+Tab and Win reach the host. Hold Esc to leave full screen.
 
 **Pairing with an authenticator app:** from 2.1.193 you can pair with the 6-digit code from Google Authenticator or a similar app, so you do not have to go back to the host for a pairing code. This is off by default.
 
@@ -77,7 +77,7 @@ Devices that cannot install a client can stream in their web browser. This is of
 - **If codes are never accepted:** check that the time on the host and on the phone is correct; more than about half a minute apart is too much. If the host's clock was ahead and has since been corrected, press **Create a new key**.
 - After 30 wrong codes in a row, the app's codes are turned off and the PIN page says so; press **Turn on again** there. Pairing codes keep working. **Create a new key** makes the old one stop working right away, and **Turn off** deletes it. Browsers that are already paired are not affected.
 
-**Resolution and frame rate:** from 2.1.244 both default to **Match screen** (up to 4K and 240 frames), but never more than the host's screen can give. A host that can only encode on its CPU uses 720p at 60. If the device can't keep up, the page lowers them by itself and remembers that for 7 days; pick a value in the settings to fix it. Settings saved as the old default (720p, 60) move to the new one.
+**Resolution and frame rate:** from 2.1.245 both default to **Match screen** (up to 4K and 240 frames), but never more than the host's screen can give. A host that can only encode on its CPU uses 720p at 60. If the device can't keep up, the page lowers them by itself and remembers that for 7 days; pick a value in the settings to fix it. Settings saved as the old default (720p, 60) move to the new one.
 
 **Older browsers:** from 2.1.198, a browser without WebCodecs (such as the Firefox 98 built into a TV) is sent to a compatibility page by itself; there is nothing to set up. Picture and sound work, and so do mouse, keyboard, touch and gamepad; the arrow keys of a TV remote pick an application. Under **Touch input** on the application list (or the matching button in the toolbar) you can choose **Direct touch** (the default; a small dot shows where you touched) or **Trackpad** (drag to move, tap for left click, two-finger tap for right click, two-finger drag to scroll, tap then hold to drag). The choice is saved for this browser. The delay is higher (about 0.1 to 0.2 seconds more), it is H.264 only up to 1080p60, and there is no frame generation. If the picture is not smooth or freezes, the page asks the host for a new key frame and, if it still cannot keep up, lowers the frame rate and then the resolution for that stream by itself; this does not change your saved settings. From 2.1.205 the compatibility page also avoids features that Chrome 60 and Safari 11 lack (not yet tried on those browsers), and a device that recovers from lost packets is no longer mistaken for a slow one. On an Android TV, the Android client works better.
 
