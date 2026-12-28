@@ -13,11 +13,13 @@
 #pragma once
 
 // standard includes
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <initializer_list>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -66,5 +68,34 @@ namespace platf::linux_vr {
 
   /// 掃整個 Steam（root 空＝回空）：只回完整安裝的，同一個 appid 只留第一個收藏庫的
   std::vector<steam_app_t> scan_steam_apps(const std::filesystem::path &steam_root);
+
+  /// §VR-LINUX-STEAM：Linux 一般 Steam 遊戲清單的挑選結果與略過數（給 log 用）
+  struct flat_steam_selection_t {
+    std::vector<steam_app_t> apps;  ///< 要列的遊戲（名稱已去除前後空白）
+    std::size_t skipped_empty_name = 0;
+    std::size_t skipped_steam_tool = 0;
+    std::size_t skipped_manual_name = 0;
+    std::size_t skipped_vr_listed = 0;
+    std::size_t skipped_vr_only = 0;
+
+    std::size_t skipped_total() const {
+      return skipped_empty_name + skipped_steam_tool + skipped_manual_name + skipped_vr_listed + skipped_vr_only;
+    }
+  };
+
+  /**
+   * @brief §VR-LINUX-STEAM：從掃到的 Steam app 挑出要列成一般（平面）項目的遊戲。純函式，不讀檔、不連網、不依賴全域狀態。
+   * @param scanned scan_steam_apps() 的結果
+   * @param vr_listed_app_ids 這次 VR 清單已經列出的 appid（VR 清單關著時傳空集合）
+   * @param vr_only_cache 商店分類 54（VR Only）的查詢結果；true＝只能用 VR 玩，false／nullopt／缺少＝不排除
+   * @param manual_app_names 手動 app 的名稱（不分大小寫比對；Steam 名稱先去除前後空白）
+   *
+   * 不列：沒有名稱、Steam 自己的工具、和手動 app 同名、已經在 VR 清單、商店說只能用 VR 玩。
+   */
+  flat_steam_selection_t select_flat_steam_games(
+    const std::vector<steam_app_t> &scanned,
+    const std::set<std::string> &vr_listed_app_ids,
+    const std::map<std::string, std::optional<bool>> &vr_only_cache,
+    const std::set<std::string> &manual_app_names);
 
 }  // namespace platf::linux_vr

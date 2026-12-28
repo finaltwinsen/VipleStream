@@ -156,6 +156,45 @@ namespace platf::linux_vr {
     return ::vr::list_fresh::is_steam_tool(app.app_id, app.name);
   }
 
+  flat_steam_selection_t select_flat_steam_games(
+    const std::vector<steam_app_t> &scanned,
+    const std::set<std::string> &vr_listed_app_ids,
+    const std::map<std::string, std::optional<bool>> &vr_only_cache,
+    const std::set<std::string> &manual_app_names) {
+    flat_steam_selection_t out;
+    std::set<std::string> manual_lower;
+    for (const auto &name : manual_app_names) {
+      manual_lower.insert(lower(name));
+    }
+    for (const auto &raw : scanned) {
+      steam_app_t app = raw;
+      app.name = ::vr::list_fresh::trim_app_name(app.name);
+      if (app.name.empty()) {
+        ++out.skipped_empty_name;
+        continue;
+      }
+      if (is_steam_tool(app)) {
+        ++out.skipped_steam_tool;
+        continue;
+      }
+      if (manual_lower.count(lower(app.name)) != 0) {
+        ++out.skipped_manual_name;
+        continue;
+      }
+      if (vr_listed_app_ids.count(app.app_id) != 0) {
+        ++out.skipped_vr_listed;
+        continue;
+      }
+      const auto only = vr_only_cache.find(app.app_id);
+      if (only != vr_only_cache.end() && only->second && *only->second) {
+        ++out.skipped_vr_only;
+        continue;
+      }
+      out.apps.push_back(std::move(app));
+    }
+    return out;
+  }
+
   std::map<std::string, std::string> parse_vr_manifest(std::string_view json_text) {
     std::map<std::string, std::string> ids;
     const auto j = nlohmann::json::parse(json_text, nullptr, false);

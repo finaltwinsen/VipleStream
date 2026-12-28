@@ -148,6 +148,78 @@ TEST(LinuxSteam, SteamTools) {
   EXPECT_FALSE(is_steam_tool(app("494150", "The Thrill of the Fight")));
 }
 
+TEST(LinuxSteam, SelectFlatGamesRules) {
+  auto app = [](const std::string &id, const std::string &name, const std::string &dir = "") {
+    steam_app_t a;
+    a.app_id = id;
+    a.name = name;
+    a.install_dir = fs::path("/games/Steam/steamapps/common") / (dir.empty() ? name : dir);
+    a.image = "/cache/" + id + ".jpg";
+    a.state_flags = 4;
+    return a;
+  };
+  const std::vector<steam_app_t> scanned {
+    app("10", "  Portal 2  ", "Portal 2"),
+    app("20", "Waybound"),
+    app("30", "My Game"),
+    app("40", "Half-Life"),
+    app("41", "VR Only Game"),
+    app("42", "Optional VR"),
+    app("50", "   "),
+    app("1493710", "Proton Experimental"),
+    app("250820", "SteamVR"),
+  };
+  const std::set<std::string> vr_listed {"20", "50"};
+  const std::map<std::string, std::optional<bool>> vr_only {
+    {"41", true},
+    {"42", false},
+    {"40", std::nullopt},
+  };
+  const std::set<std::string> manual {"my game", "PORTAL 2"};
+
+  // VR 清單開著：VR 清單有的 20 不再列平面；工具、手動同名、VR Only、空名稱都不列
+  const auto on = select_flat_steam_games(scanned, vr_listed, vr_only, manual);
+  ASSERT_EQ(on.apps.size(), 2u);
+  EXPECT_EQ(on.apps[0].app_id, "40");  // 商店未知（nullopt）照列
+  EXPECT_EQ(on.apps[1].app_id, "42");  // VR Supported（非 Only）照列
+  EXPECT_EQ(on.apps[0].name, "Half-Life");
+  EXPECT_EQ(on.apps[0].image, "/cache/40.jpg");
+  EXPECT_EQ(on.apps[0].install_dir, fs::path("/games/Steam/steamapps/common") / "Half-Life");
+  EXPECT_EQ(on.skipped_empty_name, 1u);
+  EXPECT_EQ(on.skipped_steam_tool, 2u);
+  EXPECT_EQ(on.skipped_manual_name, 2u);
+  EXPECT_EQ(on.skipped_vr_listed, 1u);
+  EXPECT_EQ(on.skipped_vr_only, 1u);
+  EXPECT_EQ(on.skipped_total(), 7u);
+}
+
+TEST(LinuxSteam, SelectFlatGamesWhenVrListOff) {
+  auto app = [](const char *id, const char *name) {
+    steam_app_t a;
+    a.app_id = id;
+    a.name = name;
+    return a;
+  };
+  const std::vector<steam_app_t> scanned {
+    app("20", "Waybound"),
+    app("41", "VR Only Game"),
+    app("42", "Optional VR"),
+  };
+  const std::map<std::string, std::optional<bool>> vr_only {{"41", true}, {"42", false}};
+  // VR 清單關著：不在 VR 清單的照一般列，只有商店說 VR Only 的不列
+  const auto off = select_flat_steam_games(scanned, {}, vr_only, {});
+  ASSERT_EQ(off.apps.size(), 2u);
+  EXPECT_EQ(off.apps[0].app_id, "20");
+  EXPECT_EQ(off.apps[1].app_id, "42");
+  EXPECT_EQ(off.skipped_vr_only, 1u);
+  EXPECT_EQ(off.skipped_vr_listed, 0u);
+  // 名稱前後空白去除、沒有手動 app 時全部照規則
+  const std::vector<steam_app_t> one {app("10", "  Portal 2  ")};
+  const auto trimmed = select_flat_steam_games(one, {}, {}, {});
+  ASSERT_EQ(trimmed.apps.size(), 1u);
+  EXPECT_EQ(trimmed.apps[0].name, "Portal 2");
+}
+
 TEST(LinuxSteam, ParseVrManifestAppIds) {
   const char *manifest = R"({
     "applications": [
