@@ -4006,6 +4006,8 @@ client:
   `abstract capture socket @… not available`（Warning）：名稱被同帳號的另一個 server 佔著，只剩路徑式。
 - `[VIPLE-XR-IPC] xrCreateInstance: connected @… gen=… eye=… hz=… layer_mode=… layer_capture=… capture=@…`（遊戲行程的 stderr／Proton log）：runtime 拿到 server 給的參數；
   `control @… not available (…); using $XDG_RUNTIME_DIR/viple-vr` 是退回路徑式（server 不在場次或是舊版）。`ERROR: … refusing to run` 是版本不符。
+  `[VIPLE-XR-RT] hitch #<n> … gap=<ms> … rel=<ms>`：`rel` 占了整段＝遊戲拿到影像後自己沒畫完。Linux 主機、離遊戲啟動約 34、64、94 秒（30 秒的倍數再加 4～5 秒）、
+  停 0.2～1.3 秒，是遊戲放在傳統硬碟上：Proton 每 30 秒存登錄檔，5 秒後 ext4 提交日誌，`wineserver` 等它寫完，整個遊戲跟著等。
   `[VIPLE-XR-RT] layer_capture=0|1 (server layer_mode=… wanted=… dual layer loaded=… layer state=…)`：`xrCreateSession` 決定這一場由誰擷取。
 - `[VIPLE-XR-IPC] capture relay: <路徑> -> @…`、`connected a local capture …`（遊戲行程）：一卡一眼場次中，只認得路徑式 `capture.sock` 的雙卡 layer 經 runtime 轉接到 server。
 

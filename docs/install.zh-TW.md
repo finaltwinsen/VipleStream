@@ -52,6 +52,8 @@ sudo apt install ./VipleStream-Server-X.Y.Z-linux-x64.deb
 
 2.1.197 起，server 啟動時就丟掉額外的 `CAP_SYS_ADMIN` 權限；KMS 螢幕擷取由另一個獨立的小行程（`viple-drm`）持有它，server 本身只保留 `CAP_SYS_NICE`。安裝包安裝時會自動設定，不必另外處理。PC VR 場次期間，server 會關掉這款遊戲的 Steam overlay（它可能讓部分遊戲一開始就凍住，戴頭盔也看不到），結束後再打開。
 
+PC VR 遊戲請裝在固態硬碟上。放在傳統硬碟時，Proton 每 30 秒存一次登錄檔，幾秒後檔案系統寫日誌，遊戲偶爾會跟著停 0.2～1.3 秒。
+
 ### 忘記 Web UI 的帳號或密碼
 
 在主機上設一組新的就好，不需要舊密碼；已配對的裝置與設定都會保留。重新啟動 server 會中斷進行中的串流。

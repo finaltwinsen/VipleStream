@@ -52,6 +52,8 @@ The package enables a systemd user service for the installing user, and enables 
 
 From 2.1.197 the server drops the extra `CAP_SYS_ADMIN` permission at startup; KMS screen capture runs in a separate small helper process (`viple-drm`) that holds it, and the server keeps only `CAP_SYS_NICE`. The package sets this up when it installs, so there is nothing to do. During a PC VR session the server turns Steam's overlay off for the game (it can freeze some games right after they start, and it cannot be seen in the headset) and turns it back on afterwards.
 
+Install PC VR games on an SSD. On a hard disk, Proton saves its registry every 30 seconds, the file system writes its journal a few seconds later, and the game now and then pauses for 0.2 to 1.3 seconds with it.
+
 ### Forgot the Web UI user name or password
 
 Set a new login on the host itself; the old password is not needed, and paired devices and settings are kept. Restarting the server ends any stream in progress.
