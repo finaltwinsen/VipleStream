@@ -535,6 +535,49 @@
     </message>
 </context>
 <context>
+    <name>AppFilterBar</name>
+    <message>
+        <location filename="../gui/AppFilterBar.qml" line="38"/>
+        <source>All</source>
+        <translation>全部</translation>
+    </message>
+    <message>
+        <location filename="../gui/AppFilterBar.qml" line="39"/>
+        <source>VR</source>
+        <translation>VR</translation>
+    </message>
+    <message>
+        <location filename="../gui/AppFilterBar.qml" line="40"/>
+        <source>Flat screen</source>
+        <translation>平面</translation>
+    </message>
+    <message>
+        <location filename="../gui/AppFilterBar.qml" line="41"/>
+        <source>Recent</source>
+        <translation>最近玩過</translation>
+    </message>
+    <message>
+        <location filename="../gui/AppFilterBar.qml" line="42"/>
+        <source>Not played</source>
+        <translation>沒玩過</translation>
+    </message>
+    <message>
+        <location filename="../gui/AppFilterBar.qml" line="193"/>
+        <source>Search games</source>
+        <translation>搜尋遊戲</translation>
+    </message>
+    <message>
+        <location filename="../gui/AppFilterBar.qml" line="234"/>
+        <source>Clear search</source>
+        <translation>清除搜尋</translation>
+    </message>
+    <message>
+        <location filename="../gui/AppFilterBar.qml" line="243"/>
+        <source>%1 of %2</source>
+        <translation>%1／%2</translation>
+    </message>
+</context>
+<context>
     <name>AppView</name>
     <message>
         <location filename="../gui/AppView.qml" line="143"/>
@@ -675,6 +718,16 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream.</sou
         <location filename="../gui/AppView.qml" line="1270"/>
         <source>This computer doesn&apos;t seem to have any applications or some applications are hidden</source>
         <translation>這台電腦上似乎沒有任何應用程式，或是有些應用程式正被隱藏</translation>
+    </message>
+    <message>
+        <location filename="../gui/AppView.qml" line="1470"/>
+        <source>No games match</source>
+        <translation>沒有符合的遊戲</translation>
+    </message>
+    <message>
+        <location filename="../gui/AppView.qml" line="1479"/>
+        <source>Show all</source>
+        <translation>顯示全部</translation>
     </message>
     <message>
         <location filename="../gui/AppView.qml" line="1287"/>

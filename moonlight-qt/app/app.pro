@@ -433,6 +433,7 @@ HEADERS += \
     backend/logsummary.h \
     backend/logredactor.h \
     backend/boxartmanager.h \
+    backend/appfilter.h \
     backend/richpresencemanager.h \
     cli/commandlineparser.h \
     cli/frucofflined3d11.h \

@@ -320,6 +320,11 @@ void SdlGamepadKeyNavigation::onPollingTimerFired()
                     emit scrollRequested(event.cbutton.button == SDL_CONTROLLER_BUTTON_RIGHTSHOULDER ?
                                              SCROLL_BUTTON_PAGES : -SCROLL_BUTTON_PAGES);
                 }
+                else if (!m_ScrollMode && type == QEvent::Type::KeyPress) {
+                    // app 選單過濾器：非捲動模式下 LB／RB 改成切分頁（方向由 AppView 算，到頭就停）
+                    UiActivity::noteInput();  // §HOST-ASLEEP
+                    emit tabRequested(event.cbutton.button == SDL_CONTROLLER_BUTTON_RIGHTSHOULDER ? 1 : -1);
+                }
                 break;
             default:
                 break;

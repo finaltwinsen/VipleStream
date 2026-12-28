@@ -14,6 +14,18 @@ class AppModel : public QAbstractListModel
 {
     Q_OBJECT
 
+    // app 選單過濾器（規則見 docs/specs/app_filter.md）。filterTabs 是目前要出現的分頁（頁面開著時只增不減）；
+    // filterBarVisible 沒被隱藏的項目達 12 個之後就一直是真。shownCount 不含 Video 捷徑，totalCount 是套過隱藏後的總數
+    Q_PROPERTY(QString filterTab READ filterTab NOTIFY filterChanged)
+    Q_PROPERTY(QString filterText READ filterText NOTIFY filterChanged)
+    Q_PROPERTY(QStringList filterTabs READ filterTabs NOTIFY filterChanged)
+    Q_PROPERTY(bool filterBarVisible READ filterBarVisible NOTIFY filterChanged)
+    Q_PROPERTY(int shownCount READ shownCount NOTIFY filterChanged)
+    Q_PROPERTY(int totalCount READ totalCount NOTIFY filterChanged)
+    Q_PROPERTY(bool filterActive READ filterActive NOTIFY filterChanged)
+    // 這台裝置能不能開 VR（VrLauncher.available），由 QML 設進來；決定 vr、flat 分頁要不要出現
+    Q_PROPERTY(bool vrAvailable READ vrAvailable WRITE setVrAvailable NOTIFY filterChanged)
+
     enum Roles
     {
         NameRole = Qt::UserRole,
@@ -93,6 +105,24 @@ public:
     // 有回應時只多一趟往返；沒回應最多約 4 秒。結果經 hostCheckFinished(回傳的編號, …)。回傳 0＝不必確認，直接開
     Q_INVOKABLE int checkHostResponding();
 
+    // app 選單過濾器：tab 是 all／vr／flat／recent／new。改過濾時從整份清單重算並做一次 model reset；
+    // all、vr、flat 會記住（每台主機各存一個 QSettings 鍵），recent、new 不存。clearFilter 清掉分頁與搜尋字。
+    // applyRememberedTab 讀記住的分頁套用（這次沒出現就用 all、不改存檔），只有 AppView 會呼叫；
+    // DesktopLaunchSegue 自己建的 model 不呼叫，就不會被記住的分頁影響
+    Q_INVOKABLE void setFilter(const QString& tab, const QString& text);
+    Q_INVOKABLE void clearFilter();
+    Q_INVOKABLE void applyRememberedTab();
+
+    QString filterTab() const { return m_FilterTab; }
+    QString filterText() const { return m_FilterText; }
+    QStringList filterTabs() const { return m_FilterTabs; }
+    bool filterBarVisible() const { return m_FilterBarSeen; }
+    int shownCount() const;
+    int totalCount() const { return m_TotalCount; }
+    bool filterActive() const;
+    bool vrAvailable() const { return m_VrAvailable; }
+    void setVrAvailable(bool available);
+
     Q_INVOKABLE void setAppHidden(int appIndex, bool hidden);
 
     Q_INVOKABLE void setAppDirectLaunch(int appIndex, bool directLaunch);
@@ -150,6 +180,8 @@ private slots:
     void handleBoxArtLoaded(NvComputer* computer, NvApp app, QUrl image);
 
 signals:
+    void filterChanged();
+
     // offline：true＝離線，false＝解除配對（§HOST-ASLEEP：解除配對不能說成離線）
     void computerLost(bool offline);
 
@@ -171,17 +203,29 @@ signals:
 
 private:
     QString launchChoiceKey(int appId) const;
+    QString filterTabKey() const;
+    QString rememberedFilterTab() const;
+
+    void applyFilter(const QString& tab, const QString& text, bool saveRemembered);
+    void refreshFilterMeta(const QVector<NvApp>& pool);
+    bool passesFilter(const NvApp& app, int runningId, const QString& normalizedQuery, qint64 nowSecs) const;
+    bool showVideoShortcut() const;
+    void applyPerHostDirectLaunchDesktop(QVector<NvApp>& apps) const;
 
     void hostCheckDone(int token, const NvAddress& checked, bool responding, qint64 elapsedMs);  // §HOST-ASLEEP
 
-    void updateAppList(QVector<NvApp> newList);
+    void updateAppList(QVector<NvApp> newList, int runningId = -1);
 
     // §VR-UNIFY：融合清單不走插入排序（那個迴圈不會把已經在清單裡的項目換位置，Q_ASSERT 也會對不上）。
     // Desktop、Video 釘在最前面，其餘保持 appLessThan 的相對順序。順序沒變就只發 dataChanged。
     void applyUnifiedVisibleList(const QVector<NvApp>& desired);
     static void pinUnifiedShortcuts(QVector<NvApp>& apps, bool showVideo);
 
-    QVector<NvApp> getVisibleApps(const QVector<NvApp>& appList);
+    // 先套原本就有的規則（vrOnly、VR Network Test、隱藏），得到過濾用的項目池；
+    // getVisibleApps 在這之上再套分頁與搜尋（背景更新時目前看得到的項目留著）
+    QVector<NvApp> poolApps(const QVector<NvApp>& appList);
+    QVector<NvApp> selectFromPool(const QVector<NvApp>& pool, bool retainCurrentlyVisible, int runningId);
+    QVector<NvApp> getVisibleApps(const QVector<NvApp>& appList, int runningId);
 
     bool isAppCurrentlyVisible(const NvApp& app);
 
@@ -197,6 +241,14 @@ private:
     int m_NotedAppId = 0;
     bool m_NotedVr = false;
     bool m_NotedValid = false;
+
+    // app 選單過濾器
+    QString m_FilterTab = QStringLiteral("all");
+    QString m_FilterText;
+    QStringList m_FilterTabs = {QStringLiteral("all")};
+    bool m_FilterBarSeen = false;
+    bool m_VrAvailable = false;
+    int m_TotalCount = 0;
 
     // VipleStream H.4: Steam profile cache + last switch error string.
     QList<SteamProfile> m_SteamProfiles;

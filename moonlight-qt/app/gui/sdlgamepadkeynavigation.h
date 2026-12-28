@@ -44,6 +44,10 @@ signals:
     // 只在 Tab 導覽模式（設定頁、沒有下拉選單開著）或捲動模式（影片選片頁）發出，由那一頁自己捲。
     void scrollRequested(double pages);
 
+    // app 選單過濾器：非捲動模式下 LB／RB 按下那一刻發出，direction 是 +1（下一個分頁）或 -1（上一個）。
+    // 捲到頭就停（不繞圈）由 AppView 處理；這一頁不在最上層、或開著對話框時 AppView 不接
+    void tabRequested(int direction);
+
 protected:
     // §VR-PLAYER：捲動模式開著時，記下視窗收到的滾輪／按鍵／滑鼠鍵（頭盔上用雷射指標時，搖桿到底變成什麼還沒查證）
     bool eventFilter(QObject* obj, QEvent* event) override;

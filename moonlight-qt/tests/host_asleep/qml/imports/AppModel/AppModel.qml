@@ -7,6 +7,17 @@ ListModel {
     property int runningAppId: 0
     property int directLaunchIndex: -1
 
+    // §APP-FILTER：過濾狀態（項目只有 2 個，過濾列 filterBarVisible 是假）
+    property string filterTab: "all"
+    property string filterText: ""
+    property var filterTabs: ["all"]
+    property bool filterBarVisible: false
+    property int shownCount: 2
+    property int totalCount: 2
+    property bool filterActive: false
+    property bool vrAvailable: false
+
+    signal filterChanged()
     signal computerLost(bool offline)
     signal hostCheckFinished(int token, bool responding)
     signal peerIsVipleChanged()
@@ -44,6 +55,14 @@ ListModel {
         return -1
     }
     function appIdAt(i) { return get(i).appid }
+    function setFilter(tab, text) {
+        filterTab = tab
+        filterText = text
+        filterActive = tab !== "all" || text !== ""
+        filterChanged()
+    }
+    function clearFilter() { setFilter("all", "") }
+    function applyRememberedTab() {}
     function nameAt(i) { return i >= 0 && i < count ? get(i).name : "" }
     function featuredAppIndex() { return 0 }
     function getDirectLaunchAppIndex() { return directLaunchIndex }

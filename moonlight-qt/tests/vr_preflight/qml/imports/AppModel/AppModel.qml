@@ -17,6 +17,18 @@ ListModel {
     property int targetReads: 0
     property int quitCalls: 0
 
+    // §APP-FILTER：過濾狀態。項目只有 2 個，過濾列不會出現（filterBarVisible 是假）
+    property string filterTab: "all"
+    property string filterText: ""
+    property var filterTabs: ["all"]
+    property bool filterBarVisible: false
+    property int shownCount: 2
+    property int totalCount: 2
+    property bool filterActive: false
+    property bool vrAvailable: false
+    property var filterCalls: []
+
+    signal filterChanged()
     signal computerLost(bool offline)
     signal peerIsVipleChanged()
     signal steamSwitchProgress(string state, string message)
@@ -32,6 +44,16 @@ ListModel {
         append({"name": "Half-Life: Alyx", "running": false, "boxart": "", "hidden": false, "appid": 12,
                 "directLaunch": false, "isAppCollectorGame": false, "vrKind": "only", "videoShortcut": false, "isVr": true})
     }
+
+    function setFilter(tab, text) {
+        filterTab = tab
+        filterText = text
+        filterActive = tab !== "all" || text !== ""
+        filterCalls = filterCalls.concat([[tab, text]])
+        filterChanged()
+    }
+    function clearFilter() { setFilter("all", "") }
+    function applyRememberedTab() {}
 
     function launchChoice(appId) { return "" }
     function setLaunchChoice(appId, choice) {}
@@ -49,6 +71,8 @@ ListModel {
         }
         return -1
     }
+
+    function appIdAt(index) { return (index >= 0 && index < count) ? get(index).appid : 0 }
 
     function vrLaunchTarget() {
         targetReads++

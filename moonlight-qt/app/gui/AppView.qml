@@ -33,7 +33,8 @@ CenteredGridView {
     // VipleStream H.4 v1.2.108: leave room at the top for the pinned
     // Steam profile bar (52px) when it's visible.  Without this the
     // first row of app tiles renders directly under the bar.
-    topMargin: 20 + (pinnedSteamBar.visible ? 52 : 0)
+    // 過濾列出現時一樣算進來（放在帳號列下方）
+    topMargin: 20 + (pinnedSteamBar.visible ? 52 : 0) + (appFilterBar.visible ? appFilterBar.height : 0)
     // 帳號列是查到帳號之後才出現；還停在最上面時跟著往下移，不然橫幅標題會被它蓋住
     onTopMarginChanged: Qt.callLater(function() {
         if (!appGrid.moving && appGrid.contentY <= appGrid.originY + 1)
@@ -158,6 +159,10 @@ CenteredGridView {
         currentIndex = -1
         // §UI-DESKTOP-MODE：桌面模式「完全不經過 App 清單」要從 log 驗得到，所以 App 清單每次建立都記一行
         console.warn("[VIPLE-UI-NAV] app list opened host=" + objectName + " showHidden=" + showHiddenGames + " showGames=" + showGames)
+        // §APP-FILTER：LB／RB 切分頁。測試替身沒有這個訊號時不接（守門在 stepTabFromGamepad 裡）
+        if (SdlGamepadKeyNavigation.tabRequested) {
+            SdlGamepadKeyNavigation.tabRequested.connect(appGrid.stepTabFromGamepad)
+        }
     }
 
     // §UI-MENU-1201：雙擊主機卡片時，第一下推進這一頁，第二下落在這一頁、正好在游標下的那一格
@@ -212,6 +217,9 @@ CenteredGridView {
             // 從別頁返回會再次進入這個分支而自動啟動。
             showGames = true
         }
+
+        // §APP-FILTER：直接啟動的判斷用沒過濾的清單做完，才套記住的分頁
+        applyRememberedFilter()
     }
 
     StackView.onDeactivating: {
@@ -269,7 +277,169 @@ CenteredGridView {
         // 交給 QuitSegue／StreamSegue 的頁面還在用它，要實跑整個開流、結束流程才確認得了
         model.initialize(ComputerManager, computerIndex, showHiddenGames, VrLauncher.vrMode,
                          VrLauncher.available, VrLauncher.playerAvailable)
+        // §APP-FILTER：能不能開 VR 由 QML 設進 model（決定 vr、flat 分頁要不要出現）
+        model.vrAvailable = VrLauncher.available
         return model
+    }
+
+    // ── §APP-FILTER：app 選單過濾器 ──────────────────────────────────────
+    // 記住的分頁只在開頁時套一次（直接啟動判斷之後）；從別頁返回同一個 AppView 不重套
+    property bool rememberedFilterApplied: false
+
+    function restoreIndexAfterFilter(prevAppId, hadSelection, userInitiated) {
+        if (count === 0) {
+            currentIndex = -1
+            return
+        }
+        var idx = prevAppId !== 0 ? appModel.indexForAppId(prevAppId) : -1
+        if (idx >= 0) {
+            currentIndex = idx
+        }
+        else if (userInitiated || hadSelection) {
+            currentIndex = 0
+        }
+        // 都不是：開頁套記住的分頁、原本沒有選取，就不要亮起第一格（跟原本開頁的行為一樣）
+        if (userInitiated) {
+            // 使用者改過濾時捲到頂端。延後一拍：currentIndex 先讓格線對齊選到的項目，之後再回頂端
+            Qt.callLater(function() {
+                if (appGrid.count > 0) {
+                    appGrid.positionViewAtBeginning()
+                }
+            })
+        }
+    }
+
+    // 套一次過濾：選取還在就選它、不在就選第一個；沒有結果時焦點留在原處（搜尋框），不搶
+    function applyFilter(tab, text, userInitiated) {
+        if (!appModel) {
+            return
+        }
+        var prevAppId = currentIndex >= 0 ? appModel.appIdAt(currentIndex) : 0
+        var hadSelection = currentIndex >= 0
+        appModel.setFilter(tab, text)
+        restoreIndexAfterFilter(prevAppId, hadSelection, userInitiated === true)
+    }
+
+    function applyRememberedFilter() {
+        if (rememberedFilterApplied || !appModel || appModel.filterBarVisible !== true) {
+            return
+        }
+        rememberedFilterApplied = true
+        var prevAppId = currentIndex >= 0 ? appModel.appIdAt(currentIndex) : 0
+        var hadSelection = currentIndex >= 0
+        appModel.applyRememberedTab()
+        restoreIndexAfterFilter(prevAppId, hadSelection, false)
+    }
+
+    function showAll() {
+        applyFilter("all", "", true)
+    }
+
+    // 有對話框或選單開著時不接 LB／RB 與 Ctrl+F：訊號是全域的，這一頁不在最上層也不接
+    function anyBlockingUiOpen() {
+        return playChoiceDialog.visible || takeoverDialog.visible || quitAppDialog.visible
+            || vrInfoDialog.visible || hostCheckDialog.visible || steamSwitchErrorDialog.visible
+            || (openMenu && openMenu.visible) || steamProfileCombo.popup.visible
+    }
+
+    function stepTabFromGamepad(direction) {
+        if (!activated || steamSwitchInProgress || !appModel || appModel.filterBarVisible !== true) {
+            return
+        }
+        if (stackView.currentItem !== appGrid || anyBlockingUiOpen()) {
+            return
+        }
+        var tabs = appModel.filterTabs
+        if (!tabs || tabs.length < 2) {
+            return
+        }
+        var idx = tabs.indexOf(appModel.filterTab)
+        var next = Math.min(Math.max(idx + direction, 0), tabs.length - 1)
+        if (next === idx) {
+            return   // 到頭就停，不繞圈
+        }
+        applyFilter(tabs[next], appFilterBar.currentSearchText(), true)
+    }
+
+    function isDescendantOf(item, ancestor) {
+        for (var p = item; p; p = p.parent) {
+            if (p === ancestor) {
+                return true
+            }
+        }
+        return false
+    }
+
+    // 過濾列按上 → 工具列。沿焦點鏈往回跳過這一頁自己的項目（Steam 帳號下拉也在裡面，
+    // 它的上下鍵會直接改選項，焦點不可以落到它上面）
+    function focusToolbarButton() {
+        var item = appFilterBar.currentTabItem || appFilterBar.searchField
+        for (var i = 0; i < 200 && item; i++) {
+            item = item.nextItemInFocusChain(false)
+            if (!item || isDescendantOf(item, appGrid)) {
+                continue
+            }
+            if (item.visible && item.enabled) {
+                item.forceActiveFocus(Qt.TabFocus)
+                return true
+            }
+        }
+        return false
+    }
+
+    // 過濾列按下 → 回格線的目前項目（格線是 focus scope，對 currentItem 呼叫 forceActiveFocus）
+    function focusGridCurrentItem() {
+        if (count === 0) {
+            return false
+        }
+        if (!currentItem) {
+            // 還沒選過任何格子就先選第一格，等它建出來再把焦點放過去
+            currentIndex = 0
+            Qt.callLater(function() {
+                if (appGrid.currentItem) {
+                    appGrid.currentItem.forceActiveFocus()
+                }
+            })
+            return true
+        }
+        currentItem.forceActiveFocus()
+        return true
+    }
+
+    // 有搜尋字時 Esc／返回先清掉搜尋字（分頁留著），再按一次才離開頁面
+    function clearSearchIfAny() {
+        var fieldText = appFilterBar.currentSearchText()
+        var modelText = appModel ? appModel.filterText : ""
+        if (fieldText.length === 0 && (!modelText || modelText.length === 0)) {
+            return false
+        }
+        appFilterBar.clearSearch()
+        return true
+    }
+
+    Keys.onEscapePressed: function(event) {
+        if (appGrid.clearSearchIfAny()) {
+            event.accepted = true
+        }
+    }
+    Keys.onBackPressed: function(event) {
+        if (appGrid.clearSearchIfAny()) {
+            event.accepted = true
+        }
+    }
+
+    Shortcut {
+        sequence: "Ctrl+F"
+        onActivated: {
+            if (!appGrid.activated || appGrid.steamSwitchInProgress) {
+                return
+            }
+            if (stackView.currentItem !== appGrid || appGrid.anyBlockingUiOpen()) {
+                return
+            }
+            // 沒有過濾列（項目不到 12 個）時 focusSearch 回 false，什麼都不做
+            appFilterBar.focusSearch()
+        }
     }
 
     // §VR-PREFLIGHT：VR 串流一律從這裡開（直接開、先結束舊 app 再開、接管，三條路都是）。回傳一個函式，
@@ -466,7 +636,8 @@ CenteredGridView {
     header: Component {
         Rectangle {
             id: libraryBanner
-            visible: appGrid.bold && appGrid.count > 0
+            // 過濾中收起最上面的大橫幅，把位置讓給過濾列與結果
+            visible: appGrid.bold && appGrid.count > 0 && !appGrid.appModel.filterActive
             // §HERO-FIT：頁首從左邊距之後開始排，寬度要扣掉兩側邊距，不然右緣會超出畫面
             width: appGrid.width - appGrid.leftMargin - appGrid.rightMargin
             height: visible ? 260 : 0
@@ -638,6 +809,8 @@ CenteredGridView {
         width: appGrid.bold ? 300 : 220
         height: appGrid.bold ? 400 : 287
         grid: appGrid
+        // §APP-FILTER：最上面一列按上先到過濾列目前的分頁；過濾列沒出現時不設
+        filterBar: appFilterBar.visible ? appFilterBar : null
 
         property alias appContextMenu: appContextMenuLoader.item
         property alias appNameText: appNameTextLoader.item
@@ -1260,10 +1433,11 @@ CenteredGridView {
     }
 
     // Editorial empty-state: monospace meta + paper display headline.
+    // §APP-FILTER：跟「過濾後沒有」分成兩個畫面，這個是真的沒有（或都被隱藏）
     Column {
         anchors.centerIn: parent
         spacing: 8
-        visible: appGrid.count === 0
+        visible: appGrid.count === 0 && appGrid.appModel && appGrid.appModel.totalCount === 0
 
         Label {
             text: "§ 03 · " + qsTr("LIBRARY") + " / " + qsTr("EMPTY")
@@ -1282,6 +1456,28 @@ CenteredGridView {
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap
             width: 420
+        }
+    }
+
+    // §APP-FILTER：項目還在、只是過濾後一個都沒有
+    Column {
+        anchors.centerIn: parent
+        spacing: 12
+        visible: appGrid.count === 0 && appGrid.appModel && appGrid.appModel.totalCount > 0
+
+        Label {
+            anchors.horizontalCenter: parent.horizontalCenter
+            text: qsTr("No games match")
+            font.pointSize: 16
+            color: "#F2F5E1"    // vs paper
+            horizontalAlignment: Text.AlignHCenter
+        }
+
+        Button {
+            anchors.horizontalCenter: parent.horizontalCenter
+            implicitHeight: 44
+            text: qsTr("Show all")
+            onClicked: appGrid.showAll()
         }
     }
 
@@ -1617,6 +1813,26 @@ CenteredGridView {
                 switchBusyOverlay.progressMessage = message
             }
         }
+    }
+
+    // §APP-FILTER：過濾列放在 Steam 帳號列下方，同樣是停在畫面上不跟著捲的直接子項目
+    AppFilterBar {
+        id: appFilterBar
+        z: 100
+        anchors.top: pinnedSteamBar.bottom
+        anchors.left: parent.left
+        anchors.right: parent.right
+        visible: appGrid.appModel ? appGrid.appModel.filterBarVisible === true : false
+        appModel: appGrid.appModel
+
+        onTabSelected: function(tab) {
+            appGrid.applyFilter(tab, appFilterBar.currentSearchText(), true)
+        }
+        onSearchCommitted: function(text) {
+            appGrid.applyFilter(appGrid.appModel.filterTab, text, true)
+        }
+        onUpRequested: appGrid.focusToolbarButton()
+        onDownRequested: appGrid.focusGridCurrentItem()
     }
 
     // Busy overlay — covers the entire viewport while a switch is in

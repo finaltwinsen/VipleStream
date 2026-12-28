@@ -1,4 +1,5 @@
 #include "appmodel.h"
+#include "backend/appfilter.h"
 #include "backend/identitymanager.h"
 #include "backend/tailscalehostpunch.h"
 #include "backend/vrhosthold.h"
@@ -375,6 +376,144 @@ int AppModel::notedRunningMode(int appId) const
     return m_NotedVr ? 1 : 0;
 }
 
+// ── app 選單過濾器（規則見 docs/specs/app_filter.md，判斷在 backend/appfilter.h）──
+
+int AppModel::shownCount() const
+{
+    int count = 0;
+    for (const NvApp& app : std::as_const(m_VisibleApps)) {
+        // Video 是頭盔融合清單的捷徑，不是主機上的 app，不算進「12／86」
+        if (app.id != kVideoShortcutId) {
+            count++;
+        }
+    }
+    return count;
+}
+
+bool AppModel::filterActive() const
+{
+    return m_FilterTab != QLatin1String("all") || !AppFilter::normalize(m_FilterText).isEmpty();
+}
+
+void AppModel::setVrAvailable(bool available)
+{
+    if (m_VrAvailable == available) {
+        return;
+    }
+    m_VrAvailable = available;
+    refreshFilterMeta(poolApps(m_AllApps));
+    emit filterChanged();
+}
+
+QString AppModel::filterTabKey() const
+{
+    QString uuid;
+    if (m_Computer != nullptr) {
+        QReadLocker lock(&m_Computer->lock);
+        uuid = m_Computer->uuid;
+    }
+    return QStringLiteral("appFilterTab/%1").arg(uuid);
+}
+
+QString AppModel::rememberedFilterTab() const
+{
+    const QString stored = QSettings().value(filterTabKey()).toString();
+    return AppFilter::isRememberedTab(stored) ? stored : QStringLiteral("all");
+}
+
+bool AppModel::passesFilter(const NvApp& app, int runningId, const QString& normalizedQuery, qint64 nowSecs) const
+{
+    // 執行中的 app 每個分頁都看得到（分頁這關放行）；有搜尋字時照名稱比對，不例外
+    const bool tabPasses = (runningId != 0 && app.id == runningId) ||
+        AppFilter::matchesTab(m_FilterTab,
+                              AppFilter::Item{app.effectiveVrKind(), app.source, app.lastPlayed, app.playtimeMinutes},
+                              nowSecs);
+    if (!tabPasses) {
+        return false;
+    }
+    return AppFilter::matchesNormalized(AppFilter::normalize(app.name), normalizedQuery);
+}
+
+bool AppModel::showVideoShortcut() const
+{
+    // 融合清單的 Video 捷徑只在「全部」分頁、沒有搜尋字時出現（Desktop 照一般項目判斷）
+    return m_ShowVideo && m_FilterTab == QLatin1String("all") && AppFilter::normalize(m_FilterText).isEmpty();
+}
+
+void AppModel::refreshFilterMeta(const QVector<NvApp>& pool)
+{
+    m_TotalCount = pool.size();
+    if (pool.size() >= 12) {
+        m_FilterBarSeen = true;
+    }
+
+    QVector<AppFilter::Item> items;
+    items.reserve(pool.size());
+    for (const NvApp& app : pool) {
+        items.append(AppFilter::Item{app.effectiveVrKind(), app.source, app.lastPlayed, app.playtimeMinutes});
+    }
+    const QStringList current = AppFilter::visibleTabs(items, m_VrAvailable,
+                                                       QDateTime::currentDateTimeUtc().toSecsSinceEpoch());
+    // 頁面開著時分頁只增不減：舊的和這次算出來的一起留，以固定的分頁順序輸出
+    QStringList merged;
+    for (const QString& tab : AppFilter::allTabKeys()) {
+        if (m_FilterTabs.contains(tab) || current.contains(tab)) {
+            merged.append(tab);
+        }
+    }
+    m_FilterTabs = merged;
+    if (!m_FilterTabs.contains(m_FilterTab)) {
+        m_FilterTab = QStringLiteral("all");
+    }
+}
+
+void AppModel::applyFilter(const QString& tab, const QString& text, bool saveRemembered)
+{
+    const QVector<NvApp> pool = poolApps(m_AllApps);
+    refreshFilterMeta(pool);
+
+    const QString cleanTab = AppFilter::allTabKeys().contains(tab) && m_FilterTabs.contains(tab)
+        ? tab : QStringLiteral("all");
+    if (cleanTab == m_FilterTab && text == m_FilterText) {
+        // 分頁或總數可能剛算過新的，通知一次讓畫面跟著更新（不重算清單）
+        emit filterChanged();
+        return;
+    }
+    m_FilterTab = cleanTab;
+    m_FilterText = text;
+    if (saveRemembered && AppFilter::isRememberedTab(cleanTab)) {
+        QSettings().setValue(filterTabKey(), cleanTab);
+    }
+
+    QVector<NvApp> desired = selectFromPool(pool, false, m_CurrentGameId);
+    applyPerHostDirectLaunchDesktop(desired);
+    if (m_Unified) {
+        pinUnifiedShortcuts(desired, showVideoShortcut());
+    }
+    beginResetModel();
+    m_VisibleApps = desired;
+    endResetModel();
+    emit filterChanged();
+}
+
+void AppModel::setFilter(const QString& tab, const QString& text)
+{
+    applyFilter(tab, text, true);
+}
+
+void AppModel::clearFilter()
+{
+    applyFilter(QStringLiteral("all"), QString(), true);
+}
+
+void AppModel::applyRememberedTab()
+{
+    refreshFilterMeta(poolApps(m_AllApps));
+    const QString tab = AppFilter::rememberedTabOrAll(rememberedFilterTab(), m_FilterTabs);
+    // 套用記住的分頁不寫存檔：這次沒出現而改用 all 時，原本記住的值要留著
+    applyFilter(tab, m_FilterText, false);
+}
+
 QString AppModel::nameAt(int index) const
 {
     if (index < 0 || index >= m_VisibleApps.count()) {
@@ -476,9 +615,9 @@ bool AppModel::isAppCurrentlyVisible(const NvApp& app)
     return false;
 }
 
-QVector<NvApp> AppModel::getVisibleApps(const QVector<NvApp>& appList)
+QVector<NvApp> AppModel::poolApps(const QVector<NvApp>& appList)
 {
-    QVector<NvApp> visibleApps;
+    QVector<NvApp> pool;
 
     for (const NvApp& app : appList) {
         // §VR-LAUNCHER：舊的 VR 模式只列 VR app。§VR-UNIFY 的融合清單 m_VrOnly 是 false，平面跟 VR 都留著
@@ -497,18 +636,70 @@ QVector<NvApp> AppModel::getVisibleApps(const QVector<NvApp>& appList)
         // allows users to easily uncheck the "Hide App" checkbox if they
         // check it by mistake.
         if (m_ShowHiddenGames || !app.hidden || isAppCurrentlyVisible(app)) {
-            visibleApps.append(app);
+            pool.append(app);
         }
     }
 
-    return visibleApps;
+    return pool;
 }
 
-void AppModel::updateAppList(QVector<NvApp> newList)
+QVector<NvApp> AppModel::selectFromPool(const QVector<NvApp>& pool, bool retainCurrentlyVisible, int runningId)
 {
+    const QString normalizedQuery = AppFilter::normalize(m_FilterText);
+    const qint64 nowSecs = QDateTime::currentDateTimeUtc().toSecsSinceEpoch();
+    QVector<NvApp> selected;
+    for (const NvApp& app : pool) {
+        // 背景更新時目前看得到的項目留著，不因為遊玩時間之類的欄位變了就從畫面上消失（選取與捲動不可以跳）；
+        // 使用者改過濾時 retainCurrentlyVisible 是 false，照新條件整份重算
+        if (passesFilter(app, runningId, normalizedQuery, nowSecs) ||
+                (retainCurrentlyVisible && isAppCurrentlyVisible(app))) {
+            selected.append(app);
+        }
+    }
+    return selected;
+}
+
+QVector<NvApp> AppModel::getVisibleApps(const QVector<NvApp>& appList, int runningId)
+{
+    return selectFromPool(poolApps(appList), true, runningId);
+}
+
+void AppModel::applyPerHostDirectLaunchDesktop(QVector<NvApp>& apps) const
+{
+    bool perHostDirectLaunchDesktop;
+    {
+        QReadLocker lock(&m_Computer->lock);
+        perHostDirectLaunchDesktop = m_Computer->directLaunchDesktop;
+    }
+    if (!perHostDirectLaunchDesktop) {
+        return;
+    }
+    int desktopIndex = -1;
+    for (int i = 0; i < apps.count(); i++) {
+        if (apps[i].name == QStringLiteral("Desktop")) {
+            desktopIndex = i;
+            break;
+        }
+    }
+    // §REVIEW-1104：找得到 Desktop 才只留它的 directLaunch，否則排在前面的其他 directLaunch 會先被啟動
+    if (desktopIndex >= 0) {
+        for (int i = 0; i < apps.count(); i++) {
+            apps[i].directLaunch = (i == desktopIndex);
+        }
+    }
+}
+
+void AppModel::updateAppList(QVector<NvApp> newList, int runningId)
+{
+    if (runningId < 0) {
+        runningId = m_CurrentGameId;
+    }
     m_AllApps = newList;
 
-    QVector<NvApp> newVisibleList = getVisibleApps(newList);
+    // 分頁與數量先用套過隱藏的項目算（要趁 m_VisibleApps 還沒改，用它判斷「目前看得到」才準）
+    refreshFilterMeta(poolApps(newList));
+    // 背景更新：目前看得到的項目留著，只是不再符合過濾的不要移走；順序維持 pool 的順序，後面的 assert 才成立
+    QVector<NvApp> newVisibleList = getVisibleApps(newList, runningId);
 
     // VipleStream — per-host「點 host tile 直接串流 Desktop，跳過 applist」開關。
     // 若該 host 啟用 directLaunchDesktop，將名為 "Desktop" 的 app（Sunshine/
@@ -516,33 +707,15 @@ void AppModel::updateAppList(QVector<NvApp> newList)
     // 套在 newVisibleList 上而非 m_VisibleApps，這樣後面的 diff loop 用同一份
     // 旗標狀態跑 equality check，不會誤觸 spurious dataChanged。
     // 設定為 OFF 時不套用，下次更新自動消失（不污染 NvApp 的持久化）。
-    bool perHostDirectLaunchDesktop;
-    {
-        QReadLocker lock(&m_Computer->lock);
-        perHostDirectLaunchDesktop = m_Computer->directLaunchDesktop;
-    }
-    if (perHostDirectLaunchDesktop) {
-        int desktopIndex = -1;
-        for (int i = 0; i < newVisibleList.count(); i++) {
-            if (newVisibleList[i].name == QStringLiteral("Desktop")) {
-                desktopIndex = i;
-                break;
-            }
-        }
-        // §REVIEW-1104：找得到 Desktop 才只留它的 directLaunch，否則排在前面的其他 directLaunch 會先被啟動
-        if (desktopIndex >= 0) {
-            for (int i = 0; i < newVisibleList.count(); i++) {
-                newVisibleList[i].directLaunch = (i == desktopIndex);
-            }
-        }
-    }
+    applyPerHostDirectLaunchDesktop(newVisibleList);
 
     // §VR-UNIFY：融合清單把 Desktop、Video 釘在最前面。插入排序不會重排既有項目，
     // 而且後面的 Q_ASSERT 要求順序跟 appLessThan 一樣，所以這條路不走那個迴圈。
     // 非頭盔（m_Unified 為假）維持下面的原路徑。
     if (m_Unified) {
-        pinUnifiedShortcuts(newVisibleList, m_ShowVideo);
+        pinUnifiedShortcuts(newVisibleList, showVideoShortcut());
         applyUnifiedVisibleList(newVisibleList);
+        emit filterChanged();
         return;
     }
 
@@ -607,6 +780,7 @@ void AppModel::updateAppList(QVector<NvApp> newList)
     }
 
     Q_ASSERT(newVisibleList == m_VisibleApps);
+    emit filterChanged();
 }
 
 void AppModel::pinUnifiedShortcuts(QVector<NvApp>& apps, bool showVideo)
@@ -784,7 +958,11 @@ void AppModel::handleComputerStateChanged(NvComputer* computer)
     // is required because the new game may now be running, so
     // we can't check that first.
     if (appList != m_AllApps) {
-        updateAppList(appList);
+        updateAppList(appList, currentGameId);
+    }
+    else if (filterActive() && currentGameId != m_CurrentGameId) {
+        // 過濾中執行中的 app 換了：清單沒變也要重算一次，把它補進來（分頁這關放行，搜尋字照樣比對）
+        updateAppList(m_AllApps, currentGameId);
     }
 
     // Finally, process changes to the active app
@@ -836,7 +1014,17 @@ void AppModel::handleBoxArtLoaded(NvComputer* computer, NvApp app, QUrl /* image
                          QVector<int>() << BoxArtRole);
     }
     else {
-        qWarning() << "App not found for box art callback:" << app.name;
+        // 清單裡還有、只是現在被過濾掉的 app，封面晚到不是錯誤，不印警告
+        bool inAllApps = false;
+        for (const NvApp& known : std::as_const(m_AllApps)) {
+            if (known.id == app.id) {
+                inAllApps = true;
+                break;
+            }
+        }
+        if (!inAllApps) {
+            qWarning() << "App not found for box art callback:" << app.name;
+        }
     }
 }
 

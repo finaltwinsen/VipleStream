@@ -7,6 +7,17 @@ ListModel {
     property int runningAppId: HostNames.runningAppId
     property string runningAppName: HostNames.runningAppName
 
+    // §APP-FILTER：過濾狀態（項目只有 2 個，過濾列 filterBarVisible 是假）
+    property string filterTab: "all"
+    property string filterText: ""
+    property var filterTabs: ["all"]
+    property bool filterBarVisible: false
+    property int shownCount: 2
+    property int totalCount: 2
+    property bool filterActive: false
+    property bool vrAvailable: false
+
+    signal filterChanged()
     signal computerLost(bool offline)
     signal hostCheckFinished(int token, bool responding)
     signal peerIsVipleChanged()
@@ -18,6 +29,14 @@ ListModel {
         append({"name": HostNames.runningAppName, "appid": 2, "source": "steam", "running": false, "boxart": "", "hidden": false,
                 "directLaunch": false, "appCollectorGame": false, "isVr": false, "vrKind": "flat", "videoShortcut": false})
     }
+    function setFilter(tab, text) {
+        filterTab = tab
+        filterText = text
+        filterActive = tab !== "all" || text !== ""
+        filterChanged()
+    }
+    function clearFilter() { setFilter("all", "") }
+    function applyRememberedTab() {}
     function appCount() { return count }
     function nameAt(i) { return i >= 0 && i < count ? get(i).name : "" }
     function appIdAt(i) { return i >= 0 && i < count ? get(i).appid : 0 }
