@@ -35,6 +35,10 @@ CenteredGridView {
     // first row of app tiles renders directly under the bar.
     // 過濾列出現時一樣算進來（放在帳號列下方）
     topMargin: 20 + (pinnedSteamBar.visible ? 52 : 0) + (appFilterBar.visible ? appFilterBar.height : 0)
+    // 固定在上方的列會蓋住捲到頂的那一排：用鍵盤或手把往上走時，讓選到的格子停在它們下面
+    highlightRangeMode: topMargin > 20 ? GridView.ApplyRange : GridView.NoHighlightRange
+    preferredHighlightBegin: topMargin
+    preferredHighlightEnd: height
     // 帳號列是查到帳號之後才出現；還停在最上面時跟著往下移，不然橫幅標題會被它蓋住
     onTopMarginChanged: Qt.callLater(function() {
         if (!appGrid.moving && appGrid.contentY <= appGrid.originY + 1)
@@ -159,10 +163,6 @@ CenteredGridView {
         currentIndex = -1
         // §UI-DESKTOP-MODE：桌面模式「完全不經過 App 清單」要從 log 驗得到，所以 App 清單每次建立都記一行
         console.warn("[VIPLE-UI-NAV] app list opened host=" + objectName + " showHidden=" + showHiddenGames + " showGames=" + showGames)
-        // §APP-FILTER：LB／RB 切分頁。測試替身沒有這個訊號時不接（守門在 stepTabFromGamepad 裡）
-        if (SdlGamepadKeyNavigation.tabRequested) {
-            SdlGamepadKeyNavigation.tabRequested.connect(appGrid.stepTabFromGamepad)
-        }
     }
 
     // §UI-MENU-1201：雙擊主機卡片時，第一下推進這一頁，第二下落在這一頁、正好在游標下的那一格
@@ -286,6 +286,20 @@ CenteredGridView {
     // 記住的分頁只在開頁時套一次（直接啟動判斷之後）；從別頁返回同一個 AppView 不重套
     property bool rememberedFilterApplied: false
 
+    // 焦點在過濾列時，格線的選取先收起來、記住是哪個 app。過濾列就在格線這個 focus scope 裡面，格線重建清單時會把
+    // 焦點塞給 currentItem：不收的話，在搜尋框打第一個字、清單一變，焦點就被搶走。按下回格線時再選回來
+    property int parkedAppId: 0
+    function parkSelection() {
+        if (currentIndex >= 0) {
+            parkedAppId = appModel ? appModel.appIdAt(currentIndex) : 0
+            currentIndex = -1
+        }
+    }
+
+    function filterBarHasFocus() {
+        return isDescendantOf(Window.activeFocusItem, appFilterBar)
+    }
+
     function restoreIndexAfterFilter(prevAppId, hadSelection, userInitiated) {
         if (count === 0) {
             currentIndex = -1
@@ -295,7 +309,7 @@ CenteredGridView {
         if (idx >= 0) {
             currentIndex = idx
         }
-        else if (userInitiated || hadSelection) {
+        else if ((userInitiated || hadSelection) && !filterBarHasFocus()) {
             currentIndex = 0
         }
         // 都不是：開頁套記住的分頁、原本沒有選取，就不要亮起第一格（跟原本開頁的行為一樣）
@@ -303,7 +317,9 @@ CenteredGridView {
             // 使用者改過濾時捲到頂端。延後一拍：currentIndex 先讓格線對齊選到的項目，之後再回頂端
             Qt.callLater(function() {
                 if (appGrid.count > 0) {
-                    appGrid.positionViewAtBeginning()
+                    // positionViewAtBeginning() 不算上邊距，第一排會被過濾列蓋住
+                    appGrid.forceLayout()
+                    appGrid.contentY = appGrid.originY - appGrid.topMargin
                 }
             })
         }
@@ -387,14 +403,22 @@ CenteredGridView {
         return false
     }
 
-    // 過濾列按下 → 回格線的目前項目（格線是 focus scope，對 currentItem 呼叫 forceActiveFocus）
+    // 過濾列按下 → 回格線的目前項目（格線是 focus scope，對 currentItem 呼叫 forceActiveFocus）。
+    // 沒有結果時走到「顯示全部」
     function focusGridCurrentItem() {
         if (count === 0) {
+            if (showAllButton.visible) {
+                showAllButton.forceActiveFocus(Qt.TabFocus)
+                return true
+            }
             return false
         }
+        forceLayout()   // 剛改過過濾時格子還沒建出來
         if (!currentItem) {
-            // 還沒選過任何格子就先選第一格，等它建出來再把焦點放過去
-            currentIndex = 0
+            // 進過濾列之前選的 app 還在就回到它，不在（或還沒選過）就選第一格；等格子建出來再把焦點放過去
+            var parked = parkedAppId !== 0 ? appModel.indexForAppId(parkedAppId) : -1
+            parkedAppId = 0
+            currentIndex = Math.max(parked, 0)
             Qt.callLater(function() {
                 if (appGrid.currentItem) {
                     appGrid.currentItem.forceActiveFocus()
@@ -417,14 +441,21 @@ CenteredGridView {
         return true
     }
 
+    // 寫了 onEscapePressed／onBackPressed，accepted 預設就是 true：沒有搜尋字時要自己放行，StackView 才會離開這一頁
     Keys.onEscapePressed: function(event) {
-        if (appGrid.clearSearchIfAny()) {
-            event.accepted = true
-        }
+        event.accepted = appGrid.clearSearchIfAny()
     }
     Keys.onBackPressed: function(event) {
-        if (appGrid.clearSearchIfAny()) {
-            event.accepted = true
+        event.accepted = appGrid.clearSearchIfAny()
+    }
+
+    // LB／RB 切分頁（守門在 stepTabFromGamepad 裡）
+    Connections {
+        target: SdlGamepadKeyNavigation
+        ignoreUnknownSignals: true  // 既有測試的替身沒有這個訊號
+
+        function onTabRequested(direction) {
+            appGrid.stepTabFromGamepad(direction)
         }
     }
 
@@ -1474,10 +1505,21 @@ CenteredGridView {
         }
 
         Button {
+            id: showAllButton
+            objectName: "appFilterShowAll"
             anchors.horizontalCenter: parent.horizontalCenter
             implicitHeight: 44
             text: qsTr("Show all")
-            onClicked: appGrid.showAll()
+            onClicked: {
+                var hadFocus = activeFocus
+                appGrid.showAll()
+                if (hadFocus) {
+                    appGrid.focusGridCurrentItem()
+                }
+            }
+            Keys.onReturnPressed: clicked()
+            Keys.onEnterPressed: clicked()
+            Keys.onUpPressed: appFilterBar.focusCurrentTab()
         }
     }
 
@@ -1831,6 +1873,7 @@ CenteredGridView {
         onSearchCommitted: function(text) {
             appGrid.applyFilter(appGrid.appModel.filterTab, text, true)
         }
+        onFocusEntered: appGrid.parkSelection()
         onUpRequested: appGrid.focusToolbarButton()
         onDownRequested: appGrid.focusGridCurrentItem()
     }

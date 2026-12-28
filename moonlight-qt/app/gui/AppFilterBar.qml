@@ -18,12 +18,20 @@ Rectangle {
 
     signal tabSelected(string tab)
     signal searchCommitted(string text)
+    signal focusEntered()   // 焦點剛進到分頁或搜尋框
     signal upRequested()
     signal downRequested()
 
     height: visible ? barHeight : 0
     implicitHeight: height
     color: theme.ink2
+
+    // 停在格線上方：空白處的點擊不可以穿到底下的遊戲。滾輪沒接，照樣捲格線
+    MouseArea {
+        anchors.fill: parent
+        hoverEnabled: true
+        acceptedButtons: Qt.AllButtons
+    }
 
     Rectangle {
         anchors.left: parent.left
@@ -86,6 +94,11 @@ Rectangle {
 
     function focusNextFromTab(i) {
         return i + 1 < tabRepeater.count ? focusTabAt(i + 1) : focusSearch()
+    }
+
+    // 搜尋框裡現在的字（可能還在等 150 ms、還沒套用）
+    function currentSearchText() {
+        return searchFieldInternal.text
     }
 
     // 清掉搜尋框並馬上套用（Esc／返回先清搜尋字、清除鈕）
@@ -167,6 +180,11 @@ Rectangle {
                 }
 
                 Component.onCompleted: bar.updateCurrentTabItem()
+                onActiveFocusChanged: {
+                    if (activeFocus) {
+                        bar.focusEntered()
+                    }
+                }
 
                 Keys.onReturnPressed: clicked()
                 Keys.onEnterPressed: clicked()
@@ -190,9 +208,16 @@ Rectangle {
                 id: searchFieldInternal
                 objectName: "appFilterSearch"
                 anchors.fill: parent
+                rightPadding: clearButton.visible ? clearButton.width : leftPadding
                 placeholderText: qsTr("Search games")
                 selectionColor: bar.theme.lime
                 selectedTextColor: bar.theme.limeInk
+
+                onActiveFocusChanged: {
+                    if (activeFocus) {
+                        bar.focusEntered()
+                    }
+                }
 
                 onTextChanged: {
                     if (bar.ignoreTextChange) {
@@ -205,33 +230,36 @@ Rectangle {
                     searchTimer.restart()
                 }
 
-                Keys.onReturnPressed: {
+                // Enter：馬上套用並跳到第一個結果（頭盔的鍵盤也會跟著收起來）
+                function commitAndLeave() {
                     searchTimer.stop()
                     bar.searchCommitted(text)
+                    bar.downRequested()
                 }
-                Keys.onEnterPressed: {
-                    searchTimer.stop()
-                    bar.searchCommitted(text)
-                }
+                Keys.onReturnPressed: commitAndLeave()
+                Keys.onEnterPressed: commitAndLeave()
                 Keys.onUpPressed: bar.upRequested()
                 Keys.onDownPressed: bar.downRequested()
-                // 游標已經在最前面時，左邊回到目前的分頁；不在最前面就讓輸入框自己移游標
+                // 游標已經在最前面時，左邊回到目前的分頁；不在最前面就讓輸入框自己移游標。
+                // 寫了 onLeftPressed，accepted 預設就是 true，沒用到要自己放行
                 Keys.onLeftPressed: function(event) {
-                    if (cursorPosition === 0 && bar.focusCurrentTab()) {
-                        event.accepted = true
-                    }
+                    event.accepted = cursorPosition === 0 && selectedText.length === 0 && bar.focusCurrentTab()
                 }
             }
 
             Button {
+                id: clearButton
+                objectName: "appFilterClear"
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
+                width: 44
                 height: 44
                 visible: searchFieldInternal.text.length > 0
                 // 只給滑鼠／雷射點：鍵盤與手把的左右要在分頁與搜尋框之間走，不多一站
                 focusPolicy: Qt.NoFocus
                 flat: true
-                text: qsTr("Clear search")
+                text: "\u2715"
+                Accessible.name: qsTr("Clear search")
                 onClicked: bar.clearSearch()
             }
         }

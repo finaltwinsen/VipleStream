@@ -45,8 +45,12 @@ if [ ! -x "$RUNNER" ]; then
   echo "qmltestrunner not found - skipping the QML half"
   exit 0
 fi
-QT_QUICK_CONTROLS_STYLE=Material QT_QUICK_CONTROLS_MATERIAL_THEME=Dark "$RUNNER" -platform offscreen \
-  -input "$HERE_ARG/qml/tst_appfilterbar.qml" \
-  -o "$(cd "$OUT" && pwd -W 2>/dev/null || pwd)/qml.txt,txt" || QML_RC=$?
-grep -E '^(PASS|FAIL!|Totals)|TypeError|ReferenceError|^ +(Actual|Expected|Loc)' "$OUT/qml.txt"
+OUT_ARG=$(cd "$OUT" && pwd -W 2>/dev/null || pwd)
+# 後加的 -import 先找：AppModel 與 SdlGamepadKeyNavigation 用這裡的替身，其餘借 vr_preflight 的
+for t in tst_appfilterbar tst_appview_filter; do
+  QT_QUICK_CONTROLS_STYLE=Material QT_QUICK_CONTROLS_MATERIAL_THEME=Dark "$RUNNER" -platform offscreen \
+    -import "$HERE_ARG/../vr_preflight/qml/imports" -import "$HERE_ARG/qml/imports" \
+    -input "$HERE_ARG/qml/$t.qml" -o "$OUT_ARG/$t.txt,txt" || QML_RC=$?
+  grep -E '^(PASS|FAIL!|Totals)|TypeError|ReferenceError|^ +(Actual|Expected|Loc)' "$OUT/$t.txt"
+done
 exit "${QML_RC:-0}"
