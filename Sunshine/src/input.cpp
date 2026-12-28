@@ -191,6 +191,9 @@ namespace input {
     // Moonlight once more.
     button_state_e back_button_state;
 
+    /// 長按 BACK 換成的 HOME 還按著：這段時間收到的狀態都要帶著 HOME，不然下一個封包就把它放開了，遊戲來不及看到
+    bool home_held = false;
+
     // §VR-PADMODE-SLOT（2026-11-05）：padmode 的虛擬 Xbox 手把要佔 XInput 第 0 格。
     // 頭盔的 client 會把 Steam Virtual Gamepad（28DE:11FF）回報成手把、session 一開始就佔走第 0 格，
     // 但它在 VR 裡從頭到尾不送輸入；只讀第一個手把的遊戲於是讀到一支靜止的手把，padmode 看起來完全沒反應。
@@ -1279,6 +1282,7 @@ namespace input {
     gamepad.seen_input = false;
     gamepad.parked = false;
     gamepad.back_button_state = button_state_e::NONE;
+    gamepad.home_held = false;
     gamepad.gamepad_state = {};
     input->held.pad_gone(packet->controllerNumber);
   }
@@ -2069,6 +2073,7 @@ namespace input {
       gamepad.parked = false;
       gamepad.gamepad_state = {};
       gamepad.back_button_state = button_state_e::NONE;
+      gamepad.home_held = false;
       BOOST_LOG(info) << "[VIPLE-VR-PADMODE] client gamepad " << (int) packet->controllerNumber
                       << " sent input, plugged back in as pad=" << id;
     }
@@ -2096,6 +2101,7 @@ namespace input {
         gamepad.back_timeout_id = nullptr;
       }
       gamepad.back_button_state = button_state_e::NONE;
+      gamepad.home_held = false;
       gamepad.gamepad_state = {};
       free_gamepad(platf_input, gamepad.id);
       gamepad.id = -1;
@@ -2139,6 +2145,9 @@ namespace input {
       case button_state_e::NONE:
         break;
     }
+    if (gamepad.home_held) {
+      gamepad_state.buttonFlags |= platf::HOME;
+    }
 
     bf = gamepad_state.buttonFlags ^ gamepad.gamepad_state.buttonFlags;
     bf_new = gamepad_state.buttonFlags;
@@ -2165,15 +2174,21 @@ namespace input {
             // Press Home button
             state.buttonFlags |= platf::HOME;
             platf::gamepad_update(platf_input, gamepad.id, state);
-
-            // Sleep for a short time to allow the input to be detected
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
-
-            // Release Home button
-            state.buttonFlags &= ~platf::HOME;
-            platf::gamepad_update(platf_input, gamepad.id, state);
-
+            gamepad.home_held = true;
             gamepad.back_timeout_id = nullptr;
+
+            // Release the Home button a short time later to allow the input to be detected.
+            // 原本在這裡睡 100 ms：輸入只有這一條執行緒，每個 client 的滑鼠與按鍵都跟著停
+            task_pool.pushDelayed([input, controller, pad_id]() {
+              auto &gamepad = input->gamepads[controller];
+              if (gamepad.id != pad_id || !gamepad.home_held) {
+                return;
+              }
+              gamepad.home_held = false;
+              gamepad.gamepad_state.buttonFlags &= ~platf::HOME;
+              platf::gamepad_update(platf_input, gamepad.id, gamepad.gamepad_state);
+            },
+                                  100ms);
           };
 
           gamepad.back_timeout_id = task_pool.pushDelayed(std::move(f), config::input.back_button_timeout).task_id;
@@ -2240,6 +2255,7 @@ namespace input {
         gamepad.back_timeout_id = nullptr;
       }
       gamepad.back_button_state = button_state_e::NONE;
+      gamepad.home_held = false;
       gamepad.gamepad_state = {};
       platf::gamepad_update(platf_input, gamepad.id, gamepad.gamepad_state);
       ++pads;
@@ -2953,6 +2969,7 @@ namespace input {
         g.parked = true;
         g.gamepad_state = {};
         g.back_button_state = button_state_e::NONE;
+        g.home_held = false;
         st->parked.push_back(i);
       }
       if (st->parked.empty()) {
