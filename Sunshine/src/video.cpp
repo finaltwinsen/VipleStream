@@ -2075,6 +2075,28 @@ namespace video {
                               std::chrono::milliseconds {k_max_hold});
       }
 
+#ifdef _WIN32
+      /// 這次 /launch 不必重新探測，沒有裝置可以留：在背景先建一個，跟回應 client、RTSP 交握同時進行
+      void warm_in_background() {
+        {
+          std::lock_guard lk {mtx_};
+          if (devices_ || warming_) {
+            return;
+          }
+          warming_ = true;
+        }
+        std::thread([this]() {
+          platf::set_thread_name("video::warm_gpu");
+          auto devices = platf::warm_capture_device();
+          {
+            std::lock_guard lk {mtx_};
+            warming_ = false;
+          }
+          hold(std::move(devices));
+        }).detach();  // 只碰不解構的 launch_devices()
+      }
+#endif
+
       /// 擷取開好了（或不需要了）
       void release() {
         std::shared_ptr<void> old;  // 解構在鎖外
@@ -2082,9 +2104,10 @@ namespace video {
         old.swap(devices_);
       }
 
-      [[nodiscard]] bool held() {
+      /// log 用：0＝沒有、1＝已經握著、2＝背景正在建
+      [[nodiscard]] int state() {
         std::lock_guard lk {mtx_};
-        return static_cast<bool>(devices_);
+        return devices_ ? 1 : warming_ ? 2 : 0;
       }
 
     private:
@@ -2101,6 +2124,7 @@ namespace video {
       std::mutex mtx_;
       std::shared_ptr<void> devices_;
       std::uint64_t gen_ = 0;
+      bool warming_ = false;
     };
 
     /// 故意不解構：行程結束時不要在靜態解構階段才去放 D3D11 裝置
@@ -2319,7 +2343,7 @@ namespace video {
     std::shared_ptr<platf::display_t> disp;
     // §REVIEW-1224 P11-1：列舉與開擷取共用同一張卡的裝置（原本各建各的，NVIDIA 每次約 0.2 秒），開好就放掉
     const auto open_t0 = std::chrono::steady_clock::now();
-    const bool launch_warm = launch_devices().held();
+    const int launch_warm = launch_devices().state();
     std::optional<platf::capture_device_scope_t> open_devices {std::in_place};
     if (disp_source == 1 || disp_source == 2) {
       disp = platf::display(encoder.platform_formats->dev_type, "", capture_ctxs.front().config);
@@ -2334,7 +2358,7 @@ namespace video {
     BOOST_LOG(info) << "[VIPLE-CAP-OPEN] capture opened ms="sv
                     << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - open_t0).count()
                     << " source="sv << disp_source << " devices created="sv << open_devices->created() << " reused="sv << open_devices->reused()
-                    << " warm="sv << (launch_warm ? 1 : 0);
+                    << " warm="sv << launch_warm;
     open_devices.reset();
     launch_devices().release();  // display 自己握著裝置了
 
@@ -6923,6 +6947,9 @@ namespace video {
     // §PROBE-CACHE-2D：這次是不是 main.cpp 的啟動探測（行程裡第一次呼叫）
     const bool startup_probe = !std::exchange(probe_encoders_called, true);
     if (!redo && !vr_probe && chosen_encoder && last_probe_capture_source == capture_source && !(chosen_encoder.load()->flags & ALWAYS_REPROBE) && !platf::needs_encoder_reenumeration()) {
+#ifdef _WIN32
+      launch_devices().warm_in_background();
+#endif
       full_slept_base.reset();
       return 0;
     }

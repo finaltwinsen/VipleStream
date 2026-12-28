@@ -4854,13 +4854,14 @@ client：
 #### `[VIPLE-CAP-OPEN]` —— 開擷取與探測編碼器時建了幾個顯示卡裝置（host，`Sunshine/src/video.cpp`，2.1.196 起）
 
 ```
-[VIPLE-CAP-OPEN] capture opened ms=<毫秒> source=<0|1|2> devices created=<N> reused=<M> warm=<0|1>
+[VIPLE-CAP-OPEN] capture opened ms=<毫秒> source=<0|1|2> devices created=<N> reused=<M> warm=<0|1|2>
 [VIPLE-CAP-OPEN] encoder probe source=<0|1> devices created=<N> reused=<M>
 [VIPLE-CAP-OPEN] capture reopened ms=<毫秒> waitMs=<毫秒> tries=<次數> keptOld=<0|1> source=<0|1|2> devices created=<N> reused=<M>
 ```
 - 第一行每場一次：擷取執行緒從列舉顯示器到擷取開好花了多久。`source` 0 是桌面、1 與 2 是 VR。擷取執行緒還在（第二個 client 加入）時不會再印。
 - `warm=1`（§LAUNCH-WARM，2.1.241 起）：`/launch` 探測編碼器用過的裝置還留著，開擷取時 NVIDIA 不必重新載入驅動。留到擷取開好為止，
-  client 沒有接著連上來時最多 10 秒就放掉；完全沿用既有探測結果（沒有第二行）時沒有東西可以留，是 0。
+  client 沒有接著連上來時最多 10 秒就放掉。完全沿用既有探測結果（沒有第二行）時沒有東西可以留，2.1.242 起改在背景先建一個：
+  `2`＝開擷取時還沒建好（少等一部分）。0＝兩種都沒有（還沒擷取過、卡不在了）。
 - 第二行每次探測編碼器一次，沿用既有結果、完全沒建裝置時不印。
 - 第三行每次串流中重開擷取一次（改解析度、切 HDR、跳 UAC、切換顯示器、擷取失敗重試）。`waitMs` 是等編碼器放開舊畫面的時間，
   `ms` 是之後列舉加開擷取的時間，`tries` 大於 1 表示前幾次開不起來（每次失敗隔 0.2 秒以上）。

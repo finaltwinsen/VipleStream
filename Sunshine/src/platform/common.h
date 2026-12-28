@@ -891,6 +891,12 @@ namespace platf {
    */
 #ifdef _WIN32
   std::shared_ptr<void> release_display_keep_device(std::shared_ptr<display_t> &disp);
+
+  /**
+   * @brief §LAUNCH-WARM：在上一次擷取桌面用的那張卡上先建一個裝置，讓驅動先載入。約 0.2 秒，給背景執行緒叫。
+   * @return 只是握著，不可以拿來擷取；還沒擷取過、那張卡不在了、建不起來時回 nullptr（擷取自己會照原本的方式開）。
+   */
+  std::shared_ptr<void> warm_capture_device();
 #else
   inline std::shared_ptr<void> release_display_keep_device(std::shared_ptr<display_t> &disp) {
     disp.reset();

@@ -3,6 +3,7 @@
  * @brief Definitions for the Windows display base code.
  */
 // standard includes
+#include <atomic>
 #include <cmath>
 #include <format>
 #include <thread>
@@ -538,6 +539,9 @@ namespace platf::dxgi {
       return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(desc.AdapterLuid.HighPart)) << 32) | desc.AdapterLuid.LowPart;
     }
 
+    /// 上一次擷取桌面用的卡（§LAUNCH-WARM）；0＝還沒擷取過
+    std::atomic<std::uint64_t> s_last_capture_luid {0};
+
     /// 擷取用的裝置，測試與正式擷取共用同一組旗標與 feature level
     HRESULT create_capture_device(IDXGIAdapter *adapter, device_t &out) {
       const D3D_FEATURE_LEVEL featureLevels[] {
@@ -887,6 +891,9 @@ namespace platf::dxgi {
     // 之後的 log、優先權區塊都留在原位，順序與舊版逐行相同（R-init-1～6）。
     if (init_device(adapter.get())) {
       return -1;
+    }
+    if (const auto luid = adapter_luid_of(adapter.get())) {
+      s_last_capture_luid.store(*luid, std::memory_order_relaxed);
     }
 
     DXGI_ADAPTER_DESC adapter_desc;
@@ -1317,6 +1324,20 @@ namespace platf {
       ctx->Flush();
     }
     return std::make_shared<std::vector<dxgi::device_t>>(std::move(devices));
+  }
+
+  std::shared_ptr<void> warm_capture_device() {
+    const auto packed = dxgi::s_last_capture_luid.load(std::memory_order_relaxed);
+    if (packed == 0) {
+      return nullptr;
+    }
+    const LUID luid {static_cast<DWORD>(packed & 0xFFFFFFFFu), static_cast<LONG>(packed >> 32)};
+    auto adapter = dxgi::display_base_t::find_adapter_by_luid(luid);
+    dxgi::device_t device;
+    if (!adapter || FAILED(dxgi::create_capture_device(adapter.get(), device))) {
+      return nullptr;
+    }
+    return std::make_shared<dxgi::device_t>(std::move(device));
   }
 
   std::shared_ptr<void> release_display_keep_device(std::shared_ptr<display_t> &disp) {
