@@ -442,7 +442,7 @@ async function appsView() {
     show(h('main.apps', null,
       h('header', null,
         h('div.who', null, icon('logo'), h('div', null, h('h1', null, host.host?.name || t('appTitle')),
-          h('small', null, t('apps')))),
+          h('small', null, t('apps') + (host.host?.version ? ` · v${host.host.version}` : '')))),
         h('nav', null,
           h('button.btn.ghost.carfull', { type: 'button', hidden: !barVisible(metrics()), onclick: () => location.assign(fullPageUrl(location)) },
             icon('full'), t('tbFull')),

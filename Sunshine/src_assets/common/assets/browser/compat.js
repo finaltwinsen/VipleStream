@@ -1109,6 +1109,7 @@
         // 沒有 MediaSource 但有可用的 WebRTC 也能播；兩者都沒有才顯示不支援
         var playable = playbackMode(mseType(), rtcVideoCanUse(window, document)) !== '';
         var name = (me.host && me.host.name) || t('appTitle');
+        var version = (me.host && me.host.version) || '';
         document.title = name + ' · ' + t('appTitle');
         var apps = JSON.parse(list);
         // 遙控器那一頁要 2021 年以後的瀏覽器，更舊的不列
@@ -1201,7 +1202,7 @@
         page.searchBtn = searchBtn;
         page.filterBar = filterBar;
         var mainKids = [
-          h('header', null, [h('h1', null, name), h('nav', null, [
+          h('header', null, [h('div', null, [h('h1', null, name), version ? h('small', null, 'v' + version) : null]), h('nav', null, [
             modern ? h('a.btn', { href: 'remote.html' }, t('remote')) : null,
             button(t('logout'), '', function () {
               if (!window.confirm(t('logoutAsk'))) return;
