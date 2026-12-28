@@ -162,7 +162,8 @@ Rectangle {
                 background: Rectangle {
                     radius: 4
                     color: tabButton.selected ? bar.theme.lime : bar.theme.ink3
-                    border.color: bar.theme.lime
+                    // 選中的分頁底色就是 lime，外框要換色才看得出焦點在這裡
+                    border.color: tabButton.selected ? bar.theme.paper : bar.theme.lime
                     border.width: tabButton.visualFocus ? 2 : 0
                 }
                 contentItem: Text {
