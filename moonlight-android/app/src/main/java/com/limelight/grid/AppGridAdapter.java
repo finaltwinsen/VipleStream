@@ -48,6 +48,10 @@ public class AppGridAdapter extends GenericGridAdapter<AppView.AppObject> {
     private volatile PreferenceConfiguration.AppSortMode sortMode =
             PreferenceConfiguration.AppSortMode.RECENT;
 
+    // 目前的分頁與搜尋字；itemList 都是從 allApps 依這兩個條件重建出來的
+    private AppListFilter.Tab filterTab = AppListFilter.Tab.ALL;
+    private String filterQuery = "";
+
     public AppGridAdapter(Context context, PreferenceConfiguration prefs, ComputerDetails computer, String uniqueId, boolean showHiddenApps) {
         super(context, getLayoutIdForPreferences(prefs));
 
@@ -72,7 +76,7 @@ public class AppGridAdapter extends GenericGridAdapter<AppView.AppObject> {
             }
             this.sortMode = mode;
             sortList(allApps);
-            sortList(itemList);
+            rebuildItemListLocked(false);
         }
         notifyDataSetChanged();
     }
@@ -88,8 +92,88 @@ public class AppGridAdapter extends GenericGridAdapter<AppView.AppObject> {
     public void resort() {
         synchronized (dataLock) {
             sortList(allApps);
-            sortList(itemList);
+            rebuildItemListLocked(false);
         }
+    }
+
+    /**
+     * 套用分頁與搜尋字。使用者改過濾才整份重算；內容相同就不動清單回傳 false。
+     * 背景更新（addApps／removeApp／updateHiddenApps／resort）走 rebuildItemListLocked(false)，
+     * 目前看得到的項目會留著，不會只因為不再符合過濾就被移走。
+     */
+    public boolean setFilter(AppListFilter.Tab tab, String query) {
+        if (tab == null) {
+            tab = AppListFilter.Tab.ALL;
+        }
+        if (query == null) {
+            query = "";
+        }
+        boolean changed;
+        synchronized (dataLock) {
+            String newNormalized = AppListFilter.normalize(query);
+            String oldNormalized = AppListFilter.normalize(this.filterQuery);
+            changed = tab != this.filterTab || !newNormalized.equals(oldNormalized);
+            if (!changed) {
+                this.filterQuery = query;
+                return false;
+            }
+            this.filterTab = tab;
+            this.filterQuery = query;
+            rebuildItemListLocked(true);
+        }
+        notifyDataSetChanged();
+        return true;
+    }
+
+    public boolean isFilterActive() {
+        synchronized (dataLock) {
+            return AppListFilter.isActive(filterTab, filterQuery);
+        }
+    }
+
+    private static AppListFilter.Item toFilterItem(AppView.AppObject app) {
+        return new AppListFilter.Item(
+                app.app.getAppName(),
+                app.app.isVr(),
+                app.app.getVrKind(),
+                app.app.getSource(),
+                app.app.getLastPlayed(),
+                app.app.getPlaytimeMinutes(),
+                app.isRunning,
+                app.isHidden);
+    }
+
+    /**
+     * 唯一的 itemList 重建路徑：依 allApps 目前排序產生清單。
+     * fullRecompute=true 是完全照目前過濾條件重算（使用者改過濾）；
+     * false 是背景更新，原本在 itemList 的項目即使已不再符合也留著，
+     * 新加入或原本被濾掉的項目才重新判斷是否符合。呼叫端需持有 dataLock。
+     */
+    private void rebuildItemListLocked(boolean fullRecompute) {
+        Set<AppView.AppObject> oldVisible = new HashSet<>(itemList);
+        ArrayList<AppView.AppObject> rebuilt = new ArrayList<>();
+        long nowSeconds = System.currentTimeMillis() / 1000L;
+
+        for (AppView.AppObject app : allApps) {
+            boolean keep = false;
+            if (!fullRecompute && oldVisible.contains(app)) {
+                keep = true;
+            } else if ((showHiddenApps || !app.isHidden)
+                    && AppListFilter.matches(toFilterItem(app), filterTab, filterQuery,
+                            nowSeconds, showHiddenApps)) {
+                keep = true;
+            }
+
+            if (keep) {
+                rebuilt.add(app);
+                if (!oldVisible.contains(app) && loader != null) {
+                    loader.queueCacheLoad(app.app);
+                }
+            }
+        }
+
+        itemList.clear();
+        itemList.addAll(rebuilt);
     }
 
     public void updateHiddenApps(Set<Integer> newHiddenAppIds, boolean hideImmediately) {
@@ -97,23 +181,13 @@ public class AppGridAdapter extends GenericGridAdapter<AppView.AppObject> {
             this.hiddenAppIds.clear();
             this.hiddenAppIds.addAll(newHiddenAppIds);
 
-            if (hideImmediately) {
-                // Reconstruct the itemList with the new hidden app set
-                itemList.clear();
-                for (AppView.AppObject app : allApps) {
-                    app.isHidden = hiddenAppIds.contains(app.app.getAppId());
+            for (AppView.AppObject app : allApps) {
+                app.isHidden = hiddenAppIds.contains(app.app.getAppId());
+            }
 
-                    if (!app.isHidden || showHiddenApps) {
-                        itemList.add(app);
-                    }
-                }
-            }
-            else {
-                // Just update the isHidden state to show the correct UI indication
-                for (AppView.AppObject app : allApps) {
-                    app.isHidden = hiddenAppIds.contains(app.app.getAppId());
-                }
-            }
+            // hideImmediately=false 是長按選單切換隱藏，畫面沿用原本行為留下變暗的格子；
+            // rebuild(false) 會保留目前在 itemList 的項目；true 才整份照隱藏狀態重算。
+            rebuildItemListLocked(hideImmediately);
         }
 
         notifyDataSetChanged();
@@ -281,27 +355,17 @@ public class AppGridAdapter extends GenericGridAdapter<AppView.AppObject> {
 
                 // Always add the app to the all apps list
                 allApps.add(app);
-
-                // Add the app to the adapter data if it's not hidden
-                if (showHiddenApps || !app.isHidden) {
-                    // Queue a request to fetch this bitmap into cache
-                    if (loader != null) {
-                        loader.queueCacheLoad(app.app);
-                    }
-
-                    itemList.add(app);
-                }
             }
 
             sortList(allApps);
-            sortList(itemList);
+            rebuildItemListLocked(false);
         }
     }
 
     public void removeApp(AppView.AppObject app) {
         synchronized (dataLock) {
-            itemList.remove(app);
             allApps.remove(app);
+            rebuildItemListLocked(false);
         }
     }
 
