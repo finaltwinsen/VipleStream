@@ -81,6 +81,7 @@
   var RTC_PROMOTE_TICKS = 2;
   var RTC_AWAY_MS = 1500; // 檢查隔了這麼久才跑一次＝剛才被瀏覽器暫停（切走分頁、關螢幕）
   var AUDIO_DC_STALL_MS = 500; // DataChannel 聲音這麼久沒收到就退回 WebSocket
+  var AUDIO_DC_DEAD_PACKETS = 30; // 這段時間 WebSocket 送到這麼多包（0.3 秒）、DataChannel 一包都沒有＝通道壞了
   var AUDIO_DC_BACKOFF_MS = [15000, 30000, 60000, 120000, 240000, 480000, 600000]; // 和閘道 rtc_retry_t 同一套退避
   var AUDIO_DC_SLACK_MS = 1000; // 閘道重試比頁面記的時間早一點到也算同一次退避
   var TICK_MS = 250;
@@ -964,6 +965,15 @@
   /** 通道開著卻超過 500 毫秒沒收到聲音 */
   function audioDcStalled(open, elapsedMs) {
     return !!open && typeof elapsedMs === 'number' && isFinite(elapsedMs) && elapsedMs >= AUDIO_DC_STALL_MS;
+  }
+  /**
+   * 主機沒出聲時本來就不送封包，光看「多久沒收到」分不出通道壞了。先請閘道兩邊都送（ask）；
+   * 之後只有 WebSocket 有聲音、DataChannel 沒有，才是真的壞了（dead）。
+   */
+  function audioDcVerdict(open, elapsedMs, only, wsPackets) {
+    if (!audioDcStalled(open, elapsedMs)) return '';
+    if (only) return 'ask';
+    return wsPackets >= AUDIO_DC_DEAD_PACKETS ? 'dead' : '';
   }
   /** 退回 WebSocket 之後隔多久才再試 DataChannel；失敗次數愈多隔愈久，最長 10 分鐘 */
   function audioBackoff(failures) {
@@ -3656,7 +3666,7 @@
       stats: {}, statsAt: 0, decMode: '', checkAt: 0,
       good: 0, prevTime: null, progressAt: 0, activeAt: 0, lastTime: 0,
       audioOnly: false, audioCh: null, audioChOpen: false, audioAt: 0, audioGot: false,
-      audioFallback: false, audioVia: 'ws', audioDcSent: false,
+      audioFallback: false, audioVia: 'ws', audioDcSent: false, audioWs: 0,
     };
     var audioFails = 0;
     var audioRetryAt = 0;
@@ -3680,6 +3690,7 @@
       rtc.audioFallback = false;
       rtc.audioVia = 'ws';
       rtc.audioDcSent = false;
+      rtc.audioWs = 0;
     }
     /** 只有 DataChannel 的聲音斷了或 500 毫秒沒收到，且 WebSocket 還活著：要求閘道改回 WebSocket；失敗一次退避一次 */
     function audioFallback(why) {
@@ -3737,6 +3748,7 @@
           return;
         }
         rtc.audioAt = now();
+        rtc.audioWs = 0;
         rtc.audioGot = true;
         rtc.audioChOpen = true;
         sound.packet(ev.data); // 切換期間 WebSocket 與 DataChannel 都送，worklet 照序號只放一次
@@ -4530,11 +4542,14 @@
           closeRtc();
           return;
         }
-        if (rtc.audioChOpen && audioDcStalled(true, at - rtc.audioAt)) {
-          if (audioFallback('dc-timeout')) {
-            closeRtc();
-            return;
-          }
+        var verdict = audioDcVerdict(rtc.audioChOpen, at - rtc.audioAt, rtc.audioDcSent, rtc.audioWs);
+        if (verdict === 'ask' && ws && ws.readyState === 1) {
+          rtc.audioDcSent = false; // DataChannel 再收到聲音時會重新請閘道只送那一條
+          rtc.audioWs = 0;
+          json({ t: 'audio', f: 'both' });
+        } else if (verdict === 'dead' && audioFallback('dc-timeout')) {
+          closeRtc();
+          return;
         }
       }
       if (at - rtc.statsAt >= RTC_STATS_MS) {
@@ -4637,7 +4652,10 @@
           if (canMse && !keyAt) keyAt = now();
           if (via === 'ws') player.packet(e.data, u);
         }
-        else if (type === 4) sound.packet(e.data);
+        else if (type === 4) {
+          rtc.audioWs++;
+          sound.packet(e.data);
+        }
       };
       s.onclose = function (e) { if (s === ws) lost('closed ' + e.code); };
     }
@@ -4877,7 +4895,7 @@
     padDragStart: padDragStart, padClickButton: padClickButton, padClickOk: padClickOk, padSlopSkip: padSlopSkip,
     padGain: padGain, padWheelStep: padWheelStep,
     audioResumable: audioResumable, audioOnlyUsable: audioOnlyUsable, rtcChannelCanUse: rtcChannelCanUse,
-    audioPacketValid: audioPacketValid, audioDcStalled: audioDcStalled, audioBackoff: audioBackoff,
+    audioPacketValid: audioPacketValid, audioDcStalled: audioDcStalled, audioDcVerdict: audioDcVerdict, audioBackoff: audioBackoff,
     normalize: normalizeFilterText, normalizeFilterText: normalizeFilterText, appKind: filterKind,
     isHidden: filterHidden, hasPlayData: filterHasPlayData, matchesTab: filterMatchesTab, matchesQuery: filterMatchesQuery,
     matchesSearch: filterMatchesSearch, visibleTabs: filterVisibleTabs, tabsFor: filterVisibleTabs, filterApps: filterApps,

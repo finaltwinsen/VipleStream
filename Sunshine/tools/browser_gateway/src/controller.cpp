@@ -277,6 +277,13 @@ namespace gw {
           }
           return;
         }
+        if (text(m, "f") == "both") {
+          // 頁面一陣子沒收到聲音：可能只是主機沒出聲。兩邊都送，讓它分得出是不是通道壞了
+          if (rtc.peer && rtc.audio_only) {
+            rtc.audio_route.recheck();
+          }
+          return;
+        }
         if (text(m, "f") == "ws") {
           // 通道斷掉或 500 毫秒沒收到聲音：改回 WebSocket；重試間隔照 rtc_retry_t 退避
           if (rtc.peer && rtc.audio_only) {
@@ -1157,8 +1164,9 @@ namespace gw {
       leave_direct(now);
     }
     const bool never_connected = rtc.state == rtc_state_e::connecting && !rtc.audio_only;
-    if (rtc.state != rtc_state_e::connecting && viewer != 0) {
-      // 按住的東西可能是從 DataChannel 送來的，放開的訊息還卡在裡面、永遠到不了：不放開的話角色會一直往前走
+    if (rtc.state != rtc_state_e::connecting && !rtc.audio_only && viewer != 0) {
+      // 按住的東西可能是從 DataChannel 送來的，放開的訊息還卡在裡面、永遠到不了：不放開的話角色會一直往前走。
+      // 只送聲音的連線不送輸入，放開反而會打斷使用者正按著的
       inputs.release(viewer);
     }
     inputs.channel_reset(viewer);

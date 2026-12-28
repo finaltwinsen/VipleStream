@@ -33,7 +33,14 @@ namespace gw {
       route_ = audio_route_e::ws;
     }
 
-    /// 頁面說通道開了而且真的收到聲音；只有第一次有效，退回後不可以自己再切回來。
+    /// 頁面一陣子沒收到聲音：兩邊都送，等它再證實一次。
+    void recheck() {
+      if (active_ && route_ == audio_route_e::dc) {
+        route_ = audio_route_e::ws_and_dc;
+      }
+    }
+
+    /// 頁面說通道開了而且真的收到聲音；退回後不可以自己再切回來。
     bool confirm_dc() {
       if (!active_ || route_ != audio_route_e::ws_and_dc) {
         return false;

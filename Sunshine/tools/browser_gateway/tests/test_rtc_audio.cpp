@@ -80,11 +80,28 @@ namespace {
     CHECK(retry.on_dropped(46000, false) == 60000);
     CHECK(retry.on_dropped(106000, false) == 120000);
   }
+
+  // 主機安靜一陣子：先改回兩邊都送，再收到就再證實一次
+  void test_recheck() {
+    audio_only_route_t r;
+    r.recheck();
+    CHECK(!r.dc());
+    r.begin();
+    CHECK(r.confirm_dc());
+    r.recheck();
+    CHECK(r.ws() && r.dc());
+    CHECK(r.confirm_dc());
+    CHECK(!r.ws() && r.dc());
+    CHECK(r.fallback_ws());
+    r.recheck();
+    CHECK(r.ws() && !r.dc());
+  }
 }  // namespace
 
 int main() {
   test_negotiation();
   test_route();
+  test_recheck();
   test_dc_redundancy();
   test_backoff();
   return report("rtc_audio");

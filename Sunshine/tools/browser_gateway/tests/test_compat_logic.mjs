@@ -3128,6 +3128,13 @@ test('audioOnly 協商與退回的規則', () => {
   assert.equal(rules.audioDcStalled(true, 500), true);
   assert.equal(rules.audioDcStalled(false, 5000), false);
   assert.equal(rules.audioDcStalled(true, undefined), false);
+  // 主機沒出聲時兩邊都不會有封包：只問一次，不可以當成通道壞了
+  assert.equal(rules.audioDcVerdict(true, 499, true, 0), '');
+  assert.equal(rules.audioDcVerdict(true, 500, true, 0), 'ask');
+  assert.equal(rules.audioDcVerdict(true, 60000, false, 0), '');
+  assert.equal(rules.audioDcVerdict(true, 60000, false, 29), '');
+  assert.equal(rules.audioDcVerdict(true, 900, false, 30), 'dead');
+  assert.equal(rules.audioDcVerdict(false, 900, false, 30), '');
   assert.equal(rules.audioBackoff(1), 15000);
   assert.equal(rules.audioBackoff(2), 30000);
   assert.equal(rules.audioBackoff(3), 60000);
@@ -3218,7 +3225,22 @@ await testAsync('沒有 H.264 的 answer 帶 audioOnly 留著 DataChannel，收�
   const line = shown[shown.length - 1];
   assert.match(line, / avia=rtc alost=0 audio=/);
   assert.ok(line.length <= 400, `line ${line.length}: ${line}`);
-  // 500 毫秒沒收到 DataChannel 聲音，但 WebSocket 還活著：要求改回 WebSocket
+  // 500 毫秒沒收到：可能只是主機沒出聲，先請閘道兩邊都送，連線留著
+  const asks = (f) => sentJson(ws).filter((m) => m.t === 'audio' && m.f === f).length;
+  env.advance(800);
+  assert.equal(asks('both'), 1);
+  env.advance(20000);
+  assert.equal(asks('both'), 1, '主機一直安靜：只問一次，也不關通道');
+  assert.equal(asks('ws'), 0);
+  assert.equal(compat.rtc.pc, pc);
+  // 聲音回來：再證實一次，只走 DataChannel
+  const dcBefore = asks('dc');
+  ch.onmessage({ data: makeAudioPacket(302, 3020) });
+  assert.equal(asks('dc'), dcBefore + 1);
+  // 只有 WebSocket 有聲音、DataChannel 沒有：通道真的壞了
+  env.advance(800);
+  assert.equal(asks('both'), 2);
+  for (let n = 303; n <= 340; n++) ws.onmessage({ data: makeAudioPacket(n, n * 10) });
   env.advance(600);
   assert.ok(sentJson(ws).some((m) => m.t === 'audio' && m.f === 'ws'), '要求閘道改回 WebSocket 聲音');
   assert.ok(sentLogs(ws).includes('compat audio via=ws why=dc-timeout'));
