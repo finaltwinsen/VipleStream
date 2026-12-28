@@ -122,6 +122,7 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
     private LinearLayout appFilterTabs;
     private EditText appFilterSearchInput;
     private ImageButton appFilterSearchButton;
+    private TextView appFilterCount;
     private View appFilterEmpty;
     private Button appFilterShowAllButton;
     private final Map<AppListFilter.Tab, TextView> filterTabViews =
@@ -529,6 +530,7 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
         appFilterTabs = findViewById(R.id.appFilterTabs);
         appFilterSearchInput = findViewById(R.id.appFilterSearchInput);
         appFilterSearchButton = findViewById(R.id.appFilterSearchButton);
+        appFilterCount = findViewById(R.id.appFilterCount);
         appFilterEmpty = findViewById(R.id.appFilterEmpty);
         appFilterShowAllButton = findViewById(R.id.appFilterShowAllButton);
         filterHandler = new Handler(Looper.getMainLooper());
@@ -588,6 +590,14 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
                 if (actionId == EditorInfo.IME_ACTION_SEARCH || enter) {
                     cancelPendingSearchApply();
                     applyUserFilter(filterTab, appFilterSearchInput.getText().toString());
+                    hideKeyboard();
+                    // 跳到第一個結果；沒有結果就到「顯示全部」
+                    AbsListView grid = findViewById(R.id.fragmentView);
+                    if (grid != null && appGridAdapter != null && appGridAdapter.getCount() > 0) {
+                        grid.requestFocus();
+                    } else if (appFilterEmpty != null && appFilterEmpty.getVisibility() == View.VISIBLE) {
+                        appFilterShowAllButton.requestFocus();
+                    }
                     return true;
                 }
                 return false;
@@ -742,8 +752,33 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
             }
         }
 
+        if (appFilterCount != null && appGridAdapter != null) {
+            appFilterCount.setText(getString(R.string.app_filter_count,
+                    appGridAdapter.getCount(), appGridAdapter.getTotalCount()));
+        }
+
         updateFilterSearchControlsUi();
         updateGridFocusLinks();
+    }
+
+    /**
+     * 過濾列在格線上方，手把或遙控器開頁時系統會把焦點給它。開頁焦點要在第一個遊戲，按 A 就能玩。
+     */
+    private void keepInitialFocusOnGrid() {
+        final AbsListView grid = findViewById(R.id.fragmentView);
+        if (grid == null) {
+            return;
+        }
+        grid.post(new Runnable() {
+            @Override
+            public void run() {
+                View focused = getCurrentFocus();
+                if (!grid.isInTouchMode() && grid.getCount() > 0
+                        && (focused == null || isViewInside(focused, appFilterBar))) {
+                    grid.requestFocus();
+                }
+            }
+        });
     }
 
     private void updateVisibleFilterTabs() {
@@ -789,11 +824,11 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
             int from = Math.max(0, Math.min(spanStart, spanEnd));
             int to = Math.min(editable.length(), Math.max(spanStart, spanEnd));
             String composingText = editable.subSequence(from, to).toString();
-            if (!isAsciiAlphanumeric(composingText)) {
+            if (!isAscii(composingText)) {
                 // 組字中（例如注音）先不套用，等組字結束的 150ms 那次再套
                 return;
             }
-            // 英文鍵盤會一直停在組字狀態，全是英數時停 600ms 照樣套用
+            // 英文鍵盤會一直停在組字狀態，全是 ASCII（含撇號、連字號）時停 600ms 照樣套用
             delayMs = 600;
         } else {
             delayMs = 150;
@@ -811,16 +846,9 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
         filterHandler.postDelayed(pendingSearchApply, delayMs);
     }
 
-    private static boolean isAsciiAlphanumeric(String text) {
-        if (text == null || text.isEmpty()) {
-            return false;
-        }
+    private static boolean isAscii(String text) {
         for (int i = 0; i < text.length(); i++) {
-            char c = text.charAt(i);
-            boolean digit = c >= '0' && c <= '9';
-            boolean upper = c >= 'A' && c <= 'Z';
-            boolean lower = c >= 'a' && c <= 'z';
-            if (!digit && !upper && !lower) {
+            if (text.charAt(i) >= 0x80) {
                 return false;
             }
         }
@@ -1536,12 +1564,9 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
     public boolean dispatchKeyEvent(KeyEvent event) {
         int action = event.getAction();
         int keyCode = event.getKeyCode();
-        if (action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_ESCAPE) {
-            if (hasSearchText()) {
-                clearSearchAndApply();
-            } else {
-                onBackPressed();
-            }
+        // 沒有搜尋字時不接，照系統原本的處理（Esc 會變成返回）
+        if (action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_ESCAPE && hasSearchText()) {
+            clearSearchAndApply();
             return true;
         }
 
@@ -1979,7 +2004,8 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
                 }
 
                 // 過濾列第一次拿到清單時就決定顯示與否；之後頁面關掉前不改，避免版面跳動。
-                if (!filterVisibilityDecided && !allApps.isEmpty()) {
+                boolean firstList = !filterVisibilityDecided && !allApps.isEmpty();
+                if (firstList) {
                     filterVisibilityDecided = true;
                     int nonHiddenCount = 0;
                     for (AppObject object : allApps) {
@@ -2008,6 +2034,11 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
                 // AppView 每次建立，整份清單（Steam 匯入時上百款）都算新 app；
                 // 逐個啟用是每個 app 3 次跨行程呼叫，批次只要 3 次
                 shortcutHelper.enableAppShortcuts(computer, addedApps);
+
+                if (firstList && filterBarVisible) {
+                    updateFilterUiState();
+                    keepInitialFocusOnGrid();
+                }
 
                 if (updated) {
                     // VipleStream H Phase 2: re-sort before notify so

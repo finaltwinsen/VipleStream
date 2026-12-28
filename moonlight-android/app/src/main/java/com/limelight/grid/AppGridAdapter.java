@@ -125,6 +125,19 @@ public class AppGridAdapter extends GenericGridAdapter<AppView.AppObject> {
         return true;
     }
 
+    /** 過濾前的項目數（沒被隱藏的；開著「顯示隱藏的 app」時是全部） */
+    public int getTotalCount() {
+        synchronized (dataLock) {
+            int total = 0;
+            for (AppView.AppObject app : allApps) {
+                if (showHiddenApps || !app.isHidden) {
+                    total++;
+                }
+            }
+            return total;
+        }
+    }
+
     public boolean isFilterActive() {
         synchronized (dataLock) {
             return AppListFilter.isActive(filterTab, filterQuery);

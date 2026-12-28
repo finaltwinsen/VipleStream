@@ -144,6 +144,16 @@
                 android:maxLines="1"
                 android:visibility="gone" />
 
+            <TextView
+                android:id="@+id/appFilterCount"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginLeft="8dp"
+                android:maxLines="1"
+                android:textColor="@color/vs_mute"
+                android:textSize="12sp"
+                android:fontFamily="@font/inter" />
+
             <ImageButton
                 android:id="@+id/appFilterSearchButton"
                 android:layout_width="48dp"
