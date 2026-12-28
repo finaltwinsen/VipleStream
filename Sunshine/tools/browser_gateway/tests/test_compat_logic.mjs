@@ -400,13 +400,83 @@ test('穩定記錄分開 via、7 天過期、穩定夠久下一場才往上一�
 test('畫面卡住：先要關鍵幀、至少隔兩秒、連續三次才降一階，到底不再要', () => {
   assert.equal(rules.showStalled(0, 5000), false, '沒有新包不算');
   assert.equal(rules.showStalled(1, 699), false);
-  assert.equal(rules.showStalled(1, 700), true);
+  assert.equal(rules.showStalled(1, 700), false, '只差幾張在解碼管線裡不算');
+  assert.equal(rules.showStalled(21, 700, 30), true, '節奏正常、積壓超過管線深度才算卡住');
   assert.equal(rules.stallAction(false, 0, 10000, 0, false), '');
   assert.equal(rules.stallAction(true, 0, 1000, 0, false), '');
   assert.equal(rules.stallAction(true, 0, 2000, 0, false), 'key');
   assert.equal(rules.stallAction(true, 2, 6000, 4000, false), 'key');
   assert.equal(rules.stallAction(true, 3, 6000, 4000, false), 'slow');
   assert.equal(rules.stallAction(true, 3, 6000, 4000, true), '', '降到底不要再要關鍵幀');
+});
+
+test('靜止稀疏的收到節奏不算卡住：log 的 3 張與 38 張都不降級，密集卡死仍算', () => {
+  // 第一行 log：要求 60 張，700 ms 只到 3 張（約 4.3 張/秒），不能當卡住
+  assert.equal(rules.showStalled(3, 700, 60, 3, 700), false);
+  assert.equal(rules.stallKind(3, 700, 60, 3, 700), '', '3 張還在管線深度內');
+  // 第二行 log：重開後 11 秒到 38 張（約 3.5 張/秒），要求 30 張也要一半以上才算
+  assert.equal(rules.showStalled(38, 11000, 30, 4, 1000), false, '最近一秒只有幾張');
+  assert.equal(rules.stallKind(38, 11000, 30, 4, 1000), 'sparse', '稀疏最多只要關鍵幀');
+  // 真的卡死：最近一段節奏正常（30 張/秒）且積壓超過管線深度
+  assert.equal(rules.showStalled(21, 700, 30, 21, 700), true);
+  assert.equal(rules.stallKind(21, 700, 30, 21, 700), 'stall');
+  assert.equal(rules.showStalled(21, 700, 30, 10, 700), false, '一半以下不算');
+  assert.equal(rules.showStalled(21, 700, 30, 11, 700), true, '剛好一半以上算');
+  assert.equal(rules.showStalled(6, 700, 30, 6, 700), false, '管線深度內不算');
+  assert.equal(rules.showStalled(7, 700, 30, 7, 700), false, '7 張 / 0.7 秒 = 10 張/秒，低於一半');
+  assert.equal(rules.recvDense(15, 1000, 30), true);
+  assert.equal(rules.recvDense(14, 1000, 30), false);
+});
+
+test('稀疏→動態：最近一段恢復正常節奏就會判卡住；動態→稀疏：舊的密集紀錄淡出後不誤判', () => {
+  // 最近收到清單（與 Player.arriveTimes 相同）：0~3 秒稀疏（每 300 ms 一張），接著 4 秒密集（每 33 ms 一張）
+  const times = [];
+  let t = 0;
+  for (let k = 0; k < 10; k++) { t += 300; times.push(t); }
+  const windowSpan = (at, quiet) => Math.min(1000, quiet);
+  const recent = (at, quiet) => {
+    const span = windowSpan(at, quiet);
+    return { n: rules.arrivalsSince(times, at, span), ms: span };
+  };
+  let quiet = 3000;
+  let r = recent(t, quiet);
+  assert.equal(rules.stallKind(38, quiet, 30, r.n, r.ms), 'sparse', '稀疏期間不降級');
+  for (let k = 0; k < 60; k++) times.push(t + (k + 1) * 33);
+  const afterDynamic = t + 2000;
+  quiet = 5000;
+  r = recent(afterDynamic, quiet);
+  assert.equal(rules.showStalled(38 + 60, quiet, 30, r.n, r.ms), true, '稀疏→動態後最近節奏夠密就判卡住');
+  // 反過來：密集 1 秒後轉稀疏，最近一段（從上次畫面變動起算）只剩稀疏張數
+  const sparseTimes = [];
+  for (let k = 0; k < 30; k++) sparseTimes.push(k * 33);
+  const switchAt = 1000;
+  for (let k = 0; k < 8; k++) sparseTimes.push(switchAt + (k + 1) * 140);
+  const from = (at, list) => {
+    const quietAt = at - 100;
+    const span = Math.min(1000, quietAt);
+    return { n: rules.arrivalsSince(list, at, span), ms: span };
+  };
+  let rr = from(switchAt + 1200, sparseTimes);
+  assert.equal(rules.showStalled(7, 1200, 30, rr.n, rr.ms), false, '動態→稀疏後不可因舊的密集紀錄誤判');
+  assert.equal(rules.stallKind(7, 1200, 30, rr.n, rr.ms), 'sparse');
+});
+
+test('稀疏時每張長度用實際到達間隔，時間軸不因 MAX_DUR_US 提早見底；追趕跳轉不跳過稀疏畫面', () => {
+  assert.equal(rules.frameDurationUs(16667, 16), 16667, '密集照時間戳');
+  assert.equal(rules.frameDurationUs(15000, 0), 15000, '同步測試或突發用時間戳');
+  assert.equal(rules.frameDurationUs(140000, 140), 140000, '稀疏用實際 140 ms 間隔，不截成 100 ms');
+  assert.equal(rules.frameDurationUs(5000000, 200), 200000, '5 fps 重複幀的 200 ms 要涵蓋');
+  assert.equal(rules.frameDurationUs(9999999, 2000), 250000, '很久才一張也只留 250 ms，變化不必等超過 0.5 秒');
+  assert.equal(rules.frameDurationUs(500, 16), 1000, '最小 1 ms');
+  assert.equal(rules.frameDurationUs(200000, 100), 100000, '等於 100 ms 還算密集，照舊上限');
+  const times = [1000, 1100, 1240, 1380];
+  assert.equal(rules.arrivalsSince(times, 1380, 1000), 4);
+  assert.equal(rules.arrivalsSince(times, 1380, 300), 3);
+  assert.equal(rules.arrivalsSince(times, 1500, 300), 2);
+  assert.equal(rules.arrivalsSince(times, 1500, 200), 1);
+  assert.equal(rules.shouldJumpLive(1, 0.12, 30, 30), true, '節奏正常才追趕跳轉');
+  assert.equal(rules.shouldJumpLive(1, 0.12, 14, 30), false, '稀疏時不要跳過還沒顯示的畫面');
+  assert.equal(rules.shouldJumpLive(0.2, 0.12, 30, 30), false, '沒落後不跳');
 });
 
 test('跳播放位置只挑附近有關鍵幀的位置，沒有就等', () => {
@@ -605,6 +675,78 @@ test('所有語言的 key 一致，tapStart 與 compatNoDecoder 每種語言都�
     }
     assert.equal(rules.tapStartText(text, en), text.tapStart, `${id} 的點一下開始要讀得到`);
   }
+});
+
+test('Player 稀疏檢查：log 的 3 張與 38 張不降級、稀疏→動態會救、動態→稀疏不誤判', () => {
+  const env = makeCompatEnv({ mse: true, touch: true });
+  env.load();
+  env.find('.poster')[0].click();
+  const p = env.sandbox.vipleCompat.player;
+  const calls = { key: 0, slow: 0 };
+  p.started = true;
+  p.video.mozPaintedFrames = 0;
+  p.cb = { key() { calls.key++; }, slow() { calls.slow++; }, note() {} };
+  p.stallBottom = false;
+  p.lastDisp = 0;
+  const reset = (at, recv, arriveTimes, fps, quietMs = 700) => {
+    p.config = { fps };
+    p.recv = recv;
+    p.recvAtDisp = 0;
+    p.dispAt = at - quietMs;
+    p.arriveTimes = arriveTimes;
+    p.stallCheckAt = at - 100;
+    p.stallKeys = 0;
+    p.lastStallAt = -1e9;
+    p.lastStallKeyAt = -1e9;
+    p.keyAskAt = -1e9;
+  };
+  const dense = (at, n, ms) => Array.from({ length: n }, (_, i) => at - ms + (i * ms) / n);
+  // 第一行 log：60 張要求、700 ms 到 3 張
+  reset(1700, 3, [1100, 1400, 1700], 60);
+  assert.equal(p.checkStall(1700), false);
+  assert.equal(calls.slow, 0, '3 張不能降級');
+  assert.equal(calls.key, 0, '張數還在管線深度內不用關鍵幀');
+  // 第二行 log：30 張要求、11 秒只到 38 張（最近一秒約 4 張）
+  reset(11000, 38, [8500, 9100, 9700, 10300, 10900], 30, 11000);
+  assert.equal(p.checkStall(11000), false);
+  assert.equal(calls.slow, 0, '稀疏不降級也不重開');
+  assert.equal(calls.key, 1, '稀疏最多要一張關鍵幀');
+  assert.equal(p.checkStall(11100), false);
+  assert.equal(calls.key, 1, '要關鍵幀至少隔兩秒');
+  // 稀疏→動態：最近一秒忽然有正常節奏（30 張），積壓超過管線深度就當卡住
+  reset(15000, 40, dense(15000, 30, 1000), 30);
+  assert.equal(p.checkStall(15000), false);
+  assert.equal(calls.key, 2, '真的卡住先要關鍵幀');
+  reset(15000, 40, dense(15000, 30, 1000), 30);
+  p.stallKeys = 3;
+  assert.equal(p.checkStall(15000), true, '節奏正常仍卡住就交給外面降階');
+  assert.equal(calls.slow, 1);
+  // 動態→稀疏：前兩秒裡有舊的密集到達，但最近一秒只剩稀疏節奏，不可誤判
+  reset(25000, 40, [...dense(24034, 30, 1000), ...dense(24700, 4, 280)], 30, 2000);
+  assert.equal(p.checkStall(25000), false);
+  assert.equal(calls.slow, 1, '動態→稀疏沒有再降級');
+});
+
+test('Player 稀疏時間軸用實際到達間隔成長，不把長間隔截成 100 ms', () => {
+  const env = makeCompatEnv({ mse: true, touch: true });
+  env.load();
+  env.find('.poster')[0].click();
+  const ws = env.sockets[0];
+  ws.readyState = 1;
+  ws.onopen();
+  ws.onmessage({ data: JSON.stringify({ t: 'video', w: 1280, h: 720, fps: 30, codec: 'avc1.4d402a' }) });
+  ws.onmessage({ data: makeVideoPacket(0, 0, true) });
+  const player = env.sandbox.vipleCompat.player;
+  const first = player.time;
+  env.advance(150);
+  ws.onmessage({ data: makeVideoPacket(1, 33333, false) });
+  assert.equal(player.time - first, 150000, '稀疏 150 ms 要讓這張在時間軸上撐 150 ms');
+  env.advance(140);
+  ws.onmessage({ data: makeVideoPacket(2, 66666, false) });
+  assert.equal(player.time - first, 290000, '再一張 140 ms 依實際到達間隔接續，不被截成 100 ms');
+  env.advance(16);
+  ws.onmessage({ data: makeVideoPacket(3, 83333, false) });
+  assert.equal(player.time - first, 290000 + 16667, '密集時仍用主機時間戳');
 });
 
 test('全螢幕與 Pointer Lock 有前綴退路，沒有 API 也不丟例外', () => {
