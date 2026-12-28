@@ -208,6 +208,9 @@ await test('chasePlan 與 nextKeepFrames：落後小追、沒關鍵幀要一張�
   const keys = [0, 0.5, 1.0, 1.9];
   assert.equal(chasePlan({ lagSec: 0.05, keepSec: 0.05, start: 0, end: 2, currentTime: 1.95, keys }).action, 'none');
   assert.equal(chasePlan({ lagSec: 0.082, keepSec: 0.05, start: 0, end: 2, currentTime: 1.918, keys: [0, 0.5, 1.0] }).action, 'rate');
+  // 平常多墊的幾張只用倍速收：不可以要關鍵幀
+  for (const lagSec of [0.1, 0.2, 0.4, 0.54]) assert.equal(chasePlan({ lagSec, keepSec: 0.05, start: 0, end: 2, currentTime: 2 - lagSec, keys: [0] }).action, 'rate');
+  assert.equal(chasePlan({ lagSec: 0.6, keepSec: 0.05, start: 0, end: 2, currentTime: 1.4, keys: [0] }).action, 'key');
   const seek = chasePlan({ lagSec: 2, keepSec: 0.05, start: 0, end: 2, currentTime: 0, keys });
   assert.deepEqual(seek, { action: 'seek', time: 1.9 });
   assert.equal(chasePlan({ lagSec: 2, keepSec: 0.05, start: 0, end: 2, currentTime: 1.95, keys: [0] }).action, 'key');

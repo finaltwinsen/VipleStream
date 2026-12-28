@@ -246,12 +246,18 @@ export function lastFit() {
 }
 
 const DIRECT = 'viple.direct';
+const DIRECT_WS_DAYS = 1; // 這條線路走不了 WebRTC：一天後再試一次，網路可能已經好了
 const DIRECT_DAYS = RATE_DAYS; // 跟線路能力一樣記七天；太久沒用就再從畫布試一次
 
 /** 這台裝置的畫布畫不動，記下以後直接用 <video> 播；寫不進去就下次再量 */
-export function rememberDirect(now = Date.now()) {
+export function rememberDirect(now = Date.now(), ws = false) {
   try {
-    localStorage.setItem(DIRECT, JSON.stringify({ on: true, at: now }));
+    let at = 0; // 第一次發現走不了 WebRTC 的時間；續用時不往後延，一天後才會真的再試
+    if (ws) {
+      const old = JSON.parse(localStorage.getItem(DIRECT));
+      at = directOverWs(now) ? old.wsAt : now;
+    }
+    localStorage.setItem(DIRECT, JSON.stringify({ on: true, at: now, ...(ws ? { wsAt: at } : {}) }));
   } catch {
     // 存不了就每次開始時再量一次
   }
@@ -271,6 +277,16 @@ export function directPreferred(now = Date.now()) {
   try {
     const r = JSON.parse(localStorage.getItem(DIRECT));
     return !!r && r.on === true && Number.isFinite(r.at) && now - r.at >= 0 && now - r.at < DIRECT_DAYS * 864e5;
+  } catch {
+    return false;
+  }
+}
+
+/** 上次在這個網址是靠 WebSocket 直接播的（WebRTC 走不通）：不必每場都先卡幾秒等它失敗 */
+export function directOverWs(now = Date.now()) {
+  try {
+    const r = JSON.parse(localStorage.getItem(DIRECT));
+    return !!r && r.on === true && Number.isFinite(r.wsAt) && now - r.wsAt >= 0 && now - r.wsAt < DIRECT_WS_DAYS * 864e5;
   } catch {
     return false;
   }

@@ -10,7 +10,7 @@ import { parseVideo } from './protocol.js';
 import { DecodeRecovery, DecodeWatch, DirectWatch, LoopRate, QualityWatch, SMALL_AREA, qualityStep } from './recovery.js';
 import { Rtc, bufferEarly, directRtc, rtcMode } from './rtc.js';
 import {
-  HD_AREA, allowBlend, blendBlocked, blockBlend, blockCodec, codecBlocked, directLimit, directPreferred, entryLimit, fitSize, forgetDirect, hzReady, lastFit, lastRate, measuredHz, rememberDirect, rememberFit, rememberRate, shownFps as screenFps, settings, wantFps, streamSize, visits,
+  HD_AREA, allowBlend, blendBlocked, blockBlend, blockCodec, codecBlocked, directLimit, directOverWs, directPreferred, entryLimit, fitSize, forgetDirect, hzReady, lastFit, lastRate, measuredHz, rememberDirect, rememberFit, rememberRate, shownFps as screenFps, settings, wantFps, streamSize, visits,
 } from './settings.js';
 import { Trace } from './trace.js';
 import { splitText } from './typing.js';
@@ -305,6 +305,7 @@ export class Session {
     let fps = motion ? motionFps : shownFps;
     // 直接播要更高解析度時只用硬體解得動的格式（4K 的 H.264 也一樣）。WebRTC 能用時維持原來那條，MediaSource 只在走不通時才算意圖
     const preferNow = this.preferDirect || directPreferred();
+    if (!this.directKind && directOverWs() && mseSupported(self)) this.rtcDirectBroken = true;
     const directIntent = () => !motion && !!this.video && !this.directBroken && preferNow
       && ((!!directRtc(self) && settings.transport !== 'ws' && !this.rtcDirectBroken) || (settings.transport !== 'rtc' && !this.mseBroken && mseSupported(self)));
     const pick = () => this.#codecPick(w, h, fps, [], directIntent() && w * h > HD_AREA);
@@ -353,7 +354,7 @@ export class Session {
       codecs = mseList;
     }
     this.canDirect = !!directKindFor({ ...kindArgs, prefer: true });
-    this.want = { w, h, fps, shownFps, motion, direct, directKind, codecs };
+    this.want = { w, h, fps, shownFps, motion, direct, directKind, codecs, rtc };
     return {
       t: 'start', app: this.app, w, h, fps, kbps: settings.auto ? entryLimit(w, h, fps, globalThis.location?.hostname) : settings.kbps, direct: settings.auto ? directLimit(w, h, fps) : settings.kbps, auto: settings.auto, from: settings.auto ? lastRate() : 0, fromDirect: settings.auto ? lastRate(true) : 0, motion, codecs,
       transport: rtc ? settings.transport : 'ws', takeover: !!takeover, role: 'view',
@@ -610,7 +611,7 @@ export class Session {
     this.directFirstSent = true;
     this.directEverShown = true;
     this.#clearDirectWait();
-    rememberDirect(); // 用過就續期；七天沒用才失效
+    rememberDirect(undefined, this.directKind === 'mse' && settings.transport !== 'ws'); // 用過就續期；七天沒用才失效
     this.#showSurface('direct');
     this.#gotPicture();
     this.#startRtc();
@@ -759,6 +760,8 @@ export class Session {
   /** 改用 <video> 直接播並重連；記住這台裝置，已經自動降過的還原 */
   #goDirect(s, why) {
     this.preferDirect = true;
+    // 畫布這段試過 WebRTC、畫面卻還是從 WebSocket 來：這條線路走不通，不要先卡幾秒等它再失敗一次
+    if (this.want?.rtc && s.source === 'ws' && this.rtc.pc?.connectionState !== 'connected' && this.#mseCandidateNow()) this.rtcDirectBroken = true;
     rememberDirect();
     this.directWatch.reset();
     this.downgrading = true;

@@ -14,6 +14,7 @@ const KEY_ASK_MS = 1000;
 const SEEK_GAP_MS = 1000;
 const STALL_MS = 5000;
 const CHASE_MS = 100;
+const SEEK_LAG_SEC = 0.5; // 多落後這麼多才跳或要關鍵幀；瀏覽器的 MSE 平常就會多墊幾張，太敏感會每秒都在要大張畫面
 const MAX_DUR_US = 100000;
 const MAX_SPARSE_DUR_US = 250000;
 const SPARSE_ARRIVE_MS = 100;
@@ -403,7 +404,7 @@ export function chasePlan({ lagSec = 0, keepSec = 0.05, start = 0, end = 0, curr
   if (hidden || seeking || !(end > start)) return { action: 'none', rate: 1 };
   const frameSec = 1 / (fps > 0 ? fps : 60);
   const target = end - keepSec;
-  if (lagSec > keepSec + 2 * frameSec) {
+  if (lagSec > keepSec + SEEK_LAG_SEC) {
     let key = null;
     for (const k of keys) {
       if (k > target) break;
@@ -645,7 +646,10 @@ export class MsePlayer {
     try {
       if (this.url) URLobj.revokeObjectURL?.(this.url);
       this.url = URLobj.createObjectURL(ms);
-      if (this.video) this.video.src = this.url;
+      if (this.video) {
+        if (this.video.srcObject) this.video.srcObject = null; // 先前接過 WebRTC 的軌：srcObject 優先於 src，不清掉新的來源不會播
+        this.video.src = this.url;
+      }
     } catch (e) {
       this.#fail('url ' + ((e && e.name) || 'error'));
       return false;

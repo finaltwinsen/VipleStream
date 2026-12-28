@@ -608,7 +608,7 @@ await test('走直連時只列 WebRTC 也收得了的格式，H.264 一定留著
   assert.deepEqual(rtcCodecs(['hevc']), []);
   if (old) globalThis.RTCRtpReceiver = old;
 });
-const { BLEND_VERSION, allowBlend, blendBlocked, blockBlend, blockCodec, codecBlocked, directPreferred, entryLimit, forgetDirect, fpsForScreen, lanHost, lastRate, rememberDirect, screenHz, shownFps } = await load('settings.js');
+const { BLEND_VERSION, allowBlend, blendBlocked, blockBlend, blockCodec, codecBlocked, directOverWs, directPreferred, entryLimit, forgetDirect, fpsForScreen, lanHost, lastRate, rememberDirect, screenHz, shownFps } = await load('settings.js');
 const { needsPacing, refreshHz } = await load('hz.js');
 const RELEASE = kinds([packReleaseAll()])[0];
 
@@ -1320,7 +1320,14 @@ await test('記住這台裝置用直接播；過期、壞掉或忘掉就不再�
   localStorage.removeItem('viple.direct');
   assert.equal(directPreferred(), false);
   const now = Date.now();
+  rememberDirect(now, true);
+  assert.equal(directOverWs(now), true);
+  rememberDirect(now + 36e5, true); // 續用不把期限往後延
+  assert.equal(directPreferred(now + 36e5), true);
+  assert.equal(directOverWs(now + 864e5 - 1), true);
+  assert.equal(directOverWs(now + 864e5), false);
   rememberDirect(now);
+  assert.equal(directOverWs(now), false);
   assert.equal(directPreferred(now), true);
   assert.equal(directPreferred(now + 7 * 864e5 - 1), true);
   assert.equal(directPreferred(now + 7 * 864e5), false); // 七天後失效
