@@ -8480,7 +8480,14 @@ bool Session::startConnectionAsync()
     // §REVIEW-1215 R057：上一場打洞留下的全局 LocalControlPort 不能帶到這一場；先無條件歸零，
     // 只有本場真的呼叫 LiHolePunch() 才會再被設定。lookup 失敗／沒有 STUN 端點時也保持 0。
     LocalControlPort = 0;
-    if (stunIp.isEmpty()) {
+    // 連線目標若是私網（RFC1918）、loopback（relay tunnel）或 CGNAT 100.64/10（Tailscale），NAT 打洞沒有意義——對 server 的
+    // WAN IP 打洞必定 3 秒逾時（-4 no ACK）。目標不是 IP（hostname）時 QHostAddress 解析失敗、判斷都為 false，照舊打洞。
+    // §PUNCH-LOOKUP（2026-12-28）：不打洞就也不去問 relay 對方的公網位址。原本先問再丟掉，設了 relay、host 沒回報公網位址的人
+    // 每次在區網開場都多等這一次查詢（relay 連不上時最多 5 秒）。不在區網時要用的位址由輪詢自己去問
+    const QHostAddress connectTarget(QString::fromUtf8(hostnameStr));
+    const bool punchUseless = connectTarget.isLoopback() || connectTarget.isPrivateUse() ||
+                              connectTarget.isInSubnet(QHostAddress("100.64.0.0"), 10);
+    if (stunIp.isEmpty() && !punchUseless) {
         QString relayUrl = m_Preferences->relayUrl;
         QString relayPsk = m_Preferences->relayPsk;
         if (!relayUrl.isEmpty() && !computerUuid.isEmpty()) {
@@ -8528,7 +8535,7 @@ bool Session::startConnectionAsync()
             }
         }
     }
-    else if (!publicUnicastStunIpv4(stunIp)) {
+    else if (!stunIp.isEmpty() && !publicUnicastStunIpv4(stunIp)) {
         stunIp.clear();
         LocalControlPort = 0;
     }
@@ -8536,14 +8543,7 @@ bool Session::startConnectionAsync()
     // VipleStream: Attempt hole punch if we have a STUN endpoint for the server.
     // This is best-effort — failure is not fatal (ENet will try connecting anyway).
     if (!stunIp.isEmpty()) {
-        // 連線目標若是私網（RFC1918）、loopback（LAN 直連、relay tunnel）
-        // 或 CGNAT 100.64/10（Tailscale），NAT 打洞沒有意義——對 server 的
-        // WAN IP 打洞必定 3 秒逾時（-4 no ACK），每場串流啟動固定多等 3 秒，
-        // 直接跳過。目標不是 IP（hostname）時 QHostAddress 解析失敗、判斷
-        // 都為 false，維持原行為。
-        QHostAddress connectTarget(QString::fromUtf8(hostnameStr));
-        if (connectTarget.isLoopback() || connectTarget.isPrivateUse() ||
-            connectTarget.isInSubnet(QHostAddress("100.64.0.0"), 10)) {
+        if (punchUseless) {
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-NAT] Skipping hole punch: direct private address %s",
                         hostnameStr.constData());
