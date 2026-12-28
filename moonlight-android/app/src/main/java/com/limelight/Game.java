@@ -14,7 +14,7 @@ import com.limelight.binding.input.touch.AbsoluteTouchContext;
 import com.limelight.binding.input.touch.RelativeTouchContext;
 import com.limelight.binding.input.driver.UsbDriverService;
 import com.limelight.binding.input.evdev.EvdevListener;
-import com.limelight.binding.input.touch.ThreeFingerTap;
+import com.limelight.binding.input.touch.FingerTap;
 import com.limelight.binding.input.touch.TouchContext;
 import com.limelight.binding.input.touch.TouchMode;
 import com.limelight.binding.input.virtual_controller.VirtualController;
@@ -57,6 +57,7 @@ import com.limelight.ui.ExternalDisplayHelper;
 import com.limelight.ui.GameGestures;
 import com.limelight.ui.StreamPresentation;
 import com.limelight.ui.StreamView;
+import com.limelight.ui.TouchModePanel;
 import com.limelight.utils.CacheHelper;
 import com.limelight.utils.CodecRequestNote;
 import com.limelight.utils.Dialog;
@@ -184,17 +185,19 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private final float[] pointerNormalizedContactArea = new float[2];
     private final int[] streamViewLocationInWindow = new int[2];
     private final float[] glassesStatusSample = new float[4];
-    private long threeFingerDownTime = 0;
+    private long manyFingersDownTime = 0;  // 第三根以後的手指最後一次放下的時間
+    private int manyFingers;
 
     // §TOUCH-MODE：這一場把手指原樣送給主機（設定選「直接觸控」）。主機收不了觸控時改 false，退回當滑鼠送
     private boolean nativeTouch;
-    // 直接觸控時由它認三指點一下（開關鍵盤）；另外兩種方式走 touchContextMap 那條
-    private ThreeFingerTap threeFingerTap;
+    // 直接觸控時由它認三指（開關鍵盤）與四指點一下（換觸控方式）；另外兩種方式走 touchContextMap 那條
+    private FingerTap fingerTap;
     // 結束時記一行，事後看 log 才分得出「沒收到觸控」和「收到了、主機沒反應」
     private int touchGestures;
     private int nativeTouchGestures;
     // 開場已經出過提醒（主機關掉滑鼠之類）：沒看完的操作說明就不補了，會接在提醒後面，講的可能正好是不能用的那一項
     private boolean launchNoticeShown;
+    private boolean askTouchMode;  // 還沒選過觸控方式：畫面出來時問一次
 
     private static final int REFERENCE_HORIZ_RES = 1280;
     private static final int REFERENCE_VERT_RES = 720;
@@ -205,7 +208,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private static final int STYLUS_UP_DEAD_ZONE_DELAY = 150;
     private static final int STYLUS_UP_DEAD_ZONE_RADIUS = 50;
 
-    private static final int THREE_FINGER_TAP_THRESHOLD = 300;
+    private static final int FINGER_TAP_THRESHOLD = 300;
 
     private ControllerHandler controllerHandler;
     private KeyboardTranslator keyboardTranslator;
@@ -250,6 +253,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private volatile String launchRejectedReason = "";
     private AlertDialog consoleLoginDialog;
     private AlertDialog cancelFileTransferDialog;
+    private AlertDialog touchModeDialog;
     private boolean consoleLoginStarting;
     private boolean consoleLoginServiceBound;
     private ServiceConnection consoleLoginServiceConnection;
@@ -525,6 +529,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     public static final String EXTRA_UNIQUEID = "UniqueId";
     public static final String EXTRA_PC_UUID = "UUID";
     public static final String EXTRA_PC_NAME = "PcName";
+    public static final String EXTRA_FROM_CLI = "FromCli";  // 命令列啟動（自動化測試）：不問問題
     public static final String EXTRA_APP_HDR = "HDR";
     public static final String EXTRA_SERVER_CERT = "ServerCert";
     public static final String EXTRA_STUN_ADDRESS = "StunAddress"; // VipleStream: STUN endpoint for relay
@@ -1186,22 +1191,13 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
 
         // Initialize touch contexts
-        // §EXT-DISPLAY：外接時手指看不到畫面對應的位置，絕對觸控沒有意義，一律走相對模式。參考 view 仍是手機上的 streamView。
-        boolean useRelativeTouch = prefConfig.touchscreenTrackpad || externalDisplayActive;
-        nativeTouch = !externalDisplayActive && TouchMode.TOUCH.equals(prefConfig.touchMode);
-        threeFingerTap = new ThreeFingerTap(THREE_FINGER_TAP_THRESHOLD, 2.0f * ViewConfiguration.get(this).getScaledTouchSlop());
+        TouchScreenKind screenKind = TouchScreenKind.detect(this);
+        askTouchMode = screenKind.touch && !externalDisplayActive && !glassesVr && !vrEmulate
+                && ("ask".equals(getIntent().getStringExtra("cli_touchMode"))
+                    || (!getIntent().getBooleanExtra(EXTRA_FROM_CLI, false) && !PreferenceConfiguration.isTouchModeChosen(this)));
         LimeLog.info("[VIPLE-TOUCH] mode=" + prefConfig.touchMode + " external=" + (externalDisplayActive ? 1 : 0)
-                + " " + TouchScreenKind.detect(this));
-        for (int i = 0; i < touchContextMap.length; i++) {
-            if (!useRelativeTouch) {
-                touchContextMap[i] = new AbsoluteTouchContext(conn, i, streamView);
-            }
-            else {
-                touchContextMap[i] = new RelativeTouchContext(conn, i,
-                        REFERENCE_HORIZ_RES, REFERENCE_VERT_RES,
-                        streamView, prefConfig);
-            }
-        }
+                + " " + screenKind + " ask=" + (askTouchMode ? 1 : 0));
+        setUpTouch();
 
         if (prefConfig.onscreenController) {
             // create virtual onscreen controller
@@ -3042,6 +3038,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             consoleLoginDialog = null;
         }
         // §REVIEW-1215 R035：檔案傳輸取消框與 Beast 重試框也是直接 show，不在 Dialog 清單裡；onStop 結束前先關掉以免視窗洩漏。
+        if (touchModeDialog != null) {
+            touchModeDialog.setOnDismissListener(null);
+            touchModeDialog.dismiss();
+            touchModeDialog = null;
+        }
         if (cancelFileTransferDialog != null) {
             cancelFileTransferDialog.setOnDismissListener(null);
             cancelFileTransferDialog.dismiss();
@@ -3794,6 +3795,55 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 getRotationDegrees(event, pointerIndex)) != MoonBridge.LI_ERR_UNSUPPORTED;
     }
 
+    private void setUpTouch() {
+        // §EXT-DISPLAY：外接時手指看不到畫面對應的位置，絕對觸控沒有意義，一律走相對模式。參考 view 仍是手機上的 streamView。
+        boolean useRelativeTouch = prefConfig.touchscreenTrackpad || externalDisplayActive;
+        nativeTouch = !externalDisplayActive && TouchMode.TOUCH.equals(prefConfig.touchMode);
+        fingerTap = new FingerTap(FINGER_TAP_THRESHOLD, 2.0f * ViewConfiguration.get(this).getScaledTouchSlop());
+        for (int i = 0; i < touchContextMap.length; i++) {
+            if (!useRelativeTouch) {
+                touchContextMap[i] = new AbsoluteTouchContext(conn, i, streamView);
+            }
+            else {
+                touchContextMap[i] = new RelativeTouchContext(conn, i,
+                        REFERENCE_HORIZ_RES, REFERENCE_VERT_RES,
+                        streamView, prefConfig);
+            }
+        }
+    }
+
+    /** §TOUCH-MODE：問觸控要怎麼用。first＝第一次串流；其他是四指點一下叫出來的。 */
+    private void showTouchModePanel(boolean first) {
+        // 外接顯示器時手機一律當觸控板，換了也沒有作用
+        if (touchModeDialog != null || externalDisplayActive || isFinishing() || isDestroyed()) {
+            return;
+        }
+        touchModeDialog = TouchModePanel.create(this, prefConfig.touchMode, mode -> switchTouchMode(mode, first ? "first" : "switch"));
+        // 第一次不能因為碰到旁邊就關掉：那時手指正要開始操作。按返回鍵是維持標著的那個，也算選過
+        touchModeDialog.setCanceledOnTouchOutside(!first);
+        touchModeDialog.setOnCancelListener(dialog -> {
+            if (first) {
+                switchTouchMode(prefConfig.touchMode, "kept");
+            }
+        });
+        touchModeDialog.setOnDismissListener(dialog -> {
+            touchModeDialog = null;
+            hideSystemUi(300);
+        });
+        touchModeDialog.show();
+    }
+
+    private void switchTouchMode(String mode, String why) {
+        LimeLog.info("[VIPLE-TOUCH] " + why + ": " + prefConfig.touchMode + " -> " + mode);
+        PreferenceConfiguration.chooseTouchMode(this, mode);
+        for (TouchContext context : touchContextMap) {
+            context.cancelTouch();
+        }
+        prefConfig.touchMode = mode;
+        prefConfig.touchscreenTrackpad = TouchMode.TRACKPAD.equals(mode);
+        setUpTouch();
+    }
+
     private boolean trySendTouchEvent(View view, MotionEvent event) {
         byte eventType = getLiTouchTypeFromEvent(event);
         if (eventType < 0) {
@@ -3826,7 +3876,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
      * 這一場之後都當滑鼠送——第一根手指放下就會知道，不會送到一半才換。
      */
     private boolean sendNativeTouch(View view, MotionEvent event) {
-        ThreeFingerTap.Step step = ThreeFingerTap.Step.SEND;
+        FingerTap.Step step = FingerTap.Step.SEND;
         int index = event.getActionIndex();
         int count = event.getPointerCount();
         switch (event.getActionMasked()) {
@@ -3834,19 +3884,19 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 nativeTouchGestures++;
                 // fall through
             case MotionEvent.ACTION_POINTER_DOWN:
-                step = threeFingerTap.down(count, event.getPointerId(index), event.getX(index), event.getY(index), event.getEventTime());
+                step = fingerTap.down(count, event.getPointerId(index), event.getX(index), event.getY(index), event.getEventTime());
                 break;
             case MotionEvent.ACTION_MOVE:
                 for (int i = 0; i < count; i++) {
-                    step = threeFingerTap.move(event.getPointerId(i), event.getX(i), event.getY(i));
+                    step = fingerTap.move(event.getPointerId(i), event.getX(i), event.getY(i));
                 }
                 break;
             case MotionEvent.ACTION_POINTER_UP:
             case MotionEvent.ACTION_UP:
-                step = threeFingerTap.up(count, event.getEventTime());
+                step = fingerTap.up(count, event.getEventTime());
                 break;
             case MotionEvent.ACTION_CANCEL:
-                threeFingerTap.reset();
+                fingerTap.reset();
                 break;
             default:
                 return false;
@@ -3855,8 +3905,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         switch (step) {
             case DROP:
                 return true;
-            case TOGGLE:
+            case KEYBOARD:
                 toggleKeyboard();
+                return true;
+            case TOUCH_MODE:
+                showTouchModePanel(false);
                 return true;
             case CANCEL:
                 conn.sendTouchEvent(MoonBridge.LI_TOUCH_EVENT_CANCEL_ALL, 0, 0, 0, 0, 0, 0, MoonBridge.LI_ROT_UNKNOWN);
@@ -4138,11 +4191,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     return true;
                 }
 
-                // Special handling for 3 finger gesture
+                // Special handling for 3 and 4 finger gestures
                 if (event.getActionMasked() == MotionEvent.ACTION_POINTER_DOWN &&
-                        event.getPointerCount() == 3) {
-                    // Three fingers down
-                    threeFingerDownTime = event.getEventTime();
+                        event.getPointerCount() >= 3) {
+                    manyFingersDownTime = event.getEventTime();
+                    manyFingers = event.getPointerCount();
 
                     // Cancel the first and second touches to avoid
                     // erroneous events
@@ -4172,9 +4225,14 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     if (event.getPointerCount() == 1 &&
                             (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || (event.getFlags() & MotionEvent.FLAG_CANCELED) == 0)) {
                         // All fingers up
-                        if (event.getEventTime() - threeFingerDownTime < THREE_FINGER_TAP_THRESHOLD) {
-                            // This is a 3 finger tap to bring up the keyboard
-                            toggleKeyboard();
+                        if (event.getEventTime() - manyFingersDownTime < FINGER_TAP_THRESHOLD) {
+                            if (manyFingers == 4) {
+                                showTouchModePanel(false);
+                            }
+                            else {
+                                // This is a 3 finger tap to bring up the keyboard
+                                toggleKeyboard();
+                            }
                             return true;
                         }
                     }
@@ -5635,7 +5693,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 connected = true;
                 connecting = false;
                 // §TIPS：接通得快時對話框只閃一下，同一條再留幾秒。眼鏡與 VR 畫面裡看不到手機的提示，不做
-                if (unreadTip != null && !launchNoticeShown && !glassesVr && !vrEmulate && qxrVideoTestHandle == 0) {
+                if (askTouchMode) {
+                    askTouchMode = false;
+                    showTouchModePanel(true);
+                }
+                else if (unreadTip != null && !launchNoticeShown && !glassesVr && !vrEmulate && qxrVideoTestHandle == 0) {
                     Toast.makeText(Game.this, unreadTip, Toast.LENGTH_LONG).show();
                 }
                 if (!glassesVr) {
@@ -8301,7 +8363,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             pref.frucServerTriple = intent.getBooleanExtra("cli_frucServerTriple", false);
             LimeLog.info("[VIPLE-CLI] frucServerTriple=" + pref.frucServerTriple);
         }
-        if (intent.hasExtra("cli_touchMode")) {
+        if (intent.hasExtra("cli_touchMode") && !"ask".equals(intent.getStringExtra("cli_touchMode"))) {
             pref.touchMode = TouchMode.sanitize(intent.getStringExtra("cli_touchMode"));
             pref.touchscreenTrackpad = TouchMode.TRACKPAD.equals(pref.touchMode);
         }

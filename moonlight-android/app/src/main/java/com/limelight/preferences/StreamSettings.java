@@ -671,6 +671,11 @@ public class StreamSettings extends Activity {
 
             // Android L introduces the drop duplicate behavior of releaseOutputBuffer()
             // that the unlock FPS option relies on to not massively increase latency.
+            // §TOUCH-MODE：自己在這裡選過的，第一次串流就不用再問
+            findPreference(PreferenceConfiguration.TOUCH_MODE_PREF_STRING).setOnPreferenceChangeListener((preference, value) -> {
+                PreferenceConfiguration.chooseTouchMode(preference.getContext(), (String) value);
+                return true;
+            });
             findPreference(PreferenceConfiguration.UNLOCK_FPS_STRING).setOnPreferenceChangeListener(new Preference.OnPreferenceChangeListener() {
                 @Override
                 public boolean onPreferenceChange(Preference preference, Object newValue) {

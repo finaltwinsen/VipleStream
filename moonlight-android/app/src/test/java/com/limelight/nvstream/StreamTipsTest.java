@@ -54,7 +54,8 @@ public class StreamTipsTest {
         d.nativeTouch = true;
         List<Tip> c = StreamTips.candidates(d);
         assertQuitTwice(Tip.QUIT_BACK_GESTURE, c);
-        assertEquals(Arrays.asList(Tip.QUIT_BACK_GESTURE, Tip.QUIT_BACK_GESTURE, Tip.TOUCH_KEYBOARD, Tip.NATIVE_TOUCH), c);
+        assertEquals(Arrays.asList(Tip.QUIT_BACK_GESTURE, Tip.QUIT_BACK_GESTURE, Tip.TOUCH_KEYBOARD, Tip.NATIVE_TOUCH,
+                Tip.TOUCH_MODE), c);
     }
 
     @Test

@@ -5641,12 +5641,14 @@ client（Qt `SDL_Log`／Android logcat）：
 ### `[VIPLE-TOUCH]`：觸控方式（Android client，§TOUCH-MODE，2.1.237 起）
 
 ```
-[VIPLE-TOUCH] mode=<trackpad|mouse|touch> external=<0|1> touchscreen=<0|1> battery=<0|1> tv=<0|1> sw=<n>dp diag=<n>in fixed=<0|1>
+[VIPLE-TOUCH] mode=<trackpad|mouse|touch> external=<0|1> touchscreen=<0|1> battery=<0|1> tv=<0|1> sw=<n>dp diag=<n>in fixed=<0|1> ask=<0|1>
+[VIPLE-TOUCH] <first|kept|switch>: <舊> -> <新>
 [VIPLE-TOUCH] the host takes no touch input; a finger acts as the mouse from here on
 [VIPLE-TOUCH] gestures=<n> native=<n>
 ```
 
-- 第一行每場開始印一次。`fixed=1`＝固定擺著的觸控螢幕（沒有電池、電視、或 17 吋以上），沒選過觸控方式時預設 `touch`。
+- 第一行每場開始印一次。`fixed=1`＝固定擺著的觸控螢幕（沒有電池、電視、或 17 吋以上），沒選過觸控方式時先標 `touch`。`ask=1`＝還沒選過，畫面出來時會問一次。
+- `first`＝開場問的時候選的，`kept`＝開場問的時候按返回鍵（維持標著的那個），`switch`＝串流中四指點一下叫出來換的。
 - 最後一行每場結束印一次：`gestures`＝手指放下幾次，`native`＝其中直接當觸控送給主機的。`gestures=0`＝裝置根本沒收到觸控。
 
 ### `[VIPLE-INPUT] turned off …`：主機設定關掉的輸入（§INPUT-OFF，2.1.237 起）

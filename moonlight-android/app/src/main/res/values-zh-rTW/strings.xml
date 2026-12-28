@@ -283,6 +283,8 @@
     <string name="touch_mode_trackpad">觸控板：滑動移動游標，點一下是左鍵</string>
     <string name="touch_mode_mouse">當滑鼠：點哪裡就按哪裡，按住是右鍵</string>
     <string name="touch_mode_touch">直接觸控：跟平板一樣，可以滑動捲動、兩指縮放</string>
+    <string name="touch_mode_ask_title">觸控要怎麼操作？</string>
+    <string name="touch_mode_ask_note">之後想換：用四根手指點一下畫面，或到設定改「%1$s」。</string>
     <string name="title_checkbox_multi_controller">自動偵測手把</string>
     <string name="summary_checkbox_multi_controller">取消勾選此選項會強制一律視為已接上一支手把</string>
     <string name="title_checkbox_vibrate_fallback">以裝置震動模擬手把震動</string>
@@ -660,7 +662,7 @@
     <string name="stream_tip_trackpad_tap">點一下是左鍵，兩指點一下是右鍵</string>
     <string name="stream_tip_trackpad_scroll">兩指上下滑動可捲動</string>
     <string name="stream_tip_trackpad_drag">按住之後再滑動可拖曳</string>
-    <string name="stream_tip_touch_mode">想點哪裡就按哪裡，到設定改「%1$s」</string>
+    <string name="stream_tip_touch_mode">四根手指點一下，可以換觸控方式</string>
     <string name="stream_tip_native_touch">手指直接操作，跟平板一樣：滑動捲動、兩指縮放</string>
     <string name="stream_tip_direct_tap">點一下是左鍵，按住是右鍵</string>
     <string name="stream_tip_osc_layout">點一下齒輪按鈕可移動螢幕按鍵或調整大小</string>

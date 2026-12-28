@@ -105,7 +105,7 @@ public final class StreamTipText {
             case TRACKPAD_DRAG:
                 return c.getString(R.string.stream_tip_trackpad_drag);
             case TOUCH_MODE:
-                return c.getString(R.string.stream_tip_touch_mode, c.getString(R.string.title_touch_mode));
+                return c.getString(R.string.stream_tip_touch_mode);
             case NATIVE_TOUCH:
                 return c.getString(R.string.stream_tip_native_touch);
             case DIRECT_TAP:

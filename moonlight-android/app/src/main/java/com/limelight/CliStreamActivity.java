@@ -319,6 +319,7 @@ public class CliStreamActivity extends Activity {
 
         Intent in = getIntent();
 
+        gameIntent.putExtra(Game.EXTRA_FROM_CLI, true);
         if (in.hasExtra("bitrate"))
             gameIntent.putExtra("cli_bitrate", in.getIntExtra("bitrate", 0));
         if (in.hasExtra("fps"))

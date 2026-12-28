@@ -109,9 +109,11 @@ public class PreferenceConfiguration {
     private static final String VIBRATE_FALLBACK_PREF_STRING = "checkbox_vibrate_fallback";
     private static final String VIBRATE_FALLBACK_STRENGTH_PREF_STRING = "seekbar_vibrate_fallback_strength";
     private static final String FLIP_FACE_BUTTONS_PREF_STRING = "checkbox_flip_face_buttons";
-    private static final String TOUCH_MODE_PREF_STRING = "list_touch_mode";
+    static final String TOUCH_MODE_PREF_STRING = "list_touch_mode";
     // 2.1.234 以前的「將觸控式螢幕作為觸控板使用」。見 migrateTouchMode()
     private static final String LEGACY_TOUCHSCREEN_TRACKPAD_PREF_STRING = "checkbox_touchscreen_trackpad";
+    // 使用者自己選過觸控方式了（開場問的、串流中換的、或在設定裡改的）
+    private static final String TOUCH_MODE_CHOSEN_PREF_STRING = "touch_mode_chosen";
     // §EXT-DISPLAY：預設關。接上 XR 眼鏡時 Game 會自己開；HDMI、DeX、無線投影維持畫在這台裝置上。
     private static final String EXTERNAL_DISPLAY_PREF_STRING = "checkbox_external_display";
     // §EXT-DISPLAY：取代上面的勾選框。舊值只用來遷移（勾過的人視為「一律」）。
@@ -608,7 +610,20 @@ public class PreferenceConfiguration {
         boolean trackpad = prefs.getBoolean(LEGACY_TOUCHSCREEN_TRACKPAD_PREF_STRING, true);
         prefs.edit()
                 .putString(TOUCH_MODE_PREF_STRING, TouchMode.initial(trackpad, fixedTouchScreen))
+                .putBoolean(TOUCH_MODE_CHOSEN_PREF_STRING, !trackpad) // 預設是開著，關掉的人是自己選的，不用再問
                 .remove(LEGACY_TOUCHSCREEN_TRACKPAD_PREF_STRING)
+                .apply();
+    }
+
+    /** 沒選過的話，第一次串流會問（Game.showTouchModePanel）。猜錯螢幕種類也不會讓人卡在「不能觸控」。 */
+    public static boolean isTouchModeChosen(Context context) {
+        return PreferenceManager.getDefaultSharedPreferences(context).getBoolean(TOUCH_MODE_CHOSEN_PREF_STRING, false);
+    }
+
+    public static void chooseTouchMode(Context context, String mode) {
+        PreferenceManager.getDefaultSharedPreferences(context).edit()
+                .putString(TOUCH_MODE_PREF_STRING, mode)
+                .putBoolean(TOUCH_MODE_CHOSEN_PREF_STRING, true)
                 .apply();
     }
 

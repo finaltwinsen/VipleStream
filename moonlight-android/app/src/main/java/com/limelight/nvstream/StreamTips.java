@@ -7,7 +7,7 @@ import java.util.List;
  * §TIPS（2.1.188 起）：串流轉場（按下程式到第一張畫面、自動重新連線的等待）時隨機顯示的一條操作說明。
  * 這裡是純邏輯，不依賴 Android；文字與裝置偵測在 utils.StreamTipText。
  *
- * 只列程式裡真的有的操作：鍵盤是 Game.handleSpecialKeys、手把是 ControllerHandler、觸控是 Game 的三指手勢與
+ * 只列程式裡真的有的操作：鍵盤是 Game.handleSpecialKeys、手把是 ControllerHandler、觸控是 Game 的三指、四指手勢與
  * RelativeTouchContext／AbsoluteTouchContext、設定的「觸控方式」（TouchMode）、Quest 是 viple-openxr 的 qxr_xr_input。改了那邊要回來改這裡。
  */
 public final class StreamTips {
@@ -74,15 +74,15 @@ public final class StreamTips {
                 out.add(Tip.TRACKPAD_TAP);
                 out.add(Tip.TRACKPAD_SCROLL);
                 out.add(Tip.TRACKPAD_DRAG);
-                if (!d.externalDisplay) {
-                    out.add(Tip.TOUCH_MODE);
-                }
             }
             else if (d.nativeTouch) {
                 out.add(Tip.NATIVE_TOUCH);
             }
             else {
                 out.add(Tip.DIRECT_TAP);
+            }
+            if (!d.externalDisplay) {
+                out.add(Tip.TOUCH_MODE);
             }
             if (d.onscreenPad) {
                 out.add(Tip.OSC_LAYOUT);
