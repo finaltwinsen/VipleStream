@@ -5652,7 +5652,7 @@ client（Qt `SDL_Log`／Android logcat）：
 ### `[VIPLE-INPUT] turned off …`：主機設定關掉的輸入（§INPUT-OFF，2.1.235 起）
 
 - host：`[VIPLE-INPUT] turned off in the settings, so ignored in this session: mouse, touch and pen; keyboard; gamepad;`，每場一行，只列關掉的；都開著不印。輸入統計裡「收到」照樣會增加，「送進系統」是 0。
-- Android client：`[VIPLE-INPUT] turned off in the host's settings (VipleStreamInput=<n>)`。`VipleStreamInput` 是位元：1＝收累計位移滑鼠、2＝鍵盤關、4＝滑鼠關（觸控與筆也算）、8＝手把關。2.1.234 以前的主機只會是 1。
+- Android client：`[VIPLE-INPUT] turned off in the host's settings (VipleStreamInput=<n>)`。`VipleStreamInput` 是位元：1＝收累計位移滑鼠、2＝鍵盤關、4＝滑鼠關（觸控與筆也算）、8＝手把關。2.1.232 以前的主機只會是 1。
 - `[VIPLE-VR-UNIFY]` 行尾的 `hiddenNoSteam=<n>`：這台沒有裝 Steam，沒列給用戶端的 `steam://` 項目數（§NO-STEAM）。
 
 ### `[VIPLE-LIN-STEAM]`：Linux 主機的一般 Steam 遊戲（host，2.1.235 起）

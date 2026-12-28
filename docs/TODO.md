@@ -49,6 +49,7 @@
 ### 瀏覽器（真的裝置）
 
 - **BenQ 電視（Firefox 98）** — 主機 log 每 30 秒一行的 `[page] compat shown=` 要有 `via=rtc`、`fps=` 25 以上；聽聲音、試遙控器與手把。
+- **大型觸控螢幕與它的主機（新版的匿名 log）** — App 要有 `[VIPLE-TOUCH] mode=touch` 而且結束行的 `native=` 不是 0；主機（Intel UHD 630、2019 年驅動）要有 `[VIPLE-QSV] opened`、不再用 libx264。它的瀏覽器解碼器固定壓 4～8 張才吐（22 張/秒時 210 ms、62 張/秒時 131 ms），看主機張數上來之後 `decode=` 有沒有降。
 - **車機** — 流暢度、停車時的操作延遲、自動碼率、補幀（`[page] blend ok|off`）、聲音、多點觸控、斷網後能不能離開、手把直接接車；經 Cloudflare 時看 `via=ws` 的張數（模擬中繼已過）。
 - **iPhone** — 新版走直連、切到背景再回來；沒有 MediaSource 的舊機；直橫式按鍵列都按得到。
 - **弱裝置自動降張數** — 弱的裝置要出現 `quality down`，強的裝置與掉包時不可以。
