@@ -74,6 +74,20 @@ test('第一張畫面就緒（readyState 至少 2、有影片大小）才顯示�
   assert.equal(rules.firstPicture(4, 720), true);
 });
 
+test('重開串流不把舊的掉張再算一次；緩衝期不累積；很久以前的掉張會淡掉', () => {
+  const plain = (o) => JSON.parse(JSON.stringify(o));
+  assert.deepEqual(plain(rules.countStep({ dec: 148, drop: 50 }, { dec: 160, drop: 50 })), { dec: 12, drop: 0 });
+  assert.deepEqual(plain(rules.countStep({ dec: 148, drop: 50 }, { dec: 5, drop: 0 })), { dec: 0, drop: 0 }, '換影片從頭算');
+  assert.deepEqual(plain(rules.dropWindow({ frames: 100, dropped: 50 }, { dec: 48, drop: 0 }, true)), { frames: 0, dropped: 0 });
+  let w = { frames: 0, dropped: 0 };
+  for (let k = 0; k < 200; k++) w = rules.dropWindow(w, { dec: 30, drop: k < 4 ? 15 : 0 }, false);
+  assert.ok(w.frames <= 600 && w.dropped < 1);
+  // 電視實測：同一批 50 張在 1.3 秒內讓它連降四階
+  let last = { dec: 124, drop: 50 }, win = { frames: 0, dropped: 0 };
+  for (const cur of [{ dec: 139, drop: 50 }, { dec: 148, drop: 50 }]) { win = rules.dropWindow(win, rules.countStep(last, cur), false); last = cur; }
+  assert.equal(rules.fpsLowerReason(30, [], 0, win.frames, win.dropped), '');
+});
+
 test('緩衝加到上限還一直跳、真的掉張、或顯示追不上才降', () => {
   const jumps = [1000, 4000, 8000];
   assert.equal(rules.fpsLowerReason(60, [1000, 4000], 8000, 0, 0), '');
@@ -1852,8 +1866,17 @@ test('WebRTC 已接通還沒接手時不降 MSE；接手機會沒了且真的掉
   env.advance(250);
   assert.ok(!ws.sent.some((s) => /compat (fps|size) /.test(s)), 'RTC 已接通待接手時 MSE 不因掉張降級');
   compat.rtc.attached = false;
-  quality = { totalVideoFrames: 400, droppedVideoFrames: 200 };
-  env.advance(250);
+  video.videoWidth = 1280;
+  video.readyState = 4;
+  compat.player.started = true;
+  const lowerings = () => ws.sent.filter((s) => /compat (fps|size) /.test(s)).length;
+  const play = (ms) => { for (let k = 0; k < ms / 250; k++) { quality = { totalVideoFrames: quality.totalVideoFrames + 15, droppedVideoFrames: quality.droppedVideoFrames + 6 }; env.advance(250); } };
+  play(7000);
+  assert.equal(lowerings(), 0, '開場 8 秒內不判斷');
+  play(5000);
+  assert.equal(lowerings(), 1);
+  for (let k = 0; k < 40; k++) env.advance(250); // 累計沒有再增加：同一批掉張不可以再降一次
+  assert.equal(lowerings(), 1);
   const lowered = ws.sent.map((s) => { try { return JSON.parse(s); } catch (e) { return {}; } })
     .filter((m) => m.t === 'log' && /compat fps 30 drops.*from=60/.test(m.e)).map((m) => m.e);
   assert.equal(lowered.length, 1, lowered.join(' | '));

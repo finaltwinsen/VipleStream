@@ -38,6 +38,7 @@
   var FIT_RETRY_DAYS = [0, 1, 7]; // 第幾次降階之後隔幾天才再往上試：第一次可能只是網路頓一下，下一場就試；再失敗才隔久
   var HZ_MIN_SAMPLES = 20;
   var HZ_SAMPLES = 90;
+  var DROP_WINDOW_FRAMES = 600; // 掉張比例最多看這麼多張
   var DROP_MIN_FRAMES = 120; // 開場那幾張常常來不及，至少收這麼多才看比例
   var RTC_WAIT_MS = 3000; // 等第一張畫面出來再處理 offer，避免第一次建立連線卡住解碼器
   var CHASE_MS = 100; // MSE 追趕計時器；直連時不排
@@ -122,6 +123,21 @@
       && sample.shown < sample.recv * (1 - DROP_RATIO);
   }
   /** 真的掉張（drops）、顯示追不上收到的張數（slow）、或緩衝加到上限還一直跳（jumps）才降；還能加緩衝的跳轉不會記進 jumps */
+  /**
+   * 兩次讀播放器累計張數之間多了幾張。換影片時累計會從頭算（比上次小）：那一次只當新的基準，不補算。
+   * 重開串流時 prev 要用當下的累計，不可以歸零：影片還沒換掉，歸零會把舊的掉張再算一次
+   */
+  function countStep(prev, cur) {
+    if (cur.dec < prev.dec || cur.drop < prev.drop) return { dec: 0, drop: 0 };
+    return { dec: cur.dec - prev.dec, drop: cur.drop - prev.drop };
+  }
+  /** 掉張比例只看最近一段：累積太多就砍半，很久以前的掉張不會一直算進來。warm＝開場或重開的緩衝期，不累積 */
+  function dropWindow(w, step, warm) {
+    if (warm) return { frames: 0, dropped: 0 };
+    var f = w.frames + step.dec;
+    var d = w.dropped + step.drop;
+    return f > DROP_WINDOW_FRAMES ? { frames: f / 2, dropped: d / 2 } : { frames: f, dropped: d };
+  }
   function fpsLowerReason(fps, jumps, at, frames, dropped, sample) {
     if (fps <= 20) return '';
     trimJumps(jumps, at);
@@ -3175,11 +3191,13 @@
       var c;
       if (rtcOnGateway && via !== 'rtc') c = { dec: 0, drop: 0 }; // 閘道還以為直連在送：回報沒解出東西，讓它儘快退回來
       else c = currentCounts();
-      var dDec = c.dec >= last.dec ? c.dec - last.dec : 0;
-      var dDrop = c.drop >= last.drop ? c.drop - last.drop : 0;
+      var step = countStep(last, c);
+      var dDec = step.dec;
+      var dDrop = step.drop;
       if (via === 'ws' && !rtcOnGateway) {
-        mseFrames += dDec;
-        mseDropped += dDrop;
+        var win = dropWindow({ frames: mseFrames, dropped: mseDropped }, step, !fitWarmUntil || now() < fitWarmUntil);
+        mseFrames = win.frames;
+        mseDropped = win.dropped;
       }
       var msg = { t: 'fb', via: via };
       if (via === 'ws' && player.ack) { msg.frame = player.ack.frame; msg.at = player.ack.at; }
@@ -3263,7 +3281,9 @@
         var d = displayedFrames(shown);
         if (typeof d === 'number') { recv = player.recv; shownN = d; }
       }
-      if (recv !== null && !fitWarmUntil) fitWarmUntil = at + FIT_WARM_MS;
+      if (!fitWarmUntil && (recv !== null || (via === 'ws' && player.started))) fitWarmUntil = at + FIT_WARM_MS;
+      var warming = !fitWarmUntil || at < fitWarmUntil;
+      if (warming) player.jumps = [];
       if (at < fitWarmUntil) { recv = null; fitState = null; fitRate = null; }
       var step = fitStep(fitState, at, recv, shownN);
       fitState = step.state;
@@ -3276,7 +3296,7 @@
         if (!streamBottom()) lowerQuality('slow', step.lower);
         return;
       }
-      if (via === 'ws' && !rtcOnGateway) {
+      if (via === 'ws' && !rtcOnGateway && !warming) {
         var why = fpsLowerReason(streamFps, player.jumps, at, mseFrames, mseDropped);
         if (why) {
           if (!streamBottom()) {
@@ -3312,7 +3332,7 @@
       player.jumps = [];
       player.firstPacketAt = 0;
       player.rescued = false;
-      last = { dec: 0, drop: 0 };
+      last = player.counts();
       mseFrames = 0;
       mseDropped = 0;
       resetFitWindow();
@@ -3402,7 +3422,7 @@
       player.ack = null;
       player.firstPacketAt = 0;
       player.rescued = false;
-      last = { dec: 0, drop: 0 };
+      last = player.counts();
       resetFitWindow();
       stableMs = 0;
       stableAt = 0;
@@ -3746,6 +3766,7 @@
   }
 
   window.vipleCompatRules = {
+    countStep: countStep, dropWindow: dropWindow,
     compatDefaultHeight: compatDefaultHeight,
     shouldJump: shouldJump, trimJumps: trimJumps, fpsLowerReason: fpsLowerReason, fpsBehind: fpsBehind, fitStep: fitStep, rtcFitCounts: rtcFitCounts,
     jumpKeeps: jumpKeeps, raiseKeep: raiseKeep, jumpKeep: jumpKeep, firstFrameRescue: firstFrameRescue,
