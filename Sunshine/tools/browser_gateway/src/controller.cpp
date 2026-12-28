@@ -270,6 +270,23 @@ namespace gw {
           }
           return;
         }
+        if (text(m, "f") == "dc") {
+          // 只有 DataChannel 的連線：頁面說通道開了而且真的收到聲音，才停掉 WebSocket 的聲音
+          if (rtc.peer && rtc.audio_only && rtc.audio_route.confirm_dc()) {
+            log::print(log::info, "[rtc] sound goes over DataChannel");
+          }
+          return;
+        }
+        if (text(m, "f") == "ws") {
+          // 通道斷掉或 500 毫秒沒收到聲音：改回 WebSocket；重試間隔照 rtc_retry_t 退避
+          if (rtc.peer && rtc.audio_only) {
+            if (rtc.audio_route.fallback_ws()) {
+              log::print(log::info, "[rtc] sound back on WebSocket");
+            }
+            rtc_drop(now_ms(), "audio fallback", true);
+          }
+          return;
+        }
         if (text(m, "f") == "adpcm" && !std::exchange(c.plain_audio, true)) {
           converter = std::make_unique<audio_convert_t>();  // 重新連上時中間隔了一段，解碼器的狀態不可以接著用
           log::print(log::info, "[session] the browser has no Opus decoder; audio is decoded here{}", *converter ? "" : " (failed to start)");
@@ -278,12 +295,18 @@ namespace gw {
       }
       if (type == "answer") {
         if (rtc.state == rtc_state_e::connecting) {
-          if (rtc.peer->answer(text(m, "sdp"))) {
+          if (rtc.peer->answer(text(m, "sdp"), flag(m, "audioOnly"))) {
             if (!rtc.answered_at) {
-              // 舊頁面的 answer 沒有這個欄位，照舊走 DataChannel；新的頁面只在真的掛上影像 transform 才說
-              rtc.motion.on_answer(running.req.motion, flag(m, "motionRtp"));
-              if (rtc.motion.in_video(running.req.motion)) {
-                log::print(log::info, "[rtc] motion travels with the video");
+              rtc.audio_only = rtc.peer->audio_only();
+              if (rtc.audio_only) {
+                rtc.audio_route.begin();  // 切換期 WebSocket 與 DataChannel 兩邊都送
+                log::print(log::info, "[rtc] audio only: video stays on WebSocket");
+              } else {
+                // 舊頁面的 answer 沒有這個欄位，照舊走 DataChannel；新的頁面只在真的掛上影像 transform 才說
+                rtc.motion.on_answer(running.req.motion, flag(m, "motionRtp"));
+                if (rtc.motion.in_video(running.req.motion)) {
+                  log::print(log::info, "[rtc] motion travels with the video");
+                }
               }
               rtc.answered_at = now_ms();
             }
@@ -846,6 +869,13 @@ namespace gw {
     // 聲音照序號去重，切換期間兩條都送也不會重複播；只送一條的話切換那一刻會斷一下
     if (rtc.state == rtc_state_e::active) {
       rtc.peer->send_audio(*packet);
+    } else if (rtc.audio_only && rtc.peer && rtc.state != rtc_state_e::off) {
+      if (rtc.audio_route.ws()) {
+        c->link->send_audio(packet);
+      }
+      if (rtc.audio_route.dc()) {
+        rtc.peer->send_audio(*packet);
+      }
     } else {
       c->link->send_audio(std::move(packet));
     }
@@ -1053,10 +1083,15 @@ namespace gw {
     });
     ev.connected = on_main([this] {
       if (rtc.state == rtc_state_e::connecting) {
-        rtc.state = rtc_state_e::wait_key;
         rtc.since = now_ms();
-        log::print(log::info, "[rtc] connected");
-        ask_key(rtc.since);
+        if (rtc.audio_only) {
+          rtc.state = rtc_state_e::audio_only;
+          log::print(log::info, "[rtc] connected (audio only)");
+        } else {
+          rtc.state = rtc_state_e::wait_key;
+          log::print(log::info, "[rtc] connected");
+          ask_key(rtc.since);
+        }
       }
     });
     ev.failed = on_main([this] {
@@ -1121,7 +1156,7 @@ namespace gw {
     if (was_active) {
       leave_direct(now);
     }
-    const bool never_connected = rtc.state == rtc_state_e::connecting;
+    const bool never_connected = rtc.state == rtc_state_e::connecting && !rtc.audio_only;
     if (rtc.state != rtc_state_e::connecting && viewer != 0) {
       // 按住的東西可能是從 DataChannel 送來的，放開的訊息還卡在裡面、永遠到不了：不放開的話角色會一直往前走
       inputs.release(viewer);
@@ -1138,6 +1173,8 @@ namespace gw {
     rtc.peer.reset();
     ++rtc.generation;
     rtc.state = rtc_state_e::off;
+    rtc.audio_only = false;
+    rtc.audio_route.stop();
     rtc.motion.reset();
     rtc.key_seq.reset();
     rtc.key_received = false;
@@ -1184,6 +1221,8 @@ namespace gw {
         } else if (now - rtc.since > rtc_connect_ms) {
           rtc_drop(now, "connection timed out", true);
         }
+        break;
+      case rtc_state_e::audio_only:
         break;
       case rtc_state_e::wait_key:
         if (now - rtc.since > rtc_probe_ms) {

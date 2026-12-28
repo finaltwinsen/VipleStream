@@ -9,6 +9,7 @@
 #include "backend.h"
 #include "early_frames.h"
 #include "rate_control.h"
+#include "rtc_audio.h"
 #include "rtc_peer.h"
 #include "ws_transport.h"
 
@@ -112,12 +113,15 @@ namespace gw {
       connecting,  ///< 等 ICE／DTLS
       wait_key,  ///< 通了，等關鍵幀才開始送
       probing,  ///< 兩條都送，等瀏覽器證明 WebRTC 的畫面真的出來
-      active
+      active,
+      audio_only  ///< 頁面用 audioOnly 留著只有 DataChannel 的連線：影像留在 WebSocket，聲音走它
     };
 
     struct rtc_link_t {
       rtc_state_e state {rtc_state_e::off};
       std::unique_ptr<rtc_peer_t> peer;
+      bool audio_only {};  ///< answer 帶 audioOnly 且影像沒有 H.264；自動碼率照 WebSocket 算
+      audio_only_route_t audio_route;  ///< 只有 DataChannel 時聲音走哪條（切換期兩邊都送）
       uint64_t generation {};  ///< 舊連線晚到的回呼用這個認出來丟掉
       uint64_t since {};
       std::optional<uint64_t> retry_at;

@@ -1515,6 +1515,12 @@ function makeCompatEnv(opts = {}) {
       setRemoteDescription(s) { rtcCalls.push('setRemoteDescription'); return opts.rtcRemote ? opts.rtcRemote(this, s) : undefined; },
       setLocalDescription(s) { rtcCalls.push('setLocalDescription'); return opts.rtcLocal ? opts.rtcLocal(this, s) : undefined; },
     };
+    if (opts.rtcData) {
+      sandbox.RTCPeerConnection.prototype.ondatachannel = null;
+      sandbox.RTCPeerConnection.prototype.createDataChannel = function (label) {
+        return { label, readyState: 'connecting', close() { this.readyState = 'closed'; } };
+      };
+    }
     sandbox.MediaStream = function MediaStream() {};
   }
   if (opts.mse) {
@@ -3108,6 +3114,170 @@ test('實際 4K60 串流跟不上降到 2160p30：沿用 fit 記錄並把量測�
   const fit = JSON.parse(env.sandbox.localStorage.getItem('viple.compat.fit.ws'));
   assert.equal(fit.h, 2160);
   assert.equal(fit.fps, 30, '沿用現有 fit 記錄');
+});
+
+test('audioOnly 協商與退回的規則', () => {
+  assert.equal(rules.audioOnlyUsable(true, true), true);
+  assert.equal(rules.audioOnlyUsable(false, true), false, '沒有 MSE 不能只留 DataChannel：畫面會不見');
+  assert.equal(rules.audioOnlyUsable(true, false), false, '沒有資料通道不能協商 audioOnly');
+  assert.equal(rules.rtcChannelCanUse({ createDataChannel() {} }), true);
+  assert.equal(rules.rtcChannelCanUse({ ondatachannel: null }), true);
+  assert.equal(rules.rtcChannelCanUse({}), false);
+  assert.equal(rules.rtcChannelCanUse(null), false);
+  assert.equal(rules.audioDcStalled(true, 499), false);
+  assert.equal(rules.audioDcStalled(true, 500), true);
+  assert.equal(rules.audioDcStalled(false, 5000), false);
+  assert.equal(rules.audioDcStalled(true, undefined), false);
+  assert.equal(rules.audioBackoff(1), 15000);
+  assert.equal(rules.audioBackoff(2), 30000);
+  assert.equal(rules.audioBackoff(3), 60000);
+  assert.equal(rules.audioBackoff(7), 600000);
+  assert.equal(rules.audioBackoff(99), 600000);
+  assert.equal(rules.audioBackoff(0), 15000);
+  assert.equal(rules.audioPacketValid(makeAudioPacket(7, 70)), true);
+  const packed = new ArrayBuffer(8 + 4 + 24 + 24);
+  const v = new DataView(packed);
+  v.setUint8(0, 4);
+  v.setUint8(1, 0x10 | 1);
+  v.setUint16(2, 9, true);
+  v.setUint16(8, 24, true);
+  v.setUint8(10, 3);
+  assert.equal(rules.audioPacketValid(packed), true, '帶著冗餘前包的封包');
+  const bad = new Uint8Array(makeAudioPacket(1, 10));
+  bad[1] = 0x10;
+  new DataView(bad.buffer).setUint16(8, 2000, true);
+  assert.equal(rules.audioPacketValid(bad.buffer), false, '元資料超過長度');
+  const opus = new Uint8Array(makeAudioPacket(1, 10));
+  opus[0] = 2;
+  assert.equal(rules.audioPacketValid(opus.buffer), false);
+});
+
+function makeAudioOnlyEnv(extra = {}) {
+  return makeCompatEnv({
+    mse: true, rtc: true, rtcData: true, videoStreamProp: 'srcObject', touch: true,
+    rtcRemote: () => Promise.resolve(),
+    rtcAnswer: () => Promise.resolve({ type: 'answer', sdp: 'v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 120\r\na=inactive\r\na=rtpmap:120 VP8/90000\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n' }),
+    rtcLocal: (pc) => {
+      pc.localDescription = { type: 'answer', sdp: 'v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 120\r\na=inactive\r\na=rtpmap:120 VP8/90000\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n' };
+      return Promise.resolve();
+    },
+    ...extra,
+  });
+}
+function fakeAudioChannel() {
+  const ch = {
+    label: 'audio', readyState: 'open', binaryType: '', onopen: null, onmessage: null, onclose: null, onerror: null,
+    close() { ch.readyState = 'closed'; },
+  };
+  return ch;
+}
+const sentJson = (ws) => ws.sent.filter((s) => typeof s === 'string').map((s) => { try { return JSON.parse(s); } catch (e) { return {}; } });
+const openAudioOnly = async (env) => {
+  const fake = installFakeAudio(env);
+  env.load();
+  env.find('.poster')[0].click();
+  const ws = openStreamSocket(env);
+  const compat = env.sandbox.vipleCompat;
+  compat.player.cb.first(); // MSE 第一張畫面到了：清掉找不到畫面的計時器並開始等 offer
+  assert.equal(compat.rtc.ready, true);
+  ws.onmessage({ data: JSON.stringify({ t: 'offer', sdp: OFFER_H264 }) });
+  await flush();
+  const pc = env.rtcPeers[env.rtcPeers.length - 1];
+  assert.ok(pc);
+  return { fake, ws, compat, pc };
+};
+
+await testAsync('沒有 H.264 的 answer 帶 audioOnly 留著 DataChannel，收到聲音才停 WebSocket 聲音', async () => {
+  const env = makeAudioOnlyEnv();
+  const { fake, ws, compat, pc } = await openAudioOnly(env);
+  assert.equal(compat.rtc.audioOnly, true);
+  assert.equal(compat.via, 'ws', '影像留在 WebSocket＋MSE');
+  assert.equal(env.sandbox.document.body.classList.contains('streaming'), true);
+  const answers = sentJson(ws).filter((m) => m.t === 'answer');
+  assert.equal(answers.length, 1);
+  assert.equal(answers[0].audioOnly, true);
+  assert.equal(rules.answerHasH264(answers[0].sdp), false);
+  const ch = fakeAudioChannel();
+  pc.ondatachannel({ channel: ch });
+  assert.equal(compat.rtc.audioCh, ch);
+  assert.ok(ch.onmessage && ch.onclose && ch.onopen);
+  assert.ok(!sentJson(ws).some((m) => m.t === 'audio' && m.f === 'dc'), '通道開了但還沒收到聲音，不可以先停 WebSocket 聲音');
+  ch.onmessage({ data: makeAudioPacket(1, 10) });
+  assert.ok(sentJson(ws).some((m) => m.t === 'audio' && m.f === 'dc'), '真的收到聲音後才叫閘道停 WebSocket 聲音');
+  assert.ok(sentLogs(ws).includes('compat audio via=rtc why=dc-audio'));
+  assert.equal(compat.rtc.audioVia, 'rtc');
+  // 兩邊同時送：重複的同序號包照樣交給 worklet，由它去重；這裡用完不會重播
+  ws.onmessage({ data: makeAudioPacket(1, 10) });
+  ch.onmessage({ data: makeAudioPacket(1, 10) });
+  for (let n = 2; n <= 301; n++) {
+    env.advance(100);
+    ch.onmessage({ data: makeAudioPacket(n, n * 10) });
+  }
+  const shown = sentLogs(ws).filter((e) => e.startsWith('compat shown='));
+  assert.ok(shown.length >= 1);
+  const line = shown[shown.length - 1];
+  assert.match(line, / avia=rtc alost=0 audio=/);
+  assert.ok(line.length <= 400, `line ${line.length}: ${line}`);
+  // 500 毫秒沒收到 DataChannel 聲音，但 WebSocket 還活著：要求改回 WebSocket
+  env.advance(600);
+  assert.ok(sentJson(ws).some((m) => m.t === 'audio' && m.f === 'ws'), '要求閘道改回 WebSocket 聲音');
+  assert.ok(sentLogs(ws).includes('compat audio via=ws why=dc-timeout'));
+  assert.equal(compat.rtc.pc, null);
+  assert.equal(compat.via, 'ws');
+  assert.ok(env.sandbox.document.body.classList.contains('streaming'));
+  assert.equal(compat.rtc.audioVia, 'ws');
+  assert.ok(fake.sources.length > 0);
+});
+
+await testAsync('DataChannel 關掉就退回 WebSocket；舊閘道拒絕 audioOnly 也留在 WebSocket', async () => {
+  const env = makeAudioOnlyEnv();
+  const { ws, compat, pc } = await openAudioOnly(env);
+  const ch = fakeAudioChannel();
+  pc.ondatachannel({ channel: ch });
+  ch.onmessage({ data: makeAudioPacket(1, 10) });
+  assert.ok(sentLogs(ws).includes('compat audio via=rtc why=dc-audio'));
+  ch.readyState = 'closed';
+  ch.onclose();
+  assert.ok(sentJson(ws).some((m) => m.t === 'audio' && m.f === 'ws'));
+  assert.ok(sentLogs(ws).includes('compat audio via=ws why=dc-closed'));
+  assert.equal(compat.rtc.pc, null);
+  assert.ok(env.sandbox.document.body.classList.contains('streaming'));
+
+  const old = makeAudioOnlyEnv();
+  const opened = await openAudioOnly(old);
+  assert.equal(opened.compat.rtc.audioOnly, true);
+  opened.ws.onmessage({ data: JSON.stringify({ t: 'rtcoff' }) });
+  assert.ok(sentLogs(opened.ws).includes('compat audio via=ws why=audio-only-rejected'));
+  assert.equal(opened.compat.rtc.pc, null);
+  assert.equal(opened.compat.via, 'ws');
+  assert.ok(old.sandbox.document.body.classList.contains('streaming'));
+  // 退避期間再收到沒有 H.264 的 offer：不再切 DataChannel
+  const answersBefore = sentJson(opened.ws).filter((m) => m.t === 'answer').length;
+  opened.ws.onmessage({ data: JSON.stringify({ t: 'offer', sdp: OFFER_H264 }) });
+  await flush();
+  const later = sentJson(opened.ws).filter((m) => m.t === 'answer').slice(answersBefore);
+  assert.equal(later.length, 1);
+  assert.equal(later[0].audioOnly, undefined, '退避期間不反覆切換');
+  assert.ok(sentLogs(opened.ws).includes('compat audio via=ws why=backoff'));
+});
+
+await testAsync('answer 有 H.264 時照舊走原本直連，不帶 audioOnly', async () => {
+  const env = makeCompatEnv({
+    mse: true, rtc: true, rtcData: true, videoStreamProp: 'srcObject', touch: true,
+    rtcRemote: () => Promise.resolve(),
+    rtcAnswer: () => Promise.resolve({ type: 'answer', sdp: OFFER_H264 }),
+    rtcLocal: (pc) => { pc.localDescription = { type: 'answer', sdp: OFFER_H264 }; return Promise.resolve(); },
+  });
+  env.load();
+  env.find('.poster')[0].click();
+  const ws = openStreamSocket(env);
+  env.sandbox.vipleCompat.player.cb.first();
+  ws.onmessage({ data: JSON.stringify({ t: 'offer', sdp: OFFER_H264 }) });
+  await flush();
+  const answer = sentJson(ws).find((m) => m.t === 'answer');
+  assert.ok(answer && answer.sdp === OFFER_H264);
+  assert.equal(answer.audioOnly, undefined);
+  assert.equal(env.sandbox.vipleCompat.rtc.audioOnly, false);
 });
 
 console.log(`compat logic: ${done} tests passed`);

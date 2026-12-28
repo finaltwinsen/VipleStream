@@ -7,6 +7,7 @@
 #include "audio_pack.h"
 #include "log.h"
 #include "rate_control.h"
+#include "rtc_audio.h"
 
 #include <array>
 #include <atomic>
@@ -337,6 +338,7 @@ namespace gw {
     std::shared_ptr<counters_t> counters {std::make_shared<counters_t>()};
     std::vector<rtc::Candidate> pending;  ///< answer 之前就到的候選，先加會丟例外
     bool answered {};
+    bool audio_only {};  ///< 頁面要求只有 DataChannel 聲音（answer 帶 audioOnly，影像沒有 H.264）
     codec_e codec {};
 
     uint32_t sound_ssrc {};
@@ -503,9 +505,12 @@ namespace gw {
     }
   }
 
-  bool rtc_peer_t::answer(const std::string &sdp) {
+  bool rtc_peer_t::answer(const std::string &sdp, bool audio_only) {
     if (impl->answered) {
       return true;
+    }
+    if (sdp.empty()) {
+      return false;
     }
     try {
       const rtc::Description remote {sdp, rtc::Description::Type::Answer};
@@ -528,9 +533,10 @@ namespace gw {
           }
         }
       }
-      if (!accepted) {
+      if (!rtc_answer_accepted(audio_only, accepted)) {
         return false;
       }
+      impl->audio_only = rtc_answer_audio_only(audio_only, accepted);
       impl->pc->setRemoteDescription(remote);
       impl->answered = true;
       for (auto &c : impl->pending) {
@@ -541,6 +547,10 @@ namespace gw {
     } catch (const std::exception &) {
       return false;
     }
+  }
+
+  bool rtc_peer_t::audio_only() const {
+    return impl->audio_only;
   }
 
   void rtc_peer_t::candidate(const std::string &candidate, const std::string &mid) {
@@ -560,6 +570,9 @@ namespace gw {
   }
 
   bool rtc_peer_t::ready() const {
+    if (impl->audio_only) {
+      return impl->audio->isOpen();
+    }
     return impl->video->isOpen() && impl->audio->isOpen();
   }
 
@@ -611,12 +624,23 @@ namespace gw {
     if (!impl->sound_since) {
       impl->sound_since = now;
     }
-    // 先兩條都送，頁面照序號去重；它說 RTP 的收到了就停掉 DataChannel 的，一直沒說就停掉 RTP 的
-    if (impl->sound_proven || now - *impl->sound_since < sound_trial_ms) {
-      send_sound(packet, now);
+    if (const int permille = impl->sound_loss->exchange(0)) {
+      impl->spare.on_loss(now, permille);
     }
-    if (!impl->sound_proven) {
-      send_data(packet, 16 * 1024);  // 可以排在一整份向量後面，不能因為它剛好在等就丟掉
+    // 只有 DataChannel 聲音：不走 RTP；DataChannel 也帶前幾包的冗餘（audio_pack_t），頁面補得回單包遺失
+    const bool rtp = !impl->audio_only && (impl->sound_proven || now - *impl->sound_since < sound_trial_ms);
+    const bool dc = impl->audio_only || !impl->sound_proven;
+    if (!rtp && !dc) {
+      return;
+    }
+    // 兩條都送時只包一次，兩邊才帶同樣的序號與冗餘；先兩條都送，頁面照序號去重。
+    // 它說 RTP 的收到了就停掉 DataChannel 的，一直沒說就停掉 RTP 的
+    const auto body = impl->pack.pack(packet, impl->spare.count(now, impl->stream_kbps), now);
+    if (rtp) {
+      send_sound(body);
+    }
+    if (dc) {
+      send_data(body, 16 * 1024);  // 可以排在一整份向量後面，不能因為它剛好在等就丟掉
     }
   }
 
@@ -626,11 +650,7 @@ namespace gw {
     }
   }
 
-  void rtc_peer_t::send_sound(std::span<const uint8_t> packet, uint64_t now) {
-    if (const int permille = impl->sound_loss->exchange(0)) {
-      impl->spare.on_loss(now, permille);
-    }
-    const auto body = impl->pack.pack(packet, impl->spare.count(now, impl->stream_kbps), now);
+  void rtc_peer_t::send_sound(std::span<const uint8_t> body) {
     std::array<uint8_t, 12> header {0x80, sound_payload};
     const auto put = [&](size_t at, size_t bytes, uint32_t v) {
       for (size_t i = 0; i < bytes; ++i) {
@@ -645,7 +665,7 @@ namespace gw {
       if (impl->sound->isOpen()) {
         rtc::binary rtp;
         rtp.reserve(header.size() + body.size());
-        for (const auto &part : {std::span<const uint8_t> {header}, std::span<const uint8_t> {body}}) {
+        for (const auto &part : {std::span<const uint8_t> {header}, body}) {
           const auto *p = reinterpret_cast<const std::byte *>(part.data());
           rtp.insert(rtp.end(), p, p + part.size());
         }

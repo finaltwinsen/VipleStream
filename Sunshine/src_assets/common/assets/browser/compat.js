@@ -80,6 +80,9 @@
   var FIT_STILL_MS = 2000; // 這麼久沒有新的一張就當作靜止；直連的統計一秒才更新一次，不可以更短
   var RTC_PROMOTE_TICKS = 2;
   var RTC_AWAY_MS = 1500; // 檢查隔了這麼久才跑一次＝剛才被瀏覽器暫停（切走分頁、關螢幕）
+  var AUDIO_DC_STALL_MS = 500; // DataChannel 聲音這麼久沒收到就退回 WebSocket
+  var AUDIO_DC_BACKOFF_MS = [15000, 30000, 60000, 120000, 240000, 480000, 600000]; // 和閘道 rtc_retry_t 同一套退避
+  var AUDIO_DC_SLACK_MS = 1000; // 閘道重試比頁面記的時間早一點到也算同一次退避
   var TICK_MS = 250;
   var FILTER_DEBOUNCE_MS = 150; // 搜尋字停這麼久才套用（輸入法組字中不套）
   var TOUCH_DOT_MS = 200;
@@ -931,6 +934,43 @@
       if (/^a=rtpmap:\d+ h264\//im.test(sec)) return true;
     }
     return false;
+  }
+  /** answer 沒有 H.264 時，還能不能留下只有 DataChannel 的連線（影片照舊走 WebSocket＋MSE） */
+  function audioOnlyUsable(canMse, hasDataChannel) { return !!(canMse && hasDataChannel); }
+  function rtcChannelCanUse(pc) {
+    if (!pc) return false;
+    return typeof pc.createDataChannel === 'function' || 'ondatachannel' in pc;
+  }
+  /** DataChannel 收到的是不是一個完整的 ADPCM 封包（含前幾包冗餘的標頭也檢查） */
+  function audioPacketValid(buf) {
+    var u = null;
+    if (buf instanceof Uint8Array) u = buf;
+    else if (buf && typeof buf.byteLength === 'number') {
+      try { u = new Uint8Array(buf); } catch (e) { u = buf.buffer ? new Uint8Array(buf.buffer, buf.byteOffset || 0, buf.byteLength) : null; }
+    }
+    if (!u || u.length <= 16 || u[0] !== 4) return false;
+    var flags = u[1] || 0;
+    var count = flags >> 4;
+    var at = 8 + count * 4;
+    if (at >= u.length) return false;
+    for (var i = 0; i < count; i++) {
+      var h = 8 + i * 4;
+      if (h + 4 > u.length) return false;
+      at += u[h] | (u[h + 1] << 8);
+      if (at >= u.length) return false;
+    }
+    return u.length - at > 8;
+  }
+  /** 通道開著卻超過 500 毫秒沒收到聲音 */
+  function audioDcStalled(open, elapsedMs) {
+    return !!open && typeof elapsedMs === 'number' && isFinite(elapsedMs) && elapsedMs >= AUDIO_DC_STALL_MS;
+  }
+  /** 退回 WebSocket 之後隔多久才再試 DataChannel；失敗次數愈多隔愈久，最長 10 分鐘 */
+  function audioBackoff(failures) {
+    var n = typeof failures === 'number' && failures > 1 ? Math.floor(failures) - 1 : 0;
+    if (n < 0) n = 0;
+    if (n >= AUDIO_DC_BACKOFF_MS.length) n = AUDIO_DC_BACKOFF_MS.length - 1;
+    return AUDIO_DC_BACKOFF_MS[n];
   }
   function rtcStatFields(inb) {
     var out = {};
@@ -2665,7 +2705,7 @@
     this.closed = false;
     this.underLogged = 0;
     this.underAt = 0;
-    this.info = { audio: 0, target: AUDIO_TARGET_MS, underruns: 0, gap: 0, rate: 0, over: 0 };
+    this.info = { audio: 0, target: AUDIO_TARGET_MS, underruns: 0, gap: 0, rate: 0, over: 0, lost: 0 };
     if (this.ctx) {
       if (audioCanWorklet(this.ctx)) {
         this.mode = 'pending';
@@ -2724,7 +2764,7 @@
     this.fb = {
       at: 0, started: false, targetMs: AUDIO_TARGET_MS, rate: 1, ratePpm: 0,
       underruns: 0, gapMs: 0, overMs: 0, stableMs: 0, lastT0: 0, minRemain: 1e9,
-      batch: [], count: 0, fadeNext: true, lastSeq: -1, lastClock: undefined,
+      batch: [], count: 0, fadeNext: true, lastSeq: -1, lastClock: undefined, lost: 0,
     };
     var q = this.pending;
     this.pending = [];
@@ -2739,6 +2779,7 @@
     if (typeof m.gap === 'number') i.gap = m.gap;
     if (typeof m.rate === 'number') i.rate = m.rate;
     if (typeof m.over === 'number') i.over = m.over;
+    if (typeof m.lost === 'number') i.lost = m.lost;
     if (m.event === 'underrun') this.logUnderrun(i);
   };
   Sound.prototype.logUnderrun = function (s) {
@@ -2761,6 +2802,11 @@
     }
     var i = this.info;
     return { audio: i.audio, target: i.target, underruns: i.underruns, gap: i.gap, rate: i.rate, over: i.over };
+  };
+  /** 補不回來的聲音缺包累計（一包 10 ms） */
+  Sound.prototype.lost = function () {
+    if (this.mode === 'fallback' && this.fb) return this.fb.lost || 0;
+    return this.info.lost || 0;
   };
   Sound.prototype.resume = function () {
     if (this.ctx && audioResumable(this.ctx.state) && typeof this.ctx.resume === 'function') {
@@ -2803,13 +2849,15 @@
     var clock = flags & 1 ? (u[4] | (u[5] << 8) | (u[6] << 16) | (u[7] << 24)) >>> 0 : undefined;
     if (fb.lastSeq >= 0) {
       var delta = (seq - fb.lastSeq) & 0xffff;
-      if (delta > 1 && delta < 32768) {
+      if (delta === 0 || delta >= 32768) return; // 兩條都送時的重複包／舊包：照序號去重
+      if (delta > 1) {
         var pause;
         if (clock !== undefined && fb.lastClock !== undefined) pause = ((clock - fb.lastClock) >>> 0) > delta * 10 + 60;
         else pause = delta > 30;
         if (!pause && delta < 100) {
           fb.batch.push({ silent: (delta - 1) * 480 });
           fb.count += delta - 1;
+          fb.lost += delta - 1;
         }
       }
     }
@@ -3607,7 +3655,11 @@
       refused: !canRtc, ready: !canMse, early: [], earlyTimer: 0, pendingIce: [],
       stats: {}, statsAt: 0, decMode: '', checkAt: 0,
       good: 0, prevTime: null, progressAt: 0, activeAt: 0, lastTime: 0,
+      audioOnly: false, audioCh: null, audioChOpen: false, audioAt: 0, audioGot: false,
+      audioFallback: false, audioVia: 'ws', audioDcSent: false,
     };
+    var audioFails = 0;
+    var audioRetryAt = 0;
     var rtcTimer = 0;
     /** 有 PeerConnection 才排直連檢查；關掉或換路（closeRtc）就停，重連有新 offer 再開 */
     function syncRtcTimer() {
@@ -3618,6 +3670,78 @@
         clearInterval(rtcTimer);
         rtcTimer = 0;
       }
+    }
+    function resetAudioState() {
+      rtc.audioOnly = false;
+      rtc.audioCh = null;
+      rtc.audioChOpen = false;
+      rtc.audioAt = 0;
+      rtc.audioGot = false;
+      rtc.audioFallback = false;
+      rtc.audioVia = 'ws';
+      rtc.audioDcSent = false;
+    }
+    /** 只有 DataChannel 的聲音斷了或 500 毫秒沒收到，且 WebSocket 還活著：要求閘道改回 WebSocket；失敗一次退避一次 */
+    function audioFallback(why) {
+      if (!ws || ws.readyState !== 1 || rtc.audioFallback) return false;
+      rtc.audioFallback = true;
+      rtc.audioDcSent = false;
+      rtc.audioVia = 'ws';
+      audioFails++;
+      audioRetryAt = now() + audioBackoff(audioFails);
+      json({ t: 'audio', f: 'ws' });
+      note('compat audio via=ws why=' + why);
+      return true;
+    }
+    function markAudioDc(pc, gen) {
+      if (rtc.pc !== pc || gen !== rtc.gen || rtc.audioFallback) return;
+      if (rtc.audioVia !== 'rtc') {
+        rtc.audioVia = 'rtc';
+        note('compat audio via=rtc why=dc-audio');
+      }
+      if (rtc.audioOnly && !rtc.audioDcSent && ws && ws.readyState === 1) {
+        rtc.audioDcSent = true;
+        json({ t: 'audio', f: 'dc' });
+      }
+    }
+    function bindAudioChannel(ch, pc, gen) {
+      try { ch.binaryType = 'arraybuffer'; } catch (x) { /* 舊瀏覽器 */ }
+      rtc.audioCh = ch;
+      rtc.audioChOpen = ch.readyState === 'open';
+      if (rtc.audioChOpen) rtc.audioAt = now();
+      ch.onopen = function () {
+        if (rtc.pc !== pc || gen !== rtc.gen) return;
+        rtc.audioChOpen = true;
+        rtc.audioAt = now();
+      };
+      ch.onclose = function () {
+        if (rtc.pc !== pc || gen !== rtc.gen) return;
+        rtc.audioChOpen = false;
+        if (rtc.audioOnly) {
+          audioFallback('dc-closed');
+          closeRtc();
+        }
+      };
+      ch.onerror = function () {
+        if (rtc.pc !== pc || gen !== rtc.gen) return;
+        rtc.audioChOpen = false;
+        if (rtc.audioOnly) {
+          audioFallback('dc-error');
+          closeRtc();
+        }
+      };
+      ch.onmessage = function (ev) {
+        if (rtc.pc !== pc || gen !== rtc.gen || !ev || !ev.data) return;
+        if (!audioPacketValid(ev.data)) {
+          sound.packet(ev.data);
+          return;
+        }
+        rtc.audioAt = now();
+        rtc.audioGot = true;
+        rtc.audioChOpen = true;
+        sound.packet(ev.data); // 切換期間 WebSocket 與 DataChannel 都送，worklet 照序號只放一次
+        markAudioDc(pc, gen);
+      };
     }
 
     function setClass(el, name, on) {
@@ -3966,6 +4090,7 @@
         if (canMse) toWs('new offer', false);
         else closeRtc('new offer');
       } else closeRtc('new offer');
+      resetAudioState();
       rtcOnGateway = false;
       if (rtc.refused) {
         json({ t: 'answer', sdp: '' });
@@ -3997,6 +4122,7 @@
       };
       pc.ontrack = function (e) {
         if (rtc.pc !== pc || gen !== rtc.gen) return;
+        if (rtc.audioOnly) return; // 只有 DataChannel 聲音：影像留在 WebSocket 的 MSE
         if (!e.track || e.track.kind !== 'video') return;
         attachRtcTrack(e.track, pc, gen, e.streams && e.streams.length ? e.streams[0] : null);
       };
@@ -4004,12 +4130,7 @@
         if (rtc.pc !== pc || gen !== rtc.gen) return;
         var ch = e.channel;
         if (!ch) return;
-        try { ch.binaryType = 'arraybuffer'; } catch (x) { /* 舊瀏覽器 */ }
-        if (ch.label === 'audio') {
-          ch.onmessage = function (ev) {
-            if (rtc.pc === pc && gen === rtc.gen && ev && ev.data) sound.packet(ev.data);
-          };
-        }
+        if (ch.label === 'audio') bindAudioChannel(ch, pc, gen);
       };
       var onState = function () {
         if (rtc.pc !== pc || gen !== rtc.gen) return;
@@ -4044,8 +4165,20 @@
           if (rtc.pc !== pc || gen !== rtc.gen) return;
           try {
             var local = pc.localDescription && pc.localDescription.sdp;
-            if (!answerHasH264(local)) { fail('no h264 answer'); return; }
-            json({ t: 'answer', sdp: local });
+            if (answerHasH264(local)) {
+              json({ t: 'answer', sdp: local });
+              return;
+            }
+            // 這個瀏覽器的 WebRTC 不收 H.264：留著只有 DataChannel 的 PeerConnection 送聲音，影像照舊走 WebSocket＋MSE。
+            // 舊閘道不認得 audioOnly 會拒絕並送 rtcoff，頁面就留在 WebSocket 的聲音。
+            if (audioOnlyUsable(canMse, rtcChannelCanUse(pc)) && now() + AUDIO_DC_SLACK_MS >= audioRetryAt) {
+              rtc.audioOnly = true;
+              rtc.audioVia = 'ws';
+              json({ t: 'answer', sdp: local, audioOnly: true });
+              return;
+            }
+            if (canMse) note('compat audio via=ws why=' + (now() < audioRetryAt ? 'backoff' : 'no-datachannel'));
+            fail('no h264 answer');
           } catch (e) { fail('no local'); }
         }, function (e) { fail(e && e.name || 'error'); });
       } catch (e) {
@@ -4055,6 +4188,13 @@
 
     function closeRtc() {
       var pc = rtc.pc;
+      var ach = rtc.audioCh;
+      if (ach) {
+        try {
+          ach.onopen = ach.onmessage = ach.onclose = ach.onerror = null;
+          ach.close();
+        } catch (e) { /* 已經關了 */ }
+      }
       if (pc) {
         rtc.gen++;
         rtc.pc = null;
@@ -4066,6 +4206,7 @@
       rtc.active = false;
       rtc.attached = false;
       rtc.attachAt = 0;
+      resetAudioState();
       if (rtc.track) rtc.track.onended = null;
       rtc.track = null;
       rtc.stream = null;
@@ -4357,6 +4498,11 @@
 
     function onRtcDead(why) {
       if (!rtc.pc) return;
+      if (rtc.audioOnly) {
+        if (!rtc.audioFallback) audioFallback('pc-failed');
+        closeRtc();
+        return;
+      }
       var act = rtcFailureAction(canMse, rtc.active);
       if (act === 'ws') toWs(why, true);
       else if (act === 'close') closeRtc();
@@ -4373,9 +4519,23 @@
       var away = rtcAway(document.hidden, rtc.checkAt ? at - rtc.checkAt : 0);
       rtc.checkAt = at;
       if (away) {
-        rtc.attachAt = rtc.progressAt = at;
+        rtc.attachAt = rtc.progressAt = rtc.audioAt = at;
         rtc.good = 0;
         rtc.prevTime = null;
+      }
+      if (rtc.audioOnly && !rtc.audioFallback && !document.hidden) {
+        var ach = rtc.audioCh;
+        if (ach && (ach.readyState === 'closed' || ach.readyState === 'closing')) {
+          audioFallback('dc-closed');
+          closeRtc();
+          return;
+        }
+        if (rtc.audioChOpen && audioDcStalled(true, at - rtc.audioAt)) {
+          if (audioFallback('dc-timeout')) {
+            closeRtc();
+            return;
+          }
+        }
       }
       if (at - rtc.statsAt >= RTC_STATS_MS) {
         rtc.statsAt = at;
@@ -4550,6 +4710,16 @@
           rtc.early = [];
           clearTimeout(rtc.earlyTimer);
           rtc.earlyTimer = 0;
+          if (rtc.audioOnly) {
+            if (!rtc.audioFallback) {
+              audioFails++;
+              audioRetryAt = now() + audioBackoff(audioFails);
+              rtc.audioVia = 'ws';
+              note('compat audio via=ws why=' + (rtc.audioChOpen || rtc.audioGot ? 'rtcoff' : 'audio-only-rejected'));
+            }
+            closeRtc();
+            break;
+          }
           if (!canMse) {
             directFailed(rtc.active ? 'lost' : 'connect', 'rtcoff');
           } else if (rtc.active) toWs('rtcoff', true);
@@ -4631,6 +4801,8 @@
         if (typeof rtc.stats.framesDropped === 'number') line += ' framesDropped=' + rtc.stats.framesDropped;
       }
       var as = sound.stats();
+      line += ' avia=' + (rtc.audioVia === 'rtc' ? 'rtc' : 'ws')
+        + ' alost=' + (typeof sound.lost === 'function' ? sound.lost() : 0);
       line += ' audio=' + Math.round(as.audio) + ' atarget=' + Math.round(as.target)
         + ' underruns=' + as.underruns + ' agap=' + Math.round(as.gap)
         + ' arate=' + Math.round(as.rate) + ' aover=' + Math.round(as.over);
@@ -4704,7 +4876,8 @@
     moveDelay: moveDelay, padPollDelay: padPollDelay, chaseDelay: chaseDelay, rtcCheckDelay: rtcCheckDelay,
     padDragStart: padDragStart, padClickButton: padClickButton, padClickOk: padClickOk, padSlopSkip: padSlopSkip,
     padGain: padGain, padWheelStep: padWheelStep,
-    audioResumable: audioResumable,
+    audioResumable: audioResumable, audioOnlyUsable: audioOnlyUsable, rtcChannelCanUse: rtcChannelCanUse,
+    audioPacketValid: audioPacketValid, audioDcStalled: audioDcStalled, audioBackoff: audioBackoff,
     normalize: normalizeFilterText, normalizeFilterText: normalizeFilterText, appKind: filterKind,
     isHidden: filterHidden, hasPlayData: filterHasPlayData, matchesTab: filterMatchesTab, matchesQuery: filterMatchesQuery,
     matchesSearch: filterMatchesSearch, visibleTabs: filterVisibleTabs, tabsFor: filterVisibleTabs, filterApps: filterApps,

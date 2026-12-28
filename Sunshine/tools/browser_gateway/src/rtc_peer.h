@@ -55,11 +55,13 @@ namespace gw {
     rtc_peer_t(const rtc_peer_t &) = delete;
     rtc_peer_t &operator=(const rtc_peer_t &) = delete;
 
-    /// SDP 不能用、或瀏覽器不收這個編碼時回 false
-    bool answer(const std::string &sdp);
+    /// SDP 不能用、或瀏覽器不收這個編碼時回 false。audio_only＝answer 的明確欄位 audioOnly：
+    /// 沒有影像 H.264 也留著連線，只送 DataChannel 聲音（舊頁面不帶，照舊要求影像）
+    bool answer(const std::string &sdp, bool audio_only = false);
+    bool audio_only() const;  ///< 這次 answer 談成只有 DataChannel 沒有影像
     void candidate(const std::string &candidate, const std::string &mid);
 
-    bool ready() const;  ///< 影像與聲音的通道都開了
+    bool ready() const;  ///< 影像與聲音的通道都開了（audio_only 只看聲音的 DataChannel）
     rtc_counts_t counts() const;
     std::string path() const;  ///< 現在走哪一種候選：`自己的>瀏覽器的`，例如 `host4>srflx4`；不含位址
     /// 回傳這一幀最後一個封包的序號；沒送出去回 nullopt
@@ -74,7 +76,7 @@ namespace gw {
     void set_rate(int stream_kbps);  ///< 影像現在的碼率；關鍵幀照它的幾倍分散送出
 
   private:
-    void send_sound(std::span<const uint8_t> packet, uint64_t now);
+    void send_sound(std::span<const uint8_t> body);
     void send_data(std::span<const uint8_t> packet, size_t limit);
 
     struct impl_t;

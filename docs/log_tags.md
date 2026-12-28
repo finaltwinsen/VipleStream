@@ -5440,8 +5440,10 @@ client（Qt `SDL_Log`／Android logcat）：
 [VIPLE-BROWSER] gateway: [page] link lost <silent|connect-timeout|closed-<代碼>|refused> attempt=<N>   （頁面還活著、是連線斷掉；silent＝送出 ping 後 8 秒沒收到東西）
 [VIPLE-BROWSER] gateway: [page] <page|worker> stalled <N> ms   （頁面主執行緒／串流 worker 卡住）
 [VIPLE-BROWSER] gateway: [page] shown=<N>fps decoded=<N> missed=<N> [blended=<N> still=<N> unsure=<N> lost=<N> gap=<N>] empty=<N> dropped=<N> target=<ms> late=<ms> hz=<N> via=<ws|rtc> loss=<‰> jb=<ms> rtt=<ms> decode=<ms> turns=<N> work=<ms>+<ms> size=<寬>x<高> audio=<ms> atarget=<ms> underruns=<累計> alost=<累計>   （每 30 秒，最長 400 字元；turns＝畫面執行緒每秒轉幾圈、work＝它每張平均／最久花多少毫秒，2.1.250 起，missed 不是 0 時看這兩個：轉得比螢幕慢＝這台裝置畫不完；decoded＝每秒解出幾張、missed＝WebRTC 解出來但頁面沒讀到的張數（正常是 0）、target＝為了抖動每張多等多久（0～100，平穩的線路 10 以內）、late＝最近 10 秒 95% 的畫面晚到不超過多少、loss＝這 30 秒 WebRTC 掉的封包千分比、jb＝瀏覽器自己的緩衝、size＝畫面大小，以上 2.1.196 起，取代 depth（多留的張數）；shown 比 decoded 少很多時看 late：超過 100 是線路停得比緩衝久，不到 100 就是緩衝沒起作用；empty＝下一張晚到的次數（2.1.196 起看畫面自己的時間，主機畫面不動、本來就隔很久才送的不算），blended＝補出來的張數，沒補的原因：still＝畫面沒動、unsure＝向量不可信、lost＝沒收到向量、gap＝前後不是相鄰的兩張，hz＝量到的螢幕更新率，2.1.196 起；audio＝還有多少聲音沒放、atarget＝照線路晚到的程度聲音該多等多少（55～200，2.1.196 起），underruns＝聲音放完了下一包還沒到的累計，2.1.196 起主機沒出聲的不算，alost＝沒有真的聲音可放、用前面的聲音延續的包數（一包 10 ms），2.1.196 起；mv＝補幀向量走哪條路：rtp 跟影像一起、dc 直連的資料通道、ws 是 WebSocket，2.1.199 起）
-[VIPLE-BROWSER] gateway: [page] compat shown=<寬>x<高> frames=<N> dropped=<N> lag=<ms> keep=<ms> via=<rtc|mse> fps=<N> recv=<N> keys=<N> q=<N> rtt=<ms> touch=<N> mouse=<N> key=<N> busy=<ms> [jb=<ms>] [framesDropped=<N>] audio=<ms> atarget=<ms> underruns=<累計> agap=<累計 ms> arate=<ppm> aover=<累計 ms>
-   （相容版頁面每 30 秒一行；閘道 clean_note 最長 400 字元，超過會被截掉。audio＝目前聲音緩衝還有多少毫秒、atarget＝目前目標緩衝（起始 100，見底一次加 20 到 250，長時間穩定才每次減 5 到 60），underruns＝見底次數、agap＝累計無聲毫秒、arate＝目前重取樣比例偏差 ppm（平常在 ±5000 內，誤差超過 40 ms 才放寬到 1～2%）、aover＝緩衝太多而平滑接合丟掉的累計毫秒；沒有 AudioWorklet（舊 Firefox、非安全內容或載入失敗）時退回排程，arate 是 playbackRate 的偏差、aover 為 0）
+[VIPLE-BROWSER] gateway: [page] compat shown=<寬>x<高> frames=<N> dropped=<N> lag=<ms> keep=<ms> via=<rtc|mse> fps=<N> recv=<N> keys=<N> q=<N> rtt=<ms> touch=<N> mouse=<N> key=<N> busy=<ms> [jb=<ms>] [framesDropped=<N>] avia=<rtc|ws> alost=<累計> audio=<ms> atarget=<ms> underruns=<累計> agap=<累計 ms> arate=<ppm> aover=<累計 ms>
+   （相容版頁面每 30 秒一行；閘道 clean_note 最長 400 字元，超過會被截掉。avia＝目前聲音走哪條路：rtc＝WebRTC 的 DataChannel（沒有 H.264 的瀏覽器用 audioOnly 留著的連線，影像仍走 WebSocket＋MSE）、ws＝WebSocket；預設 ws，真的收到 DataChannel 聲音才切到 rtc，斷掉或 500 ms 沒收到就退回 ws 並退避。alost＝補不回來的聲音缺包累計（一包 10 ms；DataChannel 封包帶著前幾包冗餘，補得回來的不算，補不回來時 worklet 平滑跳過）。audio＝目前聲音緩衝還有多少毫秒、atarget＝目前目標緩衝（起始 100，見底一次加 20 到 250，長時間穩定才每次減 5 到 60），underruns＝見底次數、agap＝累計無聲毫秒、arate＝目前重取樣比例偏差 ppm（平常在 ±5000 內，誤差超過 40 ms 才放寬到 1～2%）、aover＝緩衝太多而平滑接合丟掉的累計毫秒；沒有 AudioWorklet（舊 Firefox、非安全內容或載入失敗）時退回排程，arate 是 playbackRate 的偏差、aover 為 0）
+[VIPLE-BROWSER] gateway: [page] compat audio via=<rtc|ws> why=<原因>
+   （聲音換路時一行：rtc＝改用 DataChannel 的 ADPCM（why=dc-audio：通道開了而且真的收到聲音，已叫閘道停掉 WebSocket 的聲音）；ws＝留在或退回 WebSocket（why=dc-timeout：500 ms 沒收到、dc-closed／dc-error：通道關掉或出錯、pc-failed：連線失敗、rtcoff：閘道收掉、audio-only-rejected：舊閘道拒絕 audioOnly、backoff：退避期間不再切、no-datachannel：瀏覽器不能留 DataChannel）。切換期間兩邊都送，頁面照序號去重）
 [VIPLE-BROWSER] gateway: [page] compat audio underrun underruns=<累計> audio=<ms> atarget=<ms> agap=<累計 ms> arate=<ppm> aover=<累計 ms>
    （相容版第一次見底、之後最多每 30 秒一行；欄位同上）
 [VIPLE-BROWSER] gateway: [page] compat probe4k ok=<0|1> fps=<n> drop=<%> ms=<總毫秒>
@@ -5511,6 +5513,10 @@ client（Qt `SDL_Log`／Android logcat）：
 [rtc] candidates: host <種類:數量,…>, browser <種類:數量,…>   （沒打通時才有，接在 closed: no way through to the browser 後面；不含位址。種類＝host／srflx 加上 4 或 6，hostname＝瀏覽器藏起來的區網位址）
 [rtc] motion travels with the video   （2.1.199 起；開補幀而且頁面支援時才有。頁面讀不到就印 [page] retry blend over DataChannel，改走資料通道重新連線）
 [rtc] sound goes over RTP   （2.1.196 起；接上直連後很快就該出現。沒有＝頁面是舊的，或瀏覽器拿不到 RTP 封包，聲音走 DataChannel，掉封包時會越排越晚）
+[rtc] audio only: video stays on WebSocket   （2.1.250 起；相容頁沒有 H.264 時 answer 帶 audioOnly: true，留著只有 DataChannel 的 PeerConnection 送聲音，影像仍在 WebSocket＋MSE，自動碼率照 WebSocket 算。舊頁面不帶 audioOnly，舊閘道也不認得，都照舊）
+[rtc] connected (audio only)   （2.1.250 起；audioOnly 的連線接通，不等關鍵幀也不送 WebRTC 影像）
+[rtc] sound goes over DataChannel   （2.1.250 起；頁面回報通道開了而且真的收到 DataChannel 聲音，閘道停止送 WebSocket 的聲音；之前切換期兩邊都送，頁面照序號去重）
+[rtc] sound back on WebSocket   （2.1.250 起；通道斷掉或 500 ms 沒收到聲音，頁面要求退回；閘道停止 DataChannel 並照退避再試）
 [rate] <舊> -> <新> kbps (queue <排隊> ms, loss <千分比> per mille, delivered <送達> kbps)
 [rate] <舊> -> <新> fps (<目前> kbps)   （2.1.196 起；碼率撐不起張數，主機改成每兩張送一張，或頻寬回來了恢復）
 ```

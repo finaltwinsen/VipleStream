@@ -274,4 +274,117 @@ test('序號跳號不會卡住，後面的聲音照樣放出來', () => {
   assert.equal(proc.underCount, 0, 'missing seq packets are not an underrun');
 });
 
+/** 閘道 audio_pack_t 格式：flags>>4＝帶幾包舊的，每包 4 位元組{u16 大小,u8 往回第幾包,u8 早幾毫秒}，再接舊包本體與這一包 */
+function packedPacket(seq, timeMs, body, olds) {
+  const list = olds || [];
+  let total = 8 + list.length * 4 + body.length;
+  for (const o of list) total += o.body.length;
+  const buf = new Uint8Array(total);
+  const v = new DataView(buf.buffer);
+  v.setUint8(0, 4);
+  v.setUint8(1, 1 | (list.length << 4));
+  v.setUint16(2, seq & 0xffff, true);
+  v.setUint32(4, timeMs >>> 0, true);
+  let at = 8 + list.length * 4;
+  list.forEach((o, i) => {
+    v.setUint16(8 + i * 4, o.body.length, true);
+    v.setUint8(8 + i * 4 + 2, o.back);
+    v.setUint8(8 + i * 4 + 3, o.ago);
+  });
+  for (const o of list) {
+    buf.set(o.body, at);
+    at += o.body.length;
+  }
+  buf.set(body, at);
+  return buf;
+}
+
+function renderPackets(packets) {
+  const proc = new Processor();
+  const port = proc.port;
+  port.postMessage = () => {};
+  const out = [[new Float32Array(128), new Float32Array(128)]];
+  let next = 0;
+  let prev = 0;
+  let maxDiff = 0;
+  let peak = 0;
+  const blocks = Math.ceil(packets[packets.length - 1][0] * 48000 / 128) + 20;
+  for (let b = 0; b < blocks; b++) {
+    const t = (b * 128) / 48000;
+    while (next < packets.length && packets[next][0] <= t) port.onmessage({ data: packets[next++][1] });
+    proc.process([], out);
+    for (let i = 0; i < 128; i++) {
+      const x = out[0][0][i];
+      if (t > 0.5) {
+        const d = Math.abs(x - prev);
+        if (d > maxDiff) maxDiff = d;
+      }
+      if (Math.abs(x) > peak) peak = Math.abs(x);
+      prev = x;
+    }
+  }
+  return { proc, maxDiff, peak };
+}
+
+function sinePackets(count) {
+  const enc = makeEncoder();
+  const list = [];
+  for (let n = 0; n < count; n++) {
+    const left = new Float32Array(480);
+    const right = new Float32Array(480);
+    for (let i = 0; i < 480; i++) {
+      const x = 0.3 * Math.sin(2 * Math.PI * 440 * ((n * 480 + i) / 48000));
+      left[i] = x;
+      right[i] = x * 0.7;
+    }
+    list.push({ seq: 1000 + n, at: n * 0.01, body: enc.packet(left, right) });
+  }
+  return list;
+}
+
+test('DataChannel 掉一包（10 ms）：後面的封包帶著就會補回來，不會記成 lost', () => {
+  const src = sinePackets(300);
+  const dropped = 120;
+  const sent = src.filter((_, n) => n !== dropped);
+  const packets = sent.map((p) => {
+    const n = p.seq - 1000;
+    const olds = [];
+    if (n >= dropped + 3) {
+      // 第 dropped+3 包往回 3 包正好是掉的那一包（audio_pack_t 的 offsets 第一個）
+      const old = src[n - 3];
+      olds.push({ back: 3, ago: 30, body: old.body });
+    }
+    return [p.at, packedPacket(p.seq, n * 10, p.body, olds)];
+  });
+  const r = renderPackets(packets);
+  assert.equal(r.proc.lost, 0, '冗餘補回來的包不算 lost');
+  assert.equal(r.proc.underCount, 0, '缺口接得上，沒有見底');
+  assert.ok(r.peak > 0.1, '聲音有放出來');
+  assert.ok(r.maxDiff < 1.6 * 0.3 * 2 * Math.PI * 440 / 48000, `jump ${r.maxDiff}`);
+});
+
+test('沒有冗餘可補的缺包：worklet 平滑接過、不爆音，lost 累計', () => {
+  const src = sinePackets(300);
+  const packets = src.filter((_, n) => n !== 120).map((p) => [p.at, packedPacket(p.seq, (p.seq - 1000) * 10, p.body, [])]);
+  const r = renderPackets(packets);
+  assert.equal(r.proc.lost, 1, '真的缺的一包記進 alost');
+  assert.ok(r.peak > 0.1, '後面照樣放出來');
+  assert.ok(r.maxDiff < 1.6 * 0.3 * 2 * Math.PI * 440 / 48000, `jump ${r.maxDiff}`);
+});
+
+test('同一包從兩條路重複送到：照序號只放一次', () => {
+  const src = sinePackets(80);
+  const packets = [];
+  for (const p of src) {
+    const n = p.seq - 1000;
+    const buf = packedPacket(p.seq, n * 10, p.body, []);
+    packets.push([p.at, buf]);
+    if (n % 5 === 0) packets.push([p.at + 0.001, buf]);
+  }
+  const r = renderPackets(packets);
+  assert.equal(r.proc.lost, 0);
+  assert.equal(r.proc.underCount, 0);
+  assert.ok(r.peak > 0.1);
+});
+
 console.log(`compat audio: ${done} tests passed`);

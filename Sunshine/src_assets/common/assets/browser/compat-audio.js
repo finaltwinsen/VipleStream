@@ -86,6 +86,8 @@ class CompatAudioProcessor extends AudioWorkletProcessor {
     this.underCount = 0;
     this.gapSamples = 0;
     this.overFrames = 0;
+    this.lost = 0; // 補不回來的缺包（一包 10 ms）累計，給 30 秒 log 的 alost
+
     this.targetMs = START_TARGET_MS;
     this.holdMs = 0; // 畫面比聲音晚多少：聲音至少留這麼多，才會跟畫面對上
     this.trim = 0;
@@ -130,21 +132,44 @@ class CompatAudioProcessor extends AudioWorkletProcessor {
   pushPacket(u) {
     var flags = u[1] || 0;
     var count = flags >> 4;
-    var at = 8 + count * 4;
-    if (at >= u.length) return;
+    var head = 8 + count * 4;
+    if (head >= u.length) return;
+    var seq = u[2] | (u[3] << 8);
+    var clock = flags & 1 ? (u[4] | (u[5] << 8) | (u[6] << 16) | (u[7] << 24)) >>> 0 : undefined;
+    var olds = [];
+    var at = head;
     var i;
     for (i = 0; i < count; i++) {
       var h = 8 + i * 4;
-      if (h + 2 > u.length) return;
-      at += u[h] | (u[h + 1] << 8);
-      if (at >= u.length) return;
+      if (h + 4 > u.length) return;
+      var size = u[h] | (u[h + 1] << 8);
+      var back = u[h + 2];
+      var ago = u[h + 3];
+      if (at + size > u.length) return;
+      if (size > 8) {
+        olds.push({
+          seq: (seq - back) & 0xffff,
+          clock: clock === undefined ? undefined : (clock - ago) >>> 0,
+          body: u.subarray(at, at + size),
+          back: back,
+        });
+      }
+      at += size;
     }
     var body = u.subarray(at);
+    if (body.length <= 8) return;
+    // 舊的由舊到新補進來，缺口才不會被跳過（DataChannel 不重傳，靠後面幾包帶著的冗餘）
+    olds.sort(function (a, b) { return b.back - a.back; });
+    for (i = 0; i < olds.length; i++) {
+      this.pushFrame(olds[i].seq, olds[i].clock, olds[i].body);
+    }
+    this.pushFrame(seq, clock, body);
+  }
+
+  pushFrame(seq, clock, body) {
     var n = body.length - 8;
     if (n <= 0) return;
-    var seq = u[2] | (u[3] << 8);
-    var clock = flags & 1 ? (u[4] | (u[5] << 8) | (u[6] << 16) | (u[7] << 24)) >>> 0 : undefined;
-
+    var i;
     var unwrapped;
     if (!this.haveTop) {
       unwrapped = seq;
@@ -231,6 +256,9 @@ class CompatAudioProcessor extends AudioWorkletProcessor {
   skipMissing() {
     var next = this.nextValidAfter(this.readPos);
     if (next < 0) return false;
+    var from = Math.floor(this.readPos / FRAME);
+    var to = Math.floor(next / FRAME);
+    if (to > from) this.lost += to - from;
     this.readPos = next;
     return true;
   }
@@ -291,6 +319,7 @@ class CompatAudioProcessor extends AudioWorkletProcessor {
       gap: this.gapSamples * 1000 / this.sr,
       rate: this.ratePpm,
       over: this.overFrames / MS,
+      lost: this.lost,
     };
   }
 
@@ -475,6 +504,7 @@ class CompatAudioProcessor extends AudioWorkletProcessor {
       if (avail <= 0) {
         var nextBlock = this.nextValidAfter(chain);
         if (nextBlock >= 0) {
+          if (nextBlock > chain) this.lost += Math.round((nextBlock - chain) / FRAME);
           this.readPos = nextBlock;
           chain = this.chainEnd(nextBlock);
           if (chain > nextBlock) {

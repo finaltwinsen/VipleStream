@@ -128,6 +128,7 @@ HTTP 標頭上限 16 KB、本體 4 KB、一個要求總共 64 KB（含分塊傳�
 - `{"t":"stop","quit":false}`：離開；`quit` 為 true 時連應用程式一起結束。
 - `{"t":"answer","sdp":"...","motionRtp":true}`、`{"t":"ice","c":"candidate...","mid":"0"}`（offer 由閘道送）。`sdp` 是空字串＝這個瀏覽器收不了，這一場不要再試。
   `motionRtp`（2.1.198 起，選填，預設 false）：這個瀏覽器已經在影像 receiver 掛好 `RTCRtpScriptTransform`，讀得到留在影像位元流尾端的向量。舊頁面不帶就照舊把向量拆到 DataChannel；新頁面在舊閘道上送這一欄也會被忽略，同時仍聽 DataChannel，兩邊都通。
+  `audioOnly`（2.1.250 起，選填，預設 false）：相容頁的 answer 沒有 H.264 時帶 `true`，留著只有 DataChannel 的 PeerConnection 送聲音，影像照舊走 WebSocket＋MSE、自動碼率照 WebSocket 算。舊頁面不帶照舊；新頁面送到舊閘道會被拒絕（`rtcoff`），留在 WebSocket 聲音。
 - `{"t":"idr"}`：解碼壞掉或跳號，要關鍵幀。
 - `{"t":"fb","via":"ws|rtc","frame":N,"at":ms,"dec":n,"drop":n,"q":n,"loss":‰,"rtt":ms,"jb":ms}`：每 250 ms 一次；`via`＝畫面目前來自哪條路，`frame` 是最後收到的影像編號，`at` 是那一幀標頭的 sendMs 原樣送回，
   `dec`／`drop` 是上次回報之後的張數。走 WebRTC 時沒有我們的標頭，不帶 `frame`／`at`。分頁在背景時、以及剛回到前景還沒解出第一張時（最多 5 秒）帶 `hid:true`，閘道不把解不出畫面當成故障。
@@ -137,6 +138,7 @@ HTTP 標頭上限 16 KB、本體 4 KB、一個要求總共 64 KB（含分塊傳�
 - `{"t":"audio","f":"adpcm"}`：這個瀏覽器解不開 Opus，聲音改送 type 4（§5.2）。只有觀看者能要，對這一條 WebSocket 有效，重新連上要再說一次。
   舊的閘道不認得、照送 Opus（算一則無效訊息），頁面約 5 秒後說沒有聲音。2.1.193 起。
 - `{"t":"audio","f":"rtp"}`：走 RTP 的聲音收到了（§5.2），DataChannel 那一份不用再送。每條聲音軌收到第一包時說一次。2.1.196 起。
+- `{"t":"audio","f":"dc"}`／`{"t":"audio","f":"ws"}`（2.1.250 起，只有 audioOnly 的連線）：`dc`＝DataChannel 開了而且真的收到聲音，可以停掉 WebSocket 的聲音；`ws`＝通道斷掉或 500 毫秒沒收到，要求改回 WebSocket（閘道停止 DataChannel 並照退避重試）。切換期間兩邊都送，頁面照序號去重。舊閘道忽略不認得的 `f`。
 - `{"t":"log","e":"..."}`：頁面自己的一行紀錄，寫進主機 log 的 `[page]`（最多 240 字元，只留英數與少數標點；一次最多 40 行，之後每 2 秒一行）。
   連不上時先留著、連回來補送；沒連回來就關掉頁面的，存在瀏覽器裡，下一次開始串流時以 `earlier … s ago:` 補送（2.1.189 起）。瀏覽器自己不上傳任何東西，匿名上傳由主機依它的設定做。
   車機瀏覽器沒有開發者工具，斷線原因、頁面卡住、上一頁當掉都靠它。頁面每秒把狀態存在 `localStorage`，正常離開才清掉；下次串流時還在就回報。
