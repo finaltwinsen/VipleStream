@@ -68,7 +68,7 @@ Client log 位置：`%TEMP%\VipleStream-*.log`（檔名的數字是啟動時的 
   （開了 dd、`output_name` 對得到已啟用裝置；列舉結果快取 10 秒）或
   `[VIPLE-RES] /serverinfo advertising primary display current mode: WxH @ NHz`（原本行為）；目標裝置未啟用時先印
   `dd target '...' not active/enumerable; falling back ...`。
-- server 端 `[VIPLE-FRUC-HOSTHZ]`（§FRUC-HOSTHZ，Windows 2.1.232 起、Linux 的虛擬螢幕 2.1.245 起；兩倍補幀的場次，更新率設定為自動時）：主機螢幕要不要開到送出幀率的兩倍。
+- server 端 `[VIPLE-FRUC-HOSTHZ]`（§FRUC-HOSTHZ，Windows 2.1.232 起、Linux 的虛擬螢幕 2.1.246 起；兩倍補幀的場次，更新率設定為自動時）：主機螢幕要不要開到送出幀率的兩倍。
   只看「一個遊戲」的項目；Desktop 與 Steam Big Picture 裡會換不同的遊戲，不學也不開
   - `frame interpolation session: this game is unknown|raise|full[ (reconnected, same choice as before)], asking for twice the stream rate|keeping the stream rate`（開場）：
     `raise`＝上次看到顯示卡有餘裕；`full`＝開過兩倍但顯示卡吃滿、或顯示器設不上去，30 天內不再試。斷線接回還在跑的遊戲沿用原本的決定，不換模式
@@ -252,7 +252,7 @@ D3D11 在視窗最小化或被完全遮住（§FRUC-SESSION／§D3D11-OCCLUDED�
 清掉這一輪樣本與間隔起點（§D3D11-PRESENT-RESET，累計 `cumul` 保留），中斷時間不會被算成一次幀間隔。
 
 `[VIPLE-FRUC-QUEUE] skipped interp=N in total, queued min=M threshold=T, stats known K/F frames, display X Hz, H refresh(es) per frame`（2.1.196 起，只有 D3D11、有補幀的場次；和 `cumul` 一起印）：
-送出佇列墊高時少送補幀的累計張數、最近 30 張來源畫面裡「已送出、還沒亮」的最小值、現在的門檻，以及交換鏈統計可用的比例。`N` 是整場累計，要跟上一行相減（2.1.245 起才寫 `in total`；曾被誤當成每分鐘的張數）。正常：每分鐘增加不到 10；
+送出佇列墊高時少送補幀的累計張數、最近 30 張來源畫面裡「已送出、還沒亮」的最小值、現在的門檻，以及交換鏈統計可用的比例。`N` 是整場累計，要跟上一行相減（2.1.246 起才寫 `in total`；曾被誤當成每分鐘的張數）。正常：每分鐘增加不到 10；
 `queued min` 視窗外 0～1、視窗模式 2。`threshold=3`＝學到平常值就是 2（桌面合成），`4`＝等於停用。`known` 一直是 0＝拿不到統計（視窗被蓋住、虛擬螢幕），這條規則不動作。
 `display`＝視窗所在螢幕的實際更新率（0＝查不到）；`H`＝補幀（外推時是真幀）每張亮幾格：240 Hz 螢幕、60 張補成 120 是 2，螢幕剛好等於補幀後的張數是 1，關掉 V-Sync 的
 內插模式固定 1。後面有 `(longer holds backed the queue up, off)`＝多亮幾格反而讓佇列墊高兩次，已退回 1。
@@ -4845,7 +4845,7 @@ client：
 
 `[VIPLE-VDISP]` 的新行寫在上面 `[VIPLE-VDISP]` 那一節；`[VIPLE-VR-RATE] host applied` 的新文字寫在 `[VIPLE-VR-RATE]` 那一節；`[SC-HID] feature queue full` 的格數寫在 `[SC-HID]` 那一節。
 
-#### `[VIPLE-WARMUP]` —— 啟動後先在背景問好 `/serverinfo` 要的顯示卡能力（host，`Sunshine/src/nvhttp.cpp`，2.1.245 起）
+#### `[VIPLE-WARMUP]` —— 啟動後先在背景問好 `/serverinfo` 要的顯示卡能力（host，`Sunshine/src/nvhttp.cpp`，2.1.246 起）
 
 ```
 [VIPLE-WARMUP] capability checks for /serverinfo done ms=<毫秒>
@@ -4861,8 +4861,8 @@ client：
 [VIPLE-CAP-OPEN] capture reopened ms=<毫秒> waitMs=<毫秒> tries=<次數> keptOld=<0|1> source=<0|1|2> devices created=<N> reused=<M>
 ```
 - 第一行每場一次：擷取執行緒從列舉顯示器到擷取開好花了多久。`source` 0 是桌面、1 與 2 是 VR。擷取執行緒還在（第二個 client 加入）時不會再印。
-- `warm=1`（§LAUNCH-WARM，2.1.245 起）：`/launch` 探測編碼器用過的裝置還留著，開擷取時 NVIDIA 不必重新載入驅動。留到擷取開好為止，
-  client 沒有接著連上來時最多 10 秒就放掉。完全沿用既有探測結果（沒有第二行）時沒有東西可以留，2.1.245 起改在背景先建一個：
+- `warm=1`（§LAUNCH-WARM，2.1.246 起）：`/launch` 探測編碼器用過的裝置還留著，開擷取時 NVIDIA 不必重新載入驅動。留到擷取開好為止，
+  client 沒有接著連上來時最多 10 秒就放掉。完全沿用既有探測結果（沒有第二行）時沒有東西可以留，2.1.246 起改在背景先建一個：
   `2`＝開擷取時還沒建好（少等一部分）。0＝兩種都沒有（還沒擷取過、卡不在了）。
 - 第二行每次探測編碼器一次，沿用既有結果、完全沒建裝置時不印。
 - 第三行每次串流中重開擷取一次（改解析度、切 HDR、跳 UAC、切換顯示器、擷取失敗重試）。`waitMs` 是等編碼器放開舊畫面的時間，
@@ -5438,7 +5438,7 @@ client（Qt `SDL_Log`／Android logcat）：
 [VIPLE-BROWSER] gateway: [page] earlier <秒> s ago: <那一行>   （2.1.189 起：上次斷線後沒連回來就關掉頁面，當時沒送出的紀錄）
 [VIPLE-BROWSER] gateway: [page] link lost <silent|connect-timeout|closed-<代碼>|refused> attempt=<N>   （頁面還活著、是連線斷掉；silent＝送出 ping 後 8 秒沒收到東西）
 [VIPLE-BROWSER] gateway: [page] <page|worker> stalled <N> ms   （頁面主執行緒／串流 worker 卡住）
-[VIPLE-BROWSER] gateway: [page] shown=<N>fps decoded=<N> missed=<N> [blended=<N> still=<N> unsure=<N> lost=<N> gap=<N>] empty=<N> dropped=<N> target=<ms> late=<ms> hz=<N> via=<ws|rtc> loss=<‰> jb=<ms> rtt=<ms> decode=<ms> turns=<N> work=<ms>+<ms> size=<寬>x<高> audio=<ms> atarget=<ms> underruns=<累計> alost=<累計>   （每 30 秒，最長 400 字元；turns＝畫面執行緒每秒轉幾圈、work＝它每張平均／最久花多少毫秒，2.1.245 起，missed 不是 0 時看這兩個：轉得比螢幕慢＝這台裝置畫不完；decoded＝每秒解出幾張、missed＝WebRTC 解出來但頁面沒讀到的張數（正常是 0）、target＝為了抖動每張多等多久（0～100，平穩的線路 10 以內）、late＝最近 10 秒 95% 的畫面晚到不超過多少、loss＝這 30 秒 WebRTC 掉的封包千分比、jb＝瀏覽器自己的緩衝、size＝畫面大小，以上 2.1.196 起，取代 depth（多留的張數）；shown 比 decoded 少很多時看 late：超過 100 是線路停得比緩衝久，不到 100 就是緩衝沒起作用；empty＝下一張晚到的次數（2.1.196 起看畫面自己的時間，主機畫面不動、本來就隔很久才送的不算），blended＝補出來的張數，沒補的原因：still＝畫面沒動、unsure＝向量不可信、lost＝沒收到向量、gap＝前後不是相鄰的兩張，hz＝量到的螢幕更新率，2.1.196 起；audio＝還有多少聲音沒放、atarget＝照線路晚到的程度聲音該多等多少（55～200，2.1.196 起），underruns＝聲音放完了下一包還沒到的累計，2.1.196 起主機沒出聲的不算，alost＝沒有真的聲音可放、用前面的聲音延續的包數（一包 10 ms），2.1.196 起；mv＝補幀向量走哪條路：rtp 跟影像一起、dc 直連的資料通道、ws 是 WebSocket，2.1.199 起）
+[VIPLE-BROWSER] gateway: [page] shown=<N>fps decoded=<N> missed=<N> [blended=<N> still=<N> unsure=<N> lost=<N> gap=<N>] empty=<N> dropped=<N> target=<ms> late=<ms> hz=<N> via=<ws|rtc> loss=<‰> jb=<ms> rtt=<ms> decode=<ms> turns=<N> work=<ms>+<ms> size=<寬>x<高> audio=<ms> atarget=<ms> underruns=<累計> alost=<累計>   （每 30 秒，最長 400 字元；turns＝畫面執行緒每秒轉幾圈、work＝它每張平均／最久花多少毫秒，2.1.246 起，missed 不是 0 時看這兩個：轉得比螢幕慢＝這台裝置畫不完；decoded＝每秒解出幾張、missed＝WebRTC 解出來但頁面沒讀到的張數（正常是 0）、target＝為了抖動每張多等多久（0～100，平穩的線路 10 以內）、late＝最近 10 秒 95% 的畫面晚到不超過多少、loss＝這 30 秒 WebRTC 掉的封包千分比、jb＝瀏覽器自己的緩衝、size＝畫面大小，以上 2.1.196 起，取代 depth（多留的張數）；shown 比 decoded 少很多時看 late：超過 100 是線路停得比緩衝久，不到 100 就是緩衝沒起作用；empty＝下一張晚到的次數（2.1.196 起看畫面自己的時間，主機畫面不動、本來就隔很久才送的不算），blended＝補出來的張數，沒補的原因：still＝畫面沒動、unsure＝向量不可信、lost＝沒收到向量、gap＝前後不是相鄰的兩張，hz＝量到的螢幕更新率，2.1.196 起；audio＝還有多少聲音沒放、atarget＝照線路晚到的程度聲音該多等多少（55～200，2.1.196 起），underruns＝聲音放完了下一包還沒到的累計，2.1.196 起主機沒出聲的不算，alost＝沒有真的聲音可放、用前面的聲音延續的包數（一包 10 ms），2.1.196 起；mv＝補幀向量走哪條路：rtp 跟影像一起、dc 直連的資料通道、ws 是 WebSocket，2.1.199 起）
 [VIPLE-BROWSER] gateway: [page] blend on | blend off no-webgl2 | blend ok <ms> upload <ms> <寬>x<高> | blend off too-slow <ms> upload <ms> <寬>x<高>   （補幀：每張在這台裝置上要多久，upload＝其中把畫面交給顯示卡的時間）
 [VIPLE-BROWSER] gateway: [page] no data for <N> ms   （線路停住，恢復後才印）
 [VIPLE-BROWSER] gateway: [page] rtc not connected mine=<種類:數量,…> host=<種類:數量,…>   （WebRTC 接不通時兩邊的候選；兩邊都有 srflx 還接不通＝NAT 擋住）
@@ -5639,7 +5639,7 @@ client（Qt `SDL_Log`／Android logcat）：
 - **client 等多久**：等到該來的同位包都過了（下一組第 3 包已到，或再下一組出現）就放棄；上限是整組時間＋10 ms＋`RTPQ_OOS_WAIT_TIME_MS`（5 ms 封包共 40 ms）。看過亂序的場次（多連線）只看時間上限，同位包可能被後面的封包超前。
 - 效果看 client 的 `[VIPLE-AUDIO-GAP]`：`gaps` 是補回之前量的，不會變；同樣的掉包下 `recovered` 會增加，`Unable to recover audio data block` 的行數會減少。實測（每分鐘約 100 次 5～20 ms 的短斷，兩組各 60 秒）：放棄的組 47、53 降到 19、17。低碼率（10 ms 封包）25、26 降到 11、4。
 
-### `[VIPLE-QSV]`：Intel 舊驅動的硬體編碼（Windows host，§QSV-OLD-DRIVER，2.1.245 起）
+### `[VIPLE-QSV]`：Intel 舊驅動的硬體編碼（Windows host，§QSV-OLD-DRIVER，2.1.246 起）
 
 ```
 [VIPLE-QSV] opened Quick Sync without FFmpeg's device check (<same adapter|any Intel adapter|any Intel adapter, any interface>): <執行元件> api=<主.次> accel=<n> device=<id>/<序號> idMatch=<0|1> luidMatch=<0|1|unknown>
@@ -5651,7 +5651,7 @@ client（Qt `SDL_Log`／Android logcat）：
 - `luidMatch=0`：舊的 Media SDK 執行元件（`mfxhw64`）只認得系統裡另一張同名的顯示卡（有虛擬螢幕驅動時 DXGI 會列出兩張），FFmpeg 要求 LUID 完全一致所以開不成；同一張實體顯示卡，照樣能編。
 - 退回處理器編碼時，主機網頁的首頁會有一則提醒（`/api/current-session` 的 `cpu_encoding`）；使用者自己把編碼器選成 `software` 時不提醒。
 
-### `[VIPLE-TOUCH]`：觸控方式（Android client，§TOUCH-MODE，2.1.245 起）
+### `[VIPLE-TOUCH]`：觸控方式（Android client，§TOUCH-MODE，2.1.246 起）
 
 ```
 [VIPLE-TOUCH] mode=<trackpad|mouse|touch> external=<0|1> touchscreen=<0|1> battery=<0|1> tv=<0|1> sw=<n>dp diag=<n>in fixed=<0|1> ask=<0|1>
@@ -5664,13 +5664,13 @@ client（Qt `SDL_Log`／Android logcat）：
 - `first`＝開場問的時候選的，`kept`＝開場問的時候按返回鍵（維持標著的那個），`switch`＝串流中四指點一下叫出來換的。
 - 最後一行每場結束印一次：`gestures`＝手指放下幾次，`native`＝其中直接當觸控送給主機的。`gestures=0`＝裝置根本沒收到觸控。
 
-### `[VIPLE-INPUT] turned off …`：主機設定關掉的輸入（§INPUT-OFF，2.1.245 起）
+### `[VIPLE-INPUT] turned off …`：主機設定關掉的輸入（§INPUT-OFF，2.1.246 起）
 
 - host：`[VIPLE-INPUT] turned off in the settings, so ignored in this session: mouse, touch and pen; keyboard; gamepad;`，每場一行，只列關掉的；都開著不印。輸入統計裡「收到」照樣會增加，「送進系統」是 0。
 - Android 與桌面 client：`[VIPLE-INPUT] turned off in the host's settings (VipleStreamInput=<n>)`。`VipleStreamInput` 是位元：1＝收累計位移滑鼠、2＝鍵盤關、4＝滑鼠關（觸控與筆也算）、8＝手把關。2.1.232 以前的主機只會是 1。
 - `[VIPLE-VR-UNIFY]` 行尾的 `hiddenNoSteam=<n>`：這台沒有裝 Steam，沒列給用戶端的 `steam://` 項目數（§NO-STEAM）。
 
-### `[VIPLE-LIN-STEAM]`：Linux 主機的一般 Steam 遊戲（host，2.1.245 起）
+### `[VIPLE-LIN-STEAM]`：Linux 主機的一般 Steam 遊戲（host，2.1.246 起）
 
 ```
 [VIPLE-LIN-STEAM] listed <n> Steam games; skipped <n> (tool=<n> manual=<n> vrListed=<n> vrOnly=<n> noName=<n>)
