@@ -1823,7 +1823,8 @@
       if (seek === null) {
         this.requestKey(at); // 附近沒有關鍵幀：先要一張，等它到了再跳
       } else {
-        if (far) {
+        // 第一張還沒出來不算：慢的解碼器要半秒以上才起得來，這段的追趕不是播不動（電視實測開場 1.2 秒就從 60 降到 30）
+        if (far && this.started) {
           this.jumps.push(at);
           trimJumps(this.jumps, at);
         }
