@@ -156,6 +156,7 @@ export function codecBlocked(codec, area, fps) {
 
 let hz = 60;
 let hzKnown = false;
+const hzWaiting = [];
 export { screenHz };
 
 /** 量這個螢幕每秒更新幾次。背景分頁量不到，就當作 60 */
@@ -163,8 +164,16 @@ export function measureHz() {
   sampleHz((h) => {
     hz = h;
     hzKnown = true;
+    for (const go of hzWaiting.splice(0)) go();
   });
 }
+
+const HZ_WAIT_MS = 800; // 60 Hz 的螢幕量一次約 0.7 秒
+/** 開始串流前等量完：一打開頁面就按程式的話，高更新率的螢幕會被當成 60。已經量好就不等 */
+export const hzReady = () => (hzKnown ? Promise.resolve() : new Promise((go) => {
+  hzWaiting.push(go);
+  setTimeout(go, HZ_WAIT_MS);
+}));
 
 /** 這次量到的螢幕更新率；還沒量到是 60 */
 export const measuredHz = () => hz;

@@ -3036,7 +3036,9 @@ await test('清單頁先暖機：同一組解碼器查詢只問一次，先開�
     assert.equal(asked, first, '暖機查過的解碼器設定不可以再問一次');
     const events = [];
     const s = new Session({ transferControlToOffscreen: () => ({}) }, new Proxy({}, { get: (_, k) => (...a) => events.push([k, ...a]) }));
-    assert.equal(await s.start(1, false), true);
+    const starting = s.start(1, false);
+    await pass(1000); // 螢幕更新率還沒量到，會先等一下
+    assert.equal(await starting, true);
     assert.equal(spawned.length, 1, '要接著用先開好的 worker');
     assert.equal(s.worker, spawned[0]);
     assert.deepEqual(s.caps, { track: true, rtpTime: true });
@@ -3108,6 +3110,38 @@ await test('預設的大小與張數跟螢幕一樣，但不超過主機給得�
   } finally {
     Object.assign(globalThis, { screen: keep.screen, devicePixelRatio: keep.dpr });
     document.fullscreenEnabled = keep.fe;
+  }
+});
+
+await test('一打開頁面就按程式：等螢幕更新率量完再決定張數，量不到最多等 0.8 秒，量過就不等', async () => {
+  const old = globalThis.requestAnimationFrame;
+  try {
+    let step = null;
+    globalThis.requestAnimationFrame = (f) => ((step = f), 1);
+    const S = await import('../../../src_assets/common/assets/browser/settings.js?hz-ready');
+    S.measureHz();
+    let ready = false;
+    const wait = S.hzReady().then(() => (ready = true));
+    await settle();
+    assert.equal(ready, false);
+    for (let i = 0; i < 40; i++) step(i * (1000 / 120));
+    await wait;
+    assert.deepEqual([ready, S.measuredHz(), S.wantFps()], [true, 120, 120]);
+    const left = timers.length;
+    await S.hzReady();
+    assert.equal(timers.length, left, '量過之後不可以再等');
+
+    globalThis.requestAnimationFrame = () => 1; // 背景分頁：一格都不來
+    const B = await import('../../../src_assets/common/assets/browser/settings.js?hz-hidden');
+    B.measureHz();
+    let late = false;
+    B.hzReady().then(() => (late = true));
+    await pass(700);
+    assert.equal(late, false);
+    await pass(200);
+    assert.deepEqual([late, B.wantFps()], [true, 60]);
+  } finally {
+    globalThis.requestAnimationFrame = old;
   }
 });
 

@@ -8,7 +8,7 @@ import { wsUrl } from './link.js';
 import { DecodeRecovery, DecodeWatch, QualityWatch, SMALL_AREA, qualityStep } from './recovery.js';
 import { Rtc, bufferEarly, rtcMode } from './rtc.js';
 import {
-  HD_AREA, allowBlend, blendBlocked, blockBlend, blockCodec, codecBlocked, directLimit, entryLimit, fitSize, lastFit, lastRate, measuredHz, rememberFit, rememberRate, shownFps as screenFps, settings, wantFps, streamSize, visits,
+  HD_AREA, allowBlend, blendBlocked, blockBlend, blockCodec, codecBlocked, directLimit, entryLimit, fitSize, hzReady, lastFit, lastRate, measuredHz, rememberFit, rememberRate, shownFps as screenFps, settings, wantFps, streamSize, visits,
 } from './settings.js';
 import { Trace } from './trace.js';
 import { splitText } from './typing.js';
@@ -367,6 +367,7 @@ export class Session {
     this.app = app;
     const audioPort = this.audio.open(); // 先呼叫再 await，手勢才還有效
     const worker = this.#spawn(); // 要先問它開不開得了影像軌
+    await hzReady();
     const start = await this.#params(takeover);
     if (this.closed) return true;
     if (!start) {
