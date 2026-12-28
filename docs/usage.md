@@ -28,7 +28,7 @@ Pick the host, then an app (**Desktop** streams the whole screen). If the host h
 
 **Touch on Android:** from 2.1.245, the app asks how touch should work the first time you stream. To change it later, tap the picture with four fingers, or go to **Settings** → **Input Settings** → **Touchscreen**. There are three ways:
 
-**Smoothness or delay on Android:** **Settings** → **Basic Settings** → **Video frame pacing** decides when each picture goes to the screen. **Prefer lowest latency** (the default) shows a picture as soon as it can. **Balanced** holds one picture so the motion is even. On a Pixel 9 streaming at 120 fps without frame interpolation, Balanced lit 119 pictures a second instead of 112, and each picture reached the screen about 11 ms later. With frame interpolation on, the two behave the same.
+**Smoothness or delay on Android:** **Settings** → **Basic Settings** → **Video frame pacing** decides when each picture goes to the screen. **Prefer lowest latency** (the default) shows a picture as soon as it can. **Balanced** holds one picture so the motion is even. On a Pixel 9 streaming at 120 fps without frame interpolation, Balanced lit 119 pictures a second instead of 113, and each picture reached the screen about 12 ms later. With frame interpolation on, the two behave the same.
 
 - **Trackpad** (preselected on phones and tablets): slide to move the pointer, tap for a left click, tap with two fingers for a right click, slide two fingers to scroll.
 - **Mouse:** click where you touch, hold for a right click. Use this for games that only understand a mouse.

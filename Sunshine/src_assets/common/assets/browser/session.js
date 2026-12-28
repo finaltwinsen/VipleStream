@@ -115,7 +115,7 @@ export class Session {
     this.recovering = false;
     this.quality = new QualityWatch(); // 每秒的統計，連續太慢就降一階
     this.decodeWatch = new DecodeWatch(); // 解碼器自己解不完時先換格式
-    this.auto = lastFit(); // 自動降的顯示張數與畫面大小；不寫回設定，跟螢幕一樣時下次沿用
+    this.auto = lastFit(); // 自動降的顯示張數與畫面大小、當時的格式（codec，沒有＝不知道）；不寫回設定，跟螢幕一樣時下次沿用
     this.want = null; // #params 算出來這次要的 { w, h, fps, shownFps, motion }
     this.downgrading = false;
     this.hidden = false;
@@ -314,7 +314,8 @@ export class Session {
     const at = this.want || this.info.video || this.size || {};
     blockCodec(name, { w: at.w, h: at.h, fps: at.fps });
     if (!this.exclude.includes(name)) this.exclude.push(name);
-    this.auto = { fps: 0, area: 0 };
+    // 降過的張數與大小要不要還原，看當時用的是哪一種格式：還會用到的那一種早就解不完，還原只會再降一次（多重連兩次）
+    if (!others.includes(this.auto.codec)) this.auto = { fps: 0, area: 0 };
     rememberFit(this.auto);
     if (this.blendOff === 'slow') {
       this.blendOff = '';
@@ -356,6 +357,7 @@ export class Session {
       this.auto.area = step.area;
       this.note(`quality down size=${step.area} was=${cur.w}x${cur.h}`);
     }
+    this.auto.codec = codec;
     rememberFit(this.auto);
     this.restart().catch(() => {
       this.downgrading = false;
@@ -590,6 +592,7 @@ export class Session {
       this.auto.area = step.area;
       this.note(`blend slow down size=${step.area} was=${this.want.w}x${this.want.h}`);
     }
+    this.auto.codec = codecName(this.info.video?.codec || '');
     rememberFit(this.auto);
     this.restart();
     return true;

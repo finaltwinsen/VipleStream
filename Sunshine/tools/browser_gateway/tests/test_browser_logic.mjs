@@ -1413,6 +1413,62 @@ await test('解碼跟不上先換格式：原本張數與大小重連、降階�
   }
 });
 
+await test('H.264 解不完才降的張數，之後 AV1 太慢換回 H.264 時不可以還原', async () => {
+  const kept = { res: settings.res, fps: settings.fps, blend: settings.blend, auto: settings.auto };
+  const oldVD = globalThis.VideoDecoder;
+  const oldCaps = navigator.mediaCapabilities;
+  const oldInfo = console.info;
+  console.info = () => {};
+  localStorage.removeItem('viple.codecSlow');
+  Object.assign(settings, { res: '1080', fps: 120, blend: false, auto: false });
+  globalThis.VideoDecoder = class { static isConfigSupported = async () => ({ supported: true }); };
+  // AV1、HEVC 的硬體解碼只到 60 張的裝置：120 張時只剩 H.264 可選
+  navigator.mediaCapabilities = {
+    decodingInfo: async ({ video: v }) => {
+      const ok = /avc/.test(v.contentType) || v.framerate <= 60;
+      return { supported: true, powerEfficient: ok, smooth: ok };
+    },
+  };
+  const { s, sent } = session();
+  const slow = (target, undecoded) => s.fromWorker({ k: 'stats', source: 'ws', fps: undecoded, decoded: undecoded, behind: target - undecoded, undecoded, stalls: 1, target });
+  const last = () => sent.filter((x) => x[0] === 'restart').at(-1)[1];
+  try {
+    s.mode = Promise.resolve('0');
+    s.linkState = 'open';
+    await s.restart();
+    assert.deepEqual([last().fps, last().codecs[0]], [120, 'h264']);
+    s.fromWorker(video('avc1.64002A', 1920, 1080));
+    for (let i = 0; i < 5; i++) slow(120, 30); // 暖機
+    slow(120, 80);
+    slow(120, 80);
+    await settle();
+    await settle();
+    assert.deepEqual([last().fps, s.auto.fps, s.auto.codec], [60, 60, 'h264']);
+    const next = last().codecs[0]; // 60 張時又有更好的格式可以選
+    assert.notEqual(next, 'h264');
+    s.fromWorker(video(next === 'av1' ? 'av01.0.09M.08' : 'hev1.1.6.L123.B0', 1920, 1080));
+    for (let i = 0; i < 5; i++) slow(60, 20);
+    slow(60, 40);
+    slow(60, 40);
+    await settle();
+    await settle();
+    assert.ok(s.exclude.includes(next));
+    assert.deepEqual([last().fps, s.auto.fps], [60, 60], '120 張已經知道解不完，不可以再試一次');
+    // 使用者按重試才全部重來
+    await s.again();
+    assert.equal(last().fps, 120);
+    assert.deepEqual(s.auto, { fps: 0, area: 0 });
+  } finally {
+    console.info = oldInfo;
+    Object.assign(settings, kept);
+    localStorage.removeItem('viple.codecSlow');
+    if (oldCaps) navigator.mediaCapabilities = oldCaps;
+    else delete navigator.mediaCapabilities;
+    if (oldVD === undefined) delete globalThis.VideoDecoder;
+    else globalThis.VideoDecoder = oldVD;
+  }
+});
+
 // ── WebRTC 直連的解碼統計（主頁面降階） ──
 const rtcStat = (o = {}) => ({ id: 'v', timestamp: 1000, framesReceived: 0, framesDecoded: 0, framesDropped: 0, packetsLost: 0, freezeCount: 0, ...o });
 /** 把一次 getStats 的增量和進 FrameWatch，類似 receiver 每 250 毫秒取樣一次 */
@@ -3180,6 +3236,9 @@ await test('跟螢幕一樣太重時記住降到哪裡；自己選的不記也�
   const S = await import('../../../src_assets/common/assets/browser/settings.js?fit');
   S.rememberFit({ area: 1920 * 1080, fps: 60 });
   assert.deepEqual(S.lastFit(), { area: 1920 * 1080, fps: 60 });
+  S.rememberFit({ area: 1920 * 1080, fps: 60, codec: 'h264' });
+  assert.deepEqual(S.lastFit(), { area: 1920 * 1080, fps: 60, codec: 'h264' }, '當時的格式也要記到下一場');
+  S.rememberFit({ area: 1920 * 1080, fps: 60 });
   S.settings.fps = 120;
   assert.deepEqual(S.lastFit(), { area: 1920 * 1080, fps: 0 });
   S.settings.res = '1080';

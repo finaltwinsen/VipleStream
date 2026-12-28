@@ -221,11 +221,11 @@ export function wantFps(fps = settings.fps, h = hz) {
 
 const FIT = 'viple.fit';
 /** 「跟螢幕一樣」在這台裝置上太重、自動降過：記幾天，下次直接從那裡開始，不必每次都重新連線好幾次 */
-export function rememberFit({ area, fps }) {
+export function rememberFit({ area, fps, codec }) {
   if (settings.res !== 'screen') area = 0; // 自己選的大小與張數太重，不代表跟螢幕一樣時也是
   if (settings.fps !== SCREEN_FPS) fps = 0;
   try {
-    if (area || fps) localStorage.setItem(FIT, JSON.stringify({ area, fps, at: Date.now() }));
+    if (area || fps) localStorage.setItem(FIT, JSON.stringify({ area, fps, codec, at: Date.now() }));
     else localStorage.removeItem(FIT);
   } catch {
     // 存不了就每次開始時再降一次
@@ -238,7 +238,8 @@ export function lastFit() {
   try {
     const r = JSON.parse(localStorage.getItem(FIT));
     if (!r || !(Date.now() - r.at < RATE_DAYS * 864e5)) return none;
-    return { fps: settings.fps === SCREEN_FPS && r.fps > 0 ? r.fps : 0, area: settings.res === 'screen' && r.area > 0 ? r.area : 0 };
+    const fit = { fps: settings.fps === SCREEN_FPS && r.fps > 0 ? r.fps : 0, area: settings.res === 'screen' && r.area > 0 ? r.area : 0 };
+    return (fit.fps || fit.area) && typeof r.codec === 'string' ? { ...fit, codec: r.codec } : fit;
   } catch {
     return none;
   }
