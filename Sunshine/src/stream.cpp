@@ -105,9 +105,11 @@ extern "C" {
 #include "vr/vr_runtime_lead.h"  // §DUAL-CTRL-LAG-1214
 #include "vr/vr_render_scale.h"
 #include "vr/vr_session.h"
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__linux__)
+  #include "fruc_display_learn.h"
   #include "fruc_display_rate.h"
-  #include "platform/windows/fruc_display_learn.h"
+#endif
+#ifdef _WIN32
   #include "platform/windows/vr_mv_bridge_win.h"
   #include "platform/windows/palvr_bridge_win.h"
   #include "vr/vr_palvr_hands.h"
@@ -10750,7 +10752,7 @@ namespace stream {
     // （啟動執行緒、加入 control 迴圈的 session 清單之前），不再在這裡無鎖發布給 control 執行緒。
 
     BOOST_LOG(debug) << "Start capturing Video"sv;
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__linux__)
     // §FRUC-HOSTHZ：兩倍補幀的場次記下這個遊戲吃多少顯示卡，下一場決定主機螢幕要不要開到補完之後的更新率
     const auto &mon = session->config.monitor;
     const fruc_display_learn::watch_t load_watch {!session->vr && mon.flatFrucSrv != 0 && fruc_display_rate::multiplier(mon.framerate, true, mon.flatFrucTriple, true) == 2};

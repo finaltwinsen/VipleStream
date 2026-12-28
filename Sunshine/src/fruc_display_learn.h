@@ -1,5 +1,5 @@
 /**
- * @file src/platform/windows/fruc_display_learn.h
+ * @file src/fruc_display_learn.h
  * @brief §FRUC-HOSTHZ：記住每個遊戲在補幀場次裡顯示卡有沒有餘裕，決定下一場主機螢幕開一倍還是兩倍。規則在 src/fruc_display_rate.h。
  */
 #pragma once
@@ -25,6 +25,9 @@ namespace fruc_display_learn {
    * @param resumed 接回還在跑的遊戲：沿用這次遊玩一開始的決定，斷線重連不可以讓螢幕換模式。
    */
   std::shared_ptr<target_t> begin(int app_id, int width, int height, int fps, bool resumed);
+
+  /// 目前這一場的目標（還沒 begin() 或已 clear() 回 nullptr）。Linux 的虛擬螢幕建立時取用，不重新決定。
+  std::shared_ptr<target_t> current();
 
   /// 模式表裡有、實際上設不上去：這個遊戲過一陣子再試
   void unavailable(const std::shared_ptr<target_t> &target);

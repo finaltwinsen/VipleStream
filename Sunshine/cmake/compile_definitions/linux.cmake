@@ -165,6 +165,11 @@ endif()
 # zenity subprocess impl pending; stub returns nullopt to allow link.
 list(APPEND PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/linux/fs_picker.cpp")
+# §FRUC-HOSTHZ：兩倍補幀場次的顯示卡餘裕學習（Windows 與 Linux 共用實作，平台各自量使用率）
+list(APPEND PLATFORM_TARGET_FILES
+        "${CMAKE_SOURCE_DIR}/src/fruc_display_learn.cpp"
+        "${CMAKE_SOURCE_DIR}/src/platform/linux/gpu_load.cpp"
+        "${CMAKE_SOURCE_DIR}/src/platform/linux/gpu_load_logic.h")
 
 # VipleStream 2.0 §VR：macOS 仍走 stub。Linux（不是 FreeBSD）接上 VXR1 擷取與 CUDA NVENC。
 list(APPEND PLATFORM_TARGET_FILES

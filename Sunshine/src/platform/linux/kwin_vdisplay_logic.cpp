@@ -11,8 +11,6 @@
 
 #include <nlohmann/json.hpp>
 
-#include "src/fruc_display_rate.h"
-
 namespace kwin_vdisplay::logic {
 
   namespace {
@@ -463,18 +461,6 @@ namespace kwin_vdisplay::logic {
   bool matches_assumed_layout(const geometry_t &geo, int width, int height) {
     return geo.width == width && geo.height == height && geo.offset_x == 0 && geo.offset_y == 0 &&
            geo.env_width == width && geo.env_height == height;
-  }
-
-  double requested_hz(int framerate, int framerate_x100) {
-    if (framerate_x100 > 0) {
-      return framerate_x100 / 100.0;
-    }
-    return framerate > 0 ? static_cast<double>(framerate) : 60.0;
-  }
-
-  double display_hz(int framerate, int framerate_x100, bool server_assisted_fruc, bool triple) {
-    const double hz = requested_hz(framerate, framerate_x100);
-    return hz * fruc_display_rate::multiplier(hz, server_assisted_fruc, triple);
   }
 
 }  // namespace kwin_vdisplay::logic

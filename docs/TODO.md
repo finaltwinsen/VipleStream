@@ -82,7 +82,7 @@
   模擬：畫面延遲中位 0.56 → 0.17 秒。差：真主機用 netem slot（4 Mbps／150～300 ms、20 Mbps／200～400 ms）各跑一場，再用手機的 Wi-Fi 跑一場。
 - **瀏覽器自動選格式、Esc、滑鼠速度（2.1.225）** — 差：CachyOS 的 Firefox 真的串一場（要選到 H.264、補幀不被停、滑鼠跟本機一樣快、全螢幕按 Esc 送到主機）；
   Chrome 有硬解的機器走 WebRTC 用 AV1 跑一場、開補幀再跑一場。
-- **補幀場次主機螢幕開兩倍：Linux 主機** — Windows 已做（§FRUC-HOSTHZ），Linux 沒有量顯示卡使用率，兩倍場次仍維持一倍；NVIDIA 用 NVML、AMD 用 `gpu_busy_percent`。
+- **補幀場次主機螢幕開兩倍：Linux 主機** — 2.1.234 起跟 Windows 一樣記住每個遊戲的顯示卡餘裕（NVIDIA 用 NVML、AMD 用 `gpu_busy_percent`）。差：Linux 主機同一個遊戲串兩場，第二場 log 要有 `asking for twice` 且螢幕真的開兩倍；AMD 沒有機器可驗。
 - **Android「偏好低延遲」不補幀時螢幕亮不滿 120** — Pixel 9 用 SurfaceFlinger 統計數實際亮的張數：以前 89 張（app 自己顯示 118），2.1.218 加 §ANDROID-VSYNC-SPACE 後 98 張、平均多 2 ms。再往上要等超過一格。差：在穩定的 Wi-Fi 各跑一場；量「平衡」模式亮幾張、延遲多少，夠好就在說明裡建議 120 Hz 手機用它。
 - **小米平板** — 裝最新版串兩場：勾「延展」看留白；補幀第二場直接 60 fps；接實體鍵盤按組合鍵切統計。
 - **實體 Steam Controller** — 短按、震動、睡著時叫醒、不經接收器直連、接在 Android 上。

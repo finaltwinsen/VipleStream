@@ -13,6 +13,8 @@
 #include <string_view>
 #include <vector>
 
+#include "src/fruc_display_rate.h"
+
 namespace kwin_vdisplay::logic {
 
   /// 虛擬螢幕的固定名稱。KWin 依名稱記住它的設定（模式、位置），每種解析度用同一個名字，紀錄不會一直長。
@@ -135,14 +137,23 @@ namespace kwin_vdisplay::logic {
   bool matches_assumed_layout(const geometry_t &geo, int width, int height);
 
   /// 要求的更新率（client 的 framerateX100 優先）。
-  double requested_hz(int framerate, int framerate_x100);
+  inline double requested_hz(int framerate, int framerate_x100) {
+    if (framerate_x100 > 0) {
+      return framerate_x100 / 100.0;
+    }
+    return framerate > 0 ? static_cast<double>(framerate) : 60.0;
+  }
 
   /**
    * @brief §FPS-CHANGE-LINUX：建立虛擬螢幕用的更新率。
    * 主機協力補幀的場次中途會改幀率（三倍 40 ↔ 兩倍 60），虛擬螢幕的更新率改不了（重建要黑畫面好幾秒），
    * 擷取就被卡在開場的更新率。幀率低的協力補幀場次一開始就建成三倍，1/3 與 1/2 都整除得到。
-   * 倍數的規則在 src/fruc_display_rate.h。兩倍的場次 Windows 會看遊戲有沒有餘裕再開兩倍，Linux 還沒有量顯示卡，維持一倍。
+   * 倍數的規則在 src/fruc_display_rate.h。兩倍的場次看 has_headroom（來自 fruc_display_learn：這個遊戲
+   * 在一倍時顯示卡有沒有餘裕）決定要不要開兩倍；沒有或還不知道時維持一倍。
    */
-  double display_hz(int framerate, int framerate_x100, bool server_assisted_fruc, bool triple = false);
+  inline double display_hz(int framerate, int framerate_x100, bool server_assisted_fruc, bool triple = false, bool has_headroom = false) {
+    const double hz = requested_hz(framerate, framerate_x100);
+    return hz * fruc_display_rate::multiplier(hz, server_assisted_fruc, triple, has_headroom);
+  }
 
 }  // namespace kwin_vdisplay::logic

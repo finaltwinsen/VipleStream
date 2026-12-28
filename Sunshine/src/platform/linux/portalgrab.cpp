@@ -43,6 +43,7 @@
 #include "probe_identity.h"
 #ifdef SUNSHINE_BUILD_KWIN_VDISPLAY
   #include "kwin_vdisplay.h"
+  #include "src/fruc_display_learn.h"
 #endif
 #include "src/main.h"
 #include "src/platform/common.h"
@@ -1673,6 +1674,13 @@ namespace portal {
       vstart = std::chrono::steady_clock::now();
       return init(hwdevice_type, {}, config);
     }
+
+    /// §FRUC-HOSTHZ：這次背景建立是要求兩倍；完成後才核對是不是真的兩倍，成功才設 raised，失敗設 unavailable。
+    void set_learn_attempt(std::shared_ptr<fruc_display_learn::target_t> target, double wanted_hz, double fallback_hz) {
+      vlearn_target = std::move(target);
+      vlearn_wanted_hz = wanted_hz;
+      vlearn_fallback_hz = fallback_hz;
+    }
 #endif
 
     // §FPS-CHANGE-LINUX：編碼執行緒呼叫，擷取下一次排程就照新的間隔
@@ -2078,6 +2086,13 @@ namespace portal {
       while (true) {
         const auto st = vpending->wait_for(step);
         if (st == kwin_vdisplay::pending_t::state_e::failed) {
+          if (vlearn_target) {
+            const auto target = std::move(vlearn_target);
+            vlearn_target.reset();
+            BOOST_LOG(info) << "[VIPLE-FRUC-HOSTHZ] the virtual display did not open at twice the stream rate; using the stream rate"sv;
+            fruc_display_learn::unavailable(target);
+            return platf::capture_e::reinit;  // 重建時 target->raise 已是 false，改用一倍再建
+          }
           kwin_vdisplay::note_failure();
           return platf::capture_e::reinit;  // 重建 display 時 decide() 會退回原本的擷取
         }
@@ -2093,6 +2108,24 @@ namespace portal {
       kwin_vdisplay::session_info_t vi;
       vlease = vpending->take(vi);
       vinfo = vi;
+      if (vlearn_target) {
+        const auto target = std::move(vlearn_target);
+        vlearn_target.reset();
+        if (kwin_vdisplay::logic::refresh_matches(vi.hz, vlearn_wanted_hz)) {
+          target->raised = true;
+        } else {
+          BOOST_LOG(info) << "[VIPLE-FRUC-HOSTHZ] the virtual display came up at "sv << vi.hz << " Hz instead of "sv << vlearn_wanted_hz
+                          << " Hz; using the stream rate"sv;
+          fruc_display_learn::unavailable(target);
+          if (!kwin_vdisplay::logic::refresh_matches(vi.hz, vlearn_fallback_hz)) {
+            // 連一倍要求的更新率都不是：放掉，重建時 target->raise 已是 false，會照一倍再建一次
+            vlease->abandon();
+            vlease.reset();
+            vinfo.reset();
+            return platf::capture_e::reinit;
+          }
+        }
+      }
       const auto waited = ms_since(t0);
       vready_ms = ms_since(vstart);
       if (vi.width != width || vi.height != height || !kwin_vdisplay::logic::matches_assumed_layout(vi.geo, width, height)) {
@@ -2403,6 +2436,9 @@ namespace portal {
     std::shared_ptr<kwin_vdisplay::lease_t> vlease;
     std::optional<kwin_vdisplay::session_info_t> vinfo;
     std::shared_ptr<kwin_vdisplay::pending_t> vpending;  ///< §LINUX-VDISP-ASYNC：背景建立中（解構時 cancel）
+    std::shared_ptr<fruc_display_learn::target_t> vlearn_target;  ///< §FRUC-HOSTHZ：背景建立的兩倍要求；成功才設 raised
+    double vlearn_wanted_hz = 0.0;
+    double vlearn_fallback_hz = 0.0;
     std::chrono::steady_clock::time_point vstart {};  ///< 開始在背景建立（黑畫面從這裡算）
     std::int64_t vready_ms = 0;  ///< 從 vstart 到虛擬螢幕準備好
     bool vlog_first_frame = false;  ///< 等第一張畫面來印 [VIPLE-KWIN-MODE]
@@ -2466,7 +2502,12 @@ namespace platf {
     if (hwdevice_type != system && hwdevice_type != vaapi && hwdevice_type != cuda && hwdevice_type != vulkan) {
       return nullptr;
     }
-    const double hz = kwin_vdisplay::logic::display_hz(config.framerate, config.framerateX100, config.flatFrucSrv != 0, config.flatFrucTriple);
+    const auto learned = fruc_display_learn::current();
+    const bool learn_session = config.streamCapture && learned;
+    const bool want_raise = learned && learned->raise;
+    const double base_hz = kwin_vdisplay::logic::display_hz(config.framerate, config.framerateX100, config.flatFrucSrv != 0, config.flatFrucTriple);
+    double hz = kwin_vdisplay::logic::display_hz(config.framerate, config.framerateX100, config.flatFrucSrv != 0, config.flatFrucTriple, want_raise);
+    const bool raise_applied = learn_session && want_raise && hz > base_hz * 1.5;
     // capture = kms 之類的設定下 portal_display_names() 從沒被呼叫過，pw_init 也就沒做；
     // 沒有它 pw_thread_loop_new 回 NULL，pipewire_t 一建構就崩潰（實測 SIGSEGV）
     static std::once_flag pw_once;
@@ -2477,6 +2518,9 @@ namespace platf {
     // 只接上（探測）時不必背景：沒有就是沒有，立刻回 nullptr。
     const auto create_in_background = [&]() -> std::shared_ptr<display_t> {
       auto disp = std::make_shared<portal::portal_t>();
+      if (raise_applied) {
+        disp->set_learn_attempt(learned, hz, base_hz);
+      }
       if (disp->init_kwin_async(hwdevice_type, config, kwin_vdisplay::acquire_async(config.width, config.height, hz, allow_create))) {
         return nullptr;
       }
@@ -2487,6 +2531,28 @@ namespace platf {
     }
     kwin_vdisplay::session_info_t info;
     auto lease = kwin_vdisplay::acquire(config.width, config.height, hz, allow_create, info);
+    if (raise_applied) {
+      if (!lease) {
+        BOOST_LOG(info) << "[VIPLE-FRUC-HOSTHZ] the virtual display did not open at twice the stream rate; using the stream rate"sv;
+        fruc_display_learn::unavailable(learned);
+        hz = base_hz;
+        lease = kwin_vdisplay::acquire(config.width, config.height, hz, allow_create, info);
+      } else if (!kwin_vdisplay::logic::refresh_matches(info.hz, hz)) {
+        BOOST_LOG(info) << "[VIPLE-FRUC-HOSTHZ] the virtual display came up at "sv << info.hz << " Hz instead of "sv << hz
+                        << " Hz; using the stream rate"sv;
+        fruc_display_learn::unavailable(learned);
+        if (!kwin_vdisplay::logic::refresh_matches(info.hz, base_hz)) {
+          lease->abandon();
+          lease.reset();
+          hz = base_hz;
+          lease = kwin_vdisplay::acquire(config.width, config.height, hz, allow_create, info);
+        } else {
+          hz = base_hz;
+        }
+      } else {
+        learned->raised = true;
+      }
+    }
     if (!lease) {
       return nullptr;
     }

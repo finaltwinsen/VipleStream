@@ -33,10 +33,12 @@
 // platform-specific includes
 #ifdef _WIN32
   #include <display_device/windows/settings_manager.h>
-  #include "platform/windows/fruc_display_learn.h"
   #include <display_device/windows/win_api_layer.h>
   #include <display_device/windows/win_display_device.h>
   #include <windows.h>  // §H.4-SNAP：EnumDisplaySettingsW
+#endif
+#if defined(_WIN32) || defined(__linux__)
+  #include "fruc_display_learn.h"
 #endif
 
 namespace display_device {
@@ -896,8 +898,18 @@ namespace display_device {
 #endif
 
   void configure_display(const config::video_t &video_config, const rtsp_stream::launch_session_t &session) {
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__linux__)
     fruc_display_learn::clear();
+#endif
+#if defined(__linux__)
+    // §FRUC-HOSTHZ：Linux 的虛擬螢幕更新率在 kwin_virtual_display() 決定；開場前先在這裡依遊戲呼叫 begin()，
+    // 讓串流執行緒的載入監看看得到同一個目標，虛擬螢幕才不會自己重新猜一次。只學自動更新率、單一遊戲、
+    // 不是 VR 的兩倍補幀場次；其他場次剛才已經 clear()。
+    const bool automatic = video_config.dd.refresh_rate_option == config::video_t::dd_t::refresh_rate_option_e::automatic;
+    if (automatic && session.single_game && !session.vr &&
+        fruc_display_rate::multiplier(session.fps, session.flat_fruc_srv, session.flat_fruc_triple, true) == 2) {
+      (void) fruc_display_learn::begin(session.appid, session.width, session.height, session.fps, session.resumed);
+    }
 #endif
     const auto result {parse_configuration(video_config, session)};
     if (const auto *parsed_config {std::get_if<SingleDisplayConfiguration>(&result)}; parsed_config) {
