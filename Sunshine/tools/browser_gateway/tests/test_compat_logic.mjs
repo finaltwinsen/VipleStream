@@ -987,14 +987,27 @@ function makeCompatEnv(opts = {}) {
   root.id = 'app';
   env.root = root;
   const document = {
-    title: '', hidden: false, activeElement: null,
+    title: '', hidden: false, activeElement: null, _listeners: {},
     documentElement: makeElement('html'),
     body: makeElement('body'),
     getElementById(id) { return id === 'app' ? root : null; },
     createElement(tag) { return makeElement(tag); },
     createTextNode(text) { return makeText(text); },
-    addEventListener() {},
-    removeEventListener() {},
+    addEventListener(type, fn) { (document._listeners[type] = document._listeners[type] || []).push(fn); },
+    removeEventListener(type, fn) {
+      const list = document._listeners[type] || [];
+      const at = list.indexOf(fn);
+      if (at >= 0) list.splice(at, 1);
+    },
+    dispatchKey(keyCode, key) {
+      const ev = {
+        keyCode, key: key || '', prevented: false, stopped: false,
+        preventDefault() { ev.prevented = true; },
+        stopImmediatePropagation() { ev.stopped = true; },
+      };
+      for (const fn of (document._listeners.keydown || []).slice()) fn(ev);
+      return ev;
+    },
     querySelector(sel) { return queryAll(document.documentElement, sel)[0] || queryAll(document.body, sel)[0] || queryAll(root, sel)[0] || null; },
     querySelectorAll(sel) { return queryAll(document.documentElement, sel).concat(queryAll(document.body, sel), queryAll(root, sel)); },
   };
@@ -1703,6 +1716,117 @@ await testAsync('相容版全螢幕：選項被 Promise 拒絕時退回不帶選
   assert.equal(await rules.fullscreenRequest(el), 'ok');
   assert.equal(calls[0]?.keyboardLock, 'browser');
   assert.equal(calls[1], undefined);
+});
+
+const compatFilterEnv = () => {
+  const now = Math.floor(Date.now() / 1000);
+  const many = [
+    { id: 'a1', title: 'Recent Older', source: 'steam-auto', lastPlayed: now - 120, playtime: 5 },
+    { id: 'a2', title: 'Recent Newer', source: 'steam-auto', lastPlayed: now - 60, playtime: 5 },
+  ];
+  for (let i = 3; i <= 16; i++) many.push({ id: 'a' + i, title: 'Game ' + i, source: 'steam-auto', lastPlayed: 0, playtime: 0 });
+  const counts = { apps: 0 };
+  const env = makeCompatEnv({
+    mse: true, touch: true,
+    xhr(method, url) {
+      if (method === 'GET' && url === 'api/apps') {
+        counts.apps++;
+        return { status: 200, body: JSON.stringify(many) };
+      }
+      return undefined;
+    },
+  });
+  env.load();
+  return { env, counts };
+};
+
+test('相容版過濾列：12 個以上才出現，搜尋鈕按了才出現輸入框，組字中不套用、結束補套用一次', () => {
+  const { env, counts } = compatFilterEnv();
+  const empty = env.byClass('filter-empty')[0];
+  assert.equal(env.byClass('filters').length, 1);
+  assert.equal(env.byClass('poster').length, 16);
+  assert.deepEqual(env.byClass('filter-tab').map((b) => b.textContent), [env.text.filterAll, env.text.filterRecent, env.text.filterNew]);
+  assert.equal(env.document.activeElement, env.byClass('poster')[0], '開頁焦點仍在第一張海報');
+  const input = env.byClass('filter-input')[0];
+  assert.equal(input.hidden, true, '平常只顯示搜尋鈕');
+  env.byClass('filter-search-open')[0].click();
+  assert.equal(input.hidden, false);
+  assert.equal(env.document.activeElement, input, '按了搜尋才出現輸入框並取得焦點');
+  input.dispatchEvent({ type: 'compositionstart' });
+  input.value = 'zzz';
+  input.dispatchEvent({ type: 'input' });
+  env.advance(500);
+  assert.equal(env.byClass('poster').length, 16, '組字中不套用');
+  input.dispatchEvent({ type: 'compositionend' });
+  assert.equal(env.byClass('poster').length, 0, '組字結束立刻補套用一次');
+  assert.equal(empty.hidden, false);
+  assert.ok(empty.textContent.includes(env.text.filterNoMatch));
+  assert.equal(env.document.activeElement, input, '打字中沒有結果焦點留在輸入框');
+  let ev = env.document.dispatchKey(461, 'BrowserBack');
+  assert.equal(ev.prevented, true);
+  assert.equal(input.value, '');
+  assert.equal(env.byClass('poster').length, 16);
+  assert.equal(env.document.activeElement, input, '清掉搜尋字後焦點還在輸入框');
+  ev = env.document.dispatchKey(461, 'BrowserBack');
+  assert.equal(ev.prevented, false, '搜尋字空了就不再攔返回，第二次才離開頁面');
+  input.value = 'Game 1';
+  input.dispatchEvent({ type: 'input' });
+  env.advance(149);
+  assert.equal(env.byClass('poster').length, 16, '打字要停 150 ms 才套用');
+  env.advance(1);
+  assert.equal(env.byClass('poster').length, 7);
+  input.value = 'zzz';
+  input.dispatchEvent({ type: 'input' });
+  env.advance(150);
+  empty.querySelector('button').click();
+  assert.equal(input.value, '');
+  assert.equal(input.hidden, true);
+  assert.equal(env.byClass('poster').length, 16);
+  assert.equal(env.byClass('filter-tab')[0].getAttribute('aria-checked'), 'true');
+  assert.equal(counts.apps, 1, '切換分頁與打字都不重新抓清單');
+});
+
+test('相容版過濾列的方向鍵：最上列海報上到過濾列、下回海報、過濾列與上方按鈕走得通，輸入框上下離開左右留給游標', () => {
+  const { env } = compatFilterEnv();
+  const filter = env.byClass('filters')[0];
+  const inside = (el, box) => {
+    while (el) {
+      if (el === box) return true;
+      el = el.parentNode;
+    }
+    return false;
+  };
+  const posters = () => env.byClass('poster');
+  assert.equal(env.document.activeElement, posters()[0]);
+  assert.ok(env.document.dispatchKey(38, 'ArrowUp').prevented);
+  assert.ok(inside(env.document.activeElement, filter), '最上列海報按上要到過濾列');
+  assert.ok(env.document.dispatchKey(40, 'ArrowDown').prevented);
+  assert.equal(env.document.activeElement, posters()[0], '過濾列按下回海報');
+  env.document.dispatchKey(38, 'ArrowUp');
+  assert.ok(inside(env.document.activeElement, filter));
+  assert.ok(env.document.dispatchKey(38, 'ArrowUp').prevented);
+  const above = env.document.activeElement;
+  assert.ok(above && !inside(above, filter) && !posters().includes(above), '過濾列按上要到上方既有按鈕');
+  assert.ok(env.document.dispatchKey(40, 'ArrowDown').prevented);
+  assert.ok(inside(env.document.activeElement, filter), '上方按鈕按下回過濾列');
+  env.byClass('filter-search-open')[0].click();
+  const input = env.byClass('filter-input')[0];
+  assert.equal(env.document.activeElement, input);
+  assert.equal(env.document.dispatchKey(37, 'ArrowLeft').prevented, false, '左右鍵留給游標');
+  assert.equal(env.document.dispatchKey(39, 'ArrowRight').prevented, false);
+  assert.equal(env.document.activeElement, input);
+  assert.ok(env.document.dispatchKey(38, 'ArrowUp').prevented);
+  assert.ok(inside(env.document.activeElement, filter), '輸入框按上離開');
+  env.byClass('filter-search-open')[0].click();
+  assert.equal(env.document.activeElement, input);
+  assert.ok(env.document.dispatchKey(40, 'ArrowDown').prevented);
+  assert.ok(posters().includes(env.document.activeElement), '輸入框按下回海報');
+  env.byClass('filter-tab')[1].click();
+  assert.deepEqual(posters().map((p) => p.textContent), ['Recent Newer', 'Recent Older'], '最近玩過依時間新到舊');
+  assert.equal(env.document.activeElement.textContent, 'Recent Older', '原本選的海報還在就選它');
+  env.byClass('filter-tab')[2].click();
+  assert.equal(posters().length, 14);
+  assert.equal(env.document.activeElement.textContent, 'Game 3', '原本選的不在就選第一個');
 });
 
 console.log(`compat logic: ${done} tests passed`);

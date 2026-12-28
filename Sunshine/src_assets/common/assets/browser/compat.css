@@ -29,6 +29,18 @@ h1 { font-size: 34px; line-height: 1.2; }
 .seg { display: flex; padding: 4px; border-radius: 14px; background: var(--panel); }
 .seg button { min-width: 80px; min-height: 52px; padding: 0 16px; border-radius: 11px; background: transparent; }
 .seg button[aria-checked="true"] { background: var(--raise); font-weight: 700; }
+.filters { display: flex; flex-wrap: wrap; align-items: center; margin: 6px 0 12px; }
+.filter-tabs { display: flex; flex-wrap: wrap; padding: 4px; margin: 6px 12px 6px 0; border-radius: 14px; background: var(--panel); }
+.filter-tab { min-width: 80px; min-height: 52px; padding: 0 16px; margin: 2px; border-radius: 11px; background: transparent; color: var(--soft); font-weight: 600; }
+.filter-tab[aria-checked="true"] { background: var(--accent); color: #171f00; font-weight: 700; }
+.filter-tab:focus { outline: 4px solid var(--accent); outline-offset: 3px; }
+.filter-search-open { min-height: 52px; margin: 6px 12px 6px 0; padding: 0 18px; border-radius: 14px; background: var(--raise); font-weight: 600; }
+.filter-search { display: flex; align-items: center; margin: 6px 12px 6px 0; }
+.filter-search input { width: 280px; height: 52px; padding: 0 14px; border-radius: 14px; background: var(--panel); color: var(--text); }
+.filter-search .btn { min-height: 52px; margin-left: 8px; padding: 0 16px; }
+.filter-count { color: var(--soft); margin: 6px 12px 6px 0; }
+.filter-empty { text-align: center; padding: 40px 16px; }
+.filter-empty p { color: var(--soft); margin-bottom: 18px; }
 .grid { display: flex; flex-wrap: wrap; margin: 0 -10px; }
 .poster { width: 200px; margin: 10px; padding: 0; border-radius: 14px; background: var(--panel); overflow: hidden; text-align: left; }
 .art { display: block; height: 267px; background: #23281c; }

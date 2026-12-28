@@ -50,6 +50,7 @@
   var RTC_PROMOTE_TICKS = 2;
   var RTC_AWAY_MS = 1500; // 檢查隔了這麼久才跑一次＝剛才被瀏覽器暫停（切走分頁、關螢幕）
   var TICK_MS = 250;
+  var FILTER_DEBOUNCE_MS = 150; // 搜尋字停這麼久才套用（輸入法組字中不套）
   var TOUCH_DOT_MS = 200;
   var PLAY_WAIT_MS = 1500; // 呼叫 play() 後還是暫停就當自動播放被擋
   var MOUSE_AFTER_TOUCH_MS = 800; // 觸控後瀏覽器補送的模擬滑鼠事件忽略這麼久
@@ -74,6 +75,7 @@
   var raf = window.requestAnimationFrame ? function (f) { return window.requestAnimationFrame(f); } : function (f) { return setTimeout(f, 16); };
   var caf = window.cancelAnimationFrame ? function (id) { window.cancelAnimationFrame(id); } : function (id) { clearTimeout(id); };
   var clamp = function (v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; };
+  var appPage = null; // 清單頁的過濾狀態與節點；離開清單頁就清掉
 
   // 不依賴瀏覽器的小判斷，給單元測試直接呼叫（window.vipleCompatRules）
   function shouldJump(lag, keep) { return lag > keep + JUMP_EXTRA; }
@@ -305,6 +307,199 @@
   function tapStartText(text, en) {
     return pickText(text, en, 'tapStart');
   }
+
+  // ---- app 清單的過濾規則（與 app-filter.js 同一套，規則見 docs/specs/app_filter.md） ----
+  var FILTER_RECENT_MAX = 2592000; // 30 天（秒）
+  var FILTER_MIN_APPS = 12;
+  var FILTER_REMOVE = /['\u2018\u2019`\u00B4\u2122\u00AE\u00A9\u200B-\u200D\uFEFF]/g;
+  var FILTER_COMBINING = /[\u0300-\u036F]/g;
+  var FILTER_PUNCT = /[\x21-\x2F\x3A-\x40\x5B-\x60\x7B-\x7E\u00A1\u00B7\u00BF\u2010-\u2027\u2030-\u205E\u3001-\u3003\u3008-\u3011\u3014-\u301F\u30FB]/g;
+
+  function normalizeFilterText(input) {
+    var s = input === null || input === undefined ? '' : String(input);
+    s = s.replace(FILTER_REMOVE, '');
+    if (typeof s.normalize === 'function') s = s.normalize('NFKD'); // 舊瀏覽器沒有就跳過這一步
+    s = s.replace(FILTER_COMBINING, '');
+    s = s.toLowerCase().replace(/\u03C2/g, '\u03C3');
+    s = s.replace(FILTER_PUNCT, ' ');
+    return s.replace(/\s+/g, ' ').replace(/^\s+|\s+$/g, '');
+  }
+
+  function filterNum(value) {
+    var n = typeof value === 'number' ? value : typeof value === 'string' && value.replace(/\s/g, '') !== '' ? Number(value) : 0;
+    return isFinite(n) ? n : 0;
+  }
+
+  function filterField(app, key, upper) {
+    if (!app) return undefined;
+    return app[key] !== undefined && app[key] !== null ? app[key] : app[upper];
+  }
+
+  function filterText(value) {
+    return value === null || value === undefined ? '' : String(value);
+  }
+
+  function filterHidden(app) {
+    return !!(app && app.hidden);
+  }
+
+  function filterRunning(app) {
+    return !!(app && app.running);
+  }
+
+  function filterVrOne(value) {
+    return value === true || filterNum(value) === 1;
+  }
+
+  function filterKind(app) {
+    var kind = filterField(app, 'vrKind', 'VrKind');
+    if (kind === 'only' || kind === 'optional') return kind;
+    return filterVrOne(filterField(app, 'isVr', 'IsVr')) ? 'optional' : 'flat';
+  }
+
+  function filterLastPlayed(app) {
+    return filterNum(filterField(app, 'lastPlayed', 'LastPlayed'));
+  }
+
+  function filterPlaytime(app) {
+    return filterNum(filterField(app, 'playtime', 'Playtime'));
+  }
+
+  function filterSource(app) {
+    return filterText(filterField(app, 'source', 'Source'));
+  }
+
+  function filterHasPlayData(app) {
+    return filterLastPlayed(app) > 0 || filterPlaytime(app) > 0;
+  }
+
+  function filterIsRecent(app, now) {
+    var last = filterLastPlayed(app);
+    return last > 0 && now - last <= FILTER_RECENT_MAX;
+  }
+
+  function filterIsNew(app) {
+    return filterSource(app).replace(/^\s+|\s+$/g, '') !== '' && filterLastPlayed(app) === 0 && filterPlaytime(app) === 0;
+  }
+
+  function filterBaseMatchesTab(app, tab, now) {
+    if (tab === 'all' || !tab) return true;
+    if (tab === 'vr') {
+      var k = filterKind(app);
+      return k === 'only' || k === 'optional';
+    }
+    if (tab === 'flat') {
+      var kf = filterKind(app);
+      return kf === 'flat' || kf === 'optional';
+    }
+    if (tab === 'recent') return filterIsRecent(app, now);
+    if (tab === 'new') return filterIsNew(app);
+    return false;
+  }
+
+  function filterMatchesTab(app, tab, now) {
+    return filterRunning(app) || filterBaseMatchesTab(app, tab, now);
+  }
+
+  function filterMatchesQuery(query, name) {
+    var q = normalizeFilterText(query);
+    if (!q) return true;
+    var n = normalizeFilterText(name);
+    var compact = n.replace(/ /g, '');
+    var terms = q.split(' ');
+    for (var i = 0; i < terms.length; i++) {
+      var term = terms[i];
+      var hay = term.length >= 4 ? compact : n;
+      if (hay.indexOf(term) === -1) return false;
+    }
+    return true;
+  }
+
+  function filterMatchesSearch(app, query) {
+    return filterMatchesQuery(query, app ? app.title : '');
+  }
+
+  function filterOpts(opts) {
+    if (opts === undefined || opts === null) return {};
+    if (typeof opts === 'boolean') return { canVr: opts };
+    return opts;
+  }
+
+  function filterNow(opts) {
+    return typeof opts.now === 'number' ? opts.now : Math.floor((new Date()).getTime() / 1000);
+  }
+
+  function filterVisible(apps) {
+    var list = [];
+    if (!apps) return list;
+    for (var i = 0; i < apps.length; i++) if (!filterHidden(apps[i])) list.push(apps[i]);
+    return list;
+  }
+
+  function filterVisibleTabs(apps, options) {
+    var opts = filterOpts(options);
+    var now = filterNow(opts);
+    var list = filterVisible(apps);
+    var total = list.length;
+    var out = ['all'];
+    var i;
+    function count(tab) {
+      var n = 0;
+      for (var j = 0; j < list.length; j++) if (filterBaseMatchesTab(list[j], tab, now)) n++;
+      return n;
+    }
+    function add(tab) {
+      var n = count(tab);
+      if (n > 0 && n < total) out.push(tab);
+    }
+    if (opts.canVr) {
+      add('vr');
+      add('flat');
+    }
+    if (list.length) {
+      var play = false;
+      for (i = 0; i < list.length; i++) {
+        if (filterHasPlayData(list[i])) {
+          play = true;
+          break;
+        }
+      }
+      if (play) {
+        add('recent');
+        add('new');
+      }
+    }
+    return out;
+  }
+
+  function filterApps(apps, options) {
+    var opts = filterOpts(options);
+    var tab = opts.tab || 'all';
+    var query = opts.query || '';
+    var now = filterNow(opts);
+    var list = filterVisible(apps);
+    var out = [];
+    var i;
+    for (i = 0; i < list.length; i++) {
+      var app = list[i];
+      if (filterMatchesTab(app, tab, now) && filterMatchesQuery(query, app ? app.title : '')) out.push(app);
+    }
+    if (tab === 'recent') {
+      var indexed = [];
+      for (i = 0; i < out.length; i++) indexed.push({ app: out[i], at: i });
+      indexed.sort(function (x, y) {
+        var d = filterLastPlayed(y.app) - filterLastPlayed(x.app);
+        return d !== 0 ? d : x.at - y.at;
+      });
+      for (i = 0; i < indexed.length; i++) out[i] = indexed[i].app;
+    }
+    return out;
+  }
+
+  function filterBarVisible(visibleCount, alreadyShown) {
+    return !!alreadyShown || visibleCount >= FILTER_MIN_APPS;
+  }
+
   function fullscreenElement(doc) {
     return (doc && (doc.fullscreenElement || doc.mozFullScreenElement || doc.webkitFullscreenElement || doc.webkitCurrentFullScreenElement || doc.msFullscreenElement)) || null;
   }
@@ -495,7 +690,13 @@
 
   function t(key, vars) {
     var s = pickText(TEXT, EN, key);
-    if (vars) for (var k in vars) s = s.split('{' + k + '}').join(String(vars[k]));
+    if (vars) {
+      if (Object.prototype.toString.call(vars) === '[object Array]') {
+        for (var i = 0; i < vars.length; i++) s = s.split('%' + (i + 1)).join(String(vars[i]));
+      } else {
+        for (var k in vars) s = s.split('{' + k + '}').join(String(vars[k]));
+      }
+    }
     return s;
   }
 
@@ -582,6 +783,7 @@
   }
 
   function errorView(text, retry) {
+    appPage = null;
     show(h('main.center', null, [h('p', { role: 'alert' }, text), button(t('retry'), 'primary', retry || boot)]));
   }
 
@@ -644,6 +846,7 @@
   }
 
   function pairView(message) {
+    appPage = null;
     var err = h('p.error', { role: 'alert' }, message || '');
     var code = h('input.code', { type: 'tel', maxlength: '16', autocomplete: 'off', 'aria-label': t('pairSlots') });
     var go = button(t('pairGo'), 'primary', function () {
@@ -691,7 +894,208 @@
     return h('label.set', null, [h('span', null, label), box]);
   }
 
+  function hasClass(el, name) {
+    return !!(el && el.className && (' ' + el.className + ' ').indexOf(' ' + name + ' ') !== -1);
+  }
+  function insideNode(el, box) {
+    while (el) {
+      if (el === box) return true;
+      el = el.parentNode;
+    }
+    return false;
+  }
+  function setShown(el, shown) {
+    if (!el) return;
+    if (shown) {
+      el.hidden = false;
+      if (el.removeAttribute) el.removeAttribute('hidden');
+    } else {
+      el.hidden = true;
+      if (el.setAttribute) el.setAttribute('hidden', '');
+    }
+  }
+  function scrollToTop() {
+    if (typeof window.scrollTo === 'function') window.scrollTo(0, 0);
+    else {
+      if (document.documentElement) document.documentElement.scrollTop = 0;
+      if (document.body) document.body.scrollTop = 0;
+    }
+  }
+  function isHiddenEl(el) {
+    while (el && el.tagName) {
+      if (el.hidden === true || (el.getAttribute && el.getAttribute('hidden') !== null)) return true;
+      el = el.parentNode;
+    }
+    return false;
+  }
+  function focusables() {
+    var all = [].slice.call(root.querySelectorAll('button, a'));
+    var out = [];
+    for (var i = 0; i < all.length; i++) if (!isHiddenEl(all[i])) out.push(all[i]);
+    return out;
+  }
+
+  function focusPosterNode(page, node) {
+    if (!node) return;
+    var key = node.getAttribute ? node.getAttribute('data-app-id') : null;
+    if (key !== null && key !== undefined) page.state.selectedKey = key;
+    if (node.focus) node.focus();
+  }
+  function focusSelectedOrFirst(page) {
+    var key = page.state.selectedKey;
+    var node = key !== null && key !== undefined ? page.nodes[key] : null;
+    if (!node || !page.shownKeys || !page.shownKeys[key]) {
+      node = page.shownNodes && page.shownNodes.length ? page.shownNodes[0] : null;
+    }
+    if (node) focusPosterNode(page, node);
+    else if (page.emptyBtn && page.emptyBtn.focus) page.emptyBtn.focus();
+  }
+  function focusFilterControl(page) {
+    var target = null;
+    var i;
+    if (page.tabButtons) {
+      for (i = 0; i < page.tabButtons.length; i++) {
+        if (page.tabButtons[i].key === page.state.tab) { target = page.tabButtons[i].el; break; }
+      }
+      if (!target && page.tabButtons.length) target = page.tabButtons[0].el;
+    }
+    if (!target) target = page.searchBtn;
+    if (target && target.focus) target.focus();
+  }
+  function updatePageClear(page) {
+    if (!page || !page.clearBtn) return;
+    var text = page.state.raw.length > 0 || (page.input && page.input.value.length > 0);
+    setShown(page.clearBtn, !!text);
+  }
+  function applyFilterPage(page, reason) {
+    if (appPage !== page) return;
+    var state = page.state;
+    var shown = filterApps(page.apps, { tab: state.tab, query: state.query, now: page.now, canVr: false });
+    var shownKeys = {};
+    var shownNodes = [];
+    var i;
+    for (i = 0; i < shown.length; i++) {
+      var key = String(shown[i].id);
+      shownKeys[key] = true;
+      if (page.nodes[key]) shownNodes.push(page.nodes[key]);
+    }
+    var focused = document.activeElement;
+    var wasInput = focused === page.input;
+    var targetKey = null;
+    if (state.selectedKey !== null && state.selectedKey !== undefined && shownKeys[state.selectedKey]) targetKey = state.selectedKey;
+    else if (shown.length) targetKey = String(shown[0].id);
+    state.selectedKey = targetKey;
+    page.shownKeys = shownKeys;
+    page.shownNodes = shownNodes;
+    // 只搬同一批海報節點，不重抓封面
+    while (page.grid.firstChild) page.grid.removeChild(page.grid.firstChild);
+    for (var nk in page.nodes) {
+      if (Object.prototype.hasOwnProperty.call(page.nodes, nk)) setShown(page.nodes[nk], !!shownKeys[nk]);
+    }
+    for (i = 0; i < shownNodes.length; i++) page.grid.appendChild(shownNodes[i]);
+    setShown(page.grid, shown.length > 0);
+    if (page.empty) setShown(page.empty, shown.length === 0);
+    if (page.countEl) page.countEl.textContent = t('filterCount', [shown.length, page.visibleTotal]);
+    if (page.tabButtons) {
+      for (i = 0; i < page.tabButtons.length; i++) {
+        page.tabButtons[i].el.setAttribute('aria-checked', String(page.tabButtons[i].key === state.tab));
+      }
+    }
+    updatePageClear(page);
+    if (reason !== 'initial') scrollToTop();
+    if (reason === 'initial') return;
+    var targetNode = targetKey !== null && targetKey !== undefined ? page.nodes[targetKey] : null;
+    if (reason === 'search' || reason === 'compose') {
+      if (wasInput && page.input) page.input.focus();
+      else if (focused && focused.getAttribute) {
+        var fk = focused.getAttribute('data-app-id');
+        if (fk && shownKeys[fk] && page.nodes[fk] && focused !== document.body) page.nodes[fk].focus();
+      }
+    } else if (reason === 'clear') {
+      if (page.input) page.input.focus();
+    } else if (reason === 'esc' && wasInput && page.input) {
+      page.input.focus();
+    } else if (targetNode) {
+      focusPosterNode(page, targetNode);
+    } else if (shown.length === 0 && page.emptyBtn && page.emptyBtn.focus) {
+      page.emptyBtn.focus();
+    }
+  }
+  function clearFilterSearch(page, reason) {
+    if (!page) return;
+    if (page.queryTimer) { clearTimeout(page.queryTimer); page.queryTimer = 0; }
+    page.state.raw = '';
+    page.state.query = '';
+    if (page.input) page.input.value = '';
+    updatePageClear(page);
+    applyFilterPage(page, reason || 'esc');
+  }
+  function resetFilterPage(page) {
+    if (page.queryTimer) { clearTimeout(page.queryTimer); page.queryTimer = 0; }
+    page.state.tab = 'all';
+    page.state.raw = '';
+    page.state.query = '';
+    page.state.searchOpen = false;
+    if (page.input) {
+      page.input.value = '';
+      setShown(page.input, false);
+    }
+    if (page.searchBox) setShown(page.searchBox, false);
+    updatePageClear(page);
+    applyFilterPage(page, 'showall');
+  }
+  function openFilterSearch(page) {
+    page.state.searchOpen = true;
+    if (page.searchBox) setShown(page.searchBox, true);
+    if (page.input) {
+      setShown(page.input, true);
+      page.input.value = page.state.raw;
+      if (page.input.focus) page.input.focus();
+    }
+  }
+  function selectFilterTab(page, key) {
+    if (page.state.tab === key) return;
+    page.state.tab = key;
+    applyFilterPage(page, 'tab');
+  }
+  function focusableBeforeFilter(page) {
+    if (!page || !page.filterBar) return null;
+    var all = focusables();
+    var firstInside = -1;
+    var i;
+    for (i = 0; i < all.length; i++) {
+      if (insideNode(all[i], page.filterBar)) { firstInside = i; break; }
+    }
+    if (firstInside <= 0) return null;
+    for (i = firstInside - 1; i >= 0; i--) {
+      if (!all[i].disabled) return all[i];
+    }
+    return null;
+  }
+  function isBeforeFilter(page, node) {
+    if (!page || !page.filterBar || !node) return false;
+    var all = focusables();
+    var ia = all.indexOf(node);
+    var ib = -1;
+    for (var i = 0; i < all.length; i++) {
+      if (insideNode(all[i], page.filterBar)) { ib = i; break; }
+    }
+    return ia >= 0 && ib >= 0 && ia < ib;
+  }
+  function isTopRowPoster(node, page) {
+    if (!node || !node.getBoundingClientRect) return true;
+    var r = node.getBoundingClientRect();
+    var list = page.shownNodes || [];
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] === node) continue;
+      var o = list[i].getBoundingClientRect();
+      if (o.top < r.top - 2) return false;
+    }
+    return true;
+  }
+
   function appsView(message) {
+    appPage = null;
     loading();
     request('GET', 'api/me', null, function (s, body) {
       if (s === 401) { pairView(); return; }
@@ -703,14 +1107,97 @@
         var playable = playbackMode(mseType(), rtcVideoCanUse(window, document)) !== '';
         var name = (me.host && me.host.name) || t('appTitle');
         document.title = name + ' · ' + t('appTitle');
-        var apps = JSON.parse(list).map(function (a) {
-          var img = h('img', { alt: '', src: 'api/apps/' + encodeURIComponent(a.id) + '/art' });
-          img.onerror = function () { img.style.visibility = 'hidden'; };
-          return h('button.poster', { type: 'button', onclick: function () { play(a, false); } }, [h('span.art', null, img), h('span.name', null, a.title)]);
-        });
+        var apps = JSON.parse(list);
         // 遙控器那一頁要 2021 年以後的瀏覽器，更舊的不列
         var modern = !!Array.prototype.at;
-        show(h('main.apps', null, [
+        var page = {
+          apps: apps, nodes: {}, shownNodes: [], shownKeys: {}, tabButtons: [],
+          now: Math.floor((new Date()).getTime() / 1000),
+          state: { tab: 'all', query: '', raw: '', searchOpen: false, selectedKey: null, tabs: ['all'] },
+          composing: false, queryTimer: 0, visibleTotal: 0, filterShown: false,
+        };
+        var i;
+        for (i = 0; i < apps.length; i++) if (!filterHidden(apps[i])) page.visibleTotal++;
+        page.filterShown = filterBarVisible(page.visibleTotal, false);
+        // 瀏覽器不列純 VR 遊戲，所以只有全部、最近玩過、沒玩過
+        page.state.tabs = page.filterShown ? filterVisibleTabs(apps, { canVr: false, now: page.now }) : ['all'];
+        for (i = 0; i < apps.length; i++) {
+          (function (a) {
+            var key = String(a.id);
+            var img = h('img', { alt: '', src: 'api/apps/' + encodeURIComponent(a.id) + '/art' });
+            img.onerror = function () { img.style.visibility = 'hidden'; };
+            var node = h('button.poster', { type: 'button', onclick: function () { play(a, false); } }, [h('span.art', null, img), h('span.name', null, a.title)]);
+            node.setAttribute('data-app-id', key);
+            node.onfocus = function () { if (appPage === page) page.state.selectedKey = key; };
+            page.nodes[key] = node;
+          })(apps[i]);
+        }
+        var filterBar = null, tabsBox = null, searchBtn = null, searchBox = null, input = null, clearBtn = null, countEl = null;
+        var emptyBox = null, emptyBtn = null;
+        var tabLabelKeys = { all: 'filterAll', vr: 'filterVr', flat: 'filterFlat', recent: 'filterRecent', new: 'filterNew' };
+        if (apps.length > 0 && page.filterShown) {
+          tabsBox = h('div.filter-tabs', { role: 'radiogroup' });
+          for (i = 0; i < page.state.tabs.length; i++) {
+            (function (tab) {
+              var b = h('button.filter-tab', { type: 'button', role: 'radio', 'aria-checked': String(page.state.tab === tab), onclick: function () { selectFilterTab(page, tab); } }, t(tabLabelKeys[tab] || 'filterAll'));
+              page.tabButtons.push({ key: tab, el: b });
+              tabsBox.appendChild(b);
+            })(page.state.tabs[i]);
+          }
+          searchBtn = h('button.btn.filter-search-open', { type: 'button', onclick: function () { openFilterSearch(page); } }, t('filterSearch'));
+          input = h('input.filter-input', { type: 'text', 'data-filter': 'search', autocomplete: 'off', placeholder: t('filterSearch'), 'aria-label': t('filterSearch') });
+          input.value = '';
+          input.oninput = function (e) {
+            page.state.raw = input.value;
+            updatePageClear(page);
+            if (page.composing || (e && e.isComposing)) return;
+            if (page.queryTimer) clearTimeout(page.queryTimer);
+            page.queryTimer = setTimeout(function () {
+              page.queryTimer = 0;
+              if (appPage !== page) return;
+              if (page.state.query === page.state.raw) return;
+              page.state.query = page.state.raw;
+              applyFilterPage(page, 'search');
+            }, FILTER_DEBOUNCE_MS);
+          };
+          input.oncompositionstart = function () {
+            page.composing = true;
+            if (page.queryTimer) { clearTimeout(page.queryTimer); page.queryTimer = 0; }
+          };
+          input.oncompositionend = function () {
+            page.composing = false;
+            page.state.raw = input.value;
+            updatePageClear(page);
+            if (page.queryTimer) { clearTimeout(page.queryTimer); page.queryTimer = 0; }
+            if (appPage !== page) return;
+            if (page.state.query === page.state.raw) return;
+            page.state.query = page.state.raw;
+            applyFilterPage(page, 'search');
+          };
+          clearBtn = h('button.btn.filter-clear', { type: 'button', onclick: function () { clearFilterSearch(page, 'clear'); } }, t('filterClear'));
+          searchBox = h('div.filter-search', null, [input, clearBtn]);
+          countEl = h('span.filter-count', null, '');
+          filterBar = h('div.filters', null, [tabsBox, searchBtn, searchBox, countEl]);
+          setShown(searchBox, false);
+          setShown(input, false);
+          setShown(clearBtn, false);
+        }
+        var grid = h('div.grid');
+        if (apps.length > 0) {
+          emptyBtn = button(t('filterShowAll'), 'primary', function () { resetFilterPage(page); });
+          emptyBox = h('div.filter-empty', null, [h('p', null, t('filterNoMatch')), emptyBtn]);
+          setShown(emptyBox, false);
+        }
+        page.grid = grid;
+        page.empty = emptyBox;
+        page.emptyBtn = emptyBtn;
+        page.countEl = countEl;
+        page.input = input;
+        page.clearBtn = clearBtn;
+        page.searchBox = searchBox;
+        page.searchBtn = searchBtn;
+        page.filterBar = filterBar;
+        var mainKids = [
           h('header', null, [h('h1', null, name), h('nav', null, [
             modern ? h('a.btn', { href: 'remote.html' }, t('remote')) : null,
             button(t('logout'), '', function () {
@@ -729,10 +1216,20 @@
             choice(t('sFps'), 'fps', [[30, '30'], [60, '60']]),
             choice(t('sTouch'), 'touch', [['direct', t('sTouchDirect')], ['pad', t('sTouchPad')]]),
           ]),
-          apps.length ? h('div.grid', null, apps) : h('p', null, t('noApps')),
-        ]));
-        var first = root.querySelector('.poster');
-        if (first) first.focus(); // 電視只有遙控器：方向鍵與確認就能用
+        ];
+        if (apps.length === 0) mainKids.push(h('p', null, t('noApps')));
+        else {
+          if (filterBar) mainKids.push(filterBar);
+          mainKids.push(grid);
+          if (emptyBox) mainKids.push(emptyBox);
+        }
+        show(h('main.apps', null, mainKids));
+        if (apps.length > 0) {
+          appPage = page;
+          applyFilterPage(page, 'initial');
+          var first = root.querySelector('.poster');
+          if (first) focusPosterNode(page, first); // 電視只有遙控器：方向鍵與確認就能用
+        }
       });
     });
   }
@@ -752,6 +1249,50 @@
   document.addEventListener('keydown', function (e) {
     var code = e.keyCode;
     var active = document.activeElement;
+    var page = !stream && appPage ? appPage : null;
+    if (page) {
+      var isSearchInput = !!(active && active.tagName === 'INPUT' && active.getAttribute && active.getAttribute('data-filter') === 'search');
+      var hasQuery = page.state.raw.length > 0 || page.state.query.length > 0 || !!(page.input && page.input.value.length > 0);
+      if ((isBackKey(code, e.key) || code === 27 || e.key === 'Escape') && hasQuery) {
+        clearFilterSearch(page, 'esc');
+        e.preventDefault();
+        if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+        return;
+      }
+      if (isSearchInput) {
+        if (code === 38) { // 上：離開輸入框到過濾列
+          focusFilterControl(page);
+          e.preventDefault();
+          if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+          return;
+        }
+        if (code === 40) { // 下：離開輸入框回海報
+          focusSelectedOrFirst(page);
+          e.preventDefault();
+          if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+          return;
+        }
+        return; // 左右鍵留給游標
+      }
+      if (page.filterBar && insideNode(active, page.filterBar) && code === 40) {
+        focusSelectedOrFirst(page);
+        e.preventDefault();
+        if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+        return;
+      }
+      if (page.filterBar && active && hasClass(active, 'poster') && code === 38 && isTopRowPoster(active, page)) {
+        focusFilterControl(page);
+        e.preventDefault();
+        if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+        return;
+      }
+      if (page.filterBar && code === 40 && active && active !== document.body && !hasClass(active, 'poster') && !insideNode(active, page.filterBar) && isBeforeFilter(page, active)) {
+        focusFilterControl(page);
+        e.preventDefault();
+        if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+        return;
+      }
+    }
     if (active && active.tagName === 'INPUT') return;
     if (stream && stream.tools && insideTools(active, stream.tools)) {
       var buttons = [].slice.call(stream.tools.querySelectorAll('button'));
@@ -793,7 +1334,7 @@
       return;
     }
     if (!/^(37|38|39|40)$/.test(String(code))) return;
-    var list = [].slice.call(root.querySelectorAll('button, a'));
+    var list = focusables();
     var from = active && active !== document.body ? active.getBoundingClientRect() : null;
     if (!from) { if (list[0]) list[0].focus(); return; }
     var best = null;
@@ -810,7 +1351,11 @@
       if (along < 4 || (horizontal && across > from.height / 2)) return;
       if (along + across * 2 < score) { score = along + across * 2; best = el; }
     });
-    if (best) { best.focus(); e.preventDefault(); }
+    if (best) { best.focus(); e.preventDefault(); return; }
+    if (page && page.filterBar && code === 38 && insideNode(active, page.filterBar)) {
+      var prev = focusableBeforeFilter(page);
+      if (prev) { prev.focus(); e.preventDefault(); }
+    }
   });
 
   // ---- H.264 → MP4 片段 ----
@@ -3137,6 +3682,10 @@
     padDragStart: padDragStart, padClickButton: padClickButton, padClickOk: padClickOk, padSlopSkip: padSlopSkip,
     padGain: padGain, padWheelStep: padWheelStep,
     audioResumable: audioResumable,
+    normalize: normalizeFilterText, normalizeFilterText: normalizeFilterText, appKind: filterKind,
+    isHidden: filterHidden, hasPlayData: filterHasPlayData, matchesTab: filterMatchesTab, matchesQuery: filterMatchesQuery,
+    matchesSearch: filterMatchesSearch, visibleTabs: filterVisibleTabs, tabsFor: filterVisibleTabs, filterApps: filterApps,
+    filterBarVisible: filterBarVisible,
     isBackKey: isBackKey, playRefused: playRefused, pickText: pickText, tapStartText: tapStartText, parseStrings: parseStrings,
     fullscreenElement: fullscreenElement, fullscreenRequest: fullscreenRequest, fullscreenExit: fullscreenExit,
     pointerLockElement: pointerLockElement, pointerLockRequest: pointerLockRequest, pointerLockExit: pointerLockExit,
