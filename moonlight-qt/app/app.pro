@@ -430,6 +430,7 @@ HEADERS += \
     backend/logdrop_policy.h \
     backend/logdrop_exitmark.h \
     backend/logunavailable.h \
+    backend/logsummary.h \
     backend/logredactor.h \
     backend/boxartmanager.h \
     backend/richpresencemanager.h \

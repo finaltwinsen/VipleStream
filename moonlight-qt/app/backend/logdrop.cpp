@@ -4,6 +4,7 @@
 
 #include "cli/commandlineparser.h"
 #include "logredactor.h"
+#include "logsummary.h"
 #include "logunavailable.h"  // §LOGFIX-1215 LD-042
 #include "path.h"
 #include "sfenv.h"
@@ -560,209 +561,6 @@ QString logContentVersion(const QString& head, const QString& tail)
     }
     at = head.indexOf(tag);
     return at >= 0 ? versionAfter(head, at + tag.size()) : QString();
-}
-
-QString clippedToken(const QString& value, const QString& allowed, int max)
-{
-    QString out;
-    for (int i = 0; i < value.size() && out.size() < max; ++i) {
-        if (allowed.contains(value.at(i))) {
-            out.append(value.at(i));
-        }
-    }
-    return out;
-}
-
-// §LOGDROP-1127：`# summary:` 只用 log 裡固定格式的數字與代碼，不搬自由文字；欄位找不到就省略。
-// head 給開場的解析度／編碼／要求幀率，body 給最近的取樣；只有 body 的 fps 樣本會計入平均，
-// 兩段重疊時才不會把同一個樣本算兩次。
-static void scanSummary(const QString& text, bool countSamples,
-                        QString& res, QString& requestedFps, QString& codec, QString& audio, qint64& netReceived, qint64& netDropped,
-                        double& fpsSum, int& fpsCount, QString& srvCap)
-{
-    const QStringList lines = text.split(QLatin1Char('\n'));
-    for (const QString& line : lines) {
-        if (line.contains(QLatin1String("[VIPLE-SESSION]"))) {
-            const QString fpsMarker = QStringLiteral("fps=");
-            int p = line.indexOf(fpsMarker);
-            if (p >= 0) {
-                int e = p + fpsMarker.size();
-                while (e < line.size() && (line.at(e).isDigit() || line.at(e) == QLatin1Char('.'))) {
-                    ++e;
-                }
-                requestedFps = clippedToken(line.mid(p + fpsMarker.size(), e - p - fpsMarker.size()),
-                                            QStringLiteral("0123456789."), 8);
-            }
-            const QString codecMarker = QStringLiteral("codecs=0x");
-            p = line.indexOf(codecMarker);
-            if (p >= 0) {
-                int e = p + codecMarker.size();
-                while (e < line.size() && line.at(e).isLetterOrNumber()) {
-                    ++e;
-                }
-                bool ok = false;
-                const uint mask = line.mid(p + codecMarker.size(), e - p - codecMarker.size()).toUInt(&ok, 16);
-                if (ok) {
-                    // 遮罩定義與 MoonBridge.VIDEO_FORMAT_MASK_* 相同。
-                    if ((mask & 0x00F00000u) != 0) {
-                        codec = QStringLiteral("pyrowave");
-                    }
-                    else if ((mask & 0x000Fu) != 0) {
-                        codec = QStringLiteral("h264");
-                    }
-                    else if ((mask & 0x0F00u) != 0) {
-                        codec = QStringLiteral("h265");
-                    }
-                    else if ((mask & 0xF000u) != 0) {
-                        codec = QStringLiteral("av1");
-                    }
-                }
-            }
-        }
-        const QString resMarker = QStringLiteral("desktop resolution: ");
-        int p = line.indexOf(resMarker);
-        if (p >= 0) {
-            int e = p + resMarker.size();
-            int separators = 0;
-            while (e < line.size()) {
-                const QChar c = line.at(e);
-                if (c == QLatin1Char('x')) {
-                    if (separators >= 1) {
-                        break;
-                    }
-                    ++separators;
-                }
-                else if (!c.isDigit()) {
-                    break;
-                }
-                ++e;
-            }
-            res = clippedToken(line.mid(p + resMarker.size(), e - p - resMarker.size()),
-                               QStringLiteral("0123456789x"), 16);
-        }
-        if (countSamples && line.contains(QLatin1String("[VIPLE-2D-PERF]"))) {
-            const QString fpsMarker = QStringLiteral("fps=");
-            int q = line.indexOf(fpsMarker);
-            if (q >= 0) {
-                int e = q + fpsMarker.size();
-                while (e < line.size() && (line.at(e).isDigit() || line.at(e) == QLatin1Char('.'))) {
-                    ++e;
-                }
-                bool ok = false;
-                const double value = line.mid(q + fpsMarker.size(), e - q - fpsMarker.size()).toDouble(&ok);
-                if (ok && value > 0.0) {
-                    fpsSum += value;
-                    ++fpsCount;
-                }
-            }
-        }
-        const QString audioMarker = QStringLiteral("server audio status ");
-        p = line.indexOf(audioMarker);
-        if (p >= 0) {
-            p += audioMarker.size();
-            if (p < line.size()) {
-                const QChar status = line.at(p);
-                if (status == QLatin1Char('0') || status == QLatin1Char('2')) {
-                    audio = QStringLiteral("ok");
-                }
-                else if (status == QLatin1Char('1')) {
-                    audio = QStringLiteral("stalled");
-                }
-                else if (status == QLatin1Char('3')) {
-                    audio = QStringLiteral("none");
-                }
-            }
-        }
-        // §SRV-LIMIT（2026-12-13）：server 的擷取／編碼判定（common-c 收到 0x5511、判定變了才記的那一行）。
-        // 有過非正常的判定就留最後一個非正常的（content_slow＝主機上的新畫面不足、encode_slow／host_stall＝主機慢），
-        // 整場都正常才是 ok／ok_dup。匿名 log 的 SERVER_LIMITED 靠這個分開「遊戲本身慢」與「主機跟不上」。
-        const QString srvCapMarker = QStringLiteral("[VIPLE-SRV-CAP] verdict=");
-        p = line.indexOf(srvCapMarker);
-        if (p >= 0) {
-            int e = p + srvCapMarker.size();
-            while (e < line.size() && (line.at(e).isLower() || line.at(e) == QLatin1Char('_'))) {
-                ++e;
-            }
-            const QString verdict = clippedToken(line.mid(p + srvCapMarker.size(), e - p - srvCapMarker.size()),
-                                                 QStringLiteral("abcdefghijklmnopqrstuvwxyz_"), 16);
-            const auto isOk = [](const QString& v) {
-                return v == QLatin1String("ok") || v == QLatin1String("ok_dup") || v == QLatin1String("unknown");
-            };
-            if (!verdict.isEmpty() && (!isOk(verdict) || srvCap.isEmpty() || isOk(srvCap))) {
-                srvCap = verdict;
-            }
-        }
-        // 丟包率（2026-11-28 更正）：原本取 log 裡最後一個 `loss=N%`，那其實是 [VIPLE-MPQUIC] 路徑行的上行（client→host）
-        // 短視窗丟失比例（例：7 個裡掉 3 個＝42.9%），外部報告因此出現 loss=45.5% 但影像一格都沒掉。
-        // 改成影像的實際丟幀：[VIPLE-NET10] 每 10 秒的 received／networkDropped 累加。
-        if (countSamples && line.contains(QLatin1String("[VIPLE-NET10]"))) {
-            const auto field = [&line](const QString& key) -> qint64 {
-                const int at = line.indexOf(key);
-                if (at < 0) {
-                    return -1;
-                }
-                int e = at + key.size();
-                while (e < line.size() && line.at(e).isDigit()) {
-                    ++e;
-                }
-                bool ok = false;
-                const qint64 v = line.mid(at + key.size(), e - at - key.size()).toLongLong(&ok);
-                return ok ? v : -1;
-            };
-            const qint64 rx = field(QStringLiteral(" received="));
-            const qint64 drop = field(QStringLiteral(" networkDropped="));
-            if (rx >= 0 && drop >= 0) {
-                netReceived += rx;
-                netDropped += drop;
-            }
-        }
-    }
-}
-
-QString summarizeLog(const QString& head, const QString& body, bool sessionEnd)
-{
-    QString res;
-    QString requestedFps;
-    QString codec;
-    QString audio;
-    qint64 netReceived = 0;
-    qint64 netDropped = 0;
-    double fpsSum = 0.0;
-    int fpsCount = 0;
-    QString srvCap;
-    scanSummary(head, false, res, requestedFps, codec, audio, netReceived, netDropped, fpsSum, fpsCount, srvCap);
-    scanSummary(body, true, res, requestedFps, codec, audio, netReceived, netDropped, fpsSum, fpsCount, srvCap);
-
-    QStringList parts;
-    if (sessionEnd) {
-        // 串流結束一定有一場（client 端的 log 沒有 server 的 CLIENT CONNECTED 可以數）。
-        parts.append(QStringLiteral("sessions=1"));
-    }
-    if (!res.isEmpty()) {
-        QString value = QStringLiteral("res=") + res;
-        if (!requestedFps.isEmpty()) {
-            value += QLatin1Char('@') + requestedFps;
-        }
-        parts.append(value);
-    }
-    if (!codec.isEmpty()) {
-        parts.append(QStringLiteral("codec=") + codec);
-    }
-    if (fpsCount > 0) {
-        parts.append(QStringLiteral("avgFps=") + QString::number(fpsSum / fpsCount, 'f', 1));
-    }
-    if (netReceived + netDropped > 0) {
-        parts.append(QStringLiteral("loss=")
-                     + QString::number(100.0 * static_cast<double>(netDropped) / static_cast<double>(netReceived + netDropped), 'f', 2)
-                     + QLatin1Char('%'));
-    }
-    if (!audio.isEmpty()) {
-        parts.append(QStringLiteral("audio=") + audio);
-    }
-    if (!srvCap.isEmpty()) {
-        parts.append(QStringLiteral("srvCap=") + srvCap);
-    }
-    return parts.join(QLatin1Char(' '));
 }
 
 // §LOGDROP-1127：當機處理常式把 `.dmp` 檔名寫進 log（只有檔名、沒有使用者路徑）。下次上傳從上一輪的
@@ -1668,7 +1466,8 @@ public:
         }
         QString prefix;
         const QString head = readHead(path, kSummaryHeadBytes);
-        const QString summary = summarizeLog(head, text, m_Trigger == QLatin1String("session-end"));
+        const QString summary = QString::fromStdString(
+                LogSummary::summarize(head.toStdString(), text.toStdString(), m_Trigger == QLatin1String("session-end")));
         if (!summary.isEmpty()) {
             prefix += QStringLiteral("# summary: ") + summary + QLatin1Char('\n');
         }
