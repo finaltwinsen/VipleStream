@@ -55,6 +55,13 @@
   var FIT_DAY_MS = 86400000;
   var FIT_CLIMB_MS = 60000; // 這一場穩定這麼久，下一場開始才往上試一階
   var FIT_RETRY_DAYS = [0, 1, 7]; // 第幾次降階之後隔幾天才再往上試：第一次可能只是網路頓一下，下一場就試；再失敗才隔久
+  var PROBE_SKIP_MS = 300; // 4K60 量測：影片開始播後先略過這麼久，避開開場
+  var PROBE_MEASURE_MS = 1500; // 實際取樣長度
+  var PROBE_LIMIT_MS = 6000; // 下載＋播放＋取樣全程上限，逾時當作不可以
+  var PROBE_MIN_FPS = 55; // 留一點量測誤差；實際串流跟不上還會自己降
+  var PROBE_MAX_DROP = 5;
+  var PROBE_DAYS = 30;
+  var PROBE_KEY = 'viple.compat.probe4k';
   var HZ_MIN_SAMPLES = 20;
   var HZ_SAMPLES = 90;
   var DROP_WINDOW_FRAMES = 600; // 掉張比例最多看這麼多張
@@ -98,6 +105,9 @@
   var caf = window.cancelAnimationFrame ? function (id) { window.cancelAnimationFrame(id); } : function (id) { clearTimeout(id); };
   var clamp = function (v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; };
   var appPage = null; // 清單頁的過濾狀態與節點；離開清單頁就清掉
+  var probe4kAllowed = false; // 最近一次 4K60 解碼量測的結果；不知道當作不可以
+  var probeRun = null; // 進行中的量測（只有一個）
+  var queuedNotes = []; // 串流開始前產生的 note，開場時跟第一批一起送給閘道
 
   // 不依賴瀏覽器的小判斷，給單元測試直接呼叫（window.vipleCompatRules）
   /** 螢幕實際像素有 1080p 就預設要 1080p（電視可能因密度回報 960x540），只有 720p 的螢幕才預設 720p */
@@ -355,9 +365,33 @@
     if (h < 2160) return Math.min(maxH, 2160);
     return maxH;
   }
-  /** 4K 的 H.264 硬解只到 30 張：2160 一律壓成 30 張以下 */
-  function capFps(h, fps) {
-    if (typeof h === 'number' && h >= 2160 && typeof fps === 'number' && fps > 30) return 30;
+  /** 4K60 解碼量測的判定：解出至少 55 張／秒，掉張不超過 5% */
+  function probe4kVerdict(fps, drop) {
+    return typeof fps === 'number' && isFinite(fps) && typeof drop === 'number' && isFinite(drop)
+      && fps >= PROBE_MIN_FPS && drop >= 0 && drop <= PROBE_MAX_DROP;
+  }
+  /** 讀 localStorage 裡的量測紀錄：none＝沒有或壞掉、residual＝量到一半死過、valid＝還有效（30 天內） */
+  function probe4kStatus(raw, at) {
+    if (typeof raw !== 'string' || !raw) return { state: 'none', ok: false };
+    var rec;
+    try { rec = JSON.parse(raw); } catch (e) { return { state: 'none', ok: false }; }
+    if (!rec || typeof rec !== 'object') return { state: 'none', ok: false };
+    if (rec.state === 'measuring') return { state: 'residual', ok: false };
+    if (rec.state !== 'done') return { state: 'none', ok: false };
+    if (typeof rec.at !== 'number' || !isFinite(rec.at)) return { state: 'none', ok: false };
+    if (typeof at !== 'number' || !isFinite(at)) at = Date.now();
+    var age = at - rec.at;
+    if (age < 0 || age >= PROBE_DAYS * FIT_DAY_MS) return { state: 'expired', ok: false };
+    return { state: 'valid', ok: rec.ok === 1 || rec.ok === true };
+  }
+  /** 設定量測結果；所有 capFps 與階梯都看這個（不傳第三個參數時） */
+  function setProbe4kAllowed(ok) { probe4kAllowed = ok === true; }
+  /** 4K 的 H.264 硬解只到 30 張；量測過可以才給 60（最多 60） */
+  function capFps(h, fps, allowed) {
+    if (typeof h === 'number' && h >= 2160 && typeof fps === 'number' && fps > 30) {
+      var ok = arguments.length >= 3 ? allowed === true : probe4kAllowed;
+      return ok ? Math.min(fps, 60) : 30;
+    }
     return fps;
   }
   // 回復時先還原畫面大小，至少守住 30 張（不回到 1080p20／720p20），大小到頂才再往 60 張或螢幕上限升
@@ -365,7 +399,8 @@
     var f = Math.min(fps, maxFps);
     if (h >= 2160) {
       if (f < 30 && maxFps >= 30) f = 30;
-      return { h: h, fps: Math.min(f, 30) };
+      else if (f >= 30 && f < 60 && maxFps >= 60 && probe4kAllowed) f = 60;
+      return { h: h, fps: capFps(h, f) };
     }
     if (f < 30 && maxFps >= 30) {
       f = 30;
@@ -1099,6 +1134,277 @@
     return false;
   }
 
+  // ---- 4K60：用短片實際解一次，決定這一台能不能給 2160p60 ----
+
+  function probeNote(e) {
+    if (queuedNotes.length < 20) queuedNotes.push(e);
+  }
+  function probe4kSkip(reason, cb) {
+    probeNote('compat probe4k skip=' + reason);
+    if (typeof cb === 'function') cb({ ok: false, skip: reason });
+  }
+  function probe4kLoadRaw() {
+    try {
+      if (typeof localStorage === 'undefined' || !localStorage || typeof localStorage.getItem !== 'function') return { ok: false, raw: null };
+      return { ok: true, raw: localStorage.getItem(PROBE_KEY) };
+    } catch (e) {
+      return { ok: false, raw: null };
+    }
+  }
+  function probe4kSaveRaw(raw) {
+    try {
+      if (typeof localStorage === 'undefined' || !localStorage || typeof localStorage.setItem !== 'function') return false;
+      localStorage.setItem(PROBE_KEY, raw);
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+  function probe4kClearRaw() {
+    try {
+      if (typeof localStorage !== 'undefined' && localStorage && typeof localStorage.removeItem === 'function') localStorage.removeItem(PROBE_KEY);
+    } catch (e) { /* 清不掉就留著，下次當作上次量到一半 */ }
+  }
+  function probe4kSaveResult(ok, fps, drop, ms) {
+    var rec = {
+      state: 'done', ok: ok ? 1 : 0,
+      fps: Math.round(typeof fps === 'number' && isFinite(fps) ? fps : 0),
+      drop: Math.round((typeof drop === 'number' && isFinite(drop) ? drop : 100) * 10) / 10,
+      ms: Math.round(typeof ms === 'number' && isFinite(ms) ? ms : 0),
+      at: Date.now()
+    };
+    var saved = probe4kSaveRaw(JSON.stringify(rec));
+    setProbe4kAllowed(!!ok && saved);
+    return !!ok && saved;
+  }
+  function probe4kMarkFailed() {
+    probe4kSaveRaw(JSON.stringify({ state: 'done', ok: 0, fps: 0, drop: 100, ms: 0, at: Date.now() }));
+    setProbe4kAllowed(false);
+  }
+  /** 開頁時先讀上次結果（記號殘留留給 probe4k 處理，才會留下 skip 紀錄） */
+  function refreshProbe4k() {
+    var g = probe4kLoadRaw();
+    if (!g.ok) { setProbe4kAllowed(false); return; }
+    var st = probe4kStatus(g.raw, Date.now());
+    setProbe4kAllowed(st.state === 'valid' && st.ok);
+  }
+  function mseAccepts4k60() {
+    var MS = window.MediaSource;
+    if (!MS || typeof MS.isTypeSupported !== 'function') return false;
+    return codecsSupported(function (t) { return MS.isTypeSupported(t); }, ['avc1.640034']);
+  }
+  function probeQuality(v) {
+    if (!v || typeof v.getVideoPlaybackQuality !== 'function') return null;
+    try {
+      var q = v.getVideoPlaybackQuality();
+      if (!q || typeof q.totalVideoFrames !== 'number' || !isFinite(q.totalVideoFrames)) return null;
+      var drop = typeof q.droppedVideoFrames === 'number' && isFinite(q.droppedVideoFrames) ? q.droppedVideoFrames : 0;
+      return { total: q.totalVideoFrames, drop: drop };
+    } catch (e) {
+      return null;
+    }
+  }
+  function probeCleanup(run) {
+    clearTimeout(run.deadline);
+    clearTimeout(run.skipTimer);
+    clearTimeout(run.sampleTimer);
+    run.deadline = run.skipTimer = run.sampleTimer = 0;
+    if (run.xhr) {
+      var x = run.xhr;
+      run.xhr = null;
+      x.onload = x.onerror = x.ontimeout = x.onabort = null;
+      try { x.abort(); } catch (e) { /* 已經結束 */ }
+    }
+    var v = run.video;
+    if (v) {
+      if (v.removeEventListener) {
+        if (run.onPlaying) { try { v.removeEventListener('playing', run.onPlaying); } catch (e2) {} }
+        if (run.onVideoError) { try { v.removeEventListener('error', run.onVideoError); } catch (e3) {} }
+      }
+      try { v.onplaying = null; v.onerror = null; } catch (e4) {}
+      try { v.pause(); } catch (e5) {}
+      try { v.removeAttribute('src'); v.load(); } catch (e6) {}
+      if (v.parentNode && v.parentNode.removeChild) { try { v.parentNode.removeChild(v); } catch (e7) {} }
+      run.video = null;
+    }
+    if (run.url) {
+      try { URL.revokeObjectURL(run.url); } catch (e8) {}
+      run.url = null;
+    }
+  }
+  function probeDone(run, ok, fps, drop, ms) {
+    if (!run || run.done) return;
+    run.done = true;
+    if (probeRun === run) probeRun = null;
+    var played = !!run.video;
+    probeCleanup(run);
+    if (!played) {
+      // 短片沒抓到（網路慢或斷）不代表解不動：不記結果，下次再量
+      probe4kClearRaw();
+      setProbe4kAllowed(false);
+      probe4kSkip('download', run.cb);
+      return;
+    }
+    var good = probe4kSaveResult(!!ok, fps, drop, ms);
+    probeNote('compat probe4k ok=' + (good ? 1 : 0) + ' fps=' + Math.round(fps || 0)
+      + ' drop=' + Math.round(drop || 0) + ' ms=' + Math.round(ms || 0));
+    if (run.cb) run.cb({ ok: good, fps: fps, drop: drop, ms: ms });
+  }
+  function probeBeginSample(run) {
+    if (run.measureStarted || probeRun !== run) return;
+    run.measureStarted = true;
+    run.skipTimer = setTimeout(function () {
+      if (probeRun !== run) return;
+      var q0 = probeQuality(run.video);
+      if (!q0) { probeDone(run, false, 0, 100, now() - run.startAt); return; }
+      run.q0 = q0;
+      run.sampleAt = now();
+      run.sampleTimer = setTimeout(function () {
+        if (probeRun !== run) return;
+        var q1 = probeQuality(run.video);
+        if (!q1) { probeDone(run, false, 0, 100, now() - run.startAt); return; }
+        var frames = q1.total - run.q0.total;
+        var dropped = q1.drop - run.q0.drop;
+        var sampleMs = now() - run.sampleAt;
+        if (!(sampleMs > 0) || !(frames > 0) || dropped < 0) {
+          probeDone(run, false, 0, 100, now() - run.startAt);
+          return;
+        }
+        var fps = frames * 1000 / sampleMs;
+        var dropPct = Math.min(100, dropped * 100 / frames);
+        probeDone(run, probe4kVerdict(fps, dropPct), fps, dropPct, now() - run.startAt);
+      }, PROBE_MEASURE_MS);
+    }, PROBE_SKIP_MS);
+  }
+  function probeStartVideo(run, blob) {
+    try {
+      probe4kSaveRaw(JSON.stringify({ state: 'measuring', at: Date.now() }));
+      var v = document.createElement('video');
+      run.video = v;
+      v.muted = true;
+      v.defaultMuted = true;
+      try {
+        v.setAttribute('muted', '');
+        v.setAttribute('playsinline', '');
+        v.setAttribute('webkit-playsinline', '');
+      } catch (e0) {}
+      try {
+        v.style.width = '2px';
+        v.style.height = '2px';
+        v.style.opacity = '0.01';
+        v.style.position = 'fixed';
+        v.style.left = '0';
+        v.style.top = '0';
+        v.style.pointerEvents = 'none';
+      } catch (e1) {}
+      v.disableRemotePlayback = true;
+      var onPlaying = function () { if (probeRun === run) probeBeginSample(run); };
+      var onError = function () { if (probeRun === run) probeDone(run, false, 0, 100, now() - run.startAt); };
+      run.onPlaying = onPlaying;
+      run.onVideoError = onError;
+      if (v.addEventListener) {
+        v.addEventListener('playing', onPlaying);
+        v.addEventListener('error', onError);
+      }
+      v.onplaying = onPlaying;
+      v.onerror = onError;
+      run.url = URL.createObjectURL(blob);
+      var parent = document.body || document.documentElement;
+      if (parent && parent.appendChild) parent.appendChild(v);
+      v.src = run.url;
+      var p;
+      try { p = v.play(); } catch (e2) { probeDone(run, false, 0, 100, now() - run.startAt); return; }
+      if (p && typeof p.then === 'function') {
+        p.then(onPlaying, function () { if (probeRun === run) probeDone(run, false, 0, 100, now() - run.startAt); });
+      }
+    } catch (e3) {
+      probeDone(run, false, 0, 100, now() - run.startAt);
+    }
+  }
+  /**
+   * 4K60 解碼量測：只在選了 2160p60、MSE 收 avc1.640034、頁面看得見、沒在串流、30 天內沒有結果時做一次。
+   * 先寫「正在量」記號；量完換成結果，逾時／錯誤／localStorage 不能用都當作不可以。
+   */
+  function probe4k(cb) {
+    if (probeRun) { probe4kSkip('busy', cb); return false; }
+    if (stream) { probe4kSkip('stream', cb); return false; }
+    if (document.hidden) { probe4kSkip('hidden', cb); return false; }
+    if (!settings || settings.h !== 2160) { probe4kSkip('not4k', cb); return false; }
+    if (settings.fps !== 60) { probe4kSkip('not60', cb); return false; }
+    if (!mseAccepts4k60()) { probe4kSkip('codec', cb); return false; }
+    var stored = probe4kLoadRaw();
+    if (!stored.ok) { setProbe4kAllowed(false); probe4kSkip('storage', cb); return false; }
+    var st = probe4kStatus(stored.raw, Date.now());
+    if (st.state === 'residual') {
+      probe4kMarkFailed();
+      probe4kSkip('residual', cb);
+      return false;
+    }
+    if (st.state === 'valid') {
+      setProbe4kAllowed(st.ok);
+      probe4kSkip('recent', cb);
+      return false;
+    }
+    // 下載中關掉頁面不算當機：真的開始解碼才寫「正在量」
+    if (!probe4kSaveRaw(JSON.stringify({ state: 'loading', at: Date.now() }))) {
+      setProbe4kAllowed(false);
+      probe4kSkip('storage', cb);
+      return false;
+    }
+    setProbe4kAllowed(false);
+    var run = {
+      cb: typeof cb === 'function' ? cb : null, startAt: now(), deadline: 0, skipTimer: 0, sampleTimer: 0,
+      xhr: null, video: null, url: null, q0: null, sampleAt: 0, done: false, measureStarted: false,
+      onPlaying: null, onVideoError: null
+    };
+    probeRun = run;
+    run.deadline = setTimeout(function () {
+      if (probeRun !== run) return;
+      probeDone(run, false, 0, 100, now() - run.startAt);
+    }, PROBE_LIMIT_MS);
+    var xhr = new XMLHttpRequest();
+    run.xhr = xhr;
+    try {
+      xhr.open('GET', 'probe4k.mp4', true);
+      xhr.responseType = 'blob';
+    } catch (e4) {
+      probeDone(run, false, 0, 100, now() - run.startAt);
+      return false;
+    }
+    xhr.onload = function () {
+      if (probeRun !== run) return;
+      run.xhr = null;
+      if (!(xhr.status >= 200 && xhr.status < 300) || !xhr.response) {
+        probeDone(run, false, 0, 100, now() - run.startAt);
+        return;
+      }
+      probeStartVideo(run, xhr.response);
+    };
+    xhr.onerror = xhr.ontimeout = xhr.onabort = function () {
+      if (probeRun !== run) return;
+      run.xhr = null;
+      probeDone(run, false, 0, 100, now() - run.startAt);
+    };
+    try { xhr.send(); } catch (e5) {
+      run.xhr = null;
+      probeDone(run, false, 0, 100, now() - run.startAt);
+      return false;
+    }
+    return true;
+  }
+  /** 按下程式或改掉設定：取消量測，清掉記號，讓下次清單頁可以重新量 */
+  function cancelProbe4k() {
+    var run = probeRun;
+    if (!run) return false;
+    run.done = true;
+    probeRun = null;
+    probeCleanup(run);
+    probe4kClearRaw();
+    setProbe4kAllowed(false);
+    probe4kSkip('cancel', run.cb);
+    return true;
+  }
+
   function guessName() {
     var ua = navigator.userAgent;
     var os = /android/i.test(ua) ? 'Android' : /iphone|ipad/i.test(ua) ? 'iPhone' : /windows/i.test(ua) ? 'Windows'
@@ -1155,6 +1461,8 @@
             localStorage.removeItem(fitKey('ws'));
             localStorage.removeItem(fitKey('rtc'));
           } catch (e2) { /* 存不了就沒有記錄 */ }
+          if (probeRun && !(settings.h === 2160 && settings.fps === 60)) cancelProbe4k();
+          if (appPage && !stream) probe4k(function () {});
         }
       } }, o[1]);
       box.appendChild(b);
@@ -1500,6 +1808,7 @@
           applyFilterPage(page, 'initial');
           var first = root.querySelector('.poster');
           if (first) focusPosterNode(page, first); // 電視只有遙控器：方向鍵與確認就能用
+          probe4k(function () {});
         }
       });
     });
@@ -3143,6 +3452,8 @@
 
   function play(app, takeover) {
     if (stream) return;
+    // 量測還沒完就按程式：不等，直接以 30 張開始；先收掉量測用的解碼器再建串流
+    cancelProbe4k();
     var playAt = now();
     var startAt = 0;
     var videoAt = 0;
@@ -3227,7 +3538,8 @@
     var retry = 0;
     var pictureTimer = 0;
     var last = { dec: 0, drop: 0 };
-    var notes = [];
+    var notes = queuedNotes;
+    queuedNotes = [];
     var toolsTimer = 0;
     var toolsAway = false;
     var hz = screenHz(frameGaps);
@@ -3927,6 +4239,7 @@
       if (!next) { syncStallBottom(); return false; }
       var oldFps = streamFps;
       var oldH = streamH;
+      if (next.h === oldH && oldH >= 2160 && oldFps > 30 && next.fps <= 30) probe4kMarkFailed();
       if (next.h !== oldH) {
         streamH = next.h;
         streamW = Math.round(streamH * 16 / 9);
@@ -4359,7 +4672,7 @@
     raiseKeep: raiseKeep, keepMin: keepMin, keepMax: keepMax,
     raiseKeepFloor: raiseKeepFloor, relaxKeepFloor: relaxKeepFloor, firstFrameRescue: firstFrameRescue,
     fitReset: fitReset, nextFps: nextFps, nextFpsUp: nextFpsUp, nextHeightUp: nextHeightUp, climbLevel: climbLevel, lowerLevel: lowerLevel,
-    capFps: capFps,
+    capFps: capFps, probe4kVerdict: probe4kVerdict, probe4kStatus: probe4kStatus, setProbe4kAllowed: setProbe4kAllowed,
     fitKey: fitKey, fitValid: fitValid, parseFit: parseFit, pickFit: pickFit, makeFit: makeFit, fitFailed: fitFailed, planStart: planStart,
     screenHz: screenHz, fpsForScreen: fpsForScreen, nextHeight: nextHeight,
     mseSupported: mseSupported, mseProbe: mseProbe, mseSpsSupported: mseSpsSupported,
@@ -4383,6 +4696,11 @@
     fullscreenElement: fullscreenElement, fullscreenRequest: fullscreenRequest, fullscreenExit: fullscreenExit,
     pointerLockElement: pointerLockElement, pointerLockRequest: pointerLockRequest, pointerLockExit: pointerLockExit,
   };
+  refreshProbe4k();
+  if (window.addEventListener) window.addEventListener('pagehide', function () { cancelProbe4k(); });
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden && !stream && appPage && settings.h === 2160 && settings.fps === 60) probe4k(function () {});
+  });
   loading();
   loadText(boot);
 })();

@@ -1234,7 +1234,7 @@ function makeCompatEnv(opts = {}) {
   let nowMs = 1000;
   const timers = new Map();
   let timerId = 1;
-  const env = { alerts, sockets, mediaSources, sourceBuffers, rtcPeers, rtcCalls };
+  const env = { alerts, sockets, mediaSources, sourceBuffers, rtcPeers, rtcCalls, xhrs: [], objectUrls: [], revokedUrls: [] };
   const addTimer = (fn, ms, kind) => {
     const id = timerId++;
     const delay = Math.max(0, Number(ms) || 0);
@@ -1371,6 +1371,7 @@ function makeCompatEnv(opts = {}) {
       el.buffered = { length: 0, start() { return 0; }, end() { return 0; } };
       el.disableRemotePlayback = false;
       if (opts.videoStreamProp) el[opts.videoStreamProp] = null;
+      if (typeof opts.video === 'function') opts.video(el, env);
     }
     return el;
   };
@@ -1430,15 +1431,29 @@ function makeCompatEnv(opts = {}) {
     clearInterval(id) { timers.delete(id); },
     requestAnimationFrame() { return 0; },
     cancelAnimationFrame() {},
-    URL: { createObjectURL() { return 'blob:fake'; }, revokeObjectURL() {} },
+    URL: {
+      createObjectURL(blob) {
+        const u = 'blob:fake-' + (env.objectUrls.length + 1);
+        env.objectUrls.push(u);
+        return u;
+      },
+      revokeObjectURL(u) { env.revokedUrls.push(u); },
+    },
     XMLHttpRequest: function FakeXHR() {
-      this.readyState = 0; this.status = 0; this.responseText = ''; this.timeout = 0;
+      this.readyState = 0; this.status = 0; this.responseText = ''; this.response = null;
+      this.responseType = ''; this.timeout = 0; this.aborted = false;
+      env.xhrs.push(this);
     },
   };
   sandbox.XMLHttpRequest.prototype.open = function (method, url) { this.method = method; this.url = url; };
   sandbox.XMLHttpRequest.prototype.setRequestHeader = function (key, value) {
     this.headers = this.headers || {};
     this.headers[key] = value;
+  };
+  sandbox.XMLHttpRequest.prototype.abort = function () {
+    this.aborted = true;
+    this.readyState = 0;
+    if (typeof this.onabort === 'function') this.onabort({});
   };
   sandbox.XMLHttpRequest.prototype.send = function () {
     const custom = opts.xhr && opts.xhr(this.method, this.url);
@@ -1455,8 +1470,10 @@ function makeCompatEnv(opts = {}) {
     } else if (this.method === 'POST' && (this.url === 'api/pair' || this.url === 'api/logout')) {
       res = { status: 204, body: '' };
     } else res = { status: 404, body: '' };
+    if (res && res.pending) return;
     this.status = res.status;
-    this.responseText = res.body;
+    this.responseText = typeof res.body === 'string' ? res.body : '';
+    this.response = Object.prototype.hasOwnProperty.call(res, 'response') ? res.response : res.body;
     this.readyState = 4;
     if (this.onload) this.onload({});
   };
@@ -2697,6 +2714,382 @@ await testAsync('相容版聲音：AudioWorklet 載入失敗退回排程，先�
   assert.equal(sound.pending.length, 0);
   await Promise.resolve();
   assert.equal(fake.sources.length, 1, '載入前收到的四包要排出去');
+});
+
+const PROBE_KEY = 'viple.compat.probe4k';
+const probeMse = (t) => /avc1\.640034/i.test(t) || /avc1\.(4D402A|64002A|4D401F|42E01F|42E01E)/i.test(t);
+function makeProbeEnv(extra = {}) {
+  const probeLog = { xhr: 0 };
+  const env = makeCompatEnv({
+    mse: true, touch: true, mseAccept: probeMse,
+    video(el, e) {
+      let playAt = 0;
+      const origPlay = el.play;
+      el.play = function () { playAt = e.now(); return origPlay.call(el); };
+      if (!extra.keepQuality) {
+        el.getVideoPlaybackQuality = function () {
+          const elapsed = Math.max(0, e.now() - playAt);
+          const p = typeof extra.quality === 'function' ? extra.quality(elapsed) : (extra.quality || { fps: 60, drop: 0 });
+          return {
+            totalVideoFrames: Math.floor(elapsed * p.fps / 1000),
+            droppedVideoFrames: Math.floor(elapsed * (p.drop || 0) / 1000),
+          };
+        };
+      }
+      if (typeof extra.video === 'function') extra.video(el, e);
+    },
+    xhr(method, url) {
+      if (method === 'GET' && url === 'probe4k.mp4') {
+        probeLog.xhr++;
+        if (extra.probeXhr) return extra.probeXhr(probeLog);
+        if (extra.pending) return { pending: true };
+        if (extra.xhrStatus && extra.xhrStatus !== 200) return { status: extra.xhrStatus, body: '', response: null };
+        return { status: 200, body: '', response: { fakeBlob: true } };
+      }
+      if (typeof extra.xhr === 'function') return extra.xhr(method, url);
+      return undefined;
+    },
+  });
+  env.probeLog = probeLog;
+  return env;
+}
+function seedProbeSettings(env) {
+  env.sandbox.localStorage.setItem('viple.compat', JSON.stringify({ h: 2160, fps: 60 }));
+}
+function seedProbeRecord(env, rec) {
+  env.sandbox.localStorage.setItem(PROBE_KEY, JSON.stringify(rec));
+}
+function probeNotesFromNextStream(env) {
+  env.find('.poster')[0].click();
+  const ws = openStreamSocket(env);
+  return sentLogs(ws);
+}
+
+test('4K60 判定門檻（>=55 張/秒且 <=5% 掉張）與紀錄狀態', () => {
+  assert.equal(rules.probe4kVerdict(55, 5), true);
+  assert.equal(rules.probe4kVerdict(60, 0), true);
+  assert.equal(rules.probe4kVerdict(54.9, 0), false);
+  assert.equal(rules.probe4kVerdict(60, 5.01), false);
+  assert.equal(rules.probe4kVerdict(60, -0.1), false);
+  assert.equal(rules.probe4kVerdict(NaN, 0), false);
+  const now = 1700000000000;
+  const day = 86400000;
+  assert.deepEqual(plain(rules.probe4kStatus(null, now)), { state: 'none', ok: false });
+  assert.deepEqual(plain(rules.probe4kStatus('{bad', now)), { state: 'none', ok: false });
+  assert.deepEqual(plain(rules.probe4kStatus(JSON.stringify({ state: 'measuring', at: now }), now)), { state: 'residual', ok: false });
+  assert.deepEqual(plain(rules.probe4kStatus(JSON.stringify({ state: 'done', ok: 1, at: now - 1000 }), now)), { state: 'valid', ok: true });
+  assert.deepEqual(plain(rules.probe4kStatus(JSON.stringify({ state: 'done', ok: 0, at: now - 1000 }), now)), { state: 'valid', ok: false });
+  assert.equal(rules.probe4kStatus(JSON.stringify({ state: 'done', ok: 1, at: now - 30 * day }), now).state, 'expired');
+  assert.equal(rules.probe4kStatus(JSON.stringify({ state: 'done', ok: 1, at: now + 1 }), now).state, 'expired');
+});
+
+test('4K60 量測結果控制 capFps 與階梯，未量測或不可以時堅守 30 張', () => {
+  rules.setProbe4kAllowed(false);
+  try {
+    assert.equal(rules.capFps(2160, 60), 30);
+    assert.equal(rules.capFps(2160, 60, true), 60);
+    assert.equal(rules.capFps(2160, 60, false), 30);
+    assert.equal(rules.capFps(2160, 120, true), 60, '最多 60');
+    assert.equal(rules.capFps(2160, 30), 30);
+    assert.equal(rules.capFps(1080, 60), 60);
+    assert.equal(rules.capFps(1080, 60, false), 60);
+    assert.deepEqual(plain(rules.climbLevel(2160, 30, 2160, 60)), { h: 2160, fps: 30 });
+    assert.deepEqual(plain(rules.lowerLevel(2160, 60)), { h: 2160, fps: 30 });
+    assert.deepEqual(plain(rules.lowerLevel(2160, 30)), { h: 1080, fps: 60 }, '2160p30→1080p60');
+    const now = 1700000000000;
+    assert.deepEqual(plain(rules.planStart(2160, 60, 60, null, now)), { h: 2160, fps: 30 });
+    rules.setProbe4kAllowed(true);
+    assert.equal(rules.capFps(2160, 60), 60);
+    assert.deepEqual(plain(rules.climbLevel(2160, 30, 2160, 60)), { h: 2160, fps: 60 });
+    assert.deepEqual(plain(rules.climbLevel(2160, 30, 2160, 30)), { h: 2160, fps: 30 });
+    assert.deepEqual(plain(rules.planStart(2160, 60, 60, null, now)), { h: 2160, fps: 60 });
+    assert.deepEqual(plain(rules.makeFit(2160, 60, now, 0)), { h: 2160, fps: 60, at: now, since: now, climb: false, fails: 0, retryAt: 0 });
+    assert.equal(rules.parseFit(JSON.stringify({ h: 2160, fps: 60, at: now }), now).fps, 60);
+    assert.deepEqual(plain(rules.lowerLevel(2160, 60)), { h: 2160, fps: 30 });
+    assert.deepEqual(plain(rules.lowerLevel(2160, 30)), { h: 1080, fps: 60 });
+  } finally {
+    rules.setProbe4kAllowed(false);
+  }
+  assert.equal(rules.capFps(2160, 60), 30, '測試後還原');
+});
+
+test('4K60 量測成功：略過 300ms 量 1.5 秒、移除影片與釋放 blob URL，log 留到串流開始送出', () => {
+  const env = makeProbeEnv();
+  seedProbeSettings(env);
+  env.load();
+  assert.equal(env.probeLog.xhr, 1);
+  const body = env.sandbox.document.body;
+  assert.equal(body.children.length, 1, '量測用 video 要掛在頁面上');
+  const v = body.children[0];
+  assert.equal(v.tagName, 'VIDEO');
+  assert.equal(v.muted, true, '一定要 muted');
+  assert.notEqual(v.getAttribute('muted'), null);
+  assert.equal(v.style.width, '2px');
+  assert.equal(v.style.height, '2px');
+  assert.equal(v.style.opacity, '0.01');
+  assert.equal(JSON.parse(env.sandbox.localStorage.getItem(PROBE_KEY)).state, 'measuring', '開始前先寫正在量的記號');
+  assert.equal(env.objectUrls.length, 1);
+  env.advance(1799);
+  assert.equal(env.sandbox.localStorage.getItem(PROBE_KEY) && JSON.parse(env.sandbox.localStorage.getItem(PROBE_KEY)).state, 'measuring', '還沒量完');
+  env.advance(1);
+  assert.equal(body.children.length, 0, '量完立刻移除元素');
+  assert.deepEqual(env.revokedUrls, env.objectUrls, '釋放 blob URL');
+  const rec = JSON.parse(env.sandbox.localStorage.getItem(PROBE_KEY));
+  assert.equal(rec.state, 'done');
+  assert.equal(rec.ok, 1);
+  assert.equal(rec.fps, 60);
+  assert.equal(rec.drop, 0);
+  assert.equal(rec.ms, 1800);
+  const envRules = env.sandbox.vipleCompatRules;
+  assert.equal(envRules.capFps(2160, 60), 60);
+  env.find('.poster')[0].click();
+  const ws = openStreamSocket(env);
+  const start = ws.sent.map((s) => JSON.parse(s)).find((m) => m.t === 'start');
+  assert.equal(start.w, 3840);
+  assert.equal(start.h, 2160);
+  assert.equal(start.fps, 60, '量測可以才給 4K60');
+  const logs = sentLogs(ws);
+  assert.ok(logs.includes('compat probe4k ok=1 fps=60 drop=0 ms=1800'), logs.filter((e) => e.includes('probe4k')).join(' | '));
+});
+
+test('4K60 量測太慢或掉張太多都判不可以，不給 60 張', () => {
+  const slow = makeProbeEnv({ quality: { fps: 44, drop: 1 } });
+  seedProbeSettings(slow);
+  slow.load();
+  slow.advance(1800);
+  let rec = JSON.parse(slow.sandbox.localStorage.getItem(PROBE_KEY));
+  assert.equal(rec.state, 'done');
+  assert.equal(rec.ok, 0);
+  assert.equal(rec.fps, 44);
+  assert.equal(slow.sandbox.vipleCompatRules.capFps(2160, 60), 30);
+  const logs = probeNotesFromNextStream(slow);
+  assert.ok(logs.some((e) => /^compat probe4k ok=0 fps=44 /.test(e)), logs.filter((e) => e.includes('probe4k')).join(' | '));
+
+  const drops = makeProbeEnv({ quality: { fps: 60, drop: 4 } });
+  seedProbeSettings(drops);
+  drops.load();
+  drops.advance(1800);
+  rec = JSON.parse(drops.sandbox.localStorage.getItem(PROBE_KEY));
+  assert.equal(rec.ok, 0);
+  assert.ok(rec.drop > 3, `drop ${rec.drop}`);
+  assert.equal(drops.sandbox.vipleCompatRules.capFps(2160, 60), 30);
+});
+
+test('4K60 短片抓不到不記結果；量到一半死掉 30 天內不再試', () => {
+  const timeout = makeProbeEnv({ pending: true });
+  seedProbeSettings(timeout);
+  timeout.load();
+  assert.equal(JSON.parse(timeout.sandbox.localStorage.getItem(PROBE_KEY)).state, 'loading');
+  timeout.advance(5999);
+  assert.equal(JSON.parse(timeout.sandbox.localStorage.getItem(PROBE_KEY)).state, 'loading');
+  timeout.advance(1);
+  assert.equal(timeout.sandbox.localStorage.getItem(PROBE_KEY), null);
+  let rec;
+  let logs = probeNotesFromNextStream(timeout);
+  assert.ok(logs.includes('compat probe4k skip=download'), logs.filter((e) => e.includes('probe4k')).join(' | '));
+
+  const bad = makeProbeEnv({ xhrStatus: 404 });
+  seedProbeSettings(bad);
+  bad.load();
+  assert.equal(bad.sandbox.localStorage.getItem(PROBE_KEY), null);
+  assert.equal(bad.sandbox.vipleCompatRules.capFps(2160, 60), 30);
+  logs = probeNotesFromNextStream(bad);
+  assert.ok(logs.includes('compat probe4k skip=download'));
+
+  const residual = makeProbeEnv();
+  seedProbeSettings(residual);
+  seedProbeRecord(residual, { state: 'measuring', at: Date.now() });
+  residual.load();
+  assert.equal(residual.probeLog.xhr, 0, '記號殘留＝上次死掉，不再下載');
+  rec = JSON.parse(residual.sandbox.localStorage.getItem(PROBE_KEY));
+  assert.equal(rec.state, 'done');
+  assert.equal(rec.ok, 0);
+  assert.equal(residual.sandbox.document.body.children.length, 0);
+  assert.equal(residual.sandbox.vipleCompatRules.capFps(2160, 60), 30);
+  logs = probeNotesFromNextStream(residual);
+  assert.ok(logs.includes('compat probe4k skip=residual'), logs.filter((e) => e.includes('probe4k')).join(' | '));
+});
+
+test('4K60 結果 30 天內沿用不重抓，過期才重新量', () => {
+  const day = 86400000;
+  const freshOk = makeProbeEnv();
+  seedProbeSettings(freshOk);
+  seedProbeRecord(freshOk, { state: 'done', ok: 1, fps: 60, drop: 0, ms: 1800, at: Date.now() - 1000 });
+  freshOk.load();
+  assert.equal(freshOk.probeLog.xhr, 0);
+  assert.equal(freshOk.sandbox.vipleCompatRules.capFps(2160, 60), 60);
+  const logs = probeNotesFromNextStream(freshOk);
+  assert.ok(logs.includes('compat probe4k skip=recent'));
+  const ws = freshOk.sockets[0];
+  const start = ws.sent.map((s) => JSON.parse(s)).find((m) => m.t === 'start');
+  assert.equal(start.h, 2160);
+  assert.equal(start.fps, 60);
+
+  const freshNo = makeProbeEnv();
+  seedProbeSettings(freshNo);
+  seedProbeRecord(freshNo, { state: 'done', ok: 0, fps: 44, drop: 20, ms: 1800, at: Date.now() - day });
+  freshNo.load();
+  assert.equal(freshNo.probeLog.xhr, 0);
+  assert.equal(freshNo.sandbox.vipleCompatRules.capFps(2160, 60), 30);
+  freshNo.find('.poster')[0].click();
+  const wsNo = openStreamSocket(freshNo);
+  const startNo = wsNo.sent.map((s) => JSON.parse(s)).find((m) => m.t === 'start');
+  assert.equal(startNo.h, 2160);
+  assert.equal(startNo.fps, 30);
+
+  const expired = makeProbeEnv();
+  seedProbeSettings(expired);
+  seedProbeRecord(expired, { state: 'done', ok: 1, fps: 60, drop: 0, ms: 1800, at: Date.now() - 31 * day });
+  expired.load();
+  assert.equal(expired.probeLog.xhr, 1, '過期要重新量');
+  expired.advance(1800);
+  const rec = JSON.parse(expired.sandbox.localStorage.getItem(PROBE_KEY));
+  assert.equal(rec.state, 'done');
+  assert.equal(rec.ok, 1);
+  assert.ok(rec.at > Date.now() - 10000);
+});
+
+test('沒選 4K、沒選 60 或 MSE 不收 640034 就完全不量不下載；改設定才觸發', () => {
+  const not4k = makeProbeEnv();
+  not4k.load();
+  assert.equal(not4k.probeLog.xhr, 0);
+  assert.equal(not4k.sandbox.document.body.children.length, 0);
+  let logs = probeNotesFromNextStream(not4k);
+  assert.ok(logs.includes('compat probe4k skip=not4k'));
+
+  const not60 = makeProbeEnv();
+  not60.sandbox.localStorage.setItem('viple.compat', JSON.stringify({ h: 2160, fps: 30 }));
+  not60.load();
+  assert.equal(not60.probeLog.xhr, 0);
+  assert.equal(not60.sandbox.document.body.children.length, 0);
+  not60.find('.poster')[0].click();
+  const wsNot60 = openStreamSocket(not60);
+  const startNot60 = wsNot60.sent.map((s) => JSON.parse(s)).find((m) => m.t === 'start');
+  assert.equal(startNot60.h, 2160);
+  assert.equal(startNot60.fps, 30);
+  assert.ok(sentLogs(wsNot60).includes('compat probe4k skip=not60'));
+
+  const noCodec = makeCompatEnv({ mse: true, touch: true });
+  noCodec.sandbox.localStorage.setItem('viple.compat', JSON.stringify({ h: 2160, fps: 60 }));
+  noCodec.load();
+  assert.ok(!noCodec.xhrs.some((x) => x.url === 'probe4k.mp4'), 'MSE 不收就別抓短片');
+  assert.equal(noCodec.document.body.children.length, 0);
+  assert.equal(noCodec.sandbox.vipleCompatRules.capFps(2160, 60), 30);
+
+  const click = makeProbeEnv();
+  click.load();
+  assert.equal(click.probeLog.xhr, 0);
+  const buttons = click.find('.seg button');
+  buttons.find((b) => b.textContent === '4K').click();
+  assert.equal(click.probeLog.xhr, 1, '選了 4K 且 60 張才開始量');
+  assert.equal(click.sandbox.document.body.children.length, 1);
+  buttons.find((b) => b.textContent === '30').click();
+  assert.equal(click.sandbox.document.body.children.length, 0, '改回 30 張要取消量測');
+  assert.equal(click.sandbox.localStorage.getItem(PROBE_KEY), null, '取消不要留下正在量的記號');
+  assert.equal(click.probeLog.xhr, 1, '沒選 60 就不再下載');
+});
+
+test('量測中按下程式：立刻用 30 張開始、取消量測並先清掉解碼器與記號', () => {
+  const env = makeProbeEnv();
+  seedProbeSettings(env);
+  env.load();
+  env.advance(600);
+  assert.equal(env.sandbox.document.body.children.length, 1);
+  env.find('.poster')[0].click();
+  assert.equal(env.sandbox.document.body.children.length, 0, '開始串流前要移除量測影片');
+  assert.deepEqual(env.revokedUrls, env.objectUrls, '釋放量測用的 blob URL');
+  assert.equal(env.sandbox.localStorage.getItem(PROBE_KEY), null, '取消不是當掉，清掉記號');
+  const ws = openStreamSocket(env);
+  const start = ws.sent.map((s) => JSON.parse(s)).find((m) => m.t === 'start');
+  assert.equal(start.h, 2160);
+  assert.equal(start.fps, 30, '沒量完不可以等，先用 30 張');
+  assert.ok(sentLogs(ws).includes('compat probe4k skip=cancel'));
+  env.advance(3000);
+  assert.equal(env.sandbox.localStorage.getItem(PROBE_KEY), null, '取消後計時器不可以再寫結果');
+  assert.ok(!sentLogs(ws).some((e) => /^compat probe4k ok=/.test(e)), '取消後不可以回報結果');
+
+  const pending = makeProbeEnv({ pending: true });
+  seedProbeSettings(pending);
+  pending.load();
+  const xhr = pending.xhrs.find((x) => x.url === 'probe4k.mp4');
+  assert.ok(xhr);
+  pending.find('.poster')[0].click();
+  assert.equal(xhr.aborted, true, '下載中的 XHR 要中止');
+  assert.equal(pending.sandbox.localStorage.getItem(PROBE_KEY), null);
+  const ws2 = openStreamSocket(pending);
+  const start2 = ws2.sent.map((s) => JSON.parse(s)).find((m) => m.t === 'start');
+  assert.equal(start2.fps, 30);
+});
+
+test('localStorage 不能用就不量、當不可以', () => {
+  const env = makeProbeEnv();
+  seedProbeSettings(env);
+  const store = env.sandbox.localStorage;
+  const origGet = store.getItem.bind(store);
+  store.getItem = function (k) {
+    if (k === 'viple.compat') return origGet(k);
+    throw new Error('denied');
+  };
+  store.setItem = function () { throw new Error('denied'); };
+  env.load();
+  assert.equal(env.probeLog.xhr, 0, '讀不到就不下載');
+  assert.equal(env.sandbox.document.body.children.length, 0);
+  assert.equal(env.sandbox.vipleCompatRules.capFps(2160, 60), 30);
+  const logs = probeNotesFromNextStream(env);
+  assert.ok(logs.includes('compat probe4k skip=storage'));
+
+  const writeFail = makeProbeEnv();
+  seedProbeSettings(writeFail);
+  const store2 = writeFail.sandbox.localStorage;
+  store2.setItem = function () { throw new Error('denied'); };
+  writeFail.load();
+  assert.equal(writeFail.probeLog.xhr, 0, '寫不了記號就不量');
+  assert.equal(writeFail.sandbox.vipleCompatRules.capFps(2160, 60), 30);
+});
+
+test('實際 4K60 串流跟不上降到 2160p30：沿用 fit 記錄並把量測結果改成不可以', () => {
+  const env = makeProbeEnv();
+  seedProbeSettings(env);
+  seedProbeRecord(env, { state: 'done', ok: 1, fps: 60, drop: 0, ms: 1800, at: Date.now() - 1000 });
+  env.load();
+  env.find('.poster')[0].click();
+  const ws = env.sockets[0];
+  ws.readyState = 1;
+  ws.onopen();
+  ws.onmessage({ data: JSON.stringify({ t: 'video', w: 3840, h: 2160, fps: 60, codec: 'avc1.4d402a' }) });
+  ws.onmessage({ data: makeVideoPacket(0, 0, true) });
+  const video = env.find('video')[0];
+  const compat = env.sandbox.vipleCompat;
+  let quality = { totalVideoFrames: 200, droppedVideoFrames: 0 };
+  video.getVideoPlaybackQuality = () => quality;
+  video.videoWidth = 3840;
+  video.videoHeight = 2160;
+  video.readyState = 4;
+  compat.decoder = undefined;
+  compat.rtc.attached = false;
+  compat.player.started = true;
+  const starts = () => ws.sent.map((s) => { try { return JSON.parse(s); } catch (e) { return {}; } }).filter((m) => m.t === 'start');
+  assert.equal(starts()[0].h, 2160);
+  assert.equal(starts()[0].fps, 60);
+  const tick = () => { ws.onmessage({ data: '{"t":"x"}' }); env.advance(250); };
+  const play = (ms) => {
+    for (let k = 0; k < ms / 250; k++) {
+      quality = { totalVideoFrames: quality.totalVideoFrames + 15, droppedVideoFrames: quality.droppedVideoFrames + 6 };
+      tick();
+    }
+  };
+  play(7000);
+  play(5000);
+  assert.equal(starts().length, 2, '要降一階');
+  assert.equal(starts()[1].h, 2160);
+  assert.equal(starts()[1].fps, 30);
+  const rec = JSON.parse(env.sandbox.localStorage.getItem(PROBE_KEY));
+  assert.equal(rec.state, 'done');
+  assert.equal(rec.ok, 0, '量測結果改成不可以');
+  assert.equal(env.sandbox.vipleCompatRules.capFps(2160, 60), 30, '之後 30 天內不給 4K60');
+  const fit = JSON.parse(env.sandbox.localStorage.getItem('viple.compat.fit.ws'));
+  assert.equal(fit.h, 2160);
+  assert.equal(fit.fps, 30, '沿用現有 fit 記錄');
 });
 
 console.log(`compat logic: ${done} tests passed`);
