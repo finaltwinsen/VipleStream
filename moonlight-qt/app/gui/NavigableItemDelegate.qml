@@ -22,7 +22,8 @@ ItemDelegate {
         grid.moveCurrentIndexUp()
 
         // If we've reached the top of the grid, move focus to the toolbar
-        if (grid.currentItem === this) {
+        // （用滑鼠進頁面時，第一格拿著焦點但格線沒有選取，這時也要到得了過濾列）
+        if (grid.currentItem === this || (filterBar && grid.currentIndex < 0)) {
             if (!filterBar || !filterBar.visible || !filterBar.focusCurrentTab()) {
                 nextItemInFocusChain(false).forceActiveFocus(Qt.TabFocus)
             }

@@ -464,9 +464,9 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
             onBackInvokedCallback = new OnBackInvokedCallback() {
                 @Override
                 public void onBackInvoked() {
-                    // 只有有搜尋字時才註冊，所以這裡先清搜尋字；清完會解註冊，下一次返回才離開頁面。
-                    if (hasSearchText()) {
-                        clearSearchAndApply();
+                    // 只有搜尋開著時才註冊；關掉後會解註冊，下一次返回才離開頁面。
+                    if (isSearchOpen()) {
+                        closeSearch();
                     }
                 }
             };
@@ -713,6 +713,7 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
         }
         appFilterSearchButton.setVisibility(View.VISIBLE);
         boolean expanded = narrowSearchExpanded;
+        refreshBackDispatchState();
         appFilterTabsScroll.setVisibility(expanded ? View.GONE : View.VISIBLE);
         appFilterSearchInput.setVisibility(expanded ? View.VISIBLE : View.GONE);
         if (expanded) {
@@ -743,7 +744,15 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
         boolean showEmpty = barVisible && !allApps.isEmpty() && appGridAdapter != null
                 && appGridAdapter.getCount() == 0 && appGridAdapter.isFilterActive();
         if (appFilterEmpty != null) {
+            boolean hadFocus = !showEmpty && isViewInside(getCurrentFocus(), appFilterEmpty);
             appFilterEmpty.setVisibility(showEmpty ? View.VISIBLE : View.GONE);
+            if (hadFocus) {
+                // 焦點所在的按鈕要收掉，不接手的話系統會把焦點丟給最上面的帳號選單
+                AbsListView grid = findViewById(R.id.fragmentView);
+                if (grid != null) {
+                    grid.requestFocus();
+                }
+            }
         }
         if (showEmpty) {
             AbsListView grid = findViewById(R.id.fragmentView);
@@ -881,6 +890,20 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
         applyUserFilter(filterTab, "");
     }
 
+    /** 直式手機展開了搜尋框（就算還沒打字），或是已經有搜尋字 */
+    private boolean isSearchOpen() {
+        return hasSearchText() || (narrowSearchExpanded && !isWideFilterLayout());
+    }
+
+    private void closeSearch() {
+        if (!isWideFilterLayout()) {
+            // 直式：收起搜尋框，分頁才會回來
+            closeNarrowSearchAndClear();
+            return;
+        }
+        clearSearchAndApply();
+    }
+
     private void closeNarrowSearchAndClear() {
         cancelPendingSearchApply();
         setSearchTextSilently("");
@@ -913,7 +936,7 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || onBackInvokedCallback == null) {
             return;
         }
-        boolean wantRegistered = hasSearchText();
+        boolean wantRegistered = isSearchOpen();
         if (wantRegistered && !backCallbackRegistered) {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                     OnBackInvokedDispatcher.PRIORITY_DEFAULT, onBackInvokedCallback);
@@ -1552,9 +1575,9 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
 
     @Override
     public void onBackPressed() {
-        // Android 13 以上走 OnBackInvokedCallback；舊版回到這裡，有搜尋字先清掉，再按才離開
-        if (hasSearchText()) {
-            clearSearchAndApply();
+        // Android 13 以上走 OnBackInvokedCallback；舊版回到這裡，先關搜尋，再按才離開
+        if (isSearchOpen()) {
+            closeSearch();
             return;
         }
         super.onBackPressed();
@@ -1564,9 +1587,9 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
     public boolean dispatchKeyEvent(KeyEvent event) {
         int action = event.getAction();
         int keyCode = event.getKeyCode();
-        // 沒有搜尋字時不接，照系統原本的處理（Esc 會變成返回）
-        if (action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_ESCAPE && hasSearchText()) {
-            clearSearchAndApply();
+        // 搜尋沒開時不接，照系統原本的處理（Esc 會變成返回）
+        if (action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_ESCAPE && isSearchOpen()) {
+            closeSearch();
             return true;
         }
 

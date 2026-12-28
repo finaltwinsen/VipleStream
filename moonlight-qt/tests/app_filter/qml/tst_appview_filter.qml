@@ -180,6 +180,20 @@ Item {
             tryVerify(function() { return view.currentItem && view.currentItem.activeFocus }, 1000)
         }
 
+        function test_upWithNothingSelected() {
+            // 用滑鼠點進來的狀態：剛開頁、沒有選取任何一格
+            stackView.clear(StackView.Immediate)
+            view = stackView.push(appViewComponent, {"computerIndex": 0, "objectName": "Host"}, StackView.Immediate)
+            tryCompare(view, "activated", true, 2000)
+            compare(view.currentIndex, -1)
+            view.forceActiveFocus()
+            keyClick(Qt.Key_Up)
+            verify(view.filterBarHasFocus(), "Up reaches the tabs when no app is selected")
+            keyClick(Qt.Key_Down)
+            compare(view.currentIndex, 0)
+            tryVerify(function() { return view.currentItem && view.currentItem.activeFocus }, 1000)
+        }
+
         function tileTop() { return view.currentItem.mapToItem(view, 0, 0).y }
         function press(key, n) { for (var i = 0; i < n; i++) { keyClick(key); wait(250) } }
 

@@ -448,6 +448,11 @@ CenteredGridView {
     Keys.onBackPressed: function(event) {
         event.accepted = appGrid.clearSearchIfAny()
     }
+    // 用滑鼠進來時沒有選取任何遊戲，按上原本沒有反應；有選取時由那一格自己處理
+    Keys.onUpPressed: function(event) {
+        event.accepted = currentIndex < 0 && appFilterBar.visible && !filterBarHasFocus()
+                && appFilterBar.focusCurrentTab()
+    }
 
     // LB／RB 切分頁（守門在 stepTabFromGamepad 裡）
     Connections {
