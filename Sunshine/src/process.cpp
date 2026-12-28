@@ -6,7 +6,13 @@
 
 // standard includes
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdlib>
 #include <filesystem>
+#include <format>
+#include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <thread>
@@ -38,6 +44,7 @@
   #include "src/platform/linux/portable.h"
 #endif
 #if defined(__linux__)
+  #include "src/platform/linux/vr_linux_game.h"  // §VR-LINUX-STEAM：找 Steam 執行檔、啟動、找行程
   #include "src/platform/linux/vr_linux_steam.h"  // §VR-LINUX-STEAM
 #endif
 #include "vr/vr_netbench.h"
@@ -372,6 +379,8 @@ namespace proc {
     return result;
   }
 
+#endif  // _WIN32
+
   // §STEAM-RELAUNCH：正在關閉的 Steam 遊戲（見 steam_relaunch.h）。故意不解構：關閉流程與看門狗都是 detached 執行緒，
   // 行程結束、靜態物件解構的時候可能還在用。
   static steam_closing_t &steam_closing() {
@@ -393,7 +402,6 @@ namespace proc {
       return 0;
     }
   }
-#endif  // _WIN32
 
   bool steam_game_closing(const std::string &steam_app_id) {
 #ifdef _WIN32
@@ -406,6 +414,44 @@ namespace proc {
     return false;
 #endif
   }
+
+#if defined(__linux__)
+  namespace {
+    // §VR-LINUX-STEAM：這一場啟動前就在跑的遊戲行程（使用者自己開的那一份）。看門狗在呼叫 launch_steam_url() 前記下，
+    // quit_steam_game() 在自己的執行緒跑之前先複製出來；兩邊都經過這把鎖，detached 執行緒不讀 _app。
+    struct linux_steam_before_t {
+      bool recorded = false;
+      uint32_t app_id = 0;
+      std::vector<platf::linux_vr::game_proc_t> procs;
+    };
+    std::mutex g_linux_steam_before_mtx;
+    linux_steam_before_t g_linux_steam_before;
+
+    bool record_linux_steam_before(uint32_t app_id, uint64_t my_gen, const std::atomic<uint64_t> &gen_counter,
+      std::vector<platf::linux_vr::game_proc_t> procs) {
+      std::lock_guard lk(g_linux_steam_before_mtx);
+      if (gen_counter.load() != my_gen) {
+        return false;  // 已經被新的啟動或結束取代，不要蓋掉新的紀錄
+      }
+      g_linux_steam_before = {true, app_id, std::move(procs)};
+      return true;
+    }
+
+    bool copy_linux_steam_before(uint32_t app_id, std::vector<platf::linux_vr::game_proc_t> *out) {
+      std::lock_guard lk(g_linux_steam_before_mtx);
+      if (!g_linux_steam_before.recorded || g_linux_steam_before.app_id != app_id) {
+        return false;
+      }
+      *out = g_linux_steam_before.procs;
+      return true;
+    }
+
+    void clear_linux_steam_before() {
+      std::lock_guard lk(g_linux_steam_before_mtx);
+      g_linux_steam_before = {};
+    }
+  }  // namespace
+#endif
 
   // VipleStream H Phase 2.4: when the Steam game we launched exits,
   // tear down the streaming session instead of falling back to the
@@ -696,6 +742,130 @@ namespace proc {
         display_device::revert_configuration();
       }).detach();
     }).detach();
+#elif defined(__linux__)
+    (void) launch_later;  // Linux：execute() 不自己跑 steam://，啟動一律由這條看門狗執行緒等完、記好、再呼叫 launch_steam_url()
+    const uint64_t my_gen = ++_steam_watchdog_gen;
+    const std::string url = _app.cmd;  // execute() 持有 _state_mutex 時呼叫這裡，先複製
+    std::thread([this, app_id, my_gen, url]() {
+      using clock = std::chrono::steady_clock;
+      const auto k_poll_interval = std::chrono::seconds(1);  // 每秒掃一次 /proc（比 Windows 的 250 ms 省）
+      constexpr int k_gone_checks = 3;
+      const auto k_prev_close_wait = std::chrono::seconds(20);
+      const auto k_start_timeout = std::chrono::minutes(5);
+      const auto watch_t0 = clock::now();
+      const auto start_deadline = watch_t0 + k_start_timeout;
+
+      BOOST_LOG(info) << "[VIPLE-LIN-STEAM] app=" << app_id << " watchdog started, waiting for game to launch";
+
+      // 同一款上一次的關閉還在收尾（剛結束又啟動）：等它關完再送啟動，最多等 20 秒（同 §STEAM-RELAUNCH）。
+      bool waited_prev = false;
+      const auto close_wait_t0 = clock::now();
+      while (_steam_watchdog_gen.load() == my_gen &&
+             steam_closing().closing(app_id, clock::now()) &&
+             clock::now() - close_wait_t0 < k_prev_close_wait) {
+        waited_prev = true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+      }
+      if (_steam_watchdog_gen.load() != my_gen) {
+        BOOST_LOG(info) << "[VIPLE-LIN-STEAM] app=" << app_id << " watchdog superseded before launch, bailing";
+        return;
+      }
+      if (waited_prev) {
+        BOOST_LOG(info) << "[VIPLE-LIN-STEAM] app=" << app_id << " previous run was still closing; waited "
+                        << std::chrono::duration_cast<std::chrono::milliseconds>(clock::now() - close_wait_t0).count()
+                        << " ms before launch";
+      }
+
+      // 先記下啟動前就在跑的行程（使用者自己開的那一份）：quit_steam_game() 靠這個決定要不要結束遊戲。
+      const auto before = platf::linux_vr::find_game_processes(app_id);
+      if (!record_linux_steam_before(app_id, my_gen, _steam_watchdog_gen, before)) {
+        BOOST_LOG(info) << "[VIPLE-LIN-STEAM] app=" << app_id << " watchdog superseded before launch, bailing";
+        return;
+      }
+      if (!before.empty()) {
+        BOOST_LOG(info) << "[VIPLE-LIN-STEAM] app=" << app_id << " already running before launch: "
+                        << platf::linux_vr::describe_procs(before);
+      }
+
+      const auto steam_exe = platf::linux_vr::find_in_path("steam", std::getenv("PATH"));
+      platf::linux_vr::launch_result_t lr;
+      if (steam_exe.empty()) {
+        lr.ok = false;
+        lr.how = "none";
+        lr.detail = "steam executable not found in PATH";
+      } else {
+        lr = platf::linux_vr::launch_steam_url(steam_exe, url);
+      }
+      if (_steam_watchdog_gen.load() != my_gen) {
+        BOOST_LOG(info) << "[VIPLE-LIN-STEAM] app=" << app_id << " watchdog superseded during launch, bailing";
+        return;
+      }
+
+      auto end_session = [this, app_id, my_gen](const char *why) {
+        // 照 Windows 看門狗的收場：另開一條 detached 執行緒拿狀態鎖、確認世代、proc.terminate()、還原顯示設定；
+        // 不呼叫 rtsp_stream::terminate_sessions()，讓 controlBroadcast 送出正常的結束封包。
+        std::thread([this, app_id, my_gen, why]() {
+          std::lock_guard<std::recursive_mutex> state_lk(_state_mutex);
+          if (_steam_watchdog_gen.load() != my_gen) {
+            BOOST_LOG(info) << "[VIPLE-LIN-STEAM] app=" << app_id
+                            << " a newer launch took over while ending the stream - leaving it alone";
+            return;
+          }
+          const int was_running = proc.running();
+          if (was_running > 0) {
+            proc.terminate();
+          }
+          display_device::revert_configuration();
+          BOOST_LOG(info) << "[VIPLE-LIN-STEAM] app=" << app_id << " session ended (" << why
+                          << "), running_before=" << was_running;
+        }).detach();
+      };
+
+      if (!lr.ok) {
+        BOOST_LOG(warning) << "[VIPLE-LIN-STEAM] app=" << app_id << " launch failed how=" << lr.how
+                           << " detail=" << lr.detail << "; ending the session";
+        end_session("launch failed");
+        return;
+      }
+      BOOST_LOG(info) << "[VIPLE-LIN-STEAM] app=" << app_id << " launched how=" << lr.how << " detail=" << lr.detail;
+
+      bool game_seen = false;
+      int gone_checks = 0;
+      while (_steam_watchdog_gen.load() == my_gen) {
+        const auto procs = platf::linux_vr::find_game_processes(app_id);
+        bool has_body = false;
+        for (const auto &p : procs) {
+          if (!p.supervisor) {
+            has_body = true;
+            break;
+          }
+        }
+        if (!game_seen) {
+          if (has_body) {
+            game_seen = true;
+            gone_checks = 0;
+            BOOST_LOG(info) << "[VIPLE-LIN-STEAM] app=" << app_id << " game processes appeared: "
+                            << platf::linux_vr::describe_procs(procs);
+          } else if (clock::now() >= start_deadline) {
+            BOOST_LOG(warning) << "[VIPLE-LIN-STEAM] app=" << app_id
+                               << " game never appeared in 5 min; giving up watching (stream stays up)";
+            return;
+          }
+        } else if (has_body) {
+          gone_checks = 0;
+        } else if (++gone_checks >= k_gone_checks) {
+          BOOST_LOG(info) << "[VIPLE-LIN-STEAM] app=" << app_id << " game exited (" << k_gone_checks
+                          << " checks without the game process); ending stream";
+          break;
+        }
+        std::this_thread::sleep_for(k_poll_interval);
+      }
+      if (_steam_watchdog_gen.load() != my_gen) {
+        BOOST_LOG(info) << "[VIPLE-LIN-STEAM] app=" << app_id << " watchdog superseded, bailing";
+        return;
+      }
+      end_session("game exited");
+    }).detach();
 #else
     (void) app_id;
     (void) launch_later;
@@ -910,6 +1080,11 @@ namespace proc {
     // §STEAM-QUIT-EARLY：這一場的啟動要求還沒送出。下面直接跑啟動指令的馬上登記；延後的與 PCVR 的由看門狗登記
     steam_launches().clear();
 #endif
+#if defined(__linux__)
+    // §VR-LINUX-STEAM：Linux 的 Steam 遊戲不經 platf::run_command 跑 steam:// 網址，交給看門狗執行緒呼叫
+    // launch_steam_url()（最多會擋約 5 秒，不可以在 HTTPS 這條執行緒上跑）。
+    const bool linux_steam_url = _app.source == "steam" && _app.cmd.starts_with("steam://");
+#endif
 
     if (_app.cmd.empty()) {
       BOOST_LOG(info) << "Executing [Desktop]"sv;
@@ -917,7 +1092,14 @@ namespace proc {
     } else if (launch_later) {
       BOOST_LOG(info) << "[VIPLE-STEAM-RELAUNCH] "sv << _app.name << ": the previous run is still closing - the game starts once it is gone"sv;
       placebo = true;
-    } else {
+    }
+#if defined(__linux__)
+    else if (linux_steam_url) {
+      BOOST_LOG(info) << "[VIPLE-LIN-STEAM] app="sv << _app.steam_app_id << " launch handed to the watchdog"sv;
+      placebo = true;
+    }
+#endif
+    else {
 #ifdef _WIN32
       if (_app.source == "steam") {
         ::vr::platform::close_steam_husk({});  // §STEAM-HUSK：平常只讀一次登錄；真的是空殼才在這裡停幾秒
@@ -978,6 +1160,22 @@ namespace proc {
         BOOST_LOG(warning) << "Bad steam_app_id ["sv << _app.steam_app_id
                            << "]: "sv << e.what()
                            << " — game-exit watchdog disabled for this launch"sv;
+      }
+    }
+#elif defined(__linux__)
+    // §VR-LINUX-STEAM：一般 Steam 遊戲才走這裡的看門狗（啟動、等遊戲出現、遊戲結束收場）；VR 遊戲由編排器負責。
+    if (linux_steam_url) {
+      try {
+        uint32_t aid = static_cast<uint32_t>(std::stoul(_app.steam_app_id));
+        if (aid > 0) {
+          start_steam_watchdog_(aid, false);
+        } else {
+          BOOST_LOG(warning) << "[VIPLE-LIN-STEAM] app="sv << _app.steam_app_id
+                             << " is not a valid Steam app id; the launch is not started"sv;
+        }
+      } catch (const std::exception &e) {
+        BOOST_LOG(warning) << "[VIPLE-LIN-STEAM] bad steam_app_id ["sv << _app.steam_app_id
+                           << "]: "sv << e.what() << " - game launch and watchdog disabled for this launch"sv;
       }
     }
 #endif
@@ -1057,6 +1255,9 @@ namespace proc {
     // watchdog before tearing down the app — otherwise the watchdog
     // would race with us and call terminate() again.
     stop_steam_watchdog_();
+#if defined(__linux__)
+    clear_linux_steam_before();  // §VR-LINUX-STEAM：這一場的「啟動前行程」紀錄到這裡為止
+#endif
     terminate_process_group(_process, _process_group, _app.exit_timeout);
     _process = boost::process::v1::child();
     _process_group = boost::process::v1::group();
@@ -1213,6 +1414,22 @@ namespace proc {
       std::vector<uint32_t> out;
       for (const auto pid : pids_under_dir(dir)) {
         out.push_back(pid);
+      }
+      return out;
+    };
+#elif defined(__linux__)
+    const auto snap = app_snap_();  // §REVIEW-1213 M15：取副本，不直接讀 _app
+    if (snap.app_id <= 0 || snap.source != "steam" || snap.steam_app_id.empty()) {
+      return {};
+    }
+    const uint32_t steam_id = parse_steam_app_id(snap.steam_app_id);
+    if (steam_id == 0) {
+      return {};
+    }
+    return [steam_id]() {
+      std::vector<uint32_t> out;
+      for (const auto &p : platf::linux_vr::find_game_processes(steam_id)) {
+        out.push_back(static_cast<uint32_t>(p.pid));
       }
       return out;
     };
@@ -1451,6 +1668,58 @@ namespace proc {
         }
       }
     }).detach();
+#elif defined(__linux__)
+    const auto snap = app_snap_();  // §REVIEW-1213 M15：取副本，不直接讀 _app（串流選單在 detached 執行緒呼叫）
+    if (snap.app_id <= 0 || snap.source != "steam" || snap.steam_app_id.empty()) {
+      return;
+    }
+    const uint32_t steam_id = parse_steam_app_id(snap.steam_app_id);
+    if (steam_id == 0) {
+      return;
+    }
+    const std::string name = snap.name;
+    // §VR-LINUX-STEAM：啟動前就在跑的行程也在這裡先複製；執行緒只拿副本，不碰 _app 或靜態狀態。
+    std::vector<platf::linux_vr::game_proc_t> before;
+    if (!copy_linux_steam_before(steam_id, &before)) {
+      // 看門狗還沒記下「啟動前就在跑的行程」，或這一場不是平面 Steam 看門狗開的（例如 VR 由編排器負責）：
+      // 沒有這份資料就分不出使用者自己開的遊戲，不動作，避免關掉不該關的行程。
+      BOOST_LOG(info) << "[VIPLE-LIN-STEAM] quit app=" << steam_id << " \"" << name
+                      << "\": no pre-launch process snapshot for this session; not stopping the game";
+      return;
+    }
+    const auto quit_at = std::chrono::steady_clock::now();
+    // §STEAM-RELAUNCH：在這裡就登記「正在關閉」，不等執行緒跑起來——同一款的下一次啟動才會等它關完。
+    const uint64_t ticket = steam_closing().begin(steam_id, quit_at);
+    std::thread([steam_id, name, before, ticket]() {
+      auto closing_done = util::fail_guard([ticket]() {
+        steam_closing().finish(ticket, std::chrono::steady_clock::now());
+      });
+      try {
+        const auto now_procs = platf::linux_vr::find_game_processes(steam_id);
+        if (now_procs.empty()) {
+          BOOST_LOG(info) << "[VIPLE-LIN-STEAM] quit app=" << steam_id << " \"" << name
+                          << "\": no running game process";
+          return;
+        }
+        if (!platf::linux_vr::should_stop_game_at_end(before, now_procs)) {
+          BOOST_LOG(info) << "[VIPLE-LIN-STEAM] quit app=" << steam_id << " \"" << name
+                          << "\": the game started before this session is still running; leaving it alone";
+          return;
+        }
+        BOOST_LOG(info) << "[VIPLE-LIN-STEAM] quit app=" << steam_id << " \"" << name
+                        << "\": ending " << platf::linux_vr::describe_procs(now_procs);
+        const auto r = platf::linux_vr::terminate_game(steam_id);
+        BOOST_LOG(info) << "[VIPLE-LIN-STEAM] quit app=" << steam_id << " \"" << name
+                        << "\": found=" << r.found << " termed=" << r.termed << " killed=" << r.killed
+                        << " remaining=" << r.remaining.size() << " elapsed=" << r.elapsed.count() << "ms";
+      } catch (const std::exception &e) {
+        BOOST_LOG(warning) << "[VIPLE-LIN-STEAM] quit app=" << steam_id << " \"" << name
+                           << "\": failed: " << e.what();
+      } catch (...) {
+        BOOST_LOG(warning) << "[VIPLE-LIN-STEAM] quit app=" << steam_id << " \"" << name
+                           << "\": failed";
+      }
+    }).detach();
 #endif
   }
 
@@ -1492,6 +1761,9 @@ namespace proc {
 
     placebo = false;
     stop_steam_watchdog_();
+#if defined(__linux__)
+    clear_linux_steam_before();  // §VR-LINUX-STEAM
+#endif
 
     // Release boost handles without terminating.
     std::error_code ec;
@@ -2151,56 +2423,102 @@ namespace proc {
       std::string install_dir;
     };
 
+    /// §VR-LINUX-STEAM：同一份掃描結果給 VR 清單、一般清單與清單指紋共用（parse() 與背景檢查都走這裡，不各掃各的）
+    struct linux_steam_snapshot_t {
+      bool root_found = false;
+      bool steam_exe_found = false;
+      bool vr_enabled = false;
+      std::vector<platf::linux_vr::steam_app_t> scanned;
+      std::vector<linux_vr_game_t> vr_games;
+      std::map<std::string, std::optional<bool>> vr_only;  ///< appid → 商店分類 54（只讀快取，沒有就排背景查）
+    };
+
     /**
-     * @brief §VR-LINUX-STEAM：這台主機的 Steam 收藏庫裡的 VR 遊戲（商店分類 52/53/54，或 steamapps.vrmanifest／vr_shortcuts）。
+     * @brief §VR-LINUX-STEAM：掃這台主機的 Steam 收藏庫一次。
      *
      * 只讀檔與商店分類快取：快取沒有的遊戲排進不急的背景查詢（不在這個執行緒上連網），查到之後由
-     * refresh_steam_if_changed() 重建清單。Proton、Steam Linux Runtime、Legacy Steam Runtime 等工具一律排除；
-     * 商店查不到時不算 VR，除非有 vrmanifest 或 vr_shortcuts 等其他 VR 證據。
+     * refresh_steam_if_changed() 重建清單。Proton、Steam Linux Runtime、Legacy Steam Runtime 等工具不進任何清單；
+     * VR 遊戲（商店分類 52/53/54，或 steamapps.vrmanifest／vr_shortcuts）只在 VR 清單開著時才算。
      */
-    std::vector<linux_vr_game_t> linux_steam_vr_games() {
-      std::vector<linux_vr_game_t> out;
+    linux_steam_snapshot_t linux_steam_snapshot() {
+      linux_steam_snapshot_t s;
+      s.vr_enabled = linux_vr_list_enabled();
       const auto root = platf::linux_vr::find_steam_root_from_env();
       if (root.empty()) {
-        return out;
+        return s;
       }
-      const auto vr_ids = platf::linux_vr::vr_manifest_app_ids(root);
-      const auto vr_shortcuts = ::vr::shortcuts::parse_warned(config::vr.shortcuts, {});
-      const auto has_shortcut = [&](const std::string &app_id) {
-        for (const auto &e : vr_shortcuts) {
-          if (e.app_id == app_id) {
-            return true;
+      s.root_found = true;
+      s.scanned = platf::linux_vr::scan_steam_apps(root);
+      s.steam_exe_found = !platf::linux_vr::find_in_path("steam", std::getenv("PATH")).empty();
+      if (s.vr_enabled) {
+        const auto vr_ids = platf::linux_vr::vr_manifest_app_ids(root);
+        const auto vr_shortcuts = ::vr::shortcuts::parse_warned(config::vr.shortcuts, {});
+        const auto has_shortcut = [&](const std::string &app_id) {
+          for (const auto &e : vr_shortcuts) {
+            if (e.app_id == app_id) {
+              return true;
+            }
+          }
+          return false;
+        };
+        for (const auto &a : s.scanned) {
+          // §VR-COMPAT：協商時查相容性紀錄要知道遊戲現在的 build（這裡在編排器的維護執行緒上，協商只讀記憶體）
+          ::vr::compat::note_buildid((uint32_t) std::strtoul(a.app_id.c_str(), nullptr, 10), a.buildid);
+          if (!::vr::storecats::app_id_ok(a.app_id)) {
+            continue;
+          }
+          ::vr::list_fresh::linux_vr_evidence_t ev;
+          ev.steam_tool = platf::linux_vr::is_steam_tool(a);
+          ev.in_vrmanifest = vr_ids.count(a.app_id) != 0;
+          ev.in_vr_shortcut = has_shortcut(a.app_id);
+          if (!ev.steam_tool) {
+            ev.store_vr = ::vr::storecats::store_vr(a.app_id, true);
+          }
+          if (::vr::list_fresh::linux_vr_decide(ev) == ::vr::list_fresh::linux_vr_decision_e::include) {
+            s.vr_games.push_back({a.app_id, a.name, a.image, a.install_dir.string()});
           }
         }
-        return false;
-      };
-      for (auto &a : platf::linux_vr::scan_steam_apps(root)) {
-        // §VR-COMPAT：協商時查相容性紀錄要知道遊戲現在的 build（這裡在編排器的維護執行緒上，協商只讀記憶體）
-        ::vr::compat::note_buildid((uint32_t) std::strtoul(a.app_id.c_str(), nullptr, 10), a.buildid);
-        if (!::vr::storecats::app_id_ok(a.app_id)) {
+      }
+      // §VR-LINUX-STEAM：一般清單不看商店的 52/53，只看分類 54（VR Only）與 VR 清單是否已經列了它。
+      // VR 清單關著時這裡也要查，才知道哪幾款只能用 VR 玩、不該列成平面遊戲。
+      for (const auto &a : s.scanned) {
+        if (!::vr::storecats::app_id_ok(a.app_id) || platf::linux_vr::is_steam_tool(a)) {
           continue;
         }
-        ::vr::list_fresh::linux_vr_evidence_t ev;
-        ev.steam_tool = platf::linux_vr::is_steam_tool(a);
-        ev.in_vrmanifest = vr_ids.count(a.app_id) != 0;
-        ev.in_vr_shortcut = has_shortcut(a.app_id);
-        if (!ev.steam_tool) {
-          ev.store_vr = ::vr::storecats::store_vr(a.app_id, true);
-        }
-        if (::vr::list_fresh::linux_vr_decide(ev) == ::vr::list_fresh::linux_vr_decision_e::include) {
-          out.push_back({a.app_id, a.name, a.image, a.install_dir.string()});
-        }
-      }
-      return out;
-    }
-
-    /// 清單內容的指紋：遊戲、名稱、封面有變才重建
-    std::string linux_vr_signature(const std::vector<linux_vr_game_t> &games) {
-      std::string s;
-      for (const auto &g : games) {
-        s += g.app_id + '\t' + g.name + '\t' + g.image + '\n';
+        s.vr_only[a.app_id] = ::vr::storecats::vr_only(a.app_id, true);
       }
       return s;
+    }
+
+    /// 清單內容的指紋：掃到什麼遊戲、VR 清單有哪些、商店 VR Only、steam 執行檔在不在、VR 清單開關有變才重建。
+    /// 商店查詢從未知（nullopt）變成 false 不影響清單，不算變。
+    std::string linux_steam_signature(const linux_steam_snapshot_t &s) {
+      std::string out = std::string(s.vr_enabled ? "vr=1\n" : "vr=0\n") + (s.steam_exe_found ? "steam=1\n" : "steam=0\n");
+      std::set<std::string> vr_listed;
+      for (const auto &g : s.vr_games) {
+        vr_listed.insert(g.app_id);
+      }
+      std::vector<const platf::linux_vr::steam_app_t *> sorted;
+      sorted.reserve(s.scanned.size());
+      for (const auto &a : s.scanned) {
+        sorted.push_back(&a);
+      }
+      std::sort(sorted.begin(), sorted.end(), [](const auto *a, const auto *b) {
+        return a->app_id < b->app_id;
+      });
+      for (const auto *a : sorted) {
+        out += a->app_id;
+        out += '\t';
+        out += a->name;
+        out += '\t';
+        out += a->image;
+        out += '\t';
+        out += a->install_dir.string();
+        out += vr_listed.count(a->app_id) != 0 ? "\tvr=1" : "\tvr=0";
+        const auto only = s.vr_only.find(a->app_id);
+        out += (only != s.vr_only.end() && only->second && *only->second) ? "\tonly=1\n" : "\tonly=0\n";
+      }
+      return out;
     }
 
     /// 現行清單是照哪一份 Steam 狀態建的（parse() 寫、refresh_steam_if_changed() 比）
@@ -2545,61 +2863,110 @@ namespace proc {
 #endif
 
 #if defined(__linux__)
-      // 空的 cmd：execute() 不啟動程式。模擬頭盔連這筆，畫面來自 VXR1 或測試亮條。
-      // vr_linux_capture 預設關。沒開就不把這個空 app 放進清單。
-      if (linux_vr_list_enabled()) {
-        proc::ctx_t ctx;
-        ctx.name = "Linux VR Capture";
-        ctx.vr_class = true;
-        ctx.auto_detach = true;
-        ctx.wait_all = false;
-        ctx.elevated = false;
-        ctx.exit_timeout = std::chrono::seconds {1};
-        auto linux_vr_ids = calculate_app_id(ctx.name, ctx.image_path, i++);
-        ctx.id = ids.count(std::get<0>(linux_vr_ids)) == 0 ? std::get<0>(linux_vr_ids) : std::get<1>(linux_vr_ids);
-        ids.insert(ctx.id);
-        BOOST_LOG(info) << "[VIPLE-VR-LINUX] app \"Linux VR Capture\" id=" << ctx.id;
-        apps.emplace_back(std::move(ctx));
+      {
+        const auto steam_state = linux_steam_snapshot();
 
-        // §VR-LINUX-STEAM：Steam 收藏庫裡的 VR 遊戲。只在 VR 清單出現（vr_class）；cmd 是空的——遊戲由編排器在 VR 場次裡
-        // 經 Steam 開（steam://rungameid），結束也由編排器負責。和手動 app 同名的不列（照 Windows 的規則）
-        const auto games = linux_steam_vr_games();
+        // 空的 cmd：execute() 不啟動程式。模擬頭盔連這筆，畫面來自 VXR1 或測試亮條。
+        // vr_linux_capture 沒開就不把這個空 app 放進清單。
+        if (steam_state.vr_enabled) {
+          proc::ctx_t ctx;
+          ctx.name = "Linux VR Capture";
+          ctx.vr_class = true;
+          ctx.auto_detach = true;
+          ctx.wait_all = false;
+          ctx.elevated = false;
+          ctx.exit_timeout = std::chrono::seconds {1};
+          auto linux_vr_ids = calculate_app_id(ctx.name, ctx.image_path, i++);
+          ctx.id = ids.count(std::get<0>(linux_vr_ids)) == 0 ? std::get<0>(linux_vr_ids) : std::get<1>(linux_vr_ids);
+          ids.insert(ctx.id);
+          BOOST_LOG(info) << "[VIPLE-VR-LINUX] app \"Linux VR Capture\" id=" << ctx.id;
+          apps.emplace_back(std::move(ctx));
+        }
+
         std::set<std::string> manual_names;
+        std::set<std::string> manual_names_raw;
         for (const auto &m : apps) {
+          manual_names_raw.insert(m.name);
           std::string lower = m.name;
           std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
           manual_names.insert(std::move(lower));
         }
-        int added = 0;
-        for (const auto &g : games) {
-          const std::string name = ::vr::list_fresh::trim_app_name(g.name);
-          std::string lower = name;
-          std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
-          if (name.empty() || manual_names.count(lower)) {
-            BOOST_LOG(info) << "[VIPLE-VR-LINUX] Steam VR game " << g.app_id << " \"" << name << "\" skipped (no name, or a manual app has the same name)";
-            continue;
+
+        // §VR-LINUX-STEAM：Steam 收藏庫裡的 VR 遊戲。只在 VR 清單出現（vr_class）；cmd 是空的——遊戲由編排器在 VR 場次裡
+        // 經 Steam 開（steam://rungameid），結束也由編排器負責。和手動 app 同名的不列（照 Windows 的規則）
+        std::set<std::string> vr_listed_ids;
+        if (steam_state.vr_enabled) {
+          int added = 0;
+          for (const auto &g : steam_state.vr_games) {
+            const std::string name = ::vr::list_fresh::trim_app_name(g.name);
+            std::string lower = name;
+            std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
+            if (name.empty() || manual_names.count(lower)) {
+              BOOST_LOG(info) << "[VIPLE-VR-LINUX] Steam VR game " << g.app_id << " \"" << name << "\" skipped (no name, or a manual app has the same name)";
+              continue;
+            }
+            proc::ctx_t gctx;
+            gctx.name = name;
+            gctx.image_path = g.image;
+            gctx.source = "steam";
+            gctx.steam_app_id = g.app_id;
+            gctx.steam_install_dir = g.install_dir;
+            gctx.vr_class = true;
+            gctx.vr_launch_url = "steam://rungameid/" + g.app_id;
+            gctx.auto_detach = true;
+            gctx.wait_all = false;
+            gctx.elevated = false;
+            gctx.exit_timeout = std::chrono::seconds {5};
+            auto game_ids = calculate_app_id(gctx.name, gctx.image_path, i++);
+            gctx.id = ids.count(std::get<0>(game_ids)) == 0 ? std::get<0>(game_ids) : std::get<1>(game_ids);
+            ids.insert(gctx.id);
+            apps.emplace_back(std::move(gctx));
+            vr_listed_ids.insert(g.app_id);
+            ++added;
           }
-          proc::ctx_t gctx;
-          gctx.name = name;
-          gctx.image_path = g.image;
-          gctx.source = "steam";
-          gctx.steam_app_id = g.app_id;
-          gctx.steam_install_dir = g.install_dir;
-          gctx.vr_class = true;
-          gctx.vr_launch_url = "steam://rungameid/" + g.app_id;
-          gctx.auto_detach = true;
-          gctx.wait_all = false;
-          gctx.elevated = false;
-          gctx.exit_timeout = std::chrono::seconds {5};
-          auto game_ids = calculate_app_id(gctx.name, gctx.image_path, i++);
-          gctx.id = ids.count(std::get<0>(game_ids)) == 0 ? std::get<0>(game_ids) : std::get<1>(game_ids);
-          ids.insert(gctx.id);
-          apps.emplace_back(std::move(gctx));
-          ++added;
+          BOOST_LOG(info) << "[VIPLE-VR-LINUX] listed " << added << " Steam VR games from this host's Steam library";
         }
-        BOOST_LOG(info) << "[VIPLE-VR-LINUX] listed " << added << " Steam VR games from this host's Steam library";
+
+        // §VR-LINUX-STEAM：Steam 收藏庫裡的一般遊戲（VR 清單沒開時也要列）。和 VR 清單一樣用 scan_steam_apps 的結果，
+        // 不列 Steam 自己的工具、和手動 app 同名的、已經列成 VR 遊戲的、商店說只能用 VR 玩的；steam 執行檔不在 PATH 全部不列。
+        if (!steam_state.root_found) {
+          // 這台沒有 Steam 收藏庫，沒有東西可列
+        } else if (!steam_state.steam_exe_found) {
+          BOOST_LOG(info) << "[VIPLE-LIN-STEAM] steam executable not found in PATH; skipping "
+                          << steam_state.scanned.size() << " installed Steam game(s)";
+        } else {
+          const auto picked = platf::linux_vr::select_flat_steam_games(
+            steam_state.scanned, vr_listed_ids, steam_state.vr_only, manual_names_raw);
+          int flat_added = 0;
+          for (const auto &sa : picked.apps) {
+            const std::string name = ::vr::list_fresh::trim_app_name(sa.name);
+            proc::ctx_t fctx;
+            fctx.name = name;
+            fctx.cmd = "steam://rungameid/" + sa.app_id;
+            fctx.steam_install_dir = sa.install_dir.string();
+            fctx.image_path = sa.image;
+            fctx.source = "steam";
+            fctx.steam_app_id = sa.app_id;
+            fctx.auto_detach = true;
+            fctx.wait_all = false;
+            fctx.elevated = false;
+            fctx.exit_timeout = std::chrono::seconds {5};
+            auto flat_ids = calculate_app_id(fctx.name, fctx.image_path, i++);
+            fctx.id = ids.count(std::get<0>(flat_ids)) == 0 ? std::get<0>(flat_ids) : std::get<1>(flat_ids);
+            ids.insert(fctx.id);
+            apps.emplace_back(std::move(fctx));
+            ++flat_added;
+          }
+          BOOST_LOG(info) << "[VIPLE-LIN-STEAM] listed " << flat_added << " Steam games; skipped "
+                          << picked.skipped_total() << " (tool=" << picked.skipped_steam_tool
+                          << " manual=" << picked.skipped_manual_name
+                          << " vrListed=" << picked.skipped_vr_listed
+                          << " vrOnly=" << picked.skipped_vr_only
+                          << " noName=" << picked.skipped_empty_name << ")";
+        }
+
         std::lock_guard lk(g_linux_vr_sig_mtx);
-        g_linux_vr_sig = linux_vr_signature(games);
+        g_linux_vr_sig = linux_steam_signature(steam_state);
       }
 #endif
 
@@ -2650,13 +3017,12 @@ namespace proc {
     }
     return false;
 #elif defined(__linux__)
-    // §VR-LINUX-STEAM：每 15 秒（編排器的維護）重掃一次 Steam 收藏庫與商店分類快取，VR 遊戲有變（新裝、移除、
-    // 背景查到分類）才重建清單。讀檔很便宜（libraryfolders.vdf＋各 appmanifest）；例外一律接住
-    if (!linux_vr_list_enabled()) {
-      return false;
-    }
+    // §VR-LINUX-STEAM：重掃一次 Steam 收藏庫與商店分類快取，清單內容有變（新裝、移除、VR 清單／商店分類改變）
+    // 才重建清單。讀檔很便宜（libraryfolders.vdf＋各 appmanifest）；例外一律接住。
+    // 編排器的維護執行緒每 15 秒呼叫一次；VR 關著時編排器沒在跑，由 /applist 在背景每 60 秒以上觸發一次。
     try {
-      const std::string now_sig = linux_vr_signature(linux_steam_vr_games());
+      const auto state = linux_steam_snapshot();
+      const std::string now_sig = linux_steam_signature(state);
       std::lock_guard rebuild_lk(g_linux_list_rebuild_mtx);
       {
         std::lock_guard lk(g_linux_vr_sig_mtx);
