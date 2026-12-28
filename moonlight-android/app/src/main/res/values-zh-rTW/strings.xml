@@ -634,6 +634,7 @@
     <string name="vr_err_steamvr_not_installed">主機上尚未安裝 SteamVR。</string>
     <string name="vr_err_nobody_signed_in">主機上沒有使用者登入。</string>
     <string name="vr_err_steamvr_timeout">主機上的 SteamVR 未能在時間內啟動。請再試一次。</string>
+    <string name="vr_err_steam_account_busy">主機上的 Steam 帳號正在別台裝置上玩遊戲。請先結束那邊的遊戲再試一次。</string>
     <string name="vr_err_game_running">主機上已有不是透過 VipleStream 啟動的 VR 遊戲正在執行。請先結束遊戲，再試一次。</string>
     <string name="vr_err_steam_not_signed_in">主機上的 Steam 尚未登入。請在主機上登入後再試一次。</string>
     <string name="vr_err_steamvr_restart_blocked">主機上的 SteamVR 需要重新啟動，但目前仍有 VR 遊戲正在執行。請先結束遊戲，再試一次。</string>

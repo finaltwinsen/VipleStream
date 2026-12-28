@@ -538,3 +538,21 @@ TEST(VrHostAction, ChangedLongTaskEdgeCases) {
     EXPECT_EQ(d.tick(5000).kind, kind::none);
   }
 }
+
+// §VR-ACCOUNT-BUSY：2026-12-28 主機 console_log 的原文
+TEST(VrHostAction, AccountBusyFailureIsRecognised) {
+  detector_t d(488310);
+  const auto ev = d.feed("[2026-12-28 16:02:58] GameAction [AppID 488310, ActionID 42] : LaunchApp failed with AppError_33 with \"\"", 100);
+  EXPECT_EQ(ev.kind, kind::launch_failed);
+  EXPECT_TRUE(vr::host_action::is_account_busy_failure(ev.task));
+}
+
+TEST(VrHostAction, OtherLaunchFailuresAreNotAccountBusy) {
+  using vr::host_action::is_account_busy_failure;
+  EXPECT_FALSE(is_account_busy_failure("LaunchApp failed with AppError_19 with ''"));
+  EXPECT_FALSE(is_account_busy_failure("LaunchApp failed with AppError_3 with ''"));
+  EXPECT_FALSE(is_account_busy_failure("LaunchApp failed with AppError_330 with ''"));
+  EXPECT_FALSE(is_account_busy_failure("the game update did not finish (timeout)"));
+  EXPECT_FALSE(is_account_busy_failure(""));
+  EXPECT_TRUE(is_account_busy_failure("AppError_33"));
+}

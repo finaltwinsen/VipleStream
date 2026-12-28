@@ -587,6 +587,9 @@ typedef struct _VIPLE_VR_FRAME_HEADER_GAZE {
 #define VIPLE_VR_STATE_CODE_COMPAT_UNSUPPORTED     27
 // §VR-GAME-STUCK-NOTIFY：隨 IDLE 送，不是 ERROR——遊戲離開 VR 後卡住，host 關掉它並收場。不認得的 client 只記 log
 #define VIPLE_VR_STATE_CODE_GAME_STUCK             28
+// §VR-ACCOUNT-BUSY（2026-12-28）：ERROR。Steam 直接拒絕啟動，因為同一個帳號正在別台裝置上玩；主機桌面上沒有對話框。
+// 不認得的 client 顯示成一般錯誤
+#define VIPLE_VR_STATE_CODE_STEAM_ACCOUNT_BUSY     29
 
 typedef struct _VIPLE_VR_TLV_LOSS {
     uint32_t firstLost;  // 幀號（含）

@@ -1860,6 +1860,11 @@ namespace vr::orchestrator {
       return size;
     }
 
+    /// Steam 說這次啟動失敗了：告訴 client 哪一種
+    uint16_t steam_launch_fail_code(const std::string &steam_err) {
+      return host_action::is_account_busy_failure(steam_err) ? VIPLE_VR_STATE_CODE_STEAM_ACCOUNT_BUSY : VIPLE_VR_STATE_CODE_STEAMVR_LAUNCH_FAILED;
+    }
+
     /// 一次嘗試的結果。外層（run_with_ladder）照它決定：正常結束、同一次啟動裡改單卡重開、或回報 STATE ERROR
     struct attempt_result_t {
       bool failed = false;  ///< false＝遊戲結束、被停止（不回報錯誤）
@@ -3551,7 +3556,7 @@ namespace vr::orchestrator {
         const std::string why = "Steam failed to launch the game: " + steam_launch_err;
         step("wait-runtime", false, why, t0);
         finish("steam launch failed");
-        return fail(VIPLE_VR_STATE_CODE_STEAMVR_LAUNCH_FAILED, why);
+        return fail(steam_launch_fail_code(steam_launch_err), why);
       }
       if (!connected && started_steamvr) {
         const std::string why = "the game started SteamVR on the host instead of connecting to the VipleStream runtime";
@@ -4456,7 +4461,7 @@ namespace vr::orchestrator {
           const std::string why = "Steam failed to launch the game: " + steam_launch_err;
           step("wait-runtime", false, why, t0);
           finish("steam launch failed");
-          return fail(VIPLE_VR_STATE_CODE_STEAMVR_LAUNCH_FAILED, why);
+          return fail(steam_launch_fail_code(steam_launch_err), why);
         }
         if (!connected) {
           const auto f = lvr::classify_wait_failure(game_seen, running_now, pre_running, guarded);

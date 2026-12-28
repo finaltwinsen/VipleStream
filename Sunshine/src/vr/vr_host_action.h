@@ -884,6 +884,18 @@ namespace vr::host_action {
     return task.starts_with("KickingOtherSession");
   }
 
+  /// Steam 直接拒絕啟動、原因是「同一個 Steam 帳號正在別台裝置上玩」：`LaunchApp failed with AppError_33 with ""`。
+  /// 2026-12-28 重現：頭盔在一台主機玩著時，從另一台主機開同一款，Steam 0.4 秒內就回這個，桌面上沒有對話框
+  inline bool is_account_busy_failure(std::string_view failure) {
+    constexpr std::string_view k_code = "AppError_33";
+    const auto pos = failure.find(k_code);
+    if (pos == std::string_view::npos) {
+      return false;
+    }
+    const auto end = pos + k_code.size();
+    return end >= failure.size() || failure[end] < '0' || failure[end] > '9';
+  }
+
   /// /viplevrhold 回給呼叫者的內容
   struct hold_info_t {
     hold_state_e state = hold_state_e::none;

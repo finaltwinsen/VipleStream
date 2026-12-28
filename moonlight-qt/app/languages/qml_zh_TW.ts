@@ -1934,6 +1934,10 @@ Streaming still works, but new features need the host to be updated. On the host
         <translation>%1 上的 Steam 正在等你回應主機上的對話框（例如授權合約）。請到主機上處理後再試一次。</translation>
     </message>
     <message>
+        <source>The Steam account on %1 is playing a game on another device. Quit that game, then try again.</source>
+        <translation>%1 上的 Steam 帳號正在別台裝置上玩遊戲。請先結束那邊的遊戲再試一次。</translation>
+    </message>
+    <message>
         <source>If there is no dialog on the host, the same Steam account is playing a game on another device: quit that game, then try again.</source>
         <translation>如果主機上沒有對話框，就是同一個 Steam 帳號正在別台裝置上玩遊戲：請先結束那邊的遊戲再試一次。</translation>
     </message>
