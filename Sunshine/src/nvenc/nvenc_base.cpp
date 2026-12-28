@@ -819,7 +819,10 @@ namespace nvenc {
             const auto log2_val = std::log2(client_config.slicesPerFrame);
             const auto rows_exp = static_cast<uint32_t>(std::ceil(log2_val / 2.0));
             const auto cols_exp = static_cast<uint32_t>(std::floor(log2_val / 2.0));
-            format_config.numTileRows = 1u << rows_exp;
+            // §VR-AV1-TILES（2.1.240）：VR 只分欄、不指定列數。指定列數時驅動以 1024 像素為一列去切，2160 高會切成
+            // 1024＋1024＋112，最後剩薄薄一條；Steam Frame 的 AV1 解碼器遇到這種切法會不定時卡約 200 ms，之後要等
+            // 關鍵幀才恢復（同一段畫面重播：只分欄 0 次、有那一條的約一半場次會卡）。
+            format_config.numTileRows = client_config.vrProfile ? 0u : 1u << rows_exp;
             format_config.numTileColumns = 1u << cols_exp;
           }
           break;
