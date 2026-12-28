@@ -2183,4 +2183,209 @@ test('相容版過濾列的方向鍵：最上列海報上到過濾列、下回�
   assert.equal(pick(0), 'Game 3', '只是經過別的分頁（那裡沒有這一款），切回來還是原本那一款');
 });
 
+function makeAudioPacket(seq, timeMs) {
+  const buf = new ArrayBuffer(8 + 8 + 16);
+  const v = new DataView(buf);
+  v.setUint8(0, 4);
+  v.setUint8(1, 1);
+  v.setUint16(2, seq & 0xffff, true);
+  v.setUint32(4, timeMs >>> 0, true);
+  return buf;
+}
+
+function installFakeAudio(env, opts = {}) {
+  const attempts = [];
+  const contexts = [];
+  const sources = [];
+  const urls = [];
+  function FakeAudioContext(o) {
+    attempts.push(o);
+    if (o && opts.throwOptions) throw new Error('no options');
+    this.state = 'running';
+    this.destination = {};
+    this.resumes = 0;
+    const ctx = this;
+    Object.defineProperty(this, 'currentTime', { get() { return env.now() / 1000; }, configurable: true });
+    if (opts.worklet) {
+      this.audioWorklet = {
+        addModule(u) {
+          urls.push(String(u));
+          return opts.workletFail ? Promise.reject(new Error('load failed')) : Promise.resolve();
+        },
+      };
+    }
+    contexts.push(this);
+  }
+  FakeAudioContext.prototype.resume = function () { this.resumes++; this.state = 'running'; return Promise.resolve(); };
+  FakeAudioContext.prototype.suspend = function () { this.state = 'suspended'; return Promise.resolve(); };
+  FakeAudioContext.prototype.close = function () { this.state = 'closed'; return Promise.resolve(); };
+  FakeAudioContext.prototype.createBuffer = function (ch, n, rate) {
+    const data = [new Float32Array(n), new Float32Array(n)];
+    return { length: n, sampleRate: rate, getChannelData(c) { return data[c]; } };
+  };
+  FakeAudioContext.prototype.createBufferSource = function () {
+    const s = {
+      buffer: null, playbackRate: { value: 1 }, connected: false, startedAt: 0,
+      connect() { s.connected = true; },
+      start(t) { s.startedAt = t; sources.push(s); },
+      noteOn(t) { s.startedAt = t; sources.push(s); },
+    };
+    return s;
+  };
+  env.sandbox.AudioContext = FakeAudioContext;
+  return { attempts, contexts, sources, urls };
+}
+
+function openStreamSocket(env) {
+  const ws = env.sockets[env.sockets.length - 1];
+  ws.readyState = 1;
+  ws.send = function (data) {
+    ws.sent.push(data);
+    if (typeof data !== 'string') return;
+    try {
+      const m = JSON.parse(data);
+      if (m.t === 'ping' && typeof ws.onmessage === 'function') ws.onmessage({ data: JSON.stringify({ t: 'pong', id: m.id }) });
+    } catch (e) { /* 不是 JSON */ }
+  };
+  ws.onopen();
+  return ws;
+}
+const sentLogs = (ws) => ws.sent.filter((s) => typeof s === 'string' && s.includes('"t":"log"')).map((s) => JSON.parse(s).e);
+
+test('相容版聲音：沒有 AudioWorklet 時退回排程，AudioContext 先要 48000，playbackRate 微調且不整段丟掉', () => {
+  const env = makeCompatEnv({ mse: true, touch: true });
+  const fake = installFakeAudio(env);
+  env.load();
+  env.find('.poster')[0].click();
+  const sound = env.sandbox.vipleCompat.sound;
+  assert.equal(sound.mode, 'fallback');
+  assert.equal(fake.contexts.length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(fake.attempts[0])), { sampleRate: 48000, latencyHint: 'interactive' });
+  for (let i = 0; i < 4; i++) {
+    env.advance(10);
+    sound.packet(makeAudioPacket(i, i * 10));
+  }
+  assert.equal(fake.sources.length, 1, '四包排一段');
+  const r1 = fake.sources[0].playbackRate.value;
+  assert.ok(r1 >= 0.995 && r1 <= 1.005, `first rate ${r1}`);
+  for (let i = 4; i < 8; i++) {
+    env.advance(10);
+    sound.packet(makeAudioPacket(i, i * 10));
+  }
+  assert.equal(fake.sources.length, 2);
+  const r2 = fake.sources[1].playbackRate.value;
+  assert.ok(r2 >= 0.995 && r2 <= 1.005, `second rate ${r2}`);
+  // 積了很多也不要整段丟掉：照樣排，只是放快一點
+  sound.fb.at = env.now() / 1000 + 0.5;
+  for (let i = 8; i < 12; i++) {
+    env.advance(10);
+    sound.packet(makeAudioPacket(i, i * 10));
+  }
+  assert.equal(fake.sources.length, 3, '積太多仍要排出去');
+  const r3 = fake.sources[2].playbackRate.value;
+  assert.ok(r3 > 1.005 && r3 <= 1.02, `excess rate ${r3}`);
+  const st = sound.stats();
+  assert.equal(st.target, 100);
+  assert.equal(st.underruns, 0);
+  assert.equal(st.over, 0);
+  assert.ok(Number.isFinite(st.rate) && Number.isFinite(st.gap) && Number.isFinite(st.audio));
+});
+
+test('相容版聲音：AudioContext 不認得選項時退回預設，非安全內容不走 AudioWorklet', () => {
+  const env = makeCompatEnv({ mse: true, touch: true });
+  const fake = installFakeAudio(env, { throwOptions: true, worklet: true });
+  env.sandbox.isSecureContext = false;
+  env.sandbox.AudioWorkletNode = function () {};
+  env.load();
+  env.find('.poster')[0].click();
+  const sound = env.sandbox.vipleCompat.sound;
+  assert.equal(sound.mode, 'fallback');
+  assert.equal(fake.attempts.length, 2);
+  assert.equal(fake.attempts[0].sampleRate, 48000);
+  assert.equal(fake.attempts[1], undefined);
+  assert.deepEqual(fake.urls, [], '非安全內容不載入 worklet');
+});
+
+await testAsync('相容版聲音：有 AudioWorklet 時轉交封包，統計與見底紀錄寫進 log 且那行不超過 400 字元', async () => {
+  const env = makeCompatEnv({ mse: true, touch: true });
+  const fake = installFakeAudio(env, { worklet: true });
+  const nodes = [];
+  env.sandbox.AudioWorkletNode = function FakeWorkletNode(ctx, name, opts) {
+    this.ctx = ctx;
+    this.name = name;
+    this.opts = opts;
+    this.connected = false;
+    this.disconnected = false;
+    const node = this;
+    this.port = {
+      posted: [],
+      onmessage: null,
+      postMessage(m) { this.posted.push(m); },
+    };
+    nodes.push(this);
+  };
+  env.sandbox.AudioWorkletNode.prototype.connect = function () { this.connected = true; };
+  env.sandbox.AudioWorkletNode.prototype.disconnect = function () { this.disconnected = true; };
+  env.load();
+  env.find('.poster')[0].click();
+  const sound = env.sandbox.vipleCompat.sound;
+  assert.equal(sound.mode, 'pending');
+  const before = makeAudioPacket(1, 10);
+  sound.packet(before);
+  assert.equal(sound.pending.length, 1);
+  await flush();
+  assert.equal(sound.mode, 'worklet');
+  assert.deepEqual(fake.urls, ['compat-audio.js']);
+  assert.equal(nodes.length, 1);
+  assert.equal(nodes[0].name, 'compat-audio');
+  assert.equal(nodes[0].connected, true);
+  assert.equal(nodes[0].port.posted.length, 1);
+  assert.ok(nodes[0].port.posted[0] && nodes[0].port.posted[0].length === before.byteLength && nodes[0].port.posted[0][0] === 4);
+  const ws = openStreamSocket(env);
+  ws.onmessage({ data: JSON.stringify({ t: 'video', w: 1280, h: 720, fps: 30, codec: 'avc1.4d402a' }) });
+  ws.onmessage({ data: makeKeyPacket() });
+  const v = env.find('video')[0];
+  v.readyState = 2;
+  v.videoWidth = 1280;
+  v.videoHeight = 720;
+  v.buffered = { length: 1, start: () => 0, end: () => 1 };
+  env.advance(300);
+  nodes[0].port.onmessage({ data: { audio: 88, target: 120, underruns: 2, gap: 25, rate: -200, over: 10, event: 'underrun' } });
+  assert.deepEqual(JSON.parse(JSON.stringify(sound.stats())), { audio: 88, target: 120, underruns: 2, gap: 25, rate: -200, over: 10 });
+  let under = sentLogs(ws).filter((e) => e.startsWith('compat audio underrun '));
+  assert.equal(under.length, 1);
+  assert.equal(under[0], 'compat audio underrun underruns=2 audio=88 atarget=120 agap=25 arate=-200 aover=10');
+  assert.ok(under[0].length <= 400);
+  nodes[0].port.onmessage({ data: { audio: 70, target: 140, underruns: 3, gap: 60, rate: 100, over: 10, event: 'underrun' } });
+  under = sentLogs(ws).filter((e) => e.startsWith('compat audio underrun '));
+  assert.equal(under.length, 1, '30 秒內不重複記');
+  env.advance(30000);
+  nodes[0].port.onmessage({ data: { audio: 75, target: 140, underruns: 4, gap: 80, rate: 120, over: 10, event: 'underrun' } });
+  under = sentLogs(ws).filter((e) => e.startsWith('compat audio underrun '));
+  assert.equal(under.length, 2, '隔 30 秒再記');
+  const shown = sentLogs(ws).filter((e) => e.startsWith('compat shown='));
+  assert.ok(shown.length >= 1);
+  const line = shown[shown.length - 1];
+  assert.match(line, / audio=70 atarget=140 underruns=3 agap=60 arate=100 aover=10$/);
+  assert.ok(line.length <= 400, `line ${line.length}: ${line}`);
+  sound.close();
+  assert.equal(nodes[0].disconnected, true);
+});
+
+await testAsync('相容版聲音：AudioWorklet 載入失敗退回排程，先收到的封包不丟', async () => {
+  const env = makeCompatEnv({ mse: true, touch: true });
+  const fake = installFakeAudio(env, { worklet: true, workletFail: true });
+  env.sandbox.AudioWorkletNode = function FakeWorkletNode() { this.port = { postMessage() {} }; };
+  env.load();
+  env.find('.poster')[0].click();
+  const sound = env.sandbox.vipleCompat.sound;
+  assert.equal(sound.mode, 'pending');
+  for (let i = 0; i < 4; i++) sound.packet(makeAudioPacket(i, i * 10));
+  await flush();
+  assert.equal(sound.mode, 'fallback');
+  assert.equal(sound.pending.length, 0);
+  await Promise.resolve();
+  assert.equal(fake.sources.length, 1, '載入前收到的四包要排出去');
+});
+
 console.log(`compat logic: ${done} tests passed`);
