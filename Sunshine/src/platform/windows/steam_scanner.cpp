@@ -745,6 +745,16 @@ namespace viple::steam {
 
   }  // namespace
 
+  bool installed() {
+    const std::string root = find_steam_root();
+    if (root.empty()) {
+      return false;
+    }
+    // 移除 Steam 之後登錄可能還留著路徑，所以再看執行檔在不在
+    std::error_code ec;
+    return fs::exists(fs::path(std::u8string(root.begin(), root.end())) / L"steam.exe", ec);
+  }
+
   std::optional<Result> scan_cached(std::chrono::seconds ttl) {
     const auto now = std::chrono::steady_clock::now();
     {

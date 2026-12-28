@@ -80,6 +80,7 @@
 #include "rtsp.h"
 #include "src/utf_utils.h"
 #include "state_file.h"
+#include "steam_url.h"  // §NO-STEAM
 #include "stun.h"
 #include "system_tray.h"
 #include "tailscale_path.h"  // §TS-RELAY
@@ -1679,7 +1680,10 @@ namespace nvhttp {
 #else
     tree.put("root.VipleStreamPlatform", "linux");
 #endif
-    tree.put("root.VipleStreamInput", "1");  // §LAT-2D：bit 0＝收累計位移滑鼠（SS_MOUSE_MOVE_REL_CUM_MAGIC）
+    // §LAT-2D：bit 0＝收累計位移滑鼠（SS_MOUSE_MOVE_REL_CUM_MAGIC）。
+    // §INPUT-OFF：bit 1～3＝設定關掉了鍵盤、滑鼠（觸控與筆也算）、手把。封包照收但不執行，client 要能告訴使用者，
+    // 不然看起來像觸控或鍵盤壞了
+    tree.put("root.VipleStreamInput", 1 | (config::input.keyboard ? 0 : 2) | (config::input.mouse ? 0 : 4) | (config::input.controller ? 0 : 8));
 
     // VipleStream MP-QUIC capability: advertise if enabled in config.
     // Vanilla Moonlight clients ignore unknown XML elements.
@@ -2107,11 +2111,21 @@ namespace nvhttp {
     int unify_vr_optional = 0;
     int unify_unknown_cats = 0;
     int unify_hidden_flat = 0;  // §VR-FLAT-HIDE
+    int unify_no_steam = 0;  // §NO-STEAM
 
     // §APPS-LOCK／§VR-LIST-FRESH：get_apps() 回傳副本。清單可能在別的執行緒被換掉（Web UI 存檔、Steam 的狀態變了）
     const auto apps_now = proc::proc.get_apps();
+#ifdef _WIN32
+    const bool no_steam = !viple::steam::installed();  // §NO-STEAM
+#else
+    constexpr bool no_steam = false;
+#endif
     for (auto &proc : apps_now) {
       if (proc.vr_class && !want_vr) {
+        continue;
+      }
+      if (no_steam && viple::steam::app_needs_steam(proc.cmd, proc.detached)) {
+        ++unify_no_steam;
         continue;
       }
       pt::ptree app;
@@ -2205,14 +2219,15 @@ namespace nvhttp {
       static std::atomic<std::uint64_t> last_unify_sig {~0ull};
       const std::uint64_t sig = (static_cast<std::uint64_t>(unify_total) << 48) ^ (static_cast<std::uint64_t>(unify_vr_only) << 32) ^
                                 (static_cast<std::uint64_t>(unify_vr_optional) << 16) ^ static_cast<std::uint64_t>(unify_unknown_cats) ^
-                                (static_cast<std::uint64_t>(unify_hidden_flat) << 8) ^ (want_vr ? 1ull << 63 : 0ull);
+                                (static_cast<std::uint64_t>(unify_hidden_flat) << 8) ^ (static_cast<std::uint64_t>(unify_no_steam) << 12) ^ (want_vr ? 1ull << 63 : 0ull);
       if (last_unify_sig.exchange(sig) != sig) {
         BOOST_LOG(info) << "[VIPLE-VR-UNIFY] apps total="sv << unify_total
                         << " vrOnly="sv << unify_vr_only
                         << " vrOptional="sv << unify_vr_optional
                         << " unknownCats="sv << unify_unknown_cats
                         << " vrList="sv << (want_vr ? 1 : 0)
-                        << " hiddenVrOnly="sv << unify_hidden_flat;
+                        << " hiddenVrOnly="sv << unify_hidden_flat
+                        << " hiddenNoSteam="sv << unify_no_steam;
       }
     }
   }

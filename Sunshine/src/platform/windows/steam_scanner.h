@@ -86,6 +86,12 @@ namespace viple::steam {
   std::optional<Result> scan_cached(std::chrono::seconds ttl = std::chrono::seconds {300});
 
   /**
+   * §NO-STEAM：這台有沒有裝 Steam（登錄有安裝路徑、steam.exe 也還在）。每次都重讀，只有幾個登錄值，
+   * 可以在回應 client 的執行緒上呼叫；裝了、移除了馬上看得到。
+   */
+  bool installed();
+
+  /**
    * Force the next `scan_cached` call to re-scan. Useful after we
    * detect that Steam's own config has changed (e.g. after a `/api/steam/switch`
    * in Phase 4 the ActiveUser changes, and the UI wants fresh data).
