@@ -111,6 +111,7 @@ if command -v node > /dev/null; then
   node "$HERE/test_pointer_policy.mjs" || failed=1
   node "$HERE/test_rtc_worker.mjs" || failed=1
   node "$HERE/test_browser_logic.mjs" "$OUTDIR" || failed=1
+  node "$HERE/test_mse.mjs" || failed=1
   node "$HERE/test_burst_page.mjs" "$OUTDIR" "$OUTDIR/test_burst_sim" || failed=1
   node "$HERE/test_audio_playout.mjs" || failed=1
   node "$HERE/test_compat_logic.mjs" || failed=1

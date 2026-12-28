@@ -1,5 +1,6 @@
 // 開始前先問瀏覽器哪些格式解得動。
 
+import { mseCanPlay } from './mse.js';
 import { within } from './within.js';
 
 /** 每種格式最多問這麼久，沒回答就當作不行 */
@@ -118,6 +119,11 @@ const finePointer = () => {
 };
 
 const RTC_MIME = { av1: 'video/av1', hevc: 'video/h265' };
+
+/** MediaSource 直接播（只走 WebSocket 時）收得了的格式：只留 H.264／HEVC，AV1 不試（MediaSource 不存在或型別不支援就整組回空） */
+export function mseCodecs(codecs, env = globalThis) {
+  return codecs.filter((c) => (c === 'h264' || c === 'hevc') && mseCanPlay(c, env));
+}
 
 /** WebRTC 也收得了的格式。解得動、但 WebRTC 收不了的會讓直連用不上，改走 TCP 比 H.264 直連更差，所以不列；H.264 一定留著 */
 export function rtcCodecs(codecs) {

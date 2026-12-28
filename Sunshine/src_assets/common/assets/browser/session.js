@@ -3,8 +3,10 @@
 import { needsPacing } from './hz.js';
 import { AudioOut, dropAudio, prewarmAudio, resumeAudio } from './audio.js';
 import { barVisible, metrics } from './car.js';
-import { av1OnCpu, codecName, pickCodecs, rtcCodecs } from './codecs.js';
+import { av1OnCpu, codecName, mseCodecs, pickCodecs, rtcCodecs } from './codecs.js';
 import { wsUrl } from './link.js';
+import { MsePlayer, directKindFor, mseSupported } from './mse.js';
+import { parseVideo } from './protocol.js';
 import { DecodeRecovery, DecodeWatch, DirectWatch, LoopRate, QualityWatch, SMALL_AREA, qualityStep } from './recovery.js';
 import { Rtc, bufferEarly, directRtc, rtcMode } from './rtc.js';
 import {
@@ -113,8 +115,13 @@ export class Session {
     this.shownMode = 'canvas'; // 畫面上現在真的看得到的是哪一種（切換時等新的一張出來才換，不黑畫面）
     this.boundCanvas = null; // 已經 transferControlToOffscreen 給 worker 的畫布
     this.directBroken = false; // 這次場次直接播失敗過，不再自動換回去，免得來回重連
+    this.rtcDirectBroken = false; // WebRTC 直接播失敗過，這一場改試 MediaSource（只試一次）
+    this.mseBroken = false; // MediaSource 直接播失敗過，這一場不再試
+    this.directForgetPending = false; // WebRTC 直接播失敗時要求忘掉記住的偏好，改試 MediaSource 後若再失敗要照樣忘掉
+    this.directKind = ''; // 這一場連線的直接播種類：rtc、mse，空字串＝畫布
+    this.mse = null; // MsePlayer（直接播走 MediaSource 時才有）
     this.preferDirect = false; // 這一場已經決定用直接播（記住了或自動換過）
-    this.canDirect = false; // 這次連線有辦法用直接播（WebRTC 與解碼格式都行）
+    this.canDirect = false; // 這次連線有辦法用直接播（WebRTC 或 MediaSource 與解碼格式都行）
     this.directWatch = new DirectWatch();
     this.loop = new LoopRate();
     this.directHandlers = null;
@@ -296,8 +303,10 @@ export class Session {
     this.info.blendOff = settings.blend ? this.blendOff || blendBlocked(w * h, motionFps) : '';
     let motion = settings.blend && !this.info.blendOff;
     let fps = motion ? motionFps : shownFps;
-    // 直接播要更高解析度時只用硬體解得動的格式（4K 的 H.264 也一樣）
-    const directIntent = () => !motion && !!this.video && !!directRtc(self) && settings.transport !== 'ws' && !this.directBroken && (this.preferDirect || directPreferred());
+    // 直接播要更高解析度時只用硬體解得動的格式（4K 的 H.264 也一樣）。WebRTC 能用時維持原來那條，MediaSource 只在走不通時才算意圖
+    const preferNow = this.preferDirect || directPreferred();
+    const directIntent = () => !motion && !!this.video && !this.directBroken && preferNow
+      && ((!!directRtc(self) && settings.transport !== 'ws' && !this.rtcDirectBroken) || (settings.transport !== 'rtc' && !this.mseBroken && mseSupported(self)));
     const pick = () => this.#codecPick(w, h, fps, [], directIntent() && w * h > HD_AREA);
     let codecs = await pick();
     if (!codecs.length && w * h > HD_AREA && !motion && fps > 60) { // 又大又快解不動：先試同樣大小的 60 張
@@ -328,19 +337,23 @@ export class Session {
       const direct = rtcCodecs(codecs);
       if (direct.length) codecs = direct; // 只剩 H.264 解不動的（例如大於 1080p）就照原本的走 WebSocket
     }
-    // 直接播只走 WebRTC（把影像軌交給 <video>），不需要 MediaStreamTrackProcessor；補幀要畫布，不換
-    const canDirectTransport = !motion && !!this.video && !!directRtc(self) && settings.transport !== 'ws' && !this.directBroken;
-    let direct = false;
-    if (canDirectTransport && (this.preferDirect || directPreferred())) {
-      const supported = rtcCodecs(codecs);
-      if (supported.length) {
-        rtc = true;
-        codecs = supported;
-        direct = true;
-      }
+    // 直接播：WebRTC 能用的維持原來那條（影像軌直接交給 <video>）；只剩 WebSocket 時（強制 ws、
+    // WebRTC 直接播已失敗、或格式只有 MediaSource 收）才用 MediaSource，格式只留 H.264／HEVC。補幀要畫布，不換
+    const rtcCandidate = !motion && !!this.video && !!directRtc(self) && settings.transport !== 'ws' && !this.directBroken && !this.rtcDirectBroken && rtcCodecs(codecs).length > 0;
+    const mseList = mseCodecs(codecs, self);
+    const mseCandidate = !motion && !!this.video && settings.transport !== 'rtc' && !this.directBroken && !this.mseBroken && mseList.length > 0;
+    const kindArgs = { motion, video: !!this.video, transport: settings.transport, rtc: rtcCandidate, mse: mseCandidate, directBroken: this.directBroken, rtcBroken: this.rtcDirectBroken, mseBroken: this.mseBroken };
+    const directKind = directKindFor({ ...kindArgs, prefer: preferNow });
+    let direct = !!directKind;
+    if (directKind === 'rtc') {
+      rtc = true;
+      codecs = rtcCodecs(codecs);
+    } else if (directKind === 'mse') {
+      rtc = false; // 影像從 WebSocket 來，閘道就不要再試 WebRTC 那條
+      codecs = mseList;
     }
-    this.canDirect = canDirectTransport && rtcCodecs(codecs).length > 0;
-    this.want = { w, h, fps, shownFps, motion, direct };
+    this.canDirect = !!directKindFor({ ...kindArgs, prefer: true });
+    this.want = { w, h, fps, shownFps, motion, direct, directKind, codecs };
     return {
       t: 'start', app: this.app, w, h, fps, kbps: settings.auto ? entryLimit(w, h, fps, globalThis.location?.hostname) : settings.kbps, direct: settings.auto ? directLimit(w, h, fps) : settings.kbps, auto: settings.auto, from: settings.auto ? lastRate() : 0, fromDirect: settings.auto ? lastRate(true) : 0, motion, codecs,
       transport: rtc ? settings.transport : 'ws', takeover: !!takeover, role: 'view',
@@ -483,6 +496,27 @@ export class Session {
     } catch {
       // 自動播放被擋時由畫面事件接手
     }
+    this.#beginDirectWatch(gen);
+  }
+
+  /** MediaSource 直接播：worker 轉傳的編碼影格在頁面這裡封裝，監看（第一張、張數、尺寸）與 WebRTC 版共用 */
+  #attachMse() {
+    if (!this.video || this.closed || this.display !== 'direct' || this.directKind !== 'mse') return;
+    this.#detachDirect();
+    const gen = this.directGen;
+    this.mse = new MsePlayer(this.video, {
+      onFail: (why) => { if (gen === this.directGen) this.#directFail('mse ' + why); },
+      onFirst: () => this.#directReady(),
+      onSize: (w, h) => this.#directMeta(w, h),
+      onEvent: (e) => this.note(e),
+      requestKey: () => this.worker?.postMessage({ k: 'idr' }),
+    });
+    this.#beginDirectWatch(gen);
+  }
+
+  /** 直接播的監看：rVFC 只判斷第一張，顯示張數看 getVideoPlaybackQuality 的差值（沒有或不動才退回計數） */
+  #beginDirectWatch(gen) {
+    const v = this.video;
     this.directSeen = this.directSent = 0;
     this.directAltCount = this.directAltSeen = 0;
     this.directFirstSent = false;
@@ -496,7 +530,6 @@ export class Session {
     this.directQStuck = 0;
     this.directNative = typeof v.requestVideoFrameCallback === 'function';
     if (this.directNative) {
-      // rVFC 只用來判斷第一張；顯示張數看 getVideoPlaybackQuality 的差值
       const onFrame = () => {
         if (gen !== this.directGen || this.closed) return;
         this.directAltCount++;
@@ -541,6 +574,8 @@ export class Session {
   /** 收掉舊連線的直接播監看；畫面上最後一張留著，等新的顯示方式真的有畫面再換 */
   #detachDirect() {
     this.directGen++;
+    this.mse?.close();
+    this.mse = null;
     if (this.directRvfc && this.video?.cancelVideoFrameCallback) {
       try {
         this.video.cancelVideoFrameCallback(this.directRvfc);
@@ -604,10 +639,15 @@ export class Session {
     }, DIRECT_FIRST_MS);
   }
 
+  /** 直接播解出的累計張數：WebRTC 看 receiver 統計，MediaSource 看已 appendBuffer 的張數 */
+  #directDecodedTotal() {
+    return this.directKind === 'mse' ? this.mse?.appended : this.info.rtc?.frames;
+  }
+
   #directResetSample(now) {
     this.directStatAt = now;
     this.directStatSeen = this.directSeen;
-    const frames = this.info.rtc?.frames;
+    const frames = this.#directDecodedTotal();
     this.directStatDecoded = Number.isFinite(frames) ? frames : null;
     const q = this.#directQuality();
     this.directStatDropped = q ? q.dropped : 0;
@@ -649,7 +689,7 @@ export class Session {
     const shown = Math.max(0, this.directSeen - this.directStatSeen);
     this.directStatSeen = this.directSeen;
     let decoded = shown;
-    const frames = this.info.rtc?.frames;
+    const frames = this.#directDecodedTotal();
     if (Number.isFinite(frames)) {
       if (this.directStatDecoded === null) this.directStatDecoded = frames;
       decoded = Math.max(0, frames - this.directStatDecoded);
@@ -669,20 +709,45 @@ export class Session {
       // 解出來卻沒顯示的張數：跟 canvasSlow 看的「decoded 比顯示多多少」一致
       behind: Math.max(0, Math.round(decoded - shown)),
       undecoded: 0, stalls: 0, target,
-      wsKbps: 0, decodeMs: this.info.rtc?.decodeMs || 0, accel: 0, source: 'rtc', direct: true,
+      wsKbps: 0, decodeMs: this.directKind === 'mse' ? 0 : this.info.rtc?.decodeMs || 0, accel: 0, source: this.directKind === 'mse' ? 'mse' : 'rtc', direct: true, directKind: this.directKind,
       drawMs: 0, drawMax: 0, w: this.info.w || v.videoWidth || 0, h: this.info.h || v.videoHeight || 0,
     };
     this.directStatAt = performance.now();
     this.worker?.postMessage({ k: 'directStats', s, secs });
   }
 
-  /** 直接播在這一場不行（RTC 掉、video 出錯、一直沒有第一張）：忘掉或這次改用畫布，不重新配對 */
+  /** 現在的格式走 MediaSource 有沒有機會（還沒拿到格式時先看瀏覽器收不收常見型別） */
+  #mseCandidateNow() {
+    if (this.motion || !this.video || this.directBroken || this.mseBroken || settings.transport === 'rtc') return false;
+    const codec = codecName(this.info.video?.codec || '');
+    const list = codec && codec !== this.info.video?.codec ? [codec] : this.want?.codecs?.length ? this.want.codecs : ['h264', 'hevc'];
+    return mseCodecs(list, self).length > 0;
+  }
+
+  /**
+   * 直接播在這一場不行（RTC 掉、video 出錯、一直沒有第一張）：忘掉或這次改用畫布，不重新配對。
+   * WebRTC 直接播失敗、MediaSource 還沒試過時先改走 MediaSource 一次（只走 WebSocket 的網路就是這種情形）；
+   * MediaSource 再失敗就退回畫布，這一場兩種都不再試。
+   */
   #directFail(why, forget = false) {
     this.#clearDirectWait();
     if (this.closed || this.display !== 'direct' || this.downgrading) return;
+    if (this.directKind !== 'mse' && !this.rtcDirectBroken && this.#mseCandidateNow()) {
+      this.rtcDirectBroken = true;
+      this.directForgetPending = forget;
+      this.directWatch.reset();
+      this.note(`display direct fail ${why} -> mse`);
+      this.downgrading = true;
+      this.restart().catch(() => {
+        this.downgrading = false;
+      });
+      return;
+    }
     this.directBroken = true;
+    if (this.directKind === 'mse') this.mseBroken = true;
     this.preferDirect = false;
-    if (forget || !this.directEverShown) forgetDirect();
+    if (forget || this.directForgetPending || !this.directEverShown) forgetDirect();
+    this.directForgetPending = false;
     this.directWatch.reset();
     this.note(`display direct fail ${why}`);
     this.downgrading = true;
@@ -782,9 +847,11 @@ export class Session {
     if (this.closed) return true;
     if (this.audio.failed) this.on.noAudio();
     const direct = !!this.want?.direct;
+    const directKind = direct ? this.want.directKind || 'rtc' : '';
     this.display = direct ? 'direct' : 'canvas';
-    this.rtc.direct = direct;
-    if (direct) {
+    this.directKind = directKind;
+    this.rtc.direct = directKind === 'rtc';
+    if (directKind === 'rtc') {
       if (this.rtc.mode === '0') this.rtc.mode = '1';
       this.rtcReady = true;
     }
@@ -799,8 +866,9 @@ export class Session {
     const transfer = [];
     if (canvas) transfer.push(canvas);
     if (port) transfer.push(port);
-    worker.postMessage({ k: 'init', url: wsUrl(), start, canvas, direct, audioPort: port }, transfer);
+    worker.postMessage({ k: 'init', url: wsUrl(), start, canvas, direct, directKind, audioPort: port }, transfer);
     worker.postMessage({ k: 'audioOn', on: this.audio.running });
+    if (directKind === 'mse') this.#attachMse();
     if (direct) this.#armDirectWait();
     log(`start ${start.w}x${start.h}@${start.fps} kbps=${start.kbps} codecs=${start.codecs} transport=${start.transport} display=${this.display}`);
     const chrome = /Chrome\/(\d+)/.exec(navigator.userAgent)?.[1] || '0';
@@ -876,13 +944,18 @@ export class Session {
       return;
     }
     const direct = !!this.want?.direct;
+    const directKind = direct ? this.want.directKind || 'rtc' : '';
     clearTimeout(this.pictureTimer);
     this.rtc.close();
     if (this.display === 'direct') this.#detachDirect();
-    this.rtc.direct = direct;
-    if (direct) {
+    this.display = direct ? 'direct' : 'canvas';
+    this.directKind = directKind;
+    this.rtc.direct = directKind === 'rtc';
+    if (directKind === 'rtc') {
       if (this.rtc.mode === '0') this.rtc.mode = '1';
       this.rtcReady = true;
+    } else if (directKind === 'mse') {
+      this.rtcReady = false; // 影像走 WebSocket，閘道不會送 WebRTC 的畫面軌來
     }
     this.rtc.refuse = false;
     this.viaDirect = false;
@@ -906,7 +979,8 @@ export class Session {
     this.display = direct ? 'direct' : 'canvas';
     this.motion = start.motion;
     this.entry = start.kbps;
-    this.worker.postMessage({ k: 'restart', start, direct, canvas }, canvas ? [canvas] : []);
+    this.worker.postMessage({ k: 'restart', start, direct, directKind, canvas }, canvas ? [canvas] : []);
+    if (directKind === 'mse') this.#attachMse();
     if (direct) this.#armDirectWait();
     this.quality.reset();
     this.decodeWatch.reset();
@@ -938,6 +1012,8 @@ export class Session {
     rememberFit(this.auto);
     this.downgrading = false;
     this.directBroken = false;
+    this.rtcDirectBroken = false;
+    this.mseBroken = false;
     this.quality.reset();
     this.decodeWatch.reset();
     this.directWatch.reset();
@@ -1000,6 +1076,7 @@ export class Session {
     if (this.display === 'direct' && !this.directEverShown) {
       forgetDirect(); // 記住要用直接播卻一直沒有畫面：下次先回畫布，不要每場都黑著等
       this.directBroken = true;
+      if (this.directKind === 'mse') this.mseBroken = true;
     }
     this.#gotPicture();
     this.note('gave up: no picture');
@@ -1068,6 +1145,7 @@ export class Session {
           this.viaDirect = false;
           this.dropTyping();
           this.rtc.close();
+          if (this.display === 'direct' && this.directKind === 'mse') this.#detachDirect();
           this.early = [];
           clearTimeout(this.earlyTimer);
           this.earlyTimer = 0;
@@ -1135,6 +1213,18 @@ export class Session {
         this.workerHz = d.hz;
         this.#pace();
         break;
+      case 'mseFrame': {
+        if (this.display !== 'direct' || this.directKind !== 'mse' || !this.video) break;
+        if (!this.mse) this.#attachMse();
+        const p = parseVideo(new Uint8Array(d.b));
+        if (!p || !this.mse) break;
+        const c = d.config || this.info.video || {};
+        this.mse.packet({
+          data: p.data, key: p.key, ptsUs: p.ptsUs, frameNo: p.frame,
+          codec: c.codec, w: c.w, h: c.h, fps: c.fps || this.want?.fps,
+        });
+        break;
+      }
       case 'trackFail': this.rtc.trackFailed(d.id, d.why); break;
       case 'quiet': this.on.quiet(d.on); break;
       case 'event': log(d.e); break;
@@ -1167,7 +1257,7 @@ export class Session {
         this.earlyTimer = 0;
         if (this.rtc.pc && this.rtc.pc.connectionState !== 'connected') this.#note(`rtc not connected ${this.rtc.candidates}`);
         this.rtc.close();
-        if (this.display === 'direct') this.#directFail('rtc closed');
+        if (this.display === 'direct' && this.directKind !== 'mse') this.#directFail('rtc closed');
         break;
       case 'stats':
         this.info.server = m;
@@ -1199,7 +1289,7 @@ export class Session {
   #startRtc() {
     clearTimeout(this.earlyTimer);
     this.earlyTimer = 0;
-    if (this.closed || this.rtcReady) return;
+    if (this.closed || this.rtcReady || this.directKind === 'mse') return;
     this.rtcReady = true;
     for (const m of this.early.splice(0)) this.#rtcMessage(m);
   }
@@ -1305,6 +1395,7 @@ export class Session {
 
   setHidden(on) {
     this.hidden = on;
+    this.mse?.setHidden(on);
     this.quality.reset();
     this.decodeWatch.reset();
     this.directWatch.reset();
