@@ -1472,7 +1472,7 @@ driver viplestream implements interfaces … IVRDriverDirectModeComponent_009 �
                                                                           沒有 reason=prewarmed＝沒沿用（job 比預先探測先到、隔超過 5 秒、或這次啟動沒有自己的
                                                                           預先探測，例如 selftest），照舊完整探測
 [VIPLE-VR-ORCH] state <ORCHESTRATING|HMD_ACTIVE|ERROR…> code=<n> …   ← 同一份 STATE 推給 client（0x5508 STATE）
-[VIPLE-VR-ORCH] error code=<n> …                               ← code 見 VipleVr.h（4–21，例 7=HMD_TIMEOUT、16=OPENXR_RUNTIME_OTHER 為警告）
+[VIPLE-VR-ORCH] error code=<n> …                               ← code 見 VipleVr.h（4–29，例 7=HMD_TIMEOUT、16=OPENXR_RUNTIME_OTHER 為警告、29=同一個 Steam 帳號正在別台裝置上玩，Steam 回 AppError_33）
 [VIPLE-VR-ORCH] deploy-refused reason=…                        ← secure_fs 檢查不過（owner／DACL／reparse／hash），fail closed
 [VIPLE-VR-ORCH] guard-restore skipped key=…                    ← vrserver 還在跑時不還原設定，下次 tick／啟動再補
 [VIPLE-VR-ORCH] safe-mode unblocked ver=…                      ← guard 套用時清掉 blocked_by_safe_mode（vrserver 不在跑時）
@@ -4843,14 +4843,24 @@ client：
 
 `[VIPLE-VDISP]` 的新行寫在上面 `[VIPLE-VDISP]` 那一節；`[VIPLE-VR-RATE] host applied` 的新文字寫在 `[VIPLE-VR-RATE]` 那一節；`[SC-HID] feature queue full` 的格數寫在 `[SC-HID]` 那一節。
 
+#### `[VIPLE-WARMUP]` —— 啟動後先在背景問好 `/serverinfo` 要的顯示卡能力（host，`Sunshine/src/nvhttp.cpp`，2.1.241 起）
+
+```
+[VIPLE-WARMUP] capability checks for /serverinfo done ms=<毫秒>
+```
+- §SERVERINFO-WARM：兩張卡能不能編 AV1（Windows、一卡一眼沒停用時）與 PyroWave 能不能用，兩件事都只需要問一次。以前是啟動後第一台
+  連上來的 client 在等（約 0.5 秒）。啟動時找不到編碼器就不先問，這一行也不會出現。
+
 #### `[VIPLE-CAP-OPEN]` —— 開擷取與探測編碼器時建了幾個顯示卡裝置（host，`Sunshine/src/video.cpp`，2.1.196 起）
 
 ```
-[VIPLE-CAP-OPEN] capture opened ms=<毫秒> source=<0|1|2> devices created=<N> reused=<M>
+[VIPLE-CAP-OPEN] capture opened ms=<毫秒> source=<0|1|2> devices created=<N> reused=<M> warm=<0|1>
 [VIPLE-CAP-OPEN] encoder probe source=<0|1> devices created=<N> reused=<M>
 [VIPLE-CAP-OPEN] capture reopened ms=<毫秒> waitMs=<毫秒> tries=<次數> keptOld=<0|1> source=<0|1|2> devices created=<N> reused=<M>
 ```
 - 第一行每場一次：擷取執行緒從列舉顯示器到擷取開好花了多久。`source` 0 是桌面、1 與 2 是 VR。擷取執行緒還在（第二個 client 加入）時不會再印。
+- `warm=1`（§LAUNCH-WARM，2.1.241 起）：`/launch` 探測編碼器用過的裝置還留著，開擷取時 NVIDIA 不必重新載入驅動。留到擷取開好為止，
+  client 沒有接著連上來時最多 10 秒就放掉；完全沿用既有探測結果（沒有第二行）時沒有東西可以留，是 0。
 - 第二行每次探測編碼器一次，沿用既有結果、完全沒建裝置時不印。
 - 第三行每次串流中重開擷取一次（改解析度、切 HDR、跳 UAC、切換顯示器、擷取失敗重試）。`waitMs` 是等編碼器放開舊畫面的時間，
   `ms` 是之後列舉加開擷取的時間，`tries` 大於 1 表示前幾次開不起來（每次失敗隔 0.2 秒以上）。
