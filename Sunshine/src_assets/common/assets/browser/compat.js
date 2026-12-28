@@ -28,6 +28,11 @@
   var STALL_KEY_MS = 2000;
   var STALL_KEY_LIMIT = 3; // 連續要這麼多次還是卡住就降一階
   var STALL_CLEAR_MS = 5000; // 恢復這麼久才把連續次數清掉
+  var STALL_RATE_RATIO = 0.5; // 最近收到的節奏至少要有要求張數的一半才算真的卡住，稀疏重複幀不算
+  var STALL_RATE_MS = 1000; // 看最近最多這麼久的收到節奏
+  var STALL_PIPE_FRAMES = 6; // 解碼管線合理會扣住的張數；超過才算有積壓
+  var MAX_SPARSE_DUR_US = 250000; // 稀疏的一張最多涵蓋這麼久，下一個變化不必等超過 0.5 秒
+  var SPARSE_ARRIVE_MS = 100; // 實際到達間隔超過這麼久就是稀疏
   var DROP_RATIO = 0.2;
   var FPS_BEHIND_MS = 4000; // 真的顯示的張數少於收到的八成累積這麼久才降，短暫抖動不算
   var FIT_WARM_MS = 8000; // 開場、重開或換路之後先不看：瀏覽器第一次建立 WebRTC 時解碼器會停兩三秒，強的裝置也一樣
@@ -89,6 +94,38 @@
     return Math.max(w, h) >= 1920 && Math.min(w, h) >= 1080 ? 1080 : 720;
   }
   function shouldJump(lag, keep) { return lag > keep + JUMP_EXTRA; }
+  /** 稀疏時不要跳過還沒顯示的畫面：最近收到的節奏至少要有要求張數的一半才允許追趕跳轉 */
+  function shouldJumpLive(lag, keep, rate, fps) {
+    if (!shouldJump(lag, keep)) return false;
+    if (typeof fps === 'number' && isFinite(fps) && fps > 0) {
+      if (typeof rate !== 'number' || !isFinite(rate) || rate < fps * STALL_RATE_RATIO) return false;
+    }
+    return true;
+  }
+  /** 最近 spanMs 內收到幾張；times 是到達時刻的清單（由舊到新） */
+  function arrivalsSince(times, at, spanMs) {
+    if (!times || !times.length || typeof at !== 'number' || !isFinite(at)) return 0;
+    var from = at - spanMs;
+    var n = 0;
+    for (var i = times.length - 1; i >= 0; i--) {
+      var t = times[i];
+      if (t > at) continue;
+      if (t < from) break;
+      n++;
+    }
+    return n;
+  }
+  /**
+   * 稀疏時每張在時間軸上要撐到下一張實際到達：用前一次實際到達的間隔（上限 MAX_SPARSE_DUR_US），
+   * 不要把長間隔硬截成 MAX_DUR_US 讓緩衝提早見底。密集時照舊用主機時間戳的間隔。
+   */
+  function frameDurationUs(gapUs, arriveMs) {
+    if (typeof arriveMs === 'number' && isFinite(arriveMs) && arriveMs > SPARSE_ARRIVE_MS) {
+      return Math.round(clamp(arriveMs * 1000, 1000, MAX_SPARSE_DUR_US));
+    }
+    var gap = typeof gapUs === 'number' && isFinite(gapUs) ? gapUs : MAX_DUR_US;
+    return Math.round(clamp(gap, 1000, MAX_DUR_US));
+  }
   /** 播放器的第一張畫面可以顯示了：readyState 至少 2 且知道影片大小；不必等 100 ms 的 chase 計時器 */
   function firstPicture(readyState, width) { return readyState >= 2 && width > 0; }
   function trimJumps(list, at) {
@@ -304,7 +341,29 @@
     if (at - lastAskAt < STALL_KEY_MS) return '';
     return keys >= STALL_KEY_LIMIT ? 'slow' : 'key';
   }
-  function showStalled(pending, quietMs) { return pending > 0 && quietMs >= STALL_SHOW_MS; }
+  /** 最近一段的收到速率夠不夠密（預設用整段 pending／quiet；外面可傳最近一段的張數與長度） */
+  function recvDense(count, ms, fps) {
+    if (!(count > 0) || !(ms > 0)) return false;
+    if (typeof fps !== 'number' || !isFinite(fps) || fps <= 0) return true;
+    return count * 1000 >= fps * STALL_RATE_RATIO * ms;
+  }
+  /**
+   * 真的卡住＝畫面這麼久沒換、未顯示張數超過管線深度，而且最近一段收到的節奏至少有要求張數的一半。
+   * 主機畫面靜止時重複幀稀疏，pending／quiet 的速率很低，不算卡住。
+   */
+  function showStalled(pending, quietMs, fps, recentCount, recentMs) {
+    if (!(pending > STALL_PIPE_FRAMES) || !(quietMs >= STALL_SHOW_MS)) return false;
+    var count = typeof recentCount === 'number' && isFinite(recentCount) ? recentCount : pending;
+    var ms = typeof recentMs === 'number' && isFinite(recentMs) && recentMs > 0 ? recentMs : quietMs;
+    var want = typeof fps === 'number' && isFinite(fps) && fps > 0 ? fps : 30;
+    return recvDense(count, ms, want);
+  }
+  /** '' 沒事、'sparse' 只是稀疏（最多要關鍵幀）、'stall' 真的卡住（要關鍵幀並可累積降階） */
+  function stallKind(pending, quietMs, fps, recentCount, recentMs) {
+    if (!(pending > 0) || !(quietMs >= STALL_SHOW_MS)) return '';
+    if (showStalled(pending, quietMs, fps, recentCount, recentMs)) return 'stall';
+    return pending > STALL_PIPE_FRAMES ? 'sparse' : '';
+  }
   /** 跳過去的位置：目標附近的關鍵幀；關鍵幀在目標後面就跳到那張，沒有就 null（先要一張） */
   function jumpTarget(keys, target, windowMs) {
     var best = null;
@@ -1619,6 +1678,8 @@
     this.started = false;
     this.time = 0;
     this.lastPts = null;
+    this.lastFrameAt = 0; // 上一張實際放進時間軸的到達時刻（稀疏時算每張要撐多久）
+    this.arriveTimes = []; // 最近收到的時刻（算最近一段的收到節奏）
     this.seq = 0;
     this.keys = []; // 關鍵幀在時間軸上的位置（秒）
     this.jumps = []; // 緩衝已經加到上限時，最近跳過的時間
@@ -1720,7 +1781,10 @@
   };
   Player.prototype.packet = function (buf, view) {
     this.recv++;
-    if (!this.firstPacketAt) this.firstPacketAt = now();
+    var arrivedAt = now();
+    if (!this.firstPacketAt) this.firstPacketAt = arrivedAt;
+    this.arriveTimes.push(arrivedAt);
+    if (this.arriveTimes.length > 120) this.arriveTimes.shift();
     var u = view || new Uint8Array(buf);
     if (u.length <= 16 || !this.config) return;
     var key = (u[1] & 1) !== 0;
@@ -1756,17 +1820,21 @@
       this.cb.key();
     }
     // 一張要放多久，得等下一張到了才知道。這裡用「跟上一張差多久」當這一張的長度：時間軸首尾相接，不必多等一張，
-    // 也不會越差越多。畫面很久沒動時只算一小段，不然播放位置會落在後面
+    // 也不會越差越多。稀疏時主機重複幀的時間戳不一定跟實際到達同步，改用實際到達間隔（前一次隔多久），
+    // 並放寬到 MAX_SPARSE_DUR_US，讓這張涵蓋到下一張實際到達前，不會被 100 ms 截短而很快見底
     var gap = this.lastPts === null ? 1e6 / (this.config.fps || 60) : (pts - this.lastPts) >>> 0;
     this.lastPts = pts;
+    var arriveMs = this.lastFrameAt ? Math.max(0, arrivedAt - this.lastFrameAt) : 0;
+    this.lastFrameAt = arrivedAt;
+    var sparse = arriveMs > SPARSE_ARRIVE_MS;
     // 播放停過一次：畫面本來就沒在動（主機那邊隔很久才送一張）不算，內容是連續的才是緩衝不夠，多留一點
-    if (gap > MAX_DUR_US) this.dryAt = now() + 500; // 接回來的那一下也不算
+    if (sparse || gap > MAX_DUR_US) this.dryAt = arrivedAt + 500; // 接回來的那一下也不算
     else if (this.dry) {
       this.keep = raiseKeep(this.keep);
-      this.keepAt = now();
+      this.keepAt = arrivedAt;
     }
     this.dry = false;
-    var dur = Math.round(clamp(gap, 1000, MAX_DUR_US));
+    var dur = frameDurationUs(gap, arriveMs);
     this.queue.push(fragment(++this.seq, this.time, dur, key, p.data));
     this.time += dur;
     // 來不及吃：整批丟掉重來，不要越排越多
@@ -1850,8 +1918,13 @@
       this.dispAt = at;
       this.recvAtDisp = this.recv;
     }
-    var stalled = showStalled(this.recv - this.recvAtDisp, at - this.dispAt);
-    if (stalled) {
+    var pending = this.recv - this.recvAtDisp;
+    var quiet = at - this.dispAt;
+    var span = Math.min(STALL_RATE_MS, quiet);
+    var recent = span > 0 ? arrivalsSince(this.arriveTimes, at, span) : 0;
+    var fps = this.config && this.config.fps ? this.config.fps : 60;
+    var kind = stallKind(pending, quiet, fps, recent, span);
+    if (kind === 'stall') {
       this.lastStallAt = at;
       var act = stallAction(true, this.stallKeys, at, this.lastStallKeyAt, this.stallBottom);
       if (act === 'key') {
@@ -1861,10 +1934,13 @@
         }
       } else if (act === 'slow') {
         this.stallKeys = 0;
-        var pending = this.recv - this.recvAtDisp;
-        this.cb.slow({ recv: pending, shown: 0, drop: pending, ms: at - this.dispAt, fps: 0 });
+        this.cb.slow({ recv: pending, shown: 0, drop: pending, ms: quiet, fps: 0 });
         return true;
       }
+    } else if (kind === 'sparse') {
+      // 畫面靜止時張數稀疏不是卡住：最多要一張關鍵幀，不累積次數、不降級也不重開串流
+      this.stallKeys = 0;
+      this.requestKey(at);
     } else if (this.stallKeys && at - this.lastStallAt >= STALL_CLEAR_MS) {
       this.stallKeys = 0;
     }
@@ -1901,7 +1977,10 @@
       this.dry = true;
     }
     this.was = v.currentTime;
-    var far = (this.started || this.rescued) && shouldJump(lag, this.keep);
+    var liveRate = arrivalsSince(this.arriveTimes, at, STALL_RATE_MS) * 1000 / STALL_RATE_MS;
+    var liveFps = this.config && this.config.fps ? this.config.fps : 0;
+    var far = (this.started || this.rescued) && shouldJump(lag, this.keep)
+      && (!this.started || shouldJumpLive(lag, this.keep, liveRate, liveFps));
     if (v.currentTime < from || far) {
       var target = Math.max(from, end - this.keep);
       var seek = jumpTarget(this.keys, target, JUMP_KEY_MS);
@@ -3774,7 +3853,9 @@
     fitKey: fitKey, fitValid: fitValid, parseFit: parseFit, pickFit: pickFit, makeFit: makeFit, fitFailed: fitFailed, planStart: planStart,
     screenHz: screenHz, fpsForScreen: fpsForScreen, nextHeight: nextHeight,
     mseSupported: mseSupported, mseProbe: mseProbe, mseSpsSupported: mseSpsSupported,
-    firstPicture: firstPicture, stallAction: stallAction, showStalled: showStalled, jumpTarget: jumpTarget, keepStable: keepStable, displayedFrames: displayedFrames,
+    firstPicture: firstPicture, stallAction: stallAction, showStalled: showStalled, stallKind: stallKind, recvDense: recvDense,
+    arrivalsSince: arrivalsSince, frameDurationUs: frameDurationUs, shouldJumpLive: shouldJumpLive,
+    jumpTarget: jumpTarget, keepStable: keepStable, displayedFrames: displayedFrames,
     rtcCanUse: rtcCanUse, rtcVideoCanUse: rtcVideoCanUse, videoStreamMode: videoStreamMode, setVideoStream: setVideoStream,
     playbackMode: playbackMode, playbackChoice: playbackChoice, rtcFailureAction: rtcFailureAction, directMseFallback: directMseFallback, rtcFailText: rtcFailText,
     offerHasH264: offerHasH264, answerHasH264: answerHasH264, rtcStatFields: rtcStatFields, rtcAdvancing: rtcAdvancing,
