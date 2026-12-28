@@ -72,14 +72,21 @@ public final class TouchScreenKind {
         boolean battery = state == null || state.getBooleanExtra(BatteryManager.EXTRA_PRESENT, true);
 
         double inches = 0;
+        int shortDp = config.smallestScreenWidthDp;
         if (display != null) {
             DisplayMetrics dm = new DisplayMetrics();
             display.getRealMetrics(dm);
+            shortDp = Math.max(shortDp, shortSideDp(dm.widthPixels, dm.heightPixels, dm.density));
             if (dm.xdpi > 0 && dm.ydpi > 0) {
                 inches = Math.hypot(dm.widthPixels / dm.xdpi, dm.heightPixels / dm.ydpi);
             }
         }
-        return new TouchScreenKind(touch, battery, tv, config.smallestScreenWidthDp, inches);
+        return new TouchScreenKind(touch, battery, tv, shortDp, inches);
+    }
+
+    /** 整塊螢幕的短邊。系統給 App 的寬度會先扣掉狀態列與導覽列，1080 的螢幕只剩 984，會掉到門檻以下 */
+    static int shortSideDp(int widthPx, int heightPx, float density) {
+        return density > 0 ? Math.round(Math.min(widthPx, heightPx) / density) : 0;
     }
 
     private static boolean hasTouchDevice(Context context) {

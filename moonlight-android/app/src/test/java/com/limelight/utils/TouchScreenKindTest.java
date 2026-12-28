@@ -27,6 +27,14 @@ public class TouchScreenKindTest {
     }
 
     @Test
+    public void systemBarsDoNotMakeTheScreenSmaller() {
+        assertEquals(1080, TouchScreenKind.shortSideDp(1920, 1080, 1f));
+        assertEquals("portrait 4K", 1080, TouchScreenKind.shortSideDp(2160, 3840, 2f));
+        assertEquals("largest tablet", 924, TouchScreenKind.shortSideDp(2960, 1848, 2f));
+        assertEquals("no density reported", 0, TouchScreenKind.shortSideDp(1920, 1080, 0f));
+    }
+
+    @Test
     public void withoutTouchThereIsNothingToDecide() {
         assertFalse(fixed(false, false, true, 1080, 65));
     }
