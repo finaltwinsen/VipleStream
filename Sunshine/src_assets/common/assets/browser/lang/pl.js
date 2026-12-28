@@ -121,7 +121,7 @@ export default {
   endBusy: 'Teraz używa go „{owner}”. Przejęcie zakończy tamten strumień.',
   endBusyAnon: 'Teraz używa go inne urządzenie. Przejęcie zakończy tamten strumień.',
   takeover: 'Przejmij',
-  noDecoder: 'Ta przeglądarka nie potrafi dekodować wideo (brak WebCodecs), więc przesyłanie strumieniowe nie zadziała. Użyj aktualnej wersji Chrome lub Edge.',
+  noDecoder: 'Ta przeglądarka nie potrafi dekodować wideo, więc przesyłanie strumieniowe nie zadziała. Użyj aktualnej wersji Chrome lub Edge.',
   compatNoDecoder: 'Ta przeglądarka nie może odtwarzać wideo w strumieniu. Zaktualizuj system lub użyj innej przeglądarki.',
   compatNote: 'Ta przeglądarka jest starsza, więc działa w trybie zgodności: obraz, dźwięk i sterowanie działają, ale opóźnienie jest większe i nie ma generowania klatek.',
   noAudio: 'Ta przeglądarka nie może odtworzyć dźwięku strumienia.',

@@ -121,7 +121,7 @@ export default {
   endBusy: '«{owner}» lo sta usando. Se prendi il controllo, il suo streaming verrà interrotto.',
   endBusyAnon: 'Un altro dispositivo lo sta usando. Se prendi il controllo, il suo streaming verrà interrotto.',
   takeover: 'Prendi il controllo',
-  noDecoder: 'Questo browser non può decodificare il video (manca WebCodecs), quindi lo streaming non è possibile. Usa una versione recente di Chrome o Edge.',
+  noDecoder: 'Questo browser non può decodificare il video, quindi lo streaming non è possibile. Usa una versione recente di Chrome o Edge.',
   compatNoDecoder: 'Questo browser non può riprodurre video in streaming. Aggiorna il sistema o usa un altro browser.',
   compatNote: 'Questo browser è più vecchio, quindi è in modalità di compatibilità: immagine, audio e controlli funzionano, ma il ritardo è maggiore e non c’è la generazione dei fotogrammi.',
   noAudio: 'Questo browser non può riprodurre l’audio dello streaming.',

@@ -121,7 +121,7 @@ export default {
   endBusy: 'Jelenleg „{owner}” használja. Ha átveszed, leáll a streamje.',
   endBusyAnon: 'Jelenleg egy másik eszköz használja. Ha átveszed, leáll a streamje.',
   takeover: 'Átvétel',
-  noDecoder: 'Ez a böngésző nem tud videót dekódolni (hiányzik a WebCodecs), ezért nem használható streamelésre. Használd a Chrome vagy az Edge friss verzióját.',
+  noDecoder: 'Ez a böngésző nem tud videót dekódolni, ezért nem használható streamelésre. Használd a Chrome vagy az Edge friss verzióját.',
   compatNoDecoder: 'Ez a böngésző nem tud streamelt videót lejátszani. Frissítsd a rendszert, vagy használj másik böngészőt.',
   compatNote: 'Ez a böngésző régebbi, ezért kompatibilitási módban fut: a kép, a hang és a vezérlés működik, de a késleltetés nagyobb, és nincsenek köztes képkockák.',
   noAudio: 'Ez a böngésző nem tudja lejátszani a stream hangját.',

@@ -121,7 +121,7 @@ export default {
   endBusy: 'Den används av ”{owner}”. Om du tar över avslutas den strömningen.',
   endBusyAnon: 'Den används av en annan enhet. Om du tar över avslutas den strömningen.',
   takeover: 'Ta över',
-  noDecoder: 'Webbläsaren kan inte avkoda video (WebCodecs saknas) och kan därför inte strömma. Använd en aktuell version av Chrome eller Edge.',
+  noDecoder: 'Webbläsaren kan inte avkoda video och kan därför inte strömma. Använd en aktuell version av Chrome eller Edge.',
   compatNoDecoder: 'Webbläsaren kan inte spela upp strömmad video. Uppdatera systemet eller använd en annan webbläsare.',
   compatNote: 'Den här webbläsaren är äldre, så den körs i kompatibilitetsläge: bild, ljud och styrning fungerar, men fördröjningen är högre och det finns ingen bildinterpolering.',
   noAudio: 'Webbläsaren kan inte spela upp ljudet från strömningen.',

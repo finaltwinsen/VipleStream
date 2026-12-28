@@ -121,7 +121,7 @@ export default {
   endBusy: '„{owner}“ verwendet ihn gerade. Wenn Sie übernehmen, wird der andere Stream beendet.',
   endBusyAnon: 'Ein anderes Gerät verwendet ihn gerade. Wenn Sie übernehmen, wird dessen Stream beendet.',
   takeover: 'Übernehmen',
-  noDecoder: 'Dieser Browser kann keine Videos dekodieren (WebCodecs fehlt) und daher nicht streamen. Verwenden Sie eine aktuelle Version von Chrome oder Edge.',
+  noDecoder: 'Dieser Browser kann keine Videos dekodieren und daher nicht streamen. Verwenden Sie eine aktuelle Version von Chrome oder Edge.',
   compatNoDecoder: 'Dieser Browser kann keine Streaming-Videos wiedergeben. Aktualisieren Sie das System oder verwenden Sie einen anderen Browser.',
   compatNote: 'Dieser Browser ist älter und läuft daher im Kompatibilitätsmodus: Bild, Ton und Bedienung funktionieren, aber die Verzögerung ist höher und es gibt keine Zwischenbilder.',
   noAudio: 'Dieser Browser kann den Ton des Streams nicht wiedergeben.',

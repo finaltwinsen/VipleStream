@@ -121,7 +121,7 @@ export default {
   endBusy: '«{owner}» está a utilizá-lo. Se assumir o controlo, a transmissão em curso termina.',
   endBusyAnon: 'Outro dispositivo está a utilizá-lo. Se assumir o controlo, a transmissão em curso termina.',
   takeover: 'Assumir o controlo',
-  noDecoder: 'Este navegador não consegue descodificar vídeo (falta o WebCodecs), por isso a transmissão não é possível. Utilize uma versão atual do Chrome ou do Edge.',
+  noDecoder: 'Este navegador não consegue descodificar vídeo, por isso a transmissão não é possível. Utilize uma versão atual do Chrome ou do Edge.',
   compatNoDecoder: 'Este navegador não consegue reproduzir vídeo em transmissão. Atualize o sistema ou utilize outro navegador.',
   compatNote: 'Este navegador é mais antigo, por isso está em modo de compatibilidade: a imagem, o som e os controlos funcionam, mas o atraso é maior e não há geração de fotogramas.',
   noAudio: 'Este navegador não consegue reproduzir o som da transmissão.',

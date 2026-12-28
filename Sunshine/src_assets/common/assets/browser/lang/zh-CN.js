@@ -121,7 +121,7 @@ export default {
   endBusy: '“{owner}”正在使用主机。接管会结束对方的串流。',
   endBusyAnon: '另一台设备正在使用主机。接管会结束该设备的串流。',
   takeover: '接管',
-  noDecoder: '此浏览器不支持视频解码（WebCodecs），无法串流。请使用新版 Chrome 或 Edge。',
+  noDecoder: '此浏览器不支持视频解码，无法串流。请使用新版 Chrome 或 Edge。',
   compatNoDecoder: '这个浏览器不能播放串流视频，请更新系统或换一个浏览器。',
   compatNote: '这个浏览器比较旧，目前处于兼容模式：可以看画面、听声音和操作，但延迟较高，也没有补帧。',
   noAudio: '此浏览器无法播放串流的声音。',

@@ -121,7 +121,7 @@ export default {
   endBusy: 'Den brukes av «{owner}». Hvis du tar over, avsluttes den strømmingen.',
   endBusyAnon: 'Den brukes av en annen enhet. Hvis du tar over, avsluttes den strømmingen.',
   takeover: 'Ta over',
-  noDecoder: 'Nettleseren kan ikke dekode video (WebCodecs mangler) og kan derfor ikke strømme. Bruk en oppdatert versjon av Chrome eller Edge.',
+  noDecoder: 'Nettleseren kan ikke dekode video og kan derfor ikke strømme. Bruk en oppdatert versjon av Chrome eller Edge.',
   compatNoDecoder: 'Nettleseren kan ikke spille av strømmende video. Oppdater systemet, eller bruk en annen nettleser.',
   compatNote: 'Denne nettleseren er eldre, så den kjører i kompatibilitetsmodus: bilde, lyd og styring fungerer, men forsinkelsen er høyere og det er ingen bildeinterpolering.',
   noAudio: 'Nettleseren kan ikke spille av lyden fra strømmingen.',

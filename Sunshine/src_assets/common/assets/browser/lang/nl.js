@@ -121,7 +121,7 @@ export default {
   endBusy: '‘{owner}’ gebruikt de host. Als je overneemt, stopt die stream.',
   endBusyAnon: 'Een ander apparaat gebruikt de host. Als je overneemt, stopt die stream.',
   takeover: 'Overnemen',
-  noDecoder: 'Deze browser kan geen video decoderen (WebCodecs ontbreekt) en dus niet streamen. Gebruik een recente versie van Chrome of Edge.',
+  noDecoder: 'Deze browser kan geen video decoderen en dus niet streamen. Gebruik een recente versie van Chrome of Edge.',
   compatNoDecoder: 'Deze browser kan geen streamingvideo afspelen. Werk je systeem bij of gebruik een andere browser.',
   compatNote: 'Deze browser is ouder en draait daarom in compatibiliteitsmodus: beeld, geluid en bediening werken, maar de vertraging is hoger en er zijn geen tussenbeelden.',
   noAudio: 'Deze browser kan het geluid van de stream niet afspelen.',

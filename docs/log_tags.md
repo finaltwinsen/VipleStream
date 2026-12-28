@@ -87,6 +87,7 @@ Client log 位置：`%TEMP%\VipleStream-*.log`（檔名的數字是啟動時的 
 - `[VIPLE-NAT] Skipping hole punch: direct private address ...` ＝ LAN 直連；
   `Attempting hole punch to ...` ＝ 遠端（`session.cpp:2304` 一帶）
 - `[VIPLE-FRUC] FRUC disabled — requesting N FPS from server (pass-through)`
+- `[VIPLE-FRUC-SLOW] client interpolation cannot keep up: real_fps=… host_fps=… ratio=… gpu_wait_ms=…`（2.1.247 起，Android）：補幀跟不上，這一場停用並請主機改送完整張數；連續 3 秒真畫面不到主機張數的 80% 而且等 GPU 佔 25% 以上才算。同一個 tag 的 `… was too slow for interpolation earlier`：之前記下同樣或較輕的設定補不動，開場就不補（3 天、App 更新或重新切換補幀設定後重試）
   → FRUC 關掉時請主機直接送 N FPS。
 
 ### 非 tag 但關鍵的啟動行

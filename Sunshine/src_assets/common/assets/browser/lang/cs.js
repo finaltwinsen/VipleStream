@@ -121,7 +121,7 @@ export default {
   endBusy: 'Právě ho používá „{owner}“. Převzetím jeho stream ukončíte.',
   endBusyAnon: 'Právě ho používá jiné zařízení. Převzetím jeho stream ukončíte.',
   takeover: 'Převzít',
-  noDecoder: 'Tento prohlížeč neumí dekódovat video (chybí WebCodecs), takže nemůže streamovat. Použijte aktuální Chrome nebo Edge.',
+  noDecoder: 'Tento prohlížeč neumí dekódovat video, takže nemůže streamovat. Použijte aktuální Chrome nebo Edge.',
   compatNoDecoder: 'Tento prohlížeč nedokáže přehrávat streamované video. Aktualizujte systém nebo použijte jiný prohlížeč.',
   compatNote: 'Tento prohlížeč je starší, proto běží v režimu kompatibility: obraz, zvuk a ovládání fungují, ale zpoždění je vyšší a není k dispozici dopočítávání snímků.',
   noAudio: 'Tento prohlížeč nedokáže přehrát zvuk streamu.',

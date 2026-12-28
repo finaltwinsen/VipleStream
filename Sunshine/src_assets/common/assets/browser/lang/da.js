@@ -121,7 +121,7 @@ export default {
   endBusy: '”{owner}” bruger den. Hvis du overtager, afbrydes den anden stream.',
   endBusyAnon: 'En anden enhed bruger den. Hvis du overtager, afbrydes dens stream.',
   takeover: 'Overtag',
-  noDecoder: 'Denne browser kan ikke afkode video (WebCodecs mangler) og kan derfor ikke streame. Brug en nyere version af Chrome eller Edge.',
+  noDecoder: 'Denne browser kan ikke afkode video og kan derfor ikke streame. Brug en nyere version af Chrome eller Edge.',
   compatNoDecoder: 'Denne browser kan ikke afspille streamingvideo. Opdatér systemet, eller brug en anden browser.',
   compatNote: 'Denne browser er ældre, så den kører i kompatibilitetstilstand: billede, lyd og betjening virker, men forsinkelsen er højere, og der er ingen billedinterpolation.',
   noAudio: 'Denne browser kan ikke afspille lyden fra streamen.',

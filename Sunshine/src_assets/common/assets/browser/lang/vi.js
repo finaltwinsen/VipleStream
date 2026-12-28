@@ -121,7 +121,7 @@ export default {
   endBusy: '“{owner}” đang sử dụng máy chủ. Nếu bạn tiếp quản, phiên phát của họ sẽ kết thúc.',
   endBusyAnon: 'Một thiết bị khác đang sử dụng máy chủ. Nếu bạn tiếp quản, phiên phát của thiết bị đó sẽ kết thúc.',
   takeover: 'Tiếp quản',
-  noDecoder: 'Trình duyệt này không giải mã được video (thiếu WebCodecs) nên không thể phát trực tuyến. Hãy dùng Chrome hoặc Edge phiên bản mới.',
+  noDecoder: 'Trình duyệt này không giải mã được video nên không thể phát trực tuyến. Hãy dùng Chrome hoặc Edge phiên bản mới.',
   compatNoDecoder: 'Trình duyệt này không phát được video trực tuyến. Hãy cập nhật hệ thống hoặc dùng trình duyệt khác.',
   compatNote: 'Trình duyệt này cũ hơn nên đang ở chế độ tương thích: hình ảnh, âm thanh và điều khiển vẫn hoạt động, nhưng độ trễ cao hơn và không có chức năng tạo khung hình.',
   noAudio: 'Trình duyệt này không phát được âm thanh của luồng phát.',
