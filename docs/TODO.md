@@ -77,7 +77,6 @@
 - **送出** — 向 Microsoft 送 Windows client 的誤判檔案（材料已備好）；log 收件端重新部署 `tools/logdrop/Code.gs`；GitHub 建 `bug` 與 `from-app` 標籤。
 - **主機托盤** — 傳小檔與 3 GB 檔給 client（電腦與 Android 各一次）、中途斷網要續傳；串流開始與結束的瞬間點圖示不可卡死。 傳 3 GB 時順便看 client log 的 `[VIPLE-XFER-IMPACT]`：延遲增加不到 5 ms 就不用做傳檔限速。
 - **CachyOS 的 Firefox：滑鼠速度與全螢幕 Esc** — 格式會自動選好、補幀不會被停，都已實測。差：用真的螢幕與滑鼠試，滑鼠要跟本機一樣快、全螢幕按 Esc 要送到主機。
-- **Android「偏好低延遲」不補幀時螢幕亮不滿 120** — Pixel 9 用 SurfaceFlinger 統計數實際亮的張數：以前 89 張（app 自己顯示 118），2.1.218 加 §ANDROID-VSYNC-SPACE 後 98 張、平均多 2 ms。再往上要等超過一格。差：在穩定的 Wi-Fi 各跑一場；量「平衡」模式亮幾張、延遲多少，夠好就在說明裡建議 120 Hz 手機用它。
 - **小米平板** — 裝最新版串兩場：勾「延展」看留白；補幀第二場直接 60 fps；接實體鍵盤按組合鍵切統計。
 - **實體 Steam Controller** — 短按、震動、睡著時叫醒、不經接收器直連、接在 Android 上。
 - **匿名 log 整場錄製** — 同意後開「自動傳送匿名 log」串一場（會真的上傳一份）。
