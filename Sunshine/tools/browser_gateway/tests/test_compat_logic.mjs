@@ -74,21 +74,35 @@ test('第一張畫面就緒（readyState 至少 2、有影片大小）才顯示�
   assert.equal(rules.firstPicture(4, 720), true);
 });
 
-test('十秒內跳三次以上或掉張超過兩成就降一階（60→30→20）', () => {
+test('跳轉沒丟張只加 keep 不算播不動；真的掉張或顯示追不上才降', () => {
   const jumps = [1000, 4000, 8000];
   assert.equal(rules.fpsLowerReason(60, [1000, 4000], 8000, 0, 0), '');
-  assert.equal(rules.fpsLowerReason(60, jumps, 8000, 0, 0), 'jumps');
+  assert.equal(rules.fpsLowerReason(60, jumps, 8000, 0, 0), '', 'shown 接近 recv 的跳轉不算播不動');
   assert.equal(rules.fpsLowerReason(60, jumps.slice(), 18001, 0, 0), ''); // 最早那次已經超過十秒
-  assert.equal(rules.fpsLowerReason(30, jumps, 8000, 0, 0), 'jumps', '30 張還可以再降到 20');
+  assert.equal(rules.fpsLowerReason(30, jumps, 8000, 0, 0), '', '30 張跳轉也不降');
   assert.equal(rules.fpsLowerReason(20, jumps, 8000, 0, 0), '', '已經 20 張就不再降');
   assert.equal(rules.fpsLowerReason(60, [], 8000, 200, 40), '');
   assert.equal(rules.fpsLowerReason(60, [], 8000, 200, 41), 'drops');
+  assert.equal(rules.fpsLowerReason(60, jumps, 8000, 200, 41), 'drops', '真的掉張才降');
+  assert.equal(rules.fpsLowerReason(60, jumps, 8000, 0, 0, { ms: 4000, recv: 240, shown: 100 }), 'slow', '顯示追不上收到的張數才降');
   assert.equal(rules.fpsLowerReason(60, [], 8000, 10, 8), '', '開場只有幾張時不看比例');
   assert.equal(rules.fpsLowerReason(60, [], 8000, 0, 5), '');
+  assert.equal(rules.jumpKeeps(25, 25), true);
+  assert.equal(rules.jumpKeeps(25, 20), true, '剛好八成算沒丟');
+  assert.equal(rules.jumpKeeps(25, 19), false);
+  assert.equal(rules.jumpKeeps(0, 0), true, '還量不到張數時先當沒丟');
+  assert.equal(rules.jumpKeeps(100, -1), false);
+  assert.equal(rules.raiseKeep(0.12), 0.17);
+  assert.equal(rules.raiseKeep(0.39), 0.4);
+  assert.equal(rules.raiseKeep(0.4), 0.4, 'keep 加到上限就停');
+  assert.equal(rules.jumpKeep(0.12, 25, 25), 0.17, '沒有丟張的跳轉把 keep 加一階');
+  assert.equal(rules.jumpKeep(0.12, 100, 70), 0.12, '有丟張的跳轉不加 keep');
   assert.equal(rules.nextFps(60), 30);
-  assert.equal(rules.nextFps(30), 20);
+  assert.equal(rules.nextFps(60, 8), 30, '優先把 60 退到 30，不一開始就跳到 20');
+  assert.equal(rules.nextFps(30), 0, '30 不再直接退 20，改降畫面大小');
   assert.equal(rules.nextFps(20), 0);
-  assert.equal(rules.nextFps(24), 20);
+  assert.equal(rules.nextFps(30, 8, 480), 20, '只有 480p 才退到 20 張');
+  assert.equal(rules.nextFps(24), 0);
   const gaps = (ms, n = 40) => Array.from({ length: n }, () => ms);
   assert.equal(rules.screenHz(gaps(16.67)), 60);
   assert.equal(rules.screenHz(gaps(41.7)), 24);
@@ -105,14 +119,61 @@ test('十秒內跳三次以上或掉張超過兩成就降一階（60→30→20�
   assert.deepEqual(list, [1000, 10001]);
 });
 
-test('量到的顯示張數直接選下一階：60 只顯示 8 張就直接 20 張', () => {
+test('慢裝置退階：1080p60→1080p30→720p30→480p30→480p20，不產生 720p20', () => {
+  let level = { h: 1080, fps: 60 };
+  const seen = [JSON.stringify(level)];
+  for (let i = 0; i < 8 && level; i++) {
+    level = rules.lowerLevel(level.h, level.fps);
+    seen.push(level ? JSON.stringify(level) : 'null');
+    if (level) assert.ok(!(level.h >= 720 && level.fps === 20), `不應停在 ${level.h}p${level.fps}`);
+  }
+  assert.deepEqual(seen, [
+    '{"h":1080,"fps":60}', '{"h":1080,"fps":30}', '{"h":720,"fps":30}',
+    '{"h":480,"fps":30}', '{"h":480,"fps":20}', 'null',
+  ]);
+  assert.deepEqual(plain(rules.lowerLevel(720, 60)), { h: 720, fps: 30 });
+  assert.deepEqual(plain(rules.lowerLevel(720, 30)), { h: 480, fps: 30 });
+  assert.deepEqual(plain(rules.lowerLevel(1080, 20)), { h: 480, fps: 20 }, '舊的 1080p20 不再產生 720p20');
+  assert.equal(rules.lowerLevel(480, 20), null);
+  assert.equal(rules.lowerLevel(0, 60), null);
+});
+
+test('慢裝置往上試也守住 30 張、不回到 720p20', () => {
+  assert.deepEqual(plain(rules.climbLevel(480, 20, 720, 60)), { h: 720, fps: 30 });
+  assert.deepEqual(plain(rules.climbLevel(720, 20, 1080, 60)), { h: 1080, fps: 30 });
+  assert.deepEqual(plain(rules.climbLevel(1080, 20, 1080, 60)), { h: 1080, fps: 30 });
+  assert.deepEqual(plain(rules.climbLevel(1080, 30, 1080, 60)), { h: 1080, fps: 60 });
+  assert.deepEqual(plain(rules.climbLevel(480, 30, 1080, 60)), { h: 720, fps: 30 });
+  assert.deepEqual(plain(rules.climbLevel(480, 20, 480, 60)), { h: 480, fps: 30 });
+});
+
+test('螢幕實際有 1080p 就預設 1080p，只有 720p 才預設 720p', () => {
+  assert.equal(rules.compatDefaultHeight(1920, 1080, 1), 1080);
+  assert.equal(rules.compatDefaultHeight(960, 540, 2), 1080, 'Android 電視用密度回報 960x540 仍是 1080p');
+  assert.equal(rules.compatDefaultHeight(1280, 720, 1), 720);
+  assert.equal(rules.compatDefaultHeight(960, 484, 1), 720);
+  assert.equal(rules.compatDefaultHeight(2560, 1440, 1), 1080, '超過 1080p 的螢幕相容模式也只到 1080p');
+  assert.equal(rules.compatDefaultHeight(0, 0, 2), 720);
+  assert.equal(rules.compatDefaultHeight(1920, 1080, NaN), 1080);
+});
+
+test('第一張超過 3 秒沒出來就救援要關鍵幀，不等 20 秒', () => {
+  assert.equal(rules.firstFrameRescue(false, 0, 5000, 5000), false, '沒有收到封包不算');
+  assert.equal(rules.firstFrameRescue(true, 100, 5000, 5000), false, '已經有畫面不算');
+  assert.equal(rules.firstFrameRescue(false, 10, 2999, 5000), false, '還沒滿 3 秒');
+  assert.equal(rules.firstFrameRescue(false, 10, 3000, 1999), false, '連續要關鍵幀至少隔 2 秒');
+  assert.equal(rules.firstFrameRescue(false, 10, 3000, 2000), true);
+  assert.equal(rules.firstFrameRescue(false, 10, 3000, -Infinity), true);
+});
+
+test('量到的顯示張數：降階仍先守 30 張，不直跳 20', () => {
   assert.equal(rules.nextFps(60, 45), 30);
   assert.equal(rules.nextFps(60, 30), 30);
-  assert.equal(rules.nextFps(60, 25), 20);
-  assert.equal(rules.nextFps(60, 8), 20);
-  assert.equal(rules.nextFps(30, 25), 20);
-  assert.equal(rules.nextFps(30, 8), 20);
-  assert.equal(rules.nextFps(24, 8), 20);
+  assert.equal(rules.nextFps(60, 25), 30);
+  assert.equal(rules.nextFps(60, 8), 30);
+  assert.equal(rules.nextFps(30, 25), 0);
+  assert.equal(rules.nextFps(30, 8), 0);
+  assert.equal(rules.nextFps(24, 8), 0);
   assert.equal(rules.nextFps(20, 8), 0);
   assert.equal(rules.fpsBehind({ ms: 4000, recv: 240, shown: 192 }), false, '剛好八成不算');
   assert.equal(rules.fpsBehind({ ms: 4000, recv: 240, shown: 191 }), true);
@@ -150,7 +211,7 @@ test('解碼器停 3 秒不算（第一次建立 WebRTC 就會這樣）：恢復
   assert.equal(lowers, 0);
 });
 
-test('一開場就跟不上：持續 4 秒只顯示 8 張，直接回報降到 20 張', () => {
+test('一開場就跟不上：持續 4 秒只顯示 8 張，先降到 30 張（不直跳 20）', () => {
   let state = null;
   let lower = null;
   let recv = 0;
@@ -167,7 +228,8 @@ test('一開場就跟不上：持續 4 秒只顯示 8 張，直接回報降到 2
   assert.equal(lower.drop, 208);
   assert.equal(lower.ms, 4000);
   assert.equal(lower.fps, 8);
-  assert.equal(rules.nextFps(60, lower.fps), 20);
+  assert.equal(rules.nextFps(60, lower.fps), 30);
+  assert.equal(rules.lowerLevel(1080, 60).fps, 30);
   assert.equal(rules.fpsLowerReason(60, [], 6000, 0, 0, lower), 'slow');
 });
 
@@ -208,7 +270,8 @@ test('直連用 getStats 的 framesDecoded／framesDropped 判斷，低張數也
   }
   assert.ok(lower, '直連也要降');
   assert.equal(lower.fps, 8);
-  assert.equal(rules.nextFps(60, lower.fps), 20);
+  assert.equal(rules.nextFps(60, lower.fps), 30);
+  assert.equal(rules.lowerLevel(720, 60).fps, 30);
 });
 
 test('往上試失敗就隔久一點再試，不要每一場開頭都卡一次', () => {
@@ -296,14 +359,20 @@ test('穩定記錄分開 via、7 天過期、穩定夠久下一場才往上一�
 
   const same = rules.makeFit(480, 20, now, 0);
   assert.deepEqual(plain(rules.planStart(720, 60, 60, same, now)), { h: 480, fps: 20 }, '不穩定就從同一個等級開始');
-  assert.deepEqual(plain(rules.planStart(720, 60, 60, rec, now)), { h: 720, fps: 20 }, '下一場先往上一階：還原畫面大小');
+  assert.deepEqual(plain(rules.planStart(720, 60, 60, rec, now)), { h: 720, fps: 30 }, '下一場先往上一階：還原畫面大小且守住 30 張，不回到 720p20');
   const bigger = rules.makeFit(720, 20, now, 60000);
   assert.deepEqual(plain(rules.planStart(720, 60, 60, bigger, now)), { h: 720, fps: 30 }, '再下一場才升張數');
   const maxed = rules.makeFit(720, 60, now, 60000);
   assert.deepEqual(plain(rules.planStart(720, 60, 60, maxed, now)), { h: 720, fps: 60 }, '不會超過設定');
   assert.deepEqual(plain(rules.planStart(720, 60, 60, { h: 1080, fps: 60, at: now, climb: true }, now)), { h: 720, fps: 60 }, '超過目前設定的記錄不用');
   assert.deepEqual(plain(rules.planStart(720, 60, 60, rec, now + 7 * day)), { h: 720, fps: 60 }, '過期就照設定');
-  assert.deepEqual(plain(rules.planStart(1080, 60, 60, rules.makeFit(720, 20, now, 60000), now)), { h: 1080, fps: 20 });
+  assert.deepEqual(plain(rules.planStart(1080, 60, 60, rules.makeFit(720, 20, now, 60000), now)), { h: 1080, fps: 30 }, '1080p 下一場先守 1080p30');
+  const legacy = rules.makeFit(720, 20, now, 0);
+  assert.deepEqual(plain(rules.planStart(1080, 60, 60, legacy, now)), { h: 720, fps: 20 }, '舊的 720p20 紀錄仍讀得懂');
+  const legacyBig = rules.makeFit(1080, 20, now, 0);
+  assert.deepEqual(plain(rules.planStart(1080, 60, 60, legacyBig, now)), { h: 1080, fps: 20 }, '舊的 1080p20 紀錄仍相容');
+  const strong = rules.makeFit(1080, 60, now, 60000);
+  assert.deepEqual(plain(rules.planStart(1080, 60, 60, strong, now)), { h: 1080, fps: 60 }, '強裝置照舊 1080p60');
 
   const wsOld = JSON.stringify({ h: 720, fps: 30, at: now - 1000, climb: false });
   const rtcNew = JSON.stringify({ h: 480, fps: 20, at: now, climb: false });
@@ -1703,6 +1772,91 @@ test('播放位置不前進時，密集關鍵幀把位置表擠滿後緩衝仍�
   assert.ok(removed > 0, '緩衝超過上限還是要移除舊範圍');
   assert.ok(player.keys.length <= 240, `關鍵幀位置不可以一直長：${player.keys.length}`);
   assert.ok(player.time / 1e6 - start <= 21, `緩衝要有上限：${(player.time / 1e6 - start).toFixed(1)} s`);
+});
+
+test('第一張 3 秒不出現：要一張關鍵幀救援，不跳播放位置、不等 GOP 的 20 秒', () => {
+  const env = makeCompatEnv({ mse: true, touch: true });
+  env.load();
+  env.find('.poster')[0].click();
+  const ws = env.sockets[0];
+  ws.readyState = 1;
+  ws.onopen();
+  ws.onmessage({ data: JSON.stringify({ t: 'video', w: 1280, h: 720, fps: 60, codec: 'avc1.4d402a' }) });
+  ws.onmessage({ data: makeVideoPacket(0, 0, true) });
+  const video = env.find('video')[0];
+  const player = env.sandbox.vipleCompat.player;
+  video.buffered = { length: 1, start: () => 0, end: () => player.time / 1e6 };
+  video.currentTime = 0;
+  env.advance(2999);
+  assert.equal(idrCount(ws), 0, '未滿 3 秒不要關鍵幀');
+  env.advance(1);
+  assert.equal(idrCount(ws), 1, '滿 3 秒要一張關鍵幀');
+  assert.equal(video.currentTime, 0, '救援不跳播放位置，免得解碼器重來');
+  assert.ok(ws.sent.some((s) => String(s).includes('compat first rescue key')), '要留下救援 log');
+  env.advance(2000);
+  assert.equal(idrCount(ws), 2, '還沒出畫面就至少隔 2 秒再要');
+  video.readyState = 2;
+  video.videoWidth = 1280;
+  video.videoHeight = 720;
+  env.advance(200);
+  assert.equal(player.started, true);
+  const asks = idrCount(ws);
+  env.advance(4000);
+  assert.equal(idrCount(ws), asks, '有畫面就不再救援');
+});
+
+test('沒有丟張的跳轉只加 keep，不算播不動；真的掉張才降（60→30）', () => {
+  const env = makeCompatEnv({ mse: true, touch: true });
+  env.load();
+  env.find('.poster')[0].click();
+  const ws = env.sockets[0];
+  ws.readyState = 1;
+  ws.onopen();
+  ws.onmessage({ data: JSON.stringify({ t: 'video', w: 1280, h: 720, fps: 60, codec: 'avc1.4d402a' }) });
+  ws.onmessage({ data: makeVideoPacket(0, 0, true) });
+  for (let i = 1; i <= 40; i++) ws.onmessage({ data: makeVideoPacket(i, i * 16667, false) });
+  const video = env.find('video')[0];
+  const player = env.sandbox.vipleCompat.player;
+  video.getVideoPlaybackQuality = () => ({ totalVideoFrames: 40, droppedVideoFrames: 0 });
+  video.buffered = { length: 1, start: () => 0, end: () => player.time / 1e6 };
+  video.readyState = 2;
+  video.videoWidth = 1280;
+  video.videoHeight = 720;
+  video.currentTime = 0;
+  env.advance(100);
+  assert.equal(player.started, true);
+  for (let i = 0; i < 8; i++) {
+    video.currentTime = 0;
+    env.advance(100);
+  }
+  assert.equal(player.keep, 0.4, '沒有丟張的跳轉把 keep 加到上限就停');
+  assert.ok(ws.sent.some((s) => String(s).includes('compat keep ')), '要留下 keep 加高的 log');
+  assert.ok(!ws.sent.some((s) => /compat (fps|size) /.test(String(s))), '沒有丟張、畫面追得上就不降階');
+});
+
+test('WebRTC 已接通還沒接手時不降 MSE；接手機會沒了且真的掉張才降', () => {
+  const env = makeCompatEnv({ mse: true, touch: true });
+  env.load();
+  env.find('.poster')[0].click();
+  const ws = env.sockets[0];
+  ws.readyState = 1;
+  ws.onopen();
+  ws.onmessage({ data: JSON.stringify({ t: 'video', w: 1280, h: 720, fps: 60, codec: 'avc1.4d402a' }) });
+  ws.onmessage({ data: makeVideoPacket(0, 0, true) });
+  const video = env.find('video')[0];
+  const compat = env.sandbox.vipleCompat;
+  let quality = { totalVideoFrames: 200, droppedVideoFrames: 100 };
+  video.getVideoPlaybackQuality = () => quality;
+  compat.rtc.attached = true;
+  compat.rtc.active = false;
+  env.advance(250);
+  assert.ok(!ws.sent.some((s) => /compat (fps|size) /.test(s)), 'RTC 已接通待接手時 MSE 不因掉張降級');
+  compat.rtc.attached = false;
+  quality = { totalVideoFrames: 400, droppedVideoFrames: 200 };
+  env.advance(250);
+  const lowered = ws.sent.map((s) => { try { return JSON.parse(s); } catch (e) { return {}; } })
+    .filter((m) => m.t === 'log' && /compat fps 30 drops.*from=60/.test(m.e)).map((m) => m.e);
+  assert.equal(lowered.length, 1, lowered.join(' | '));
 });
 
 await testAsync('相容版全螢幕：選項被 Promise 拒絕時退回不帶選項', async () => {
