@@ -279,8 +279,10 @@
     <string name="title_audio_config_list">環場音效組態</string>
     <string name="summary_audio_config_list">為家庭電影院系統啟用 5.1 或 7.1 環場音效</string>
     <string name="category_input_settings">§ 06 · 輸入設定</string>
-    <string name="title_checkbox_touchscreen_trackpad">將觸控式螢幕作為觸控板使用</string>
-    <string name="summary_checkbox_touchscreen_trackpad">如果啟用，則將觸控式螢幕作為觸控板使用。 如果停用，則觸控式螢幕直接控制滑鼠游標。</string>
+    <string name="title_touch_mode">觸控方式</string>
+    <string name="touch_mode_trackpad">觸控板：滑動移動游標，點一下是左鍵</string>
+    <string name="touch_mode_mouse">當滑鼠：點哪裡就按哪裡，按住是右鍵</string>
+    <string name="touch_mode_touch">直接觸控：跟平板一樣，可以滑動捲動、兩指縮放</string>
     <string name="title_checkbox_multi_controller">自動偵測手把</string>
     <string name="summary_checkbox_multi_controller">取消勾選此選項會強制一律視為已接上一支手把</string>
     <string name="title_checkbox_vibrate_fallback">以裝置震動模擬手把震動</string>
@@ -589,6 +591,11 @@
     <string name="conn_server_version_malformed">伺服器版本格式錯誤</string>
     <string name="conn_not_paired">裝置尚未與電腦配對</string>
     <string name="conn_host_hdr_unsupported">你的電腦顯示卡不支援 HDR 串流，將改用 SDR 串流。</string>
+    <string name="conn_host_input_off">主機的設定關掉了%1$s，這一場不會有作用</string>
+    <string name="conn_host_input_mouse">滑鼠與觸控</string>
+    <string name="conn_host_input_keyboard">鍵盤</string>
+    <string name="conn_host_input_gamepad">手把</string>
+    <string name="conn_host_input_separator">、</string>
     <string name="conn_host_above_4k_unsupported">你的主機電腦不支援超過 4K 解析度的串流。</string>
     <string name="conn_device_above_4k_codec_required">你的串流裝置必須支援 HEVC 或 AV1，才能串流超過 4K 的解析度。</string>
     <string name="conn_host_update_for_4k">你必須更新主機軟體才能使用 4K 串流，將改用 1080p 串流。</string>
@@ -653,6 +660,8 @@
     <string name="stream_tip_trackpad_tap">點一下是左鍵，兩指點一下是右鍵</string>
     <string name="stream_tip_trackpad_scroll">兩指上下滑動可捲動</string>
     <string name="stream_tip_trackpad_drag">按住之後再滑動可拖曳</string>
+    <string name="stream_tip_touch_mode">想點哪裡就按哪裡，到設定改「%1$s」</string>
+    <string name="stream_tip_native_touch">手指直接操作，跟平板一樣：滑動捲動、兩指縮放</string>
     <string name="stream_tip_direct_tap">點一下是左鍵，按住是右鍵</string>
     <string name="stream_tip_osc_layout">點一下齒輪按鈕可移動螢幕按鍵或調整大小</string>
     <string name="stream_tip_pip">回到主畫面，串流會留在小視窗裡</string>

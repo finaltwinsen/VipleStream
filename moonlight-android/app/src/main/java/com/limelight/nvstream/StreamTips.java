@@ -8,14 +8,14 @@ import java.util.List;
  * 這裡是純邏輯，不依賴 Android；文字與裝置偵測在 utils.StreamTipText。
  *
  * 只列程式裡真的有的操作：鍵盤是 Game.handleSpecialKeys、手把是 ControllerHandler、觸控是 Game 的三指手勢與
- * RelativeTouchContext／AbsoluteTouchContext、Quest 是 viple-openxr 的 qxr_xr_input。改了那邊要回來改這裡。
+ * RelativeTouchContext／AbsoluteTouchContext、設定的「觸控方式」（TouchMode）、Quest 是 viple-openxr 的 qxr_xr_input。改了那邊要回來改這裡。
  */
 public final class StreamTips {
     public enum Tip {
         QUIT_GAMEPAD, QUIT_KEYBOARD, QUIT_BACK_GESTURE, QUIT_BACK_KEY, QUIT_EXTERNAL_BUTTON, QUIT_GLASSES_BUTTON, QUIT_QUEST_MENU,
         KEY_STATS, KEY_GRAB, KEY_CURSOR,
         PAD_MOUSE,
-        TOUCH_KEYBOARD, TRACKPAD_TAP, TRACKPAD_SCROLL, TRACKPAD_DRAG, DIRECT_TAP,
+        TOUCH_KEYBOARD, TRACKPAD_TAP, TRACKPAD_SCROLL, TRACKPAD_DRAG, TOUCH_MODE, DIRECT_TAP, NATIVE_TOUCH,
         OSC_LAYOUT, PIP,
         GLASSES_RECENTER, GLASSES_TRIGGER,
         QUEST_DASHBOARD
@@ -28,6 +28,7 @@ public final class StreamTips {
         public boolean gamepad;          // 接著實體手把
         public boolean padMouse;         // 設定「手把當滑鼠」開著
         public boolean trackpad;         // 觸控當觸控板用
+        public boolean nativeTouch;      // 手指原樣送給主機（多點觸控）
         public boolean onscreenPad;      // 螢幕上的虛擬手把開著
         public boolean pip;              // 回主畫面會進子母畫面
         public boolean externalDisplay;  // 畫面在外接顯示器或眼鏡上，手機當觸控板
@@ -73,6 +74,12 @@ public final class StreamTips {
                 out.add(Tip.TRACKPAD_TAP);
                 out.add(Tip.TRACKPAD_SCROLL);
                 out.add(Tip.TRACKPAD_DRAG);
+                if (!d.externalDisplay) {
+                    out.add(Tip.TOUCH_MODE);
+                }
+            }
+            else if (d.nativeTouch) {
+                out.add(Tip.NATIVE_TOUCH);
             }
             else {
                 out.add(Tip.DIRECT_TAP);

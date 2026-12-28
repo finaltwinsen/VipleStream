@@ -178,6 +178,17 @@
         <item>notify</item>
         <item>auto</item>
     </string-array>
+    <!-- §TOUCH-MODE：值見 TouchMode.java -->
+    <string-array name="touch_mode_names">
+        <item>@string/touch_mode_trackpad</item>
+        <item>@string/touch_mode_mouse</item>
+        <item>@string/touch_mode_touch</item>
+    </string-array>
+    <string-array name="touch_mode_values" translatable="false">
+        <item>trackpad</item>
+        <item>mouse</item>
+        <item>touch</item>
+    </string-array>
     <!-- §EXT-DISPLAY：外接顯示器模式 -->
     <string-array name="external_display_mode_names">
         <item>@string/external_display_mode_auto</item>

@@ -71,8 +71,6 @@
     <string name="summary_checkbox_gamepad_motion_sensors">Umożliwia obsługiwanym hostom żądanie danych z czujników ruchu podczas emulacji gamepada z czujnikami ruchu. Wyłączenie może nieznacznie zmniejszyć zużycie energii i sieci, jeśli czujniki ruchu nie są używane w grze.</string>
     <string name="title_checkbox_gamepad_motion_fallback">Emulacja obsługi czujnika ruchu gamepada</string>
     <string name="category_input_settings">§ 06 · Ustawienia wejścia</string>
-    <string name="title_checkbox_touchscreen_trackpad">Używanie ekranu dotykowego jako gładzika</string>
-    <string name="summary_checkbox_touchscreen_trackpad">Jeśli opcja ta jest włączona, ekran dotykowy działa jak gładzik. Jeśli jest wyłączona, ekran dotykowy bezpośrednio steruje kursorem myszy.</string>
     <string name="title_checkbox_absolute_mouse_mode">Tryb myszy dla pulpitu zdalnego</string>
     <string name="title_checkbox_mouse_nav_buttons">Włączanie przycisków myszy wstecz i dalej</string>
     <string name="category_on_screen_controls_settings">§ 08 · Ustawienia sterowania na ekranie</string>

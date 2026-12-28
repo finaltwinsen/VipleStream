@@ -147,7 +147,6 @@
     <string name="resolution_prefix_native">Oorspronkelijk</string>
     <string name="title_audio_config_list">Surround sound configuratie</string>
     <string name="category_input_settings">§ 06 · Invoerinstellingen</string>
-    <string name="title_checkbox_touchscreen_trackpad">Gebruik het touchscreen als een trackpad</string>
     <string name="summary_osc_opacity">Maak de on-screen besturingselementen minder of meer transparant</string>
     <string name="title_checkbox_mouse_emulation">Muis simulatie via gamepad</string>
     <string name="summary_checkbox_mouse_emulation">De startknop lang indrukken zal de muis-modus activeren op uw gamepad</string>
@@ -179,7 +178,6 @@
     <string name="text_native_res_dialog">De oorspronkelijke resolutie en/of FPS worden mogelijk niet ondersteund door de streamingserver. Waarschijnlijk moet u handmatig een bijpassende aangepaste weergavemodus voor de host-pc instellen.\n\nAls u in het NVIDIA-configuratiescherm een aangepaste resolutie wilt maken die overeenkomt met uw scherminstellingen, zorg er dan voor dat u de waarschuwing van NVIDIA over mogelijke schade aan de monitor, instabiliteit van de pc en andere potentiële problemen hebt gelezen en begrepen.\n\nWij zijn niet verantwoordelijk voor problemen die ontstaan door het maken van een aangepaste resolutie op uw pc.\n\nHet kan zijn dat uw monitor een benodigde weergaveconfiguratie niet ondersteunt. In dat geval kunt u proberen een virtuele monitor in te stellen. Tot slot: als uw apparaat of host-pc het streamen met een bepaalde resolutie of verversingssnelheid niet ondersteunt, hebt u helaas pech.</string>
     <string name="summary_fps_list">Verhogen voor een vloeiendere video stream. Verlagen voor betere prestaties op minder krachtige apparaten.</string>
     <string name="summary_audio_config_list">5.1 of 7.1 surround sound inschakelen voor home-cinema systemen</string>
-    <string name="summary_checkbox_touchscreen_trackpad">Wanneer ingeschakeld functioneert het touchscreen als een trackpad. Wanneer uitgeschakeld bedient het touchscreen rechtstreeks de muiscursor.</string>
     <string name="summary_checkbox_usb_bind_all">Gebruik het USB-stuurprogramma van VipleStream voor alle ondersteunde gamepads, zelfs als er standaardondersteuning voor Xbox-controllers aanwezig is</string>
     <string name="dialog_text_reset_osc">Bent u zeker dat u uw opgeslagen on-screen controle-elementen wilt verwijderen\?</string>
     <string name="summary_enable_perf_overlay">Real-time prestatie-informatie tonen tijdens het streamen</string>

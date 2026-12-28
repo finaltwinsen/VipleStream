@@ -192,8 +192,6 @@
     <string name="title_checkbox_gamepad_motion_fallback">شبیه‌سازی پشتیبانی از حسگر حرکتی دسته بازی</string>
     <string name="summary_checkbox_gamepad_motion_fallback">اگر دسته بازی متصل یا نسخه Android شما از حسگرهای دسته پشتیبانی نکند، از حسگرهای حرکتی داخلی دستگاه شما استفاده می‌کند.\nتوجه: فعال کردن این گزینه ممکن است باعث شود دسته بازی شما در میزبان به‌صورت دسته PlayStation دیده شود.</string>
     <string name="category_input_settings">§ 06 · تنظیمات ورودی</string>
-    <string name="title_checkbox_touchscreen_trackpad">استفاده از صفحه لمسی به‌عنوان ترک‌پد</string>
-    <string name="summary_checkbox_touchscreen_trackpad">در صورت فعال بودن، صفحه لمسی مانند ترک‌پد عمل می‌کند. در صورت غیرفعال بودن، صفحه لمسی مستقیماً نشانگر ماوس را کنترل می‌کند.</string>
     <string name="title_checkbox_absolute_mouse_mode">حالت ماوس دسکتاپ از راه دور</string>
     <string name="summary_checkbox_absolute_mouse_mode">این گزینه می‌تواند شتاب ماوس را برای استفاده از دسکتاپ از راه دور طبیعی‌تر کند، اما با بسیاری از بازی‌ها ناسازگار است.</string>
     <string name="title_checkbox_mouse_nav_buttons">فعال‌سازی دکمه‌های عقب و جلوی ماوس</string>

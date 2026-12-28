@@ -429,8 +429,10 @@
     <string name="summary_checkbox_gamepad_motion_fallback">Uses your device\'s built-in motion sensors if gamepad sensors are not supported by your connected gamepad or your Android version.\nNote: Enabling this option may cause your gamepad to appear as a PlayStation controller on the host.</string>
 
     <string name="category_input_settings">§ 06 · Input Settings</string>
-    <string name="title_checkbox_touchscreen_trackpad">Use the touchscreen as a trackpad</string>
-    <string name="summary_checkbox_touchscreen_trackpad">If enabled, the touchscreen acts like a trackpad. If disabled, the touchscreen directly controls the mouse cursor.</string>
+    <string name="title_touch_mode">Touchscreen</string>
+    <string name="touch_mode_trackpad">Trackpad: slide to move the pointer, tap to click</string>
+    <string name="touch_mode_mouse">Mouse: click where you touch, hold for right click</string>
+    <string name="touch_mode_touch">Direct touch: works like a tablet, with scrolling and pinch to zoom</string>
     <string name="title_checkbox_absolute_mouse_mode">Remote desktop mouse mode</string>
     <string name="summary_checkbox_absolute_mouse_mode">This can make mouse acceleration behave more naturally for remote desktop usage, but it is incompatible with many games.</string>
     <string name="title_checkbox_mouse_nav_buttons">Enable back and forward mouse buttons</string>
@@ -618,6 +620,11 @@
     <string name="conn_server_version_malformed">Server version malformed</string>
     <string name="conn_not_paired">Device not paired with computer</string>
     <string name="conn_host_hdr_unsupported">Your PC GPU does not support streaming HDR. The stream will be SDR.</string>
+    <string name="conn_host_input_off">Turned off in the host\'s settings: %1$s. It does nothing in this stream.</string>
+    <string name="conn_host_input_mouse">mouse and touch</string>
+    <string name="conn_host_input_keyboard">keyboard</string>
+    <string name="conn_host_input_gamepad">gamepad</string>
+    <string name="conn_host_input_separator">,\u0020</string>
     <string name="conn_host_above_4k_unsupported">Your host PC does not support streaming at resolutions above 4K.</string>
     <string name="conn_device_above_4k_codec_required">Your streaming device must support HEVC or AV1 to stream at resolutions above 4K.</string>
     <string name="conn_host_update_for_4k">You must update your host software to stream in 4K. The stream will be 1080p.</string>
@@ -682,6 +689,8 @@
     <string name="stream_tip_trackpad_tap">Tap for left click, tap with two fingers for right click</string>
     <string name="stream_tip_trackpad_scroll">Slide two fingers up or down to scroll</string>
     <string name="stream_tip_trackpad_drag">Press and hold, then slide, to drag</string>
+    <string name="stream_tip_touch_mode">To click right where you touch, change “%1$s” in the settings</string>
+    <string name="stream_tip_native_touch">Touch works like on a tablet: swipe to scroll, pinch to zoom</string>
     <string name="stream_tip_direct_tap">Tap to click, press and hold for right click</string>
     <string name="stream_tip_osc_layout">Tap the gear button to move or resize the on-screen buttons</string>
     <string name="stream_tip_pip">Go to the home screen to keep the stream in a small window</string>

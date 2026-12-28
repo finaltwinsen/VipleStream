@@ -134,7 +134,6 @@
     <string name="resolution_prefix_native_landscape">(Пейзаж)</string>
     <string name="category_audio_settings">§ 03 · Аудио настройки</string>
     <string name="category_input_settings">§ 06 · Настройки за въвеждане</string>
-    <string name="title_checkbox_touchscreen_trackpad">Използване на сензорния екран като тракпад</string>
     <string name="title_checkbox_multi_controller">Автоматично откриване на наличен контролер</string>
     <string name="summary_checkbox_multi_controller">Премахването на отметката от тази опция принуждава контролер винаги да присъства</string>
     <!-- FRUC Settings (preferences.xml) -->
@@ -203,7 +202,6 @@
     <string name="summary_checkbox_gamepad_motion_sensors">Позволява на поддържаните хостове да изискват данни от сензорите за движение при емулиране на геймпад със сензори за движение. Изключването може леко да намали консумацията на енергия и мрежовия трафик, ако играта не използва сензори за движение.</string>
     <string name="title_checkbox_gamepad_motion_fallback">Емулиране на сензори за движение на геймпада</string>
     <string name="summary_checkbox_gamepad_motion_fallback">Използва вградените сензори за движение на устройството, ако свързаният геймпад или версията на Android не поддържат сензорите на геймпада.\nЗабележка: Включването на тази опция може да накара геймпада да се показва на хоста като контролер PlayStation.</string>
-    <string name="summary_checkbox_touchscreen_trackpad">Ако е включено, сензорният екран действа като тъчпад. Ако е изключено, сензорният екран директно управлява курсора на мишката.</string>
     <string name="title_checkbox_absolute_mouse_mode">Режим на мишка за отдалечен работен плот</string>
     <string name="summary_checkbox_absolute_mouse_mode">Това може да направи ускорението на мишката по-естествено при отдалечен работен плот, но е несъвместимо с много игри.</string>
     <string name="title_checkbox_mouse_nav_buttons">Включване на бутоните назад и напред на мишката</string>

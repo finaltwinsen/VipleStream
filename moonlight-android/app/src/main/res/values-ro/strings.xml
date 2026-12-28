@@ -251,8 +251,6 @@
     <string name="summary_checkbox_gamepad_motion_sensors">Permite gazdelor compatibile să solicite date de la senzorii de mișcare când se emulează un gamepad cu senzori de mișcare. Dezactivarea poate reduce ușor consumul de energie și de date dacă senzorii de mișcare nu sunt folosiți în joc.</string>
     <string name="title_checkbox_gamepad_motion_fallback">Emulează suportul pentru senzorii de mișcare ai gamepadului</string>
     <string name="summary_checkbox_gamepad_motion_fallback">Folosește senzorii de mișcare încorporați ai dispozitivului dacă senzorii gamepadului nu sunt acceptați de gamepadul conectat sau de versiunea ta de Android.\nNotă: Activarea acestei opțiuni poate face ca gamepadul să apară pe gazdă ca un controller PlayStation.</string>
-    <string name="title_checkbox_touchscreen_trackpad">Folosește ecranul tactil ca trackpad</string>
-    <string name="summary_checkbox_touchscreen_trackpad">Dacă este activat, ecranul tactil se comportă ca un trackpad. Dacă este dezactivat, ecranul tactil controlează direct cursorul mouse-ului.</string>
     <string name="title_checkbox_absolute_mouse_mode">Mod mouse pentru desktop la distanță</string>
     <string name="summary_checkbox_absolute_mouse_mode">Poate face ca accelerația mouse-ului să se comporte mai natural la utilizarea desktopului la distanță, dar este incompatibil cu multe jocuri.</string>
     <string name="title_show_guide_button">Afișează butonul Ghid</string>

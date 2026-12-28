@@ -9,6 +9,7 @@ import android.view.InputDevice;
 
 import com.limelight.R;
 import com.limelight.binding.input.driver.UsbDriverService;
+import com.limelight.binding.input.touch.TouchMode;
 import com.limelight.nvstream.StreamTips;
 import com.limelight.nvstream.StreamTips.Tip;
 import com.limelight.preferences.PreferenceConfiguration;
@@ -31,6 +32,7 @@ public final class StreamTipText {
         d.touch = !quest && context.getPackageManager().hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN);
         d.padMouse = pref.mouseEmulation;
         d.trackpad = pref.touchscreenTrackpad;
+        d.nativeTouch = TouchMode.TOUCH.equals(pref.touchMode);
         d.onscreenPad = pref.onscreenController;
         d.pip = pref.enablePip && !quest;
 
@@ -102,6 +104,10 @@ public final class StreamTipText {
                 return c.getString(R.string.stream_tip_trackpad_scroll);
             case TRACKPAD_DRAG:
                 return c.getString(R.string.stream_tip_trackpad_drag);
+            case TOUCH_MODE:
+                return c.getString(R.string.stream_tip_touch_mode, c.getString(R.string.title_touch_mode));
+            case NATIVE_TOUCH:
+                return c.getString(R.string.stream_tip_native_touch);
             case DIRECT_TAP:
                 return c.getString(R.string.stream_tip_direct_tap);
             case OSC_LAYOUT:

@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="title_checkbox_multi_controller">Automatisk oppdaging av spillkontroller</string>
-    <string name="title_checkbox_touchscreen_trackpad">Bruk denne pekeskjermen som pekeflate</string>
     <string name="title_checkbox_stretch_video">Strekk video til hele skjermen</string>
     <string name="title_seekbar_bitrate">Video-bitrate</string>
     <string name="title_fps_list">Videobilderammetakt</string>
@@ -129,7 +128,6 @@
     <string name="summary_checkbox_xb1_driver">Skrur på en innebygd USB-driver for enheter uten systemspesifikk Xbox-kontrollerstøtte</string>
     <string name="summary_checkbox_vibrate_fallback">Vibrerer enheten din for å emulere vibrasjon hvis spillkontrolleren ikke støtter det</string>
     <string name="title_checkbox_vibrate_fallback">Vibrasjonsemulering</string>
-    <string name="summary_checkbox_touchscreen_trackpad">Når dette er slått på, fungerer pekeskjermen som en pekeflate. Når det er slått av, styrer pekeskjermen musepekeren direkte.</string>
     <string name="title_decoding_reset">Tilbakestilling av videoinnstillinger</string>
     <string name="message_decoding_error">VipleStream har krasjet på grunn av manglende kompatibilitet med videodekoderen på denne enheten. Prøv å justere strømmingsinnstillingene hvis krasjene fortsetter.</string>
     <string name="error_404">Verts-PC-en returnerte en HTTP 404-feil. Sørg for at VipleStream-Server (eller Sunshine) kjører og er oppdatert på verts-PC-en, og prøv deretter å starte verts-PC-en på nytt.</string>

@@ -14,7 +14,9 @@ import com.limelight.binding.input.touch.AbsoluteTouchContext;
 import com.limelight.binding.input.touch.RelativeTouchContext;
 import com.limelight.binding.input.driver.UsbDriverService;
 import com.limelight.binding.input.evdev.EvdevListener;
+import com.limelight.binding.input.touch.ThreeFingerTap;
 import com.limelight.binding.input.touch.TouchContext;
+import com.limelight.binding.input.touch.TouchMode;
 import com.limelight.binding.input.virtual_controller.VirtualController;
 import com.limelight.binding.video.CrashListener;
 import com.limelight.binding.video.DisplayRateMemo;
@@ -68,6 +70,7 @@ import com.limelight.utils.SpinnerDialog;
 import com.limelight.utils.StreamRefreshRate;
 import com.limelight.utils.StreamTipText;
 import com.limelight.utils.TouchCancelPolicy;
+import com.limelight.utils.TouchScreenKind;
 import com.limelight.utils.UiHelper;
 import com.limelight.vr.QxrNative;
 import com.limelight.vr.QxrVideoTest;
@@ -128,6 +131,7 @@ import android.view.ViewGroup;
 import android.view.View.OnGenericMotionListener;
 import android.view.View.OnSystemUiVisibilityChangeListener;
 import android.view.View.OnTouchListener;
+import android.view.ViewConfiguration;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.Button;
@@ -181,6 +185,14 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private final int[] streamViewLocationInWindow = new int[2];
     private final float[] glassesStatusSample = new float[4];
     private long threeFingerDownTime = 0;
+
+    // §TOUCH-MODE：這一場把手指原樣送給主機（設定選「直接觸控」）。主機收不了觸控時改 false，退回當滑鼠送
+    private boolean nativeTouch;
+    // 直接觸控時由它認三指點一下（開關鍵盤）；另外兩種方式走 touchContextMap 那條
+    private ThreeFingerTap threeFingerTap;
+    // 結束時記一行，事後看 log 才分得出「沒收到觸控」和「收到了、主機沒反應」
+    private int touchGestures;
+    private int nativeTouchGestures;
 
     private static final int REFERENCE_HORIZ_RES = 1280;
     private static final int REFERENCE_VERT_RES = 720;
@@ -1174,6 +1186,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         // Initialize touch contexts
         // §EXT-DISPLAY：外接時手指看不到畫面對應的位置，絕對觸控沒有意義，一律走相對模式。參考 view 仍是手機上的 streamView。
         boolean useRelativeTouch = prefConfig.touchscreenTrackpad || externalDisplayActive;
+        nativeTouch = !externalDisplayActive && TouchMode.TOUCH.equals(prefConfig.touchMode);
+        threeFingerTap = new ThreeFingerTap(THREE_FINGER_TAP_THRESHOLD, 2.0f * ViewConfiguration.get(this).getScaledTouchSlop());
+        LimeLog.info("[VIPLE-TOUCH] mode=" + prefConfig.touchMode + " external=" + (externalDisplayActive ? 1 : 0)
+                + " " + TouchScreenKind.detect(this));
         for (int i = 0; i < touchContextMap.length; i++) {
             if (!useRelativeTouch) {
                 touchContextMap[i] = new AbsoluteTouchContext(conn, i, streamView);
@@ -3803,6 +3819,58 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
     }
 
+    /**
+     * §TOUCH-MODE：把手指原樣送給主機。主機收不了觸控（Windows 10 1809 以前、macOS、主機設定關掉）時回 false，
+     * 這一場之後都當滑鼠送——第一根手指放下就會知道，不會送到一半才換。
+     */
+    private boolean sendNativeTouch(View view, MotionEvent event) {
+        ThreeFingerTap.Step step = ThreeFingerTap.Step.SEND;
+        int index = event.getActionIndex();
+        int count = event.getPointerCount();
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                nativeTouchGestures++;
+                // fall through
+            case MotionEvent.ACTION_POINTER_DOWN:
+                step = threeFingerTap.down(count, event.getPointerId(index), event.getX(index), event.getY(index), event.getEventTime());
+                break;
+            case MotionEvent.ACTION_MOVE:
+                for (int i = 0; i < count; i++) {
+                    step = threeFingerTap.move(event.getPointerId(i), event.getX(i), event.getY(i));
+                }
+                break;
+            case MotionEvent.ACTION_POINTER_UP:
+            case MotionEvent.ACTION_UP:
+                step = threeFingerTap.up(count, event.getEventTime());
+                break;
+            case MotionEvent.ACTION_CANCEL:
+                threeFingerTap.reset();
+                break;
+            default:
+                return false;
+        }
+
+        switch (step) {
+            case DROP:
+                return true;
+            case TOGGLE:
+                toggleKeyboard();
+                return true;
+            case CANCEL:
+                conn.sendTouchEvent(MoonBridge.LI_TOUCH_EVENT_CANCEL_ALL, 0, 0, 0, 0, 0, 0, MoonBridge.LI_ROT_UNKNOWN);
+                return true;
+            default:
+                break;
+        }
+        if (trySendTouchEvent(view, event)) {
+            return true;
+        }
+        nativeTouch = false;
+        nativeTouchGestures = 0;
+        LimeLog.info("[VIPLE-TOUCH] the host takes no touch input; a finger acts as the mouse from here on");
+        return false;
+    }
+
     // Returns true if the event was consumed
     // NB: View is only present if called from a view callback
     private boolean handleMotionEvent(View view, MotionEvent event) {
@@ -4061,6 +4129,13 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 int eventX = (int)(event.getX(actionIndex) + xOffset);
                 int eventY = (int)(event.getY(actionIndex) + yOffset);
 
+                if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                    touchGestures++;
+                }
+                if (nativeTouch && sendNativeTouch(view, event)) {
+                    return true;
+                }
+
                 // Special handling for 3 finger gesture
                 if (event.getActionMasked() == MotionEvent.ACTION_POINTER_DOWN &&
                         event.getPointerCount() == 3) {
@@ -4075,15 +4150,6 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
                     return true;
                 }
-
-                // TODO: Re-enable native touch when have a better solution for handling
-                // cancelled touches from Android gestures and 3 finger taps to activate
-                // the software keyboard.
-                /*if (!prefConfig.touchscreenTrackpad && trySendTouchEvent(view, event)) {
-                    // If this host supports touch events and absolute touch is enabled,
-                    // send it directly as a touch event.
-                    return true;
-                }*/
 
                 TouchContext context = getTouchContext(actionIndex);
                 if (context == null) {
@@ -4817,6 +4883,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             return;
         }
         vipleStreamIdLogged = false;
+        LimeLog.info("[VIPLE-TOUCH] gestures=" + touchGestures + " native=" + nativeTouchGestures);
         LimeLog.info("[VIPLE-STREAM-ID] end id=" + vipleStreamIdForLog() + " dur=" + vipleStreamElapsedSec());
     }
 

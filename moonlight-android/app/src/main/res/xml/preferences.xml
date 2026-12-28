@@ -213,11 +213,13 @@
             android:title="@string/title_checkbox_absolute_mouse_mode"
             android:summary="@string/summary_checkbox_absolute_mouse_mode"
             android:defaultValue="false" />
-        <CheckBoxPreference
-            android:key="checkbox_touchscreen_trackpad"
-            android:title="@string/title_checkbox_touchscreen_trackpad"
-            android:summary="@string/summary_checkbox_touchscreen_trackpad"
-            android:defaultValue="true" />
+        <!-- 不寫 defaultValue：初值要看是不是固定的大觸控螢幕，由 PreferenceConfiguration.migrateTouchMode() 填 -->
+        <ListPreference
+            android:key="list_touch_mode"
+            android:title="@string/title_touch_mode"
+            android:summary="%s"
+            android:entries="@array/touch_mode_names"
+            android:entryValues="@array/touch_mode_values" />
         <CheckBoxPreference
             android:key="checkbox_mouse_nav_buttons"
             android:title="@string/title_checkbox_mouse_nav_buttons"

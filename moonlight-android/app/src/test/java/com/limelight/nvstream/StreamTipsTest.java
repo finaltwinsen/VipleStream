@@ -44,7 +44,24 @@ public class StreamTipsTest {
         List<Tip> c = StreamTips.candidates(phone());
         assertQuitTwice(Tip.QUIT_BACK_GESTURE, c);
         assertEquals(Arrays.asList(Tip.QUIT_BACK_GESTURE, Tip.QUIT_BACK_GESTURE, Tip.TOUCH_KEYBOARD, Tip.TRACKPAD_TAP,
-                Tip.TRACKPAD_SCROLL, Tip.TRACKPAD_DRAG), c);
+                Tip.TRACKPAD_SCROLL, Tip.TRACKPAD_DRAG, Tip.TOUCH_MODE), c);
+    }
+
+    @Test
+    public void nativeTouchListsNoMouseGestures() {
+        Device d = phone();
+        d.trackpad = false;
+        d.nativeTouch = true;
+        List<Tip> c = StreamTips.candidates(d);
+        assertQuitTwice(Tip.QUIT_BACK_GESTURE, c);
+        assertEquals(Arrays.asList(Tip.QUIT_BACK_GESTURE, Tip.QUIT_BACK_GESTURE, Tip.TOUCH_KEYBOARD, Tip.NATIVE_TOUCH), c);
+    }
+
+    @Test
+    public void externalDisplayIsAlwaysATrackpad() {
+        Device d = phone();
+        d.externalDisplay = true;
+        assertFalse("the setting would change nothing", StreamTips.candidates(d).contains(Tip.TOUCH_MODE));
     }
 
     @Test

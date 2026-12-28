@@ -68,6 +68,23 @@ public class FrucPrefsMigrationTest {
         assertTrue((Boolean) stored.get(TRIPLE));
     }
 
+    @Test
+    public void touchModeTakesOverTheTrackpadSwitch() {
+        stored.put("checkbox_touchscreen_trackpad", false);
+        PreferenceConfiguration.migrateTouchMode(new MapPreferences(), true);
+        assertEquals("turned off by hand: stays the mouse", "mouse", stored.get("list_touch_mode"));
+        assertFalse(stored.containsKey("checkbox_touchscreen_trackpad"));
+
+        stored.clear();
+        stored.put("checkbox_touchscreen_trackpad", true);
+        PreferenceConfiguration.migrateTouchMode(new MapPreferences(), false);
+        assertEquals("trackpad", stored.get("list_touch_mode"));
+
+        stored.clear();
+        PreferenceConfiguration.migrateTouchMode(new MapPreferences(), true);
+        assertEquals("new install on a wall panel", "touch", stored.get("list_touch_mode"));
+    }
+
     private final class MapPreferences implements SharedPreferences {
         @SuppressWarnings("unchecked")
         private <T> T get(String key, T def) {

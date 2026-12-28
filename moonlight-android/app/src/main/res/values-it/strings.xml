@@ -168,10 +168,8 @@
     <string name="nettest_text_success">La tua rete non sembra bloccare VipleStream. Se hai ancora problemi di connessione, controlla le impostazioni del firewall del PC.\n\nSe stai cercando di eseguire lo streaming via Internet, il PC host deve essere raggiungibile anche dall\'esterno della tua rete domestica, ad esempio tramite una VPN come Tailscale o l\'inoltro delle porte sul router.</string>
     <string name="title_checkbox_vibrate_osc">Abilita vibrazione</string>
     <string name="title_audio_config_list">Configurazione suono surround</string>
-    <string name="title_checkbox_touchscreen_trackpad">Usa lo schermo touch come un trackpad</string>
     <string name="summary_audio_config_list">Abilita il sourround 5.1 o 7.1 per sistemi home-theater</string>
     <string name="title_fps_list">Frame rate video</string>
-    <string name="summary_checkbox_touchscreen_trackpad">Se abilitato, lo schermo touch si comporta come un trackpad. Se disabilitato, lo schermo touch controlla direttamente il cursore del mouse.</string>
     <string name="title_checkbox_vibrate_fallback">Emula il supporto per la vibrazione</string>
     <string name="title_checkbox_mouse_nav_buttons">Abilita i bottoni avanti e indietro del mouse</string>
     <string name="title_osc_opacity">Cambia l\'opavità dei controlli a schermo</string>

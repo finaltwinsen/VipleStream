@@ -26,6 +26,14 @@ Pick the host, then an app (**Desktop** streams the whole screen). If the host h
 
 **Keyboard on an Android device:** from 2.1.234, **Settings** → **Input Settings** → **Capture system keyboard shortcuts** (on by default) sends Alt+Tab, Win and Esc to the host instead of letting the device handle them. Alt+Tab and Win need Android 16 QPR2 or later. Keyboards that send Back for their Esc key work too. Turn it off if you want the keyboard's Back key to leave the stream; `Ctrl+Alt+Shift+Z` releases or captures the keyboard and mouse while streaming.
 
+**Touch on Android:** from 2.1.235, **Settings** → **Input Settings** → **Touchscreen** offers three ways to use it:
+
+- **Trackpad** (the default on phones and tablets): slide to move the pointer, tap for a left click, tap with two fingers for a right click, slide two fingers to scroll.
+- **Mouse:** click where you touch, hold for a right click. Use this for games that only understand a mouse.
+- **Direct touch** (the default on touchscreens that stay in one place, such as TVs, whiteboards and car units): your fingers work on the host as they do on a tablet, with scrolling and pinch to zoom. The host needs Windows 10 1809 or later, or Linux; with a host that takes no touch input, the app switches to **Mouse** by itself.
+
+In all three, tapping with three fingers shows or hides the keyboard. **Enable Mouse Input** in the host's settings covers touch as well: when it is off, touch does nothing. With both sides at 2.1.235 or later, the app tells you which inputs the host has turned off when a stream starts.
+
 ## When the host is older than the app
 
 From 2.1.196, the app marks a host that runs an older VipleStream Server than the app itself: its card shows **Update the host to use new features** and the version number turns amber. Opening such a host shows a reminder, once per host each time you run the app. Streaming keeps working; only the features that need a newer server are missing. A host that is offline or runs Sunshine is not marked.

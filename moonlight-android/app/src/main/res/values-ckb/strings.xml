@@ -190,8 +190,6 @@
     <string name="title_checkbox_gamepad_motion_fallback">لاساییکردنەوەی پشتگیری هەستەوەری جووڵەی دەستەی یاری</string>
     <string name="summary_checkbox_gamepad_motion_fallback">هەستەوەرە ناوخۆییەکانی جووڵەی ئامێرەکەت بەکاردەهێنێت ئەگەر هەستەوەرەکانی دەستەی یاری لەلایەن دەستە پەیوەستکراوەکەت یان وەشانی Android ەکەتەوە پشتگیری نەکرێن.\nتێبینی: چالاککردنی ئەم هەڵبژاردەیە لەوانەیە وا بکات دەستەی یارییەکەت لەسەر هۆست وەک دەستەی PlayStation دەربکەوێت.</string>
     <string name="category_input_settings">§ 06 · ڕێکخستنەکانی تێخستن</string>
-    <string name="title_checkbox_touchscreen_trackpad">بەکارهێنانی شاشەی دەستلێدان وەک تەچپاد</string>
-    <string name="summary_checkbox_touchscreen_trackpad">ئەگەر چالاک بێت، شاشەی دەستلێدان وەک تەچپاد کار دەکات. ئەگەر کوژاوە بێت، شاشەی دەستلێدان ڕاستەوخۆ نیشاندەری ماوس کۆنترۆڵ دەکات.</string>
     <string name="title_checkbox_absolute_mouse_mode">دۆخی ماوسی ڕوومێزی دوور</string>
     <string name="summary_checkbox_absolute_mouse_mode">ئەمە دەتوانێت خێرابوونی ماوس بۆ بەکارهێنانی ڕوومێزی دوور سروشتیتر بکات، بەڵام لەگەڵ زۆر یاری ناگونجێت.</string>
     <string name="title_checkbox_mouse_nav_buttons">چالاککردنی دوگمەکانی پاشەوە و پێشەوەی ماوس</string>

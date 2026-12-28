@@ -136,7 +136,6 @@
     <string name="title_audio_config_list">הגדרת קול היקפי (Surround sound)</string>
     <string name="title_checkbox_enable_audiofx">הפעל תמיכה באקולייזר</string>
     <string name="category_input_settings">§ 06 · הגדרות קלט</string>
-    <string name="title_checkbox_touchscreen_trackpad">השתמש במסך מגע כמשטח מגע</string>
     <!-- FRUC Settings (preferences.xml) -->
     <string name="title_enable_fruc">אינטרפולציה של פריימים (FRUC)</string>
     <string name="summary_enable_fruc">מכפיל את קצב הפריימים המוצג על ידי אינטרפולציה בין פריימי השרת במכשיר. אותה חלקות עם חצי מרוחב הפס. מוסיף מעט השהיה.\n\nמומלץ: הגדר את ה-FPS של המארח לחצי מקצב הרענון של המסך שלך (למשל 45 ל-90 Hz, 60 ל-120 Hz).</string>
@@ -193,7 +192,6 @@
     <string name="summary_checkbox_gamepad_motion_sensors">מאפשר למארחים נתמכים לבקש נתוני חיישני תנועה בעת הדמיית בקר עם חיישני תנועה. השבתה עשויה להפחית מעט את צריכת החשמל והרשת אם המשחק אינו משתמש בחיישני תנועה.</string>
     <string name="title_checkbox_gamepad_motion_fallback">הדמיית תמיכה בחיישני תנועה של בקר</string>
     <string name="summary_checkbox_gamepad_motion_fallback">משתמש בחיישני התנועה המובנים של המכשיר אם הבקר המחובר או גרסת ה-Android שלך אינם תומכים בחיישני בקר.\nהערה: הפעלת אפשרות זו עשויה לגרום לבקר להופיע במארח כבקר PlayStation.</string>
-    <string name="summary_checkbox_touchscreen_trackpad">כשהאפשרות פעילה, מסך המגע מתפקד כמשטח מגע. כשהיא כבויה, מסך המגע שולט ישירות בסמן העכבר.</string>
     <string name="title_checkbox_absolute_mouse_mode">מצב עכבר לשולחן עבודה מרוחק</string>
     <string name="summary_checkbox_absolute_mouse_mode">מצב זה יכול להפוך את האצת העכבר לטבעית יותר בשימוש בשולחן עבודה מרוחק, אך הוא אינו תואם למשחקים רבים.</string>
     <string name="title_checkbox_mouse_nav_buttons">הפעלת כפתורי אחורה וקדימה בעכבר</string>

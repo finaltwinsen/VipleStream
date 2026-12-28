@@ -7,7 +7,9 @@ import android.os.Build;
 import android.preference.PreferenceManager;
 import android.view.Display;
 
+import com.limelight.binding.input.touch.TouchMode;
 import com.limelight.nvstream.jni.MoonBridge;
+import com.limelight.utils.TouchScreenKind;
 
 public class PreferenceConfiguration {
     public enum FormatOption {
@@ -107,7 +109,9 @@ public class PreferenceConfiguration {
     private static final String VIBRATE_FALLBACK_PREF_STRING = "checkbox_vibrate_fallback";
     private static final String VIBRATE_FALLBACK_STRENGTH_PREF_STRING = "seekbar_vibrate_fallback_strength";
     private static final String FLIP_FACE_BUTTONS_PREF_STRING = "checkbox_flip_face_buttons";
-    private static final String TOUCHSCREEN_TRACKPAD_PREF_STRING = "checkbox_touchscreen_trackpad";
+    private static final String TOUCH_MODE_PREF_STRING = "list_touch_mode";
+    // 2.1.234 以前的「將觸控式螢幕作為觸控板使用」。見 migrateTouchMode()
+    private static final String LEGACY_TOUCHSCREEN_TRACKPAD_PREF_STRING = "checkbox_touchscreen_trackpad";
     // §EXT-DISPLAY：預設關。接上 XR 眼鏡時 Game 會自己開；HDMI、DeX、無線投影維持畫在這台裝置上。
     private static final String EXTERNAL_DISPLAY_PREF_STRING = "checkbox_external_display";
     // §EXT-DISPLAY：取代上面的勾選框。舊值只用來遷移（勾過的人視為「一律」）。
@@ -174,7 +178,6 @@ public class PreferenceConfiguration {
     private static final boolean DEFAULT_VIBRATE_FALLBACK = false;
     private static final int DEFAULT_VIBRATE_FALLBACK_STRENGTH = 100;
     private static final boolean DEFAULT_FLIP_FACE_BUTTONS = false;
-    private static final boolean DEFAULT_TOUCHSCREEN_TRACKPAD = true;
     private static final String DEFAULT_AUDIO_CONFIG = "2"; // Stereo
     private static final boolean DEFAULT_LATENCY_TOAST = false;
     private static final String DEFAULT_FRAME_PACING = "latency";
@@ -238,7 +241,8 @@ public class PreferenceConfiguration {
     public boolean vibrateOsc;
     public boolean vibrateFallbackToDevice;
     public int vibrateFallbackToDeviceStrength;
-    public boolean touchscreenTrackpad;
+    public String touchMode;  // §TOUCH-MODE：TouchMode 的三個值之一
+    public boolean touchscreenTrackpad;  // touchMode 是觸控板
     // §EXT-DISPLAY：沒讀到偏好時預設開啟。Game 還要真的找到外接顯示器才會改行為。
     /** 一律把畫面放到外接顯示器（模式「一律」，或 CLI／glasses_vr 強制）。 */
     public boolean externalDisplay;
@@ -596,11 +600,26 @@ public class PreferenceConfiguration {
                 .apply();
     }
 
+    /**
+     * §TOUCH-MODE：「將觸控式螢幕作為觸控板使用」換成三選一的「觸控方式」。沒存過才填，只填一次。
+     * 這個值不放在 preferences.xml 的 defaultValue：那樣第一次開 App 就會被寫成同一個值，看不出是什麼螢幕。
+     */
+    static void migrateTouchMode(SharedPreferences prefs, boolean fixedTouchScreen) {
+        boolean trackpad = prefs.getBoolean(LEGACY_TOUCHSCREEN_TRACKPAD_PREF_STRING, true);
+        prefs.edit()
+                .putString(TOUCH_MODE_PREF_STRING, TouchMode.initial(trackpad, fixedTouchScreen))
+                .remove(LEGACY_TOUCHSCREEN_TRACKPAD_PREF_STRING)
+                .apply();
+    }
+
     public static PreferenceConfiguration readPreferences(Context context) {
         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
         PreferenceConfiguration config = new PreferenceConfiguration();
 
         migrateFrucPrefs(prefs);
+        if (!prefs.contains(TOUCH_MODE_PREF_STRING)) {
+            migrateTouchMode(prefs, TouchScreenKind.detect(context).fixed());
+        }
 
         // Migrate legacy preferences to the new locations
         if (prefs.contains(LEGACY_ENABLE_51_SURROUND_PREF_STRING)) {
@@ -801,7 +820,8 @@ public class PreferenceConfiguration {
         config.vibrateFallbackToDevice = prefs.getBoolean(VIBRATE_FALLBACK_PREF_STRING, DEFAULT_VIBRATE_FALLBACK);
         config.vibrateFallbackToDeviceStrength = prefs.getInt(VIBRATE_FALLBACK_STRENGTH_PREF_STRING, DEFAULT_VIBRATE_FALLBACK_STRENGTH);
         config.flipFaceButtons = prefs.getBoolean(FLIP_FACE_BUTTONS_PREF_STRING, DEFAULT_FLIP_FACE_BUTTONS);
-        config.touchscreenTrackpad = prefs.getBoolean(TOUCHSCREEN_TRACKPAD_PREF_STRING, DEFAULT_TOUCHSCREEN_TRACKPAD);
+        config.touchMode = TouchMode.sanitize(prefs.getString(TOUCH_MODE_PREF_STRING, TouchMode.TRACKPAD));
+        config.touchscreenTrackpad = TouchMode.TRACKPAD.equals(config.touchMode);
         String externalMode = prefs.getString(EXTERNAL_DISPLAY_MODE_PREF_STRING, null);
         if (externalMode == null) {
             externalMode = prefs.getBoolean(EXTERNAL_DISPLAY_PREF_STRING, DEFAULT_EXTERNAL_DISPLAY) ? "on" : "auto";

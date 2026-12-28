@@ -234,8 +234,6 @@
     <string name="title_checkbox_gamepad_motion_fallback">ゲームパッドのモーションセンサーをエミュレート</string>
     <string name="summary_checkbox_gamepad_motion_fallback">接続したゲームパッドまたは Android のバージョンがゲームパッドのセンサーに対応していない場合、デバイス内蔵のモーションセンサーを使用します。\n注: このオプションを有効にすると、ホスト上でゲームパッドが PlayStation コントローラーとして認識される場合があります。</string>
     <string name="category_input_settings">§ 06 · 入力設定</string>
-    <string name="title_checkbox_touchscreen_trackpad">タッチスクリーンをトラックパッドとして使用</string>
-    <string name="summary_checkbox_touchscreen_trackpad">有効にすると、タッチスクリーンがトラックパッドのように動作します。無効にすると、タッチスクリーンで直接マウスカーソルを操作します。</string>
     <string name="title_checkbox_absolute_mouse_mode">リモートデスクトップ用マウスモード</string>
     <string name="summary_checkbox_absolute_mouse_mode">リモートデスクトップでの利用時にマウスの加速がより自然になりますが、多くのゲームとは互換性がありません。</string>
     <string name="title_checkbox_mouse_nav_buttons">マウスの戻る／進むボタンを有効にする</string>
