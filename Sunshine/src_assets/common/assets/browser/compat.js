@@ -14,10 +14,15 @@
   var BACKOFF = [500, 1000, 2000, 4000];
   var LAG_MIN = 0.12; // 播放位置跟最新的差幾秒：先抓這麼多，放到見底就每次多留一點
   var LAG_MAX = 0.4;
+  var LAG_MIN_FRAMES = 10; // 硬體解碼器會扣住約 8 張才輸出，多留 2 張給排程
+  var LAG_MAX_FRAMES = 18;
   var LAG_STEP = 0.05;
   var LAG_STABLE_MS = 15000; // 穩定這麼久沒見底就慢慢把多留的還回去
+  var LAG_FLOOR_MS = 120000; // 停過或跳過的 keep 下限記住這麼久，沒事才降一階
   var LAG_FAST = 0.13; // 比上面多出這麼多就放快一點追上
   var LAG_FASTER = 0.25; // 多出這麼多就放得更快
+  var LAG_SLOW = 0.9; // 緩衝明顯不足時放慢補回來
+  var LAG_SLOW_GAP = 0.08; // 比 keep 少這麼多才算明顯不足
   var JUMP_EXTRA = 0.6; // 多出這麼多才跳過去：慢的電視跳一次要停 0.5～2 秒，能用放快追上就不跳
   var SEEK_WAIT_MS = 2000; // 跳過去之後最多等這麼久，等到畫面恢復前不再跳
   var JUMP_WINDOW_MS = 10000;
@@ -101,8 +106,19 @@
     if (!seeking && newFrames > 0) return 'done';
     return elapsedMs < SEEK_WAIT_MS ? 'wait' : '';
   }
-  /** 追趕的播放速度：落後不多用 1.1，較多用 1.2，免得久久追不上 */
-  function chaseRate(lag, keep, current) {
+  /** 追趕的播放速度：緩衝明顯不足時放慢到 0.9 補回 keep，到了才回 1；落後不多用 1.1，較多用 1.2 */
+  function chaseRate(lag, keep, current, sparse, sparseFlag) {
+    if (typeof sparse === 'number') sparse = !!sparseFlag; // (lag, keep, current, fps, sparse)
+    if (sparse) {
+      if (current < 1) return 1; // 畫面稀疏不要放慢
+      if (lag > keep + LAG_FASTER) return 1.2;
+      return lag > keep + LAG_FAST || (lag > keep && current > 1) ? 1.1 : 1;
+    }
+    if (current < 1) {
+      if (lag < keep) return LAG_SLOW; // 補到 keep 才回原速，避免來回切
+    } else if (lag < keep - LAG_SLOW_GAP) {
+      return LAG_SLOW;
+    }
     if (lag > keep + LAG_FASTER) return 1.2;
     return lag > keep + LAG_FAST || (lag > keep && current > 1) ? 1.1 : 1;
   }
@@ -127,6 +143,31 @@
     }
     return n;
   }
+  /** 最近 windowMs 內實際到達的節奏（張／秒）；不到兩張或無法換算回 0，讓開場不被誤判稀疏 */
+  function arrivalRate(times, at, windowMs) {
+    if (!times || times.length < 2 || typeof at !== 'number' || !isFinite(at)) return 0;
+    var span = typeof windowMs === 'number' && windowMs > 0 ? windowMs : STALL_RATE_MS;
+    var from = at - span;
+    var first = null;
+    var last = null;
+    var n = 0;
+    for (var i = 0; i < times.length; i++) {
+      var t = times[i];
+      if (t < from || t > at) continue;
+      if (first === null) first = t;
+      last = t;
+      n++;
+    }
+    if (n < 2 || !(last > first)) return 0;
+    return (n - 1) * 1000 / (last - first);
+  }
+  /** 畫面稀疏（主機靜止、重複幀來得很慢）時不要放慢播放或跳過 */
+  function sparseLive(times, at, fps, windowMs) {
+    if (typeof fps !== 'number' || !isFinite(fps) || fps <= 0) return false;
+    var rate = arrivalRate(times, at, windowMs);
+    if (!(rate > 0)) return false;
+    return rate < fps * STALL_RATE_RATIO;
+  }
   /**
    * 稀疏時每張在時間軸上要撐到下一張實際到達：用前一次實際到達的間隔（上限 MAX_SPARSE_DUR_US），
    * 不要把長間隔硬截成 MAX_DUR_US 讓緩衝提早見底。密集時照舊用主機時間戳的間隔。
@@ -150,13 +191,44 @@
     if (typeof shown !== 'number' || !isFinite(shown) || shown < 0) return false;
     return shown >= recv * (1 - DROP_RATIO);
   }
-  /** 沒有丟張的跳轉只把 keep 往上加一階（最多 LAG_MAX），讓播放位置多留一點給解碼管線，不算播不動 */
-  function raiseKeep(keep) {
-    if (typeof keep !== 'number' || !isFinite(keep)) keep = LAG_MIN;
-    return Math.min(LAG_MAX, Math.round((keep + LAG_STEP) * 1000) / 1000);
+  function keepFps(fps) {
+    return typeof fps === 'number' && isFinite(fps) && fps > 0 ? fps : 60;
   }
-  function jumpKeep(keep, recv, shown) {
-    return jumpKeeps(recv, shown) ? raiseKeep(keep) : keep;
+  function roundKeep(v) { return Math.round(v * 1000) / 1000; }
+  /** keep 下限：至少 0.12 秒或約 10 張（解碼器會先扣住約 8 張） */
+  function keepMin(fps) {
+    return roundKeep(Math.max(LAG_MIN, LAG_MIN_FRAMES / keepFps(fps)));
+  }
+  /** keep 上限：至少 0.4 秒或約 18 張 */
+  function keepMax(fps) {
+    return roundKeep(Math.max(LAG_MAX, LAG_MAX_FRAMES / keepFps(fps)));
+  }
+  /** 沒有丟張的跳轉只把 keep 往上加一階（最多依 fps 算的上限），讓播放位置多留一點給解碼管線，不算播不動 */
+  function raiseKeep(keep, fps) {
+    if (typeof keep !== 'number' || !isFinite(keep)) keep = keepMin(fps);
+    return Math.min(keepMax(fps), roundKeep(keep + LAG_STEP));
+  }
+  function jumpKeep(keep, recv, shown, fps) {
+    return jumpKeeps(recv, shown) ? raiseKeep(keep, fps) : keep;
+  }
+  /** 在某個 keep 停過或跳過：記住這個值不夠，下限提高到比它多一階，之後穩定也不可以降回去 */
+  function raiseKeepFloor(floor, keep, fps) {
+    var base = keepMin(fps);
+    var max = keepMax(fps);
+    if (typeof floor !== 'number' || !isFinite(floor) || floor < base) floor = base;
+    if (floor > max) floor = max;
+    var next = Math.min(max, roundKeep((typeof keep === 'number' && isFinite(keep) ? keep : base) + LAG_STEP));
+    return next > floor ? next : floor;
+  }
+  /** 很久沒再停過或跳過，下限才慢慢降一階，最低回到依 fps 算的下限 */
+  function relaxKeepFloor(floor, idleMs, fps) {
+    var base = keepMin(fps);
+    var max = keepMax(fps);
+    if (typeof floor !== 'number' || !isFinite(floor) || floor < base) floor = base;
+    if (floor > max) floor = max;
+    if (!(idleMs >= LAG_FLOOR_MS)) return floor;
+    var next = roundKeep(floor - LAG_STEP);
+    return next < base ? base : next;
   }
   /** 第一張遲遲不出來：有收到封包、還沒開始、從第一張封包起滿 3 秒，就再要一張關鍵幀（最多每 KEY_ASK_MS 一次） */
   function firstFrameRescue(started, recv, elapsedMs, sinceAskMs) {
@@ -258,17 +330,33 @@
     if (h >= maxH) return maxH;
     if (h < 720) return Math.min(maxH, 720);
     if (h < 1080) return Math.min(maxH, 1080);
+    if (h < 2160) return Math.min(maxH, 2160);
     return maxH;
+  }
+  /** 4K 的 H.264 硬解只到 30 張：2160 一律壓成 30 張以下 */
+  function capFps(h, fps) {
+    if (typeof h === 'number' && h >= 2160 && typeof fps === 'number' && fps > 30) return 30;
+    return fps;
   }
   // 回復時先還原畫面大小，至少守住 30 張（不回到 1080p20／720p20），大小到頂才再往 60 張或螢幕上限升
   function climbLevel(h, fps, maxH, maxFps) {
     var f = Math.min(fps, maxFps);
+    if (h >= 2160) {
+      if (f < 30 && maxFps >= 30) f = 30;
+      return { h: h, fps: Math.min(f, 30) };
+    }
     if (f < 30 && maxFps >= 30) {
       f = 30;
-      return { h: h < maxH ? nextHeightUp(h, maxH) : h, fps: f };
+      var first = h < maxH ? nextHeightUp(h, maxH) : h;
+      if (first >= 2160 && h >= 1080) first = h;
+      return { h: first, fps: capFps(first, f) };
     }
     if (f < 30 && maxFps < 30) f = Math.min(maxFps, nextFpsUp(f, maxFps));
-    if (h < maxH) return { h: nextHeightUp(h, maxH), fps: f };
+    if (h < maxH) {
+      if (h >= 1080 && maxH >= 2160 && f < 60 && maxFps >= 60) return { h: h, fps: 60 };
+      var nh = nextHeightUp(h, maxH);
+      return { h: nh, fps: capFps(nh, f) };
+    }
     if (f < maxFps) return { h: h, fps: Math.min(maxFps, nextFpsUp(f, maxFps)) };
     return { h: h, fps: f };
   }
@@ -277,10 +365,11 @@
     if (!rec || typeof rec !== 'object') return null;
     if (typeof now !== 'number' || !isFinite(now) || typeof rec.at !== 'number' || !isFinite(rec.at)) return null;
     if (now - rec.at < 0 || now - rec.at >= FIT_DAYS * FIT_DAY_MS) return null;
-    if (rec.h !== 480 && rec.h !== 720 && rec.h !== 1080) return null;
+    if (rec.h !== 480 && rec.h !== 720 && rec.h !== 1080 && rec.h !== 2160) return null;
     if (rec.fps !== 20 && rec.fps !== 24 && rec.fps !== 30 && rec.fps !== 60) return null;
+    var fps = capFps(rec.h, rec.fps);
     var since = typeof rec.since === 'number' && isFinite(rec.since) && rec.since <= rec.at ? rec.since : rec.at;
-    return { h: rec.h, fps: rec.fps, at: rec.at, since: since, climb: rec.climb === true,
+    return { h: rec.h, fps: fps, at: rec.at, since: since, climb: rec.climb === true,
       fails: rec.fails > 0 ? Math.min(FIT_RETRY_DAYS.length, Math.floor(rec.fails)) : 0,
       retryAt: typeof rec.retryAt === 'number' && isFinite(rec.retryAt) ? rec.retryAt : 0 };
   }
@@ -298,6 +387,7 @@
   }
   /** prev＝上一筆記錄：等級沒變就沿用開始的時間與「可以往上試」，每場都玩很短的人才不會一直停在低的 */
   function makeFit(h, fps, at, stableMs, tries, prev) {
+    fps = capFps(h, fps);
     var same = !!prev && prev.h === h && prev.fps === fps;
     return { h: h, fps: fps, at: at, since: same ? prev.since : at, climb: stableMs >= FIT_CLIMB_MS || (same && prev.climb), fails: tries ? tries.fails : 0, retryAt: tries ? tries.retryAt : 0 };
   }
@@ -309,11 +399,16 @@
   function planStart(h, fps, hz, rec, now) {
     var maxH = h;
     var maxFps = fpsForScreen(fps, hz);
+    var top = { h: maxH, fps: capFps(maxH, maxFps) };
     var r = fitValid(rec, now);
-    if (!r || r.h > maxH || r.fps > maxFps) return { h: maxH, fps: maxFps };
+    if (!r || r.h > maxH || r.fps > maxFps) return top;
     // 同一個等級停了 7 天也往上試一次，不必等到有一場玩滿 60 秒
-    if ((r.climb || now - r.since >= FIT_DAYS * FIT_DAY_MS) && now >= r.retryAt) return climbLevel(r.h, r.fps, maxH, maxFps);
-    return { h: r.h, fps: r.fps };
+    if ((r.climb || now - r.since >= FIT_DAYS * FIT_DAY_MS) && now >= r.retryAt) {
+      var up = climbLevel(r.h, r.fps, maxH, maxFps);
+      up.fps = capFps(up.h, up.fps);
+      return up;
+    }
+    return { h: r.h, fps: capFps(r.h, r.fps) };
   }
   /** 螢幕一秒更新幾次；樣本不夠回 0。取較快的那一群：慢的電視偶爾畫不及，間隔會變成兩三倍，不可以當成更新率低 */
   function screenHz(gaps) {
@@ -333,11 +428,12 @@
     if (h === 480) return 20;
     return 0;
   }
-  /** 慢裝置往下退一階：1080p60→1080p30→720p30→480p30→480p20，不產生 1080p20／720p20 */
+  /** 慢裝置往下退一階：2160p30→1080p60→1080p30→720p30→480p30→480p20，不產生 1080p20／720p20 */
   function lowerLevel(h, fps) {
     if (typeof h !== 'number' || typeof fps !== 'number' || !isFinite(h) || !isFinite(fps) || h <= 0 || fps <= 0) return null;
     if (fps > 30) return { h: h, fps: 30 };
     if (fps > 20) {
+      if (h > 1080) return { h: 1080, fps: 60 };
       if (h > 480) {
         var nh = nextHeight(h);
         return nh ? { h: nh, fps: fps } : { h: h, fps: 20 };
@@ -347,7 +443,7 @@
     if (h > 480) return { h: 480, fps: fps };
     return null;
   }
-  function nextHeight(h) { return h > 720 ? 720 : h > 480 ? 480 : 0; }
+  function nextHeight(h) { return h > 1080 ? 1080 : h > 720 ? 720 : h > 480 ? 480 : 0; }
   function stallAction(stalled, keys, at, lastAskAt, bottom) {
     if (!stalled || bottom) return '';
     if (at - lastAskAt < STALL_KEY_MS) return '';
@@ -376,25 +472,30 @@
     if (showStalled(pending, quietMs, fps, recentCount, recentMs)) return 'stall';
     return pending > STALL_PIPE_FRAMES ? 'sparse' : '';
   }
-  /** 跳過去的位置：目標附近的關鍵幀；關鍵幀在目標後面就跳到那張，沒有就 null（先要一張） */
+  /** 跳過去的位置：目標前面有夠近的關鍵幀就跳到目標；只有後面有時才跳到後面的關鍵幀，沒有就 null（先要一張） */
   function jumpTarget(keys, target, windowMs) {
-    var best = null;
-    var bestDist = windowMs + 1;
+    var before = null;
+    var after = null;
     for (var i = 0; i < keys.length; i++) {
       var k = keys[i];
-      var d = target - k;
-      var dist = d >= 0 ? d : -d;
-      if (dist <= windowMs && (best === null || dist < bestDist || (dist === bestDist && k > best))) {
-        best = k;
-        bestDist = dist;
+      if (k <= target) {
+        if (target - k <= windowMs && (before === null || k > before)) before = k;
+      } else if (k - target <= windowMs && (after === null || k < after)) {
+        after = k;
       }
     }
-    if (best === null) return null;
-    return best <= target ? target : best;
+    if (before !== null) return target;
+    return after;
   }
-  function keepStable(keep, idleMs) {
+  function keepStable(keep, idleMs, fps, floor) {
     if (idleMs < LAG_STABLE_MS) return keep;
-    return Math.max(LAG_MIN, Math.round((keep - LAG_STEP) * 1000) / 1000);
+    var base = keepMin(fps);
+    var min = typeof floor === 'number' && isFinite(floor) ? floor : base;
+    if (min < base) min = base;
+    if (min > keepMax(fps)) min = keepMax(fps);
+    if (keep <= min) return keep;
+    var next = roundKeep(keep - LAG_STEP);
+    return next < min ? min : next;
   }
   /**
    * 直連解出了幾張；不知道就 null（改看播放位置）。換過去之前那個 <video> 蓋在 MSE 底下：桌面的 Firefox 照樣算
@@ -1013,7 +1114,7 @@
   var settings = { h: screenDefault, fps: 60, touch: 'direct' };
   try {
     var kept = JSON.parse(localStorage.getItem('viple.compat')) || {};
-    if (kept.h === 1080 || kept.h === 720) settings.h = kept.h;
+    if (kept.h === 2160 || kept.h === 1080 || kept.h === 720) settings.h = kept.h;
     if (kept.fps === 30) settings.fps = 30;
     if (kept.touch === 'pad' || kept.touch === 'direct') settings.touch = kept.touch;
   } catch (e) { /* 用預設值 */ }
@@ -1360,7 +1461,7 @@
           me.busy ? h('p.banner', null, me.busy.owner ? t('busyBanner', { owner: me.busy.owner }) : t('busyBannerAnon')) : null,
           playable ? h('p.banner', null, t('compatNote')) : h('p.banner.bad', { role: 'alert' }, t('compatNoDecoder')),
           h('div.sets', null, [
-            choice(t('sRes'), 'h', [[720, '720p'], [1080, '1080p']]),
+            choice(t('sRes'), 'h', [[720, '720p'], [1080, '1080p'], [2160, '4K']]),
             choice(t('sFps'), 'fps', [[30, '30'], [60, '60']]),
             choice(t('sTouch'), 'touch', [['direct', t('sTouchDirect')], ['pad', t('sTouchPad')]]),
           ]),
@@ -1642,8 +1743,11 @@
     this.cb = cb;
     this.config = null;
     this.failures = 0;
-    this.keep = LAG_MIN;
+    this.fps = 60;
+    this.keepFloor = keepMin(this.fps);
+    this.keep = this.keepFloor;
     this.keepAt = now();
+    this.floorAt = now();
     this.dryAt = 0;
     this.dry = false;
     this.recv = 0; // 累計收到的影像包數，給 30 秒紀錄用
@@ -1748,16 +1852,16 @@
     var altType = avcCodecType(sps, true);
     var MS = window.MediaSource;
     if (MS && typeof MS.isTypeSupported === 'function' && !mseSpsSupported(sps, function (t) { return MS.isTypeSupported(t); })) {
-      if (this.cb.mseUnsupported && this.cb.mseUnsupported('type')) return;
+      if (this.cb.mseUnsupported && this.cb.mseUnsupported('type')) return false;
     }
     var ms;
     try {
       ms = new MediaSource();
     } catch (e) {
-      if (this.cb.mseUnsupported && this.cb.mseUnsupported('ms')) return;
+      if (this.cb.mseUnsupported && this.cb.mseUnsupported('ms')) return false;
       this.cb.note('compat ms ' + (e && e.name || ''));
       this.cb.broken();
-      return;
+      return false;
     }
     this.reset();
     this.ms = ms;
@@ -1782,14 +1886,41 @@
       self.sb.addEventListener('updateend', function () { if (self.ms === ms) self.pump(); });
       self.pump();
     });
-    if (this.ms !== ms) return; // sourceopen 裡已經失敗、退回或收場：不要再掛上已經丟掉的 MediaSource
+    if (this.ms !== ms) return false; // sourceopen 裡已經失敗、退回或收場：不要再掛上已經丟掉的 MediaSource
     if (this.url) URL.revokeObjectURL(this.url);
     this.url = URL.createObjectURL(ms);
     this.video.src = this.url;
+    return true;
+  };
+  /** 目前串流的 fps 換了：依張數重算 keep 下限與上限，並把記住的下限夾回範圍 */
+  Player.prototype.syncFps = function () {
+    var f = this.config && this.config.fps;
+    if (typeof f !== 'number' || !isFinite(f) || f <= 0) f = this.fps;
+    if (f === this.fps) return;
+    var oldMin = keepMin(this.fps);
+    var oldKeep = this.keep;
+    this.fps = f;
+    var min = keepMin(f);
+    var max = keepMax(f);
+    if (this.keepFloor <= oldMin + 0.0005) {
+      this.keepFloor = min;
+      if (oldKeep <= oldMin + 0.0005) oldKeep = min;
+    }
+    if (this.keepFloor < min) this.keepFloor = min;
+    if (this.keepFloor > max) this.keepFloor = max;
+    var k = oldKeep;
+    if (k < min) k = min;
+    if (k < this.keepFloor) k = this.keepFloor;
+    if (k > max) k = max;
+    if (k !== this.keep) {
+      this.keep = k;
+      this.keepAt = now();
+    }
   };
   Player.prototype.setConfig = function (m) {
     var c = this.config;
     this.config = m;
+    this.syncFps();
     if (c && (c.w !== m.w || c.h !== m.h || c.codec !== m.codec)) this.waitKey = true;
     this.renew = !c || c.w !== m.w || c.h !== m.h || c.codec !== m.codec;
   };
@@ -1801,6 +1932,7 @@
     if (this.arriveTimes.length > 120) this.arriveTimes.shift();
     var u = view || new Uint8Array(buf);
     if (u.length <= 16 || !this.config) return;
+    this.syncFps();
     var key = (u[1] & 1) !== 0;
     var frame = (u[4] | (u[5] << 8) | (u[6] << 16) | (u[7] << 24)) >>> 0;
     var pts = (u[8] | (u[9] << 8) | (u[10] << 16) | (u[11] << 24)) >>> 0;
@@ -1815,7 +1947,7 @@
     if (this.waitKey && !key) return;
     var p = split(u, 16);
     if (key && p.sps && p.pps && (!this.ms || this.renew)) {
-      this.open(p.sps, p.pps);
+      if (!this.open(p.sps, p.pps)) return;
       this.renew = false;
       if (!this.firstPacketAt) this.firstPacketAt = now();
     }
@@ -1844,7 +1976,10 @@
     // 播放停過一次：畫面本來就沒在動（主機那邊隔很久才送一張）不算，內容是連續的才是緩衝不夠，多留一點
     if (sparse || gap > MAX_DUR_US) this.dryAt = arrivedAt + 500; // 接回來的那一下也不算
     else if (this.dry) {
-      this.keep = raiseKeep(this.keep);
+      this.keepFloor = raiseKeepFloor(this.keepFloor, this.keep, this.fps);
+      this.floorAt = arrivedAt;
+      var rk = Math.min(keepMax(this.fps), Math.max(raiseKeep(this.keep, this.fps), this.keepFloor));
+      this.keep = rk;
       this.keepAt = arrivedAt;
     }
     this.dry = false;
@@ -1966,6 +2101,7 @@
     var v = this.video;
     var b = v.buffered;
     var at = now();
+    this.syncFps();
     // 第一張還沒出來之前落後不算：解碼器還在起步，每次跳都要重來（見 cb9ae8976）。
     // 滿 3 秒仍沒有畫面就要一張新的關鍵幀，到了就跳到那裡起播；跳一次之後再給它 3 秒。
     if (!this.started && firstFrameRescue(false, this.recv, this.firstPacketAt ? at - this.firstPacketAt : -1, at - this.keyAskAt)) {
@@ -1974,11 +2110,23 @@
     }
     if (!this.sb || !b.length) return;
     if (this.started && this.checkStall(at)) return;
-    if (this.started && !this.dry && this.keep > LAG_MIN) {
-      var k = keepStable(this.keep, at - this.keepAt);
-      if (k !== this.keep) {
-        this.keep = k;
-        this.keepAt = at;
+    if (this.started && !this.dry) {
+      var baseMin = keepMin(this.fps);
+      var maxKeep = keepMax(this.fps);
+      if (this.keepFloor < baseMin) this.keepFloor = baseMin;
+      if (this.keepFloor > maxKeep) this.keepFloor = maxKeep;
+      if (at - this.floorAt >= LAG_FLOOR_MS) {
+        var nf = relaxKeepFloor(this.keepFloor, at - this.floorAt, this.fps);
+        this.floorAt = at;
+        if (nf !== this.keepFloor) this.keepFloor = nf;
+      }
+      if (this.keep < this.keepFloor) this.keep = this.keepFloor;
+      if (this.keep > this.keepFloor) {
+        var k = keepStable(this.keep, at - this.keepAt, this.fps, this.keepFloor);
+        if (k !== this.keep) {
+          this.keep = k;
+          this.keepAt = at;
+        }
       }
     }
     var end = b.end(b.length - 1);
@@ -2007,7 +2155,7 @@
       && (!this.started || shouldJumpLive(lag, this.keep, liveRate, liveFps));
     if ((v.currentTime < from && !seekWait) || far) {
       var target = Math.max(from, end - this.keep);
-      var seek = jumpTarget(this.keys, target, JUMP_KEY_MS);
+      var seek = jumpTarget(this.keys, target, JUMP_KEY_MS / 1000);
       if (seek === null) {
         this.requestKey(at); // 附近沒有關鍵幀：先要一張，等它到了再跳
       } else {
@@ -2016,14 +2164,22 @@
           if (far) this.firstPacketAt = at;
         }
         if (far && this.started) {
-          // 沒有丟張的跳轉只是解碼管線較長：先把 keep 往上加，不記成播不動
+          // 跳過這個 keep 就記住：下限提高到比它多一階，之後穩定也不可以降回去
           var cnt = this.counts();
-          var k = jumpKeep(this.keep, cnt.dec, Math.max(0, cnt.dec - cnt.drop));
-          if (k !== this.keep) {
+          var oldKeep = this.keep;
+          var shownNow = Math.max(0, cnt.dec - cnt.drop);
+          var noDrop = jumpKeeps(cnt.dec, shownNow);
+          this.keepFloor = raiseKeepFloor(this.keepFloor, oldKeep, this.fps);
+          this.floorAt = at;
+          var k = jumpKeep(oldKeep, cnt.dec, shownNow, this.fps);
+          if (k < this.keepFloor) k = this.keepFloor;
+          if (k > keepMax(this.fps)) k = keepMax(this.fps);
+          if (k !== oldKeep) {
             this.keep = k;
             this.keepAt = at;
             this.cb.note('compat keep ' + Math.round(k * 1000) + ' jump dec=' + cnt.dec + ' drop=' + cnt.drop);
-          } else {
+          }
+          if (k === oldKeep || !noDrop) {
             this.jumps.push(at); // 緩衝加到上限（或真的掉張）還在跳
             trimJumps(this.jumps, at);
           }
@@ -2035,8 +2191,13 @@
       }
     }
     else {
-      var rate = chaseRate(lag, this.keep, v.playbackRate);
-      if (v.playbackRate !== rate) v.playbackRate = rate;
+      var sparse = sparseLive(this.arriveTimes, at, liveFps);
+      var rate = chaseRate(lag, this.keep, v.playbackRate, sparse);
+      if (v.playbackRate !== rate) {
+        var oldRate = v.playbackRate;
+        v.playbackRate = rate;
+        if (rate < 1 || oldRate < 1) this.cb.note('compat rate ' + rate + ' lag=' + Math.round(lag * 1000) + ' keep=' + Math.round(this.keep * 1000));
+      }
     }
     this.lag = lag;
     if (v.paused) {
@@ -2777,7 +2938,7 @@
     var mseDropped = 0;
     var fitTries = fitPick ? { fails: fitPick.fails, retryAt: fitPick.retryAt } : { fails: 0, retryAt: 0 };
     var fitLowered = false; // 一場裡連降幾階只算失敗一次
-    var fitTopFps = fpsForScreen(settings.fps, hz);
+    var fitTopFps = fpsForScreen(capFps(settings.h, settings.fps), hz);
     var fitWarmUntil = 0;
     var fitState = null;
     var fitSeenAt = 0;
@@ -2977,6 +3138,12 @@
       /** MSE 實際型別不支援、addSourceBuffer 全失敗或連續解不動：直連退回的 MSE 再失敗就結束，其他有 WebRTC 改走直連 */
       mseUnsupported: function (why) {
         if (ended) return false;
+        if (why === 'type' && streamH > 1080) {
+          // 4K 的 H.264 SPS（level 5.1）MSE 不收：直接退回 1080p，不要當成整個 MSE 不能用而沒畫面
+          player.reset();
+          note('compat mse 4k unsupported type');
+          if (lowerQuality('mseType', { recv: 0, shown: 0, drop: 0, ms: 0, fps: null })) return true;
+        }
         mseBroken = true; // 已經證實 MSE 不行，之後不可以再退回 MSE
         if (mseFallbackFailed('unsupported ' + why)) return true;
         if (!canRtc || !canMse) return false;
@@ -3446,6 +3613,7 @@
       stableAt = 0;
       climbSaved = false;
       if (player.config) player.config.fps = streamFps;
+      player.syncFps();
       syncStallBottom();
       sendStart();
     }
@@ -3455,13 +3623,15 @@
       if (!next) { syncStallBottom(); return false; }
       var oldFps = streamFps;
       var oldH = streamH;
-      if (next.fps !== oldFps) {
-        streamFps = next.fps;
-        note('compat fps ' + next.fps + ' ' + why + lowerSampleText(sample, oldFps, 'fps'));
-      } else {
+      if (next.h !== oldH) {
         streamH = next.h;
         streamW = Math.round(streamH * 16 / 9);
-        note('compat size ' + next.h + 'p ' + why + lowerSampleText(sample, oldH, 'size'));
+        streamFps = next.fps;
+        note('compat size ' + next.h + 'p ' + why + lowerSampleText(sample, oldH, 'size')
+          + (next.fps !== oldFps ? ' fps=' + next.fps + ' fromFps=' + oldFps : ''));
+      } else if (next.fps !== oldFps) {
+        streamFps = next.fps;
+        note('compat fps ' + next.fps + ' ' + why + lowerSampleText(sample, oldFps, 'fps'));
       }
       stableMs = 0;
       stableAt = 0;
@@ -3720,7 +3890,7 @@
           if (!videoAt) videoAt = now();
           player.setConfig(m);
           break;
-        case 'fps': if (player.config) player.config.fps = m.v; break;
+        case 'fps': if (player.config) { player.config.fps = m.v; player.syncFps(); } break;
         case 'offer':
           if (!rtc.ready) {
             if (!canMse) {
@@ -3815,6 +3985,7 @@
       var counts = input ? input.counts : { touch: 0, mouse: 0, key: 0 };
       var line = 'compat shown=' + shown.videoWidth + 'x' + shown.videoHeight + ' frames=' + last.dec + ' dropped=' + last.drop
         + ' lag=' + Math.round((player.lag || 0) * 1000) + ' keep=' + Math.round(player.keep * 1000)
+        + ' floor=' + Math.round((player.keepFloor || 0) * 1000) + ' rate=' + (player.video ? player.video.playbackRate : 1)
         + ' via=' + (via === 'rtc' ? 'rtc' : 'mse')
         + ' fps=' + Math.round(reportDisp / secs) + ' recv=' + reportRecv + ' keys=' + (keyAsks - reportKeys)
         + ' q=' + player.queue.length + ' rtt=' + Math.round(rtt)
@@ -3876,13 +4047,15 @@
     seekState: seekState, chaseRate: chaseRate, countStep: countStep, dropWindow: dropWindow,
     compatDefaultHeight: compatDefaultHeight,
     shouldJump: shouldJump, trimJumps: trimJumps, fpsLowerReason: fpsLowerReason, fpsBehind: fpsBehind, fitStep: fitStep, rtcFitCounts: rtcFitCounts,
-    jumpKeeps: jumpKeeps, raiseKeep: raiseKeep, jumpKeep: jumpKeep, firstFrameRescue: firstFrameRescue,
+    jumpKeeps: jumpKeeps, raiseKeep: raiseKeep, jumpKeep: jumpKeep, keepMin: keepMin, keepMax: keepMax,
+    raiseKeepFloor: raiseKeepFloor, relaxKeepFloor: relaxKeepFloor, firstFrameRescue: firstFrameRescue,
     fitReset: fitReset, nextFps: nextFps, nextFpsUp: nextFpsUp, nextHeightUp: nextHeightUp, climbLevel: climbLevel, lowerLevel: lowerLevel,
+    capFps: capFps,
     fitKey: fitKey, fitValid: fitValid, parseFit: parseFit, pickFit: pickFit, makeFit: makeFit, fitFailed: fitFailed, planStart: planStart,
     screenHz: screenHz, fpsForScreen: fpsForScreen, nextHeight: nextHeight,
     mseSupported: mseSupported, mseProbe: mseProbe, mseSpsSupported: mseSpsSupported,
     firstPicture: firstPicture, stallAction: stallAction, showStalled: showStalled, stallKind: stallKind, recvDense: recvDense,
-    arrivalsSince: arrivalsSince, frameDurationUs: frameDurationUs, shouldJumpLive: shouldJumpLive,
+    arrivalsSince: arrivalsSince, arrivalRate: arrivalRate, sparseLive: sparseLive, frameDurationUs: frameDurationUs, shouldJumpLive: shouldJumpLive,
     jumpTarget: jumpTarget, keepStable: keepStable, displayedFrames: displayedFrames,
     rtcCanUse: rtcCanUse, rtcVideoCanUse: rtcVideoCanUse, videoStreamMode: videoStreamMode, setVideoStream: setVideoStream,
     playbackMode: playbackMode, playbackChoice: playbackChoice, rtcFailureAction: rtcFailureAction, directMseFallback: directMseFallback, rtcFailText: rtcFailText,
