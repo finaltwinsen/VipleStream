@@ -930,6 +930,14 @@ int main(int argc, char *argv[]) {
     relay_client = relay::start();
   });
 
+  // §SERVERINFO-WARM：編碼器找得到（驅動已經起來）才先問；PyroWave 的結果只問一次，太早問到「不能用」就會一直留著
+  auto sync_caps = std::async(std::launch::async, [probe_rc, shutdown_event]() {
+    if (probe_rc || shutdown_event->peek()) {
+      return;
+    }
+    nvhttp::warm_capability_checks();
+  });
+
   // FIXME: Temporary workaround: Simple-Web_server needs to be updated or replaced
   if (bail_if_stopping("servers"sv)) {
     return lifetime::desired_exit_code;
@@ -1043,6 +1051,8 @@ int main(int argc, char *argv[]) {
 
   // LD-018：以下原本都是區域變數的解構，log 只看得到 locals-teardown。照同樣的順序（宣告的相反）逐個放掉並記名字；
   // sync_* 要先等完，開機後馬上關閉時那條執行緒可能還在寫這個指標。
+  shutdown_step("capability-checks");
+  sync_caps.wait();
   shutdown_step("relay");
   sync_relay.wait();
   relay_client.reset();

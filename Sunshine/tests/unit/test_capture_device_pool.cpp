@@ -120,3 +120,27 @@ TEST(CaptureDevicePool, EmptyDeviceIsIgnored) {
   EXPECT_FALSE(p.take(1));
   EXPECT_EQ(p.reused(), 0);
 }
+
+// §LAUNCH-WARM：探測完先握著的那幾份，範圍結束後還活著；放掉就真的沒了。已經遺失的不握
+TEST(CaptureDevicePool, SharedDevicesOutliveThePoolUntilReleased) {
+  std::weak_ptr<fake_dev_t> good;
+  std::vector<std::shared_ptr<fake_dev_t>> kept;
+  {
+    pool_t p;
+    good = get(p, 1);
+    get(p, 2)->removed = true;
+    kept = p.share_all();
+    EXPECT_EQ(kept.size(), 1u);
+  }
+  EXPECT_FALSE(good.expired());
+  kept.clear();
+  EXPECT_TRUE(good.expired());
+}
+
+// 開擷取失敗過的範圍沒有東西可以握
+TEST(CaptureDevicePool, NothingToShareAfterAFailure) {
+  pool_t p;
+  get(p, 1);
+  p.stop_sharing();
+  EXPECT_TRUE(p.share_all().empty());
+}

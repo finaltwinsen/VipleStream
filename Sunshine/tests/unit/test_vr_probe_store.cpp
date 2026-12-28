@@ -202,3 +202,15 @@ TEST(VrProbeStoreTest, SavedMsNeverNegative) {
   EXPECT_EQ(ps::saved_ms(1800, 2000), 0);
   EXPECT_EQ(ps::saved_ms(0, 200), 0);
 }
+
+// 只看內容：同樣的內容（什麼都沒改就按儲存）同一個值，改一個字、多一行都不同
+TEST(VrProbeStoreTest, ContentStampFollowsTheContentOnly) {
+  EXPECT_EQ(ps::content_stamp("vr_av1 = auto\n"), ps::content_stamp("vr_av1 = auto\n"));
+  EXPECT_NE(ps::content_stamp("vr_av1 = auto\n"), ps::content_stamp("vr_av1 = autO\n"));
+  EXPECT_NE(ps::content_stamp("a = 1\n"), ps::content_stamp("a = 1\n\n"));
+  EXPECT_NE(ps::content_stamp("ab"), ps::content_stamp("ba"));
+  EXPECT_EQ(ps::content_stamp(""), "0:cbf29ce484222325");  // FNV-1a 64 的起始值
+  EXPECT_EQ(ps::content_stamp("a"), "1:af63dc4c8601ec8c");
+  // 存進檔案的值不可以被清理成別的樣子，不然下次一定對不上
+  EXPECT_EQ(ps::sanitize(ps::content_stamp("a")), ps::content_stamp("a"));
+}

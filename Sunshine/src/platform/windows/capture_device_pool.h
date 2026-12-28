@@ -53,6 +53,17 @@ namespace platf::dxgi::device_pool {
       }
     }
 
+    /// 目前留著、還能用的裝置各多拿一份參考（§LAUNCH-WARM：探測完先握著，等擷取開好再放）
+    std::vector<device> share_all() {
+      std::vector<device> out;
+      for (auto &e : entries_) {
+        if (Ops::usable(e.second)) {
+          out.push_back(Ops::share(e.second));
+        }
+      }
+      return out;
+    }
+
     /// 開擷取失敗過：裝置本身可能就是原因。這個範圍剩下的時間都改回每次建新的，跟沒有共用時一樣
     void stop_sharing() {
       sharing_ = false;

@@ -1304,6 +1304,21 @@ namespace platf {
     return dxgi::t_shared_devices->reused();
   }
 
+  std::shared_ptr<void> capture_device_scope_t::keep_devices() const {
+    auto devices = dxgi::t_shared_devices->share_all();
+    if (devices.empty()) {
+      return nullptr;
+    }
+    for (auto &d : devices) {
+      // 探測用過的貼圖現在就還回去，不要佔著顯示記憶體等擷取開好
+      dxgi::device_ctx_t ctx;
+      d->GetImmediateContext(&ctx);
+      ctx->ClearState();
+      ctx->Flush();
+    }
+    return std::make_shared<std::vector<dxgi::device_t>>(std::move(devices));
+  }
+
   std::shared_ptr<void> release_display_keep_device(std::shared_ptr<display_t> &disp) {
     dxgi::device_t device;
     dxgi::device_ctx_t ctx;

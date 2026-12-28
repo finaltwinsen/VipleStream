@@ -1584,6 +1584,13 @@ namespace nvhttp {
     }
   }
 
+#ifdef _WIN32
+  /// 使用者沒有停用一卡一眼（/serverinfo 與 warm_capability_checks() 用同一個條件決定要不要問兩張卡）
+  static bool dual_gpu_enabled_in_config() {
+    return config::vr.dual_gpu_auto && config::vr.windows_runtime_path != ::vr::win_runtime::mode_e::disabled;
+  }
+#endif
+
   template<class T>
   void serverinfo(std::shared_ptr<typename SimpleWeb::ServerBase<T>::Response> response, std::shared_ptr<typename SimpleWeb::ServerBase<T>::Request> request) {
     print_req<T>(request);
@@ -1771,9 +1778,7 @@ namespace nvhttp {
         cap_in.is_windows = true;
         cap_in.av1_allowed = vr_av1_ok;
         cap_in.capture_supports_av1 = ::vr::av1_capture_supported;
-        cap_in.host_dual_enabled = (vr_caps & VIPLE_VR_SERVER_CAP_PCVR) != 0 &&
-                                   config::vr.dual_gpu_auto &&
-                                   config::vr.windows_runtime_path != ::vr::win_runtime::mode_e::disabled;
+        cap_in.host_dual_enabled = (vr_caps & VIPLE_VR_SERVER_CAP_PCVR) != 0 && dual_gpu_enabled_in_config();
         if (cap_in.is_windows && cap_in.av1_allowed && cap_in.capture_supports_av1 && cap_in.host_dual_enabled) {
           int dev0 = -1, dev1 = -1;
           if (platf::win_vr::av1_on_dual_gpus_cached(&cap_in.gpus_usable, &dev0, &dev1, &cap_in.gpu0_av1, &cap_in.gpu1_av1)) {
@@ -6839,6 +6844,21 @@ namespace nvhttp {
       BOOST_LOG(warning) << "[VIPLE-XFER] progress EXCEPTION_unknown ssl="sv << ssl_ptr;
       throw;
     }
+  }
+
+  void warm_capability_checks() {
+    const auto t0 = std::chrono::steady_clock::now();
+#ifdef _WIN32
+    if (config::vr.pcvr != config::vr_t::pcvr_e::disabled && dual_gpu_enabled_in_config() &&
+        ::vr::av1_allowed(config::vr.av1, video::active_av1_mode, video::active_encoder_is_nvenc(), ::vr::av1_capture_supported)) {
+      bool usable = false;
+      int dev0 = -1, dev1 = -1, av1_0 = -1, av1_1 = -1;
+      platf::win_vr::av1_on_dual_gpus_cached(&usable, &dev0, &dev1, &av1_0, &av1_1);
+    }
+#endif
+    pyrowave::is_available();
+    BOOST_LOG(info) << "[VIPLE-WARMUP] capability checks for /serverinfo done ms="sv
+                    << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
   }
 
   void start() {

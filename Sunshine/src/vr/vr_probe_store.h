@@ -260,6 +260,21 @@ namespace vr::probe_store {
     return out;
   }
 
+  /// 設定檔內容的指紋（大小＋FNV-1a 64），放進鍵的 config 欄；只用來看「跟存的時候一不一樣」
+  inline std::string content_stamp(std::string_view content) {
+    std::uint64_t h = 14695981039346656037ull;
+    for (const unsigned char c : content) {
+      h ^= c;
+      h *= 1099511628211ull;
+    }
+    static constexpr char digits[] = "0123456789abcdef";
+    std::string out = std::to_string(content.size()) + ':';
+    for (int shift = 60; shift >= 0; shift -= 4) {
+      out.push_back(digits[(h >> shift) & 0xF]);
+    }
+    return out;
+  }
+
   enum class miss_e {
     hit,
     not_found,  ///< 沒有同鍵的項目

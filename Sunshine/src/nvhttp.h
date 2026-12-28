@@ -55,6 +55,12 @@ namespace nvhttp {
   void start();
 
   /**
+   * @brief §SERVERINFO-WARM：`/serverinfo` 只需要問一次顯示卡的兩件事（兩張卡能不能編 AV1、PyroWave 能不能用）先在背景問好，
+   *        啟動後第一台連上來的 client 不必等。結果各自有快取；同時進來的 `/serverinfo` 照舊自己問或等它問完。
+   */
+  void warm_capability_checks();
+
+  /**
    * @brief Setup the nvhttp server.
    * @param pkey
    * @param cert

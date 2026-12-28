@@ -1851,19 +1851,14 @@ namespace video {
       return platf::appdata() / "vr_probe_cache.txt";
     }
 
-    /// 設定檔的修改時間＋大小（任何設定改過，落地的結果都不用）
+    /// 設定檔的內容（任何設定改過，落地的結果都不用）。看內容、不看修改時間：網頁上什麼都沒改就按儲存，不該讓下一場重新探測
     std::string vr_probe_config_stamp() {
-      std::error_code ec;
-      const std::filesystem::path f {config::sunshine.config_file};
-      const auto sz = std::filesystem::file_size(f, ec);
-      if (ec) {
+      std::ifstream f {std::filesystem::path {config::sunshine.config_file}, std::ios::binary};
+      if (!f) {
         return {};
       }
-      const auto mt = std::filesystem::last_write_time(f, ec);
-      if (ec) {
-        return {};
-      }
-      return std::format("{}:{}", (long long) mt.time_since_epoch().count(), (unsigned long long) sz);
+      const std::string content {std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
+      return f.bad() ? std::string {} : ps::content_stamp(content);
     }
 
     /// 落地用的鍵；回 nullopt＝這張卡問不到身分，不查也不存
@@ -2053,6 +2048,65 @@ namespace video {
     /// 系統開機多久（秒）。steady_clock 在 Windows（QPC）與 Linux（CLOCK_MONOTONIC）都是從開機起算
     int64_t system_uptime_s() {
       return (int64_t) std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+  }  // namespace
+
+  namespace {
+    /**
+     * @brief §LAUNCH-WARM：探測編碼器用過的顯示卡裝置，先握到這一場的擷取開好。
+     * @details /launch 探測完到擷取執行緒開擷取大約隔 0.25 秒。這中間行程裡沒有別的裝置活著的話，NVIDIA 會把驅動整個卸掉，
+     *          開擷取時再載入一次（約 0.2 秒）。client 沒有接著連上來時，過一會兒自己放掉：筆電的獨顯照樣能休眠。
+     */
+    class launch_device_hold_t {
+    public:
+      void hold(std::shared_ptr<void> devices) {
+        if (!devices) {
+          return;
+        }
+        std::uint64_t gen;
+        {
+          std::lock_guard lk {mtx_};
+          devices_.swap(devices);
+          gen = ++gen_;
+        }
+        task_pool.pushDelayed([this, gen]() {
+          release_if(gen);
+        },
+                              std::chrono::milliseconds {k_max_hold});
+      }
+
+      /// 擷取開好了（或不需要了）
+      void release() {
+        std::shared_ptr<void> old;  // 解構在鎖外
+        std::lock_guard lk {mtx_};
+        old.swap(devices_);
+      }
+
+      [[nodiscard]] bool held() {
+        std::lock_guard lk {mtx_};
+        return static_cast<bool>(devices_);
+      }
+
+    private:
+      static constexpr auto k_max_hold = 10s;
+
+      void release_if(std::uint64_t gen) {
+        std::shared_ptr<void> old;
+        std::lock_guard lk {mtx_};
+        if (gen == gen_) {
+          old.swap(devices_);
+        }
+      }
+
+      std::mutex mtx_;
+      std::shared_ptr<void> devices_;
+      std::uint64_t gen_ = 0;
+    };
+
+    /// 故意不解構：行程結束時不要在靜態解構階段才去放 D3D11 裝置
+    launch_device_hold_t &launch_devices() {
+      static auto *const hold = new launch_device_hold_t;
+      return *hold;
     }
   }  // namespace
 
@@ -2265,6 +2319,7 @@ namespace video {
     std::shared_ptr<platf::display_t> disp;
     // §REVIEW-1224 P11-1：列舉與開擷取共用同一張卡的裝置（原本各建各的，NVIDIA 每次約 0.2 秒），開好就放掉
     const auto open_t0 = std::chrono::steady_clock::now();
+    const bool launch_warm = launch_devices().held();
     std::optional<platf::capture_device_scope_t> open_devices {std::in_place};
     if (disp_source == 1 || disp_source == 2) {
       disp = platf::display(encoder.platform_formats->dev_type, "", capture_ctxs.front().config);
@@ -2278,8 +2333,10 @@ namespace video {
     display_wp = disp;
     BOOST_LOG(info) << "[VIPLE-CAP-OPEN] capture opened ms="sv
                     << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - open_t0).count()
-                    << " source="sv << disp_source << " devices created="sv << open_devices->created() << " reused="sv << open_devices->reused();
+                    << " source="sv << disp_source << " devices created="sv << open_devices->created() << " reused="sv << open_devices->reused()
+                    << " warm="sv << (launch_warm ? 1 : 0);
     open_devices.reset();
+    launch_devices().release();  // display 自己握著裝置了
 
     // M1b S1-08（§C.3）：VR 影像 3456×1728×4 ≈ 23.9 MB，池子上限降到 6（省 ~140 MB VRAM）。
     // 執行緒啟動時決定，之後不變：前一個桌面擷取執行緒還在時接上的 VR ctx 仍是 12 張（ops-m16）。
@@ -6795,8 +6852,12 @@ namespace video {
 
     // §REVIEW-1224 P11-1：一次探測會開擷取好幾次（SDR、HDR、VR 形狀各一次），同一張卡只建一次裝置；探測完就放掉
     platf::capture_device_scope_t devices;
+    const bool keep_for_capture = probe_encoders_called && vr_cache;  // 啟動時的探測與自我測試後面沒有接著開擷取
     const auto log_devices = util::fail_guard([&]() {
       if (devices.created() > 0) {
+        if (keep_for_capture && chosen_encoder) {
+          launch_devices().hold(devices.keep_devices());
+        }
         BOOST_LOG(info) << "[VIPLE-CAP-OPEN] encoder probe source="sv << capture_source << " devices created="sv << devices.created() << " reused="sv << devices.reused();
       }
     });

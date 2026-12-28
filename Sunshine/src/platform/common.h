@@ -851,6 +851,12 @@ namespace platf {
     [[nodiscard]] int created() const;
     [[nodiscard]] int reused() const;
 
+    /**
+     * @brief §LAUNCH-WARM：這個範圍現在留著的裝置，範圍結束後還要再握一下時用。沒有就回 nullptr。
+     * @details 只是握著，讓驅動不必整個卸掉再載入；不可以拿來擷取。不用了就放掉，不要留常駐裝置。
+     */
+    [[nodiscard]] std::shared_ptr<void> keep_devices() const;
+
   private:
     bool owner_ = false;  ///< 最外層的那一個
   };
@@ -870,6 +876,10 @@ namespace platf {
 
     [[nodiscard]] int reused() const {
       return 0;
+    }
+
+    [[nodiscard]] std::shared_ptr<void> keep_devices() const {
+      return nullptr;
     }
   };
 #endif
