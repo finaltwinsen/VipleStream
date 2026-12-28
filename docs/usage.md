@@ -24,7 +24,7 @@ Pick the host, then an app (**Desktop** streams the whole screen). If the host h
 
 `Ctrl+Alt+Shift+S` shows or hides the performance stats (on Android from 2.1.139). From 2.1.205 the Android client also fixes starting on Android 8 to 10, falls back to H.264 when a vendor decoder fails its capability check, and handles touch cancel events correctly on Android 12 and older.
 
-**Keyboard on an Android device:** from 2.1.233, **Settings** → **Input Settings** → **Capture system keyboard shortcuts** (on by default) sends Alt+Tab, Win and Esc to the host instead of letting the device handle them. Alt+Tab and Win need Android 16 QPR2 or later. Keyboards that send Back for their Esc key work too. Turn it off if you want the keyboard's Back key to leave the stream; `Ctrl+Alt+Shift+Z` releases or captures the keyboard and mouse while streaming.
+**Keyboard on an Android device:** from 2.1.234, **Settings** → **Input Settings** → **Capture system keyboard shortcuts** (on by default) sends Alt+Tab, Win and Esc to the host instead of letting the device handle them. Alt+Tab and Win need Android 16 QPR2 or later. Keyboards that send Back for their Esc key work too. Turn it off if you want the keyboard's Back key to leave the stream; `Ctrl+Alt+Shift+Z` releases or captures the keyboard and mouse while streaming.
 
 ## When the host is older than the app
 
@@ -53,7 +53,7 @@ Devices that cannot install a client can stream in their web browser. This is of
 
 1. On the host, open the **PIN** page of the web settings, turn on **Browser streaming** and press **Create pairing code**. On a Linux host without a desktop, `viplestream-server --browser-code` prints a code too.
 2. On a device in the same network, open `https://<host address>:48019/`, enter the code and pick an application. Without your own certificate the browser shows a certificate warning the first time; continue past it. A code works once and expires after 10 minutes; a paired browser does not need it again, and you can remove it on the same page. The code can also come from an authenticator app, see below.
-3. Touch, mouse, a physical keyboard and gamepads all work. The toolbar on the picture has a trackpad, a key bar, text input, gamepad, settings and leave. A second paired device, such as a phone, can open `/remote.html` and act as a remote control (trackpad, keyboard, virtual gamepad). From 2.1.182 a physical mouse, keyboard or gamepad connected to the phone works too; keep the phone on this page with the screen on. For a keyboard on the phone, tap the full-screen button at the top right (from 2.1.233): only then do Esc, Alt+Tab and Win reach the host. Hold Esc to leave full screen.
+3. Touch, mouse, a physical keyboard and gamepads all work. The toolbar on the picture has a trackpad, a key bar, text input, gamepad, settings and leave. A second paired device, such as a phone, can open `/remote.html` and act as a remote control (trackpad, keyboard, virtual gamepad). From 2.1.182 a physical mouse, keyboard or gamepad connected to the phone works too; keep the phone on this page with the screen on. For a keyboard on the phone, tap the full-screen button at the top right (from 2.1.234): only then do Esc, Alt+Tab and Win reach the host. Hold Esc to leave full screen.
 
 **Pairing with an authenticator app:** from 2.1.193 you can pair with the 6-digit code from Google Authenticator or a similar app, so you do not have to go back to the host for a pairing code. This is off by default.
 
