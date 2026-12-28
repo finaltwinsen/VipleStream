@@ -44,7 +44,7 @@ const test = async (name, f) => {
   console.log('ok   ' + name);
 };
 
-const { Rtc, bufferEarly, lowLatency, rtcMode, statsDelta } = await import('../../../src_assets/common/assets/browser/rtc.js');
+const { Rtc, bufferEarly, directRtc, lowLatency, rtcMode, statsDelta } = await import('../../../src_assets/common/assets/browser/rtc.js');
 const { Link, LostTime } = await import('../../../src_assets/common/assets/browser/link.js');
 const { VideoPipe } = await import('../../../src_assets/common/assets/browser/video.js');
 
@@ -57,6 +57,10 @@ await test('where the frames can be read', () => {
   assert.equal(rtcMode(pc, { track: false }), '0');
   assert.equal(rtcMode(pc, null), '0');
   assert.equal(rtcMode({}, { track: true }), '0');
+  assert.equal(directRtc({ RTCPeerConnection: class {}, MediaStream: class {} }), true);
+  assert.equal(directRtc({ RTCPeerConnection: class {} }), false);
+  assert.equal(directRtc({ MediaStream: class {} }), false);
+  assert.equal(directRtc(null), false);
 });
 
 await test('latency hints', () => {
@@ -150,6 +154,26 @@ await test('the track goes to the worker and is ended with the connection', asyn
   rtc.close();
   rtc.close();
   assert.equal(got.ends, 2);
+});
+
+await test('direct mode hands the track to the page and ends it with the connection', async () => {
+  const got = { sent: [], tracks: [], readable: 0, ends: 0, direct: 0, directEnd: 0 };
+  const rtc = new Rtc({
+    send: (m) => got.sent.push(m), onReadable: () => got.readable++, onTrack: (t, id) => got.tracks.push(id), onTrackEnd: () => got.ends++,
+    onDirectTrack: (t) => got.direct++, onDirectEnd: () => got.directEnd++,
+    onAudio() {}, onStats() {}, onEvent() {}, onStep() {},
+  });
+  rtc.mode = '1';
+  rtc.direct = true;
+  await rtc.offer('v=0');
+  assert.equal(got.direct, 1);
+  assert.equal(got.tracks.length, 0);
+  assert.equal(got.readable, 0);
+  assert.deepEqual(got.sent, [{ t: 'answer', sdp: 'v=0' }]);
+  rtc.close();
+  assert.equal(got.directEnd, 1);
+  rtc.close();
+  assert.equal(got.directEnd, 1); // 只收一次
 });
 
 await test('ICE candidates received before the offer are added to the new connection', async () => {

@@ -587,7 +587,7 @@ await test('解碼積壓：解不完的連同等關鍵幀那幾張都算來不�
 if (process.env.BROWSER_DIR) process.exit(0);
 
 const { InputGate } = await load('gate.js');
-const { DecodeRecovery, DecodeWatch, QualityWatch, SMALL_AREA, VectorWatch, nextArea, nextFps, qualityStep } = await load('recovery.js');
+const { DecodeRecovery, DecodeWatch, DirectWatch, QualityWatch, SMALL_AREA, VectorWatch, canvasSlow, nextArea, nextFps, qualityStep } = await load('recovery.js');
 const { FrameWatch } = await load('rtc.js');
 const { slowBacklog } = await load('video.js');
 const { MAX_CHARS, MAX_LINES, splitText } = await load('typing.js');
@@ -608,7 +608,7 @@ await test('走直連時只列 WebRTC 也收得了的格式，H.264 一定留著
   assert.deepEqual(rtcCodecs(['hevc']), []);
   if (old) globalThis.RTCRtpReceiver = old;
 });
-const { BLEND_VERSION, allowBlend, blendBlocked, blockBlend, blockCodec, codecBlocked, entryLimit, fpsForScreen, lanHost, lastRate, screenHz, shownFps } = await load('settings.js');
+const { BLEND_VERSION, allowBlend, blendBlocked, blockBlend, blockCodec, codecBlocked, directPreferred, entryLimit, forgetDirect, fpsForScreen, lanHost, lastRate, rememberDirect, screenHz, shownFps } = await load('settings.js');
 const { needsPacing, refreshHz } = await load('hz.js');
 const RELEASE = kinds([packReleaseAll()])[0];
 
@@ -1260,6 +1260,78 @@ await test('品質看門狗：開場、網路掉包、解碼延遲長都不算�
   for (let i = 0; i < 30; i++) assert.equal(b.feed(stat({ fps: 3, behind: 2 })), false); // 畫面本來就少
   for (let i = 0; i < 5; i++) b.feed(stat(slow));
   for (let i = 0; i < 9; i++) assert.equal(b.feed(stat({ ...slow, source: 'rtc' })), false); // 換路重新算
+});
+
+await test('畫布轉不動才直接播：看 turns／Hz、顯示張數與解出來沒顯示或 undecoded，不看單次尖峰', () => {
+  const measured = { source: 'rtc', target: 60, hz: 59, turns: 31, fps: 20, decoded: 34.7, undecoded: 6, stalls: 0.2, drawMs: 4.8, drawMax: 90, behind: 20, dropped: 14 };
+  assert.equal(canvasSlow(measured), true); // 電視實測：平均畫很快、decoded 不到目標、stalls 不是 0 也換
+  assert.equal(canvasSlow({ ...measured, decoded: 35, undecoded: 0, stalls: 0 }), true); // 有解出來卻沒顯示即可
+  assert.equal(canvasSlow({ ...measured, decoded: 20, fps: 20, undecoded: 6, stalls: 5 }), true); // 或是有 undecoded
+  assert.equal(canvasSlow({ ...measured, turns: 44, hz: 59 }), true); // 44 < 59 * 0.75
+  assert.equal(canvasSlow({ ...measured, turns: 45, hz: 59 }), false); // 45 >= 44.25：迴圈沒有明顯變慢
+  assert.equal(canvasSlow({ ...measured, turns: 59, fps: 20, decoded: 20, undecoded: 40, stalls: 5 }), false); // 解碼慢但迴圈轉得滿
+  assert.equal(canvasSlow({ ...measured, turns: 59, fps: 59, decoded: 59, undecoded: 0 }), false); // 強裝置
+  assert.equal(canvasSlow({ ...measured, turns: 59, fps: 20, drawMs: 1, drawMax: 500 }), false); // 單次畫圖尖峰不算
+  assert.equal(canvasSlow({ ...measured, fps: 48, turns: 31 }), false); // 顯示張數達 target 八成
+  assert.equal(canvasSlow({ ...measured, turns: 50, hz: 60, target: 120, fps: 40, decoded: 45, undecoded: 0 }), false); // min(60,120)=60，50 沒低於 45
+  assert.equal(canvasSlow({ ...measured, turns: 20, hz: 60, target: 120, fps: 40, decoded: 45, undecoded: 0 }), true); // 1920x120 時低於 60 的 0.75 倍
+  assert.equal(canvasSlow({ ...measured, fps: 20, decoded: 20, undecoded: 0, dropped: 40, behind: 0 }), false); // 網路掉張：沒有解出來沒顯示的
+  assert.equal(canvasSlow({ ...measured, turns: 8, fps: 5, decoded: 5, undecoded: 0, dropped: 0, behind: 0 }), false); // 主機畫面靜止
+  assert.equal(canvasSlow({ ...measured, target: 15, hz: 60, turns: 8, fps: 4, decoded: 15, undecoded: 0 }), false); // 本來就很少張
+  assert.equal(canvasSlow({ ...measured, direct: true }), false); // 直接播自己的統計不觸發
+  assert.equal(canvasSlow({ ...measured, hidden: true }), false); // 背景不算
+  assert.equal(canvasSlow(null), false);
+
+  const w = new DirectWatch();
+  for (let i = 0; i < 4; i++) assert.equal(w.feed(measured), false); // 開場暖機
+  assert.equal(w.feed(measured), false);
+  assert.equal(w.feed(measured), false);
+  assert.equal(w.feed({ ...measured, turns: 59, fps: 59, decoded: 59, undecoded: 0 }), false); // 中間好了就重新算
+  assert.equal(w.feed(measured), false);
+  assert.equal(w.feed(measured), false);
+  assert.equal(w.feed(measured), true); // 連續三秒才換（第 7 秒，早於 QualityWatch 的暖機 8＋6 秒）
+  assert.equal(w.feed(measured), false); // 換過就重新算
+
+  const strong = new DirectWatch();
+  for (let i = 0; i < 60; i++) {
+    assert.equal(strong.feed({ source: 'rtc', target: 120, hz: 120, turns: 119, fps: 119, decoded: 120, undecoded: 0, drawMs: 1.2, drawMax: 9, behind: 1, dropped: 1 }), false);
+  }
+  const decodeSlow = new DirectWatch();
+  let switched = false;
+  for (let i = 0; i < 60; i++) {
+    switched ||= decodeSlow.feed({ source: 'rtc', target: 60, hz: 59, turns: 59, fps: 20, decoded: 20, undecoded: 40, stalls: 1, behind: 0, dropped: 40 });
+  }
+  assert.equal(switched, false);
+  const networkSlow = new DirectWatch();
+  switched = false;
+  for (let i = 0; i < 60; i++) networkSlow.feed({ source: 'ws', target: 60, hz: 59, turns: 31, fps: 20, decoded: 20, undecoded: 0, stalls: 0, behind: 0, dropped: 40 }) && (switched = true);
+  assert.equal(switched, false);
+  const still = new DirectWatch();
+  switched = false;
+  for (let i = 0; i < 60; i++) still.feed({ source: 'rtc', target: 60, hz: 59, turns: 8, fps: 5, decoded: 5, undecoded: 0, stalls: 0, behind: 0, dropped: 0 }) && (switched = true);
+  assert.equal(switched, false);
+  const directStats = new DirectWatch();
+  switched = false;
+  for (let i = 0; i < 60; i++) directStats.feed({ ...measured, direct: true }) && (switched = true);
+  assert.equal(switched, false);
+});
+
+await test('記住這台裝置用直接播；過期、壞掉或忘掉就不再用', () => {
+  localStorage.removeItem('viple.direct');
+  assert.equal(directPreferred(), false);
+  const now = Date.now();
+  rememberDirect(now);
+  assert.equal(directPreferred(now), true);
+  assert.equal(directPreferred(now + 7 * 864e5 - 1), true);
+  assert.equal(directPreferred(now + 7 * 864e5), false); // 七天後失效
+  assert.equal(directPreferred(now - 1), false); // 時間在未來不算
+  forgetDirect();
+  assert.equal(directPreferred(now), false);
+  localStorage.setItem('viple.direct', '{bad');
+  assert.equal(directPreferred(now), false);
+  localStorage.setItem('viple.direct', JSON.stringify({ on: false, at: now }));
+  assert.equal(directPreferred(now), false);
+  localStorage.removeItem('viple.direct');
 });
 
 await test('解碼看門狗：暖機不算，解不完或積壓連續幾秒才算，單張慢但滿張不算', () => {
@@ -2502,6 +2574,55 @@ await test('軟體 AV1 太慢時：既有的解碼看門狗記下並換回 H.264
   }
 });
 
+await test('設定可以選 4K（2160），就算螢幕回報成 1080p 也照選的送', async () => {
+  const was = localStorage.getItem('viple.settings');
+  try {
+    localStorage.setItem('viple.settings', JSON.stringify({ v: 2, res: '2160' }));
+    const S = await import('../../../src_assets/common/assets/browser/settings.js?res2160');
+    assert.equal(S.settings.res, '2160');
+    assert.deepEqual(S.streamSize(), { w: 3840, h: 2160 });
+  } finally {
+    if (was === null) localStorage.removeItem('viple.settings');
+    else localStorage.setItem('viple.settings', was);
+  }
+});
+
+await test('4K 只用硬體解得動的格式，順序仍是 AV1→HEVC→H.264', async () => {
+  const { pickCodecs } = await load('codecs.js');
+  const fresh = () => {
+    globalThis.VideoDecoder = class { static isConfigSupported = async () => ({ supported: true }); };
+  };
+  try {
+    fresh();
+    navigator.mediaCapabilities = {
+      decodingInfo: async ({ video: v }) => ({ supported: true, smooth: true, powerEfficient: !/hev1|hvc1/.test(v.contentType) }),
+    };
+    assert.deepEqual(await pickCodecs({ w: 3840, h: 2160, fps: 60, hardwareOnly: true }), ['av1', 'h264']);
+    fresh();
+    navigator.mediaCapabilities = {
+      decodingInfo: async ({ video: v }) => ({ supported: true, smooth: true, powerEfficient: !/av01|avc/.test(v.contentType) }),
+    };
+    assert.deepEqual(await pickCodecs({ w: 3840, h: 2160, fps: 60, hardwareOnly: true }), ['hevc']);
+    fresh();
+    navigator.mediaCapabilities = {
+      decodingInfo: async () => ({ supported: true, smooth: true, powerEfficient: false }),
+    };
+    assert.deepEqual(await pickCodecs({ w: 3840, h: 2160, fps: 60, hardwareOnly: true }), []);
+    fresh(); // 沒有 decodingInfo 的舊瀏覽器照原本 prefer-hardware 的查詢
+    delete navigator.mediaCapabilities;
+    assert.deepEqual(await pickCodecs({ w: 3840, h: 2160, fps: 60, hardwareOnly: true }), ['av1', 'hevc', 'h264']);
+    fresh();
+    navigator.mediaCapabilities = {
+      decodingInfo: async () => ({ supported: true, smooth: true, powerEfficient: false }),
+    };
+    assert.deepEqual(await pickCodecs({ w: 1920, h: 1080, fps: 60, cores: 12, fine: true, hardwareOnly: true }), []); // 不列軟體 AV1
+    assert.deepEqual(await pickCodecs({ w: 1920, h: 1080, fps: 60, cores: 12, fine: true }), ['av1', 'h264']); // 原本的規則不變
+  } finally {
+    delete navigator.mediaCapabilities;
+    delete globalThis.VideoDecoder;
+  }
+});
+
 await test('舊的省流量設定存過的值會被忽略，設定檔沒有 saver 欄位', async () => {
   assert.equal('saver' in settings, false);
   localStorage.setItem('viple.settings', JSON.stringify({ saver: true, res: '900', fps: 30 }));
@@ -3175,6 +3296,7 @@ await test('預設的大小與張數跟螢幕一樣，但不超過主機給得�
     S.setHost({ display: { w: 1920, h: 1080, hz: 144 }, soft: true });
     assert.deepEqual([S.streamSize(), S.wantFps(0, 144)], [{ w: 1280, h: 720 }, 60]);
     assert.deepEqual([S.streamSize('1080'), S.wantFps(120, 144)], [{ w: 1920, h: 1080 }, 120]); // 自己選的照選的
+    assert.deepEqual(S.streamSize('2160'), { w: 3840, h: 2160 }); // 4K 不受螢幕回報限制
     S.setHost(null);
     assert.equal(S.wantFps(0, 120), 120);
   } finally {
@@ -3256,6 +3378,399 @@ await test('比 1080p 大的先降張數到 60，再降大小，不會變成 4K 
   assert.deepEqual(qualityStep(false, 60, k4), { area: 2560 * 1440 });
   assert.deepEqual(qualityStep(false, 60, 2560 * 1440), { area: 1920 * 1080 });
   assert.deepEqual(qualityStep(false, 60, 1920 * 1080), { fps: 30 });
+});
+
+await test('畫布畫不動時自動換直接播、不降張數；記住裝置，記得的直接播下次一開始就用', async () => {
+  const kept = { res: settings.res, fps: settings.fps, blend: settings.blend, auto: settings.auto, transport: settings.transport };
+  const oldVD = globalThis.VideoDecoder;
+  const oldPC = globalThis.RTCPeerConnection;
+  const oldMS = globalThis.MediaStream;
+  const oldRaf = globalThis.requestAnimationFrame;
+  const oldDirect = localStorage.getItem('viple.direct');
+  allowBlend();
+  Object.assign(settings, { res: '1080', fps: 60, blend: false, auto: false, transport: 'auto' });
+  localStorage.removeItem('viple.direct');
+  allowBlend();
+  globalThis.VideoDecoder = { isConfigSupported: async (c) => ({ supported: /^avc/.test(c.codec) }) };
+  globalThis.RTCPeerConnection = class {};
+  globalThis.MediaStream = class {
+    constructor(tracks) {
+      this.tracks = tracks;
+    }
+  };
+  globalThis.requestAnimationFrame = () => 1;
+  const fakeVideo = () => {
+    const on = new Map();
+    const v = {
+      hidden: true, videoWidth: 0, videoHeight: 0, readyState: 0, paused: true, srcObject: null, frames: 0, dropped: 0, rvfc: null,
+      addEventListener(n, f) { on.set(n, [...(on.get(n) || []), f]); },
+      removeEventListener(n, f) { on.set(n, (on.get(n) || []).filter((x) => x !== f)); },
+      fire(n) { for (const f of on.get(n) || []) f(); },
+      play() { this.paused = false; return Promise.resolve(); },
+      pause() { this.paused = true; },
+      requestVideoFrameCallback(f) { this.rvfc = f; return 1; },
+      getVideoPlaybackQuality() { return { totalVideoFrames: this.frames, droppedVideoFrames: this.dropped }; },
+      frame(w = 1920, h = 1080) {
+        this.videoWidth = w;
+        this.videoHeight = h;
+        this.readyState = 2;
+        this.paused = false;
+        this.frames++;
+        const f = this.rvfc;
+        this.rvfc = null;
+        f?.(performance.now(), { width: w, height: h });
+      },
+    };
+    return v;
+  };
+  const make = (video) => {
+    const events = [];
+    const sent = [];
+    const on = new Proxy({}, { get: (_, k) => (...a) => events.push([k, ...a]) });
+    const canvas = { hidden: false, transferControlToOffscreen: () => ({}), cloneNode: () => canvas, replaceWith() {} };
+    const s = new Session(canvas, on, { video });
+    s.worker = {
+      postMessage: (m) => {
+        if (['init', 'restart', 'halt'].includes(m.k)) sent.push([m.k, m.start, m.direct]);
+        else if (m.k === 'directFrame') sent.push(['frame', m.n]);
+        else if (m.k === 'directStats') sent.push(['dstats', m.s]);
+      },
+      terminate() {},
+    };
+    s.mode = Promise.resolve('0');
+    s.linkState = 'open';
+    return { s, sent, events, canvas };
+  };
+  try {
+    // 第一個場次：先走畫布，連續幾秒畫不動就換直接播，不先降張數
+    const video = fakeVideo();
+    const { s, sent, events, canvas } = make(video);
+    await s.restart();
+    assert.deepEqual([s.display, s.want.direct, s.canDirect], ['canvas', false, true]);
+    sent.length = 0;
+    const slow = (o = {}) => s.fromWorker({ k: 'stats', source: 'ws', target: 60, hz: 59, turns: 31, fps: 20, decoded: 35, undecoded: 6, stalls: 0, drawMs: 4.8, drawMax: 90, behind: 20, dropped: 14, ...o });
+    for (let i = 0; i < 6; i++) {
+      slow();
+      await settle();
+    }
+    assert.equal(sent.filter((x) => x[0] === 'restart').length, 0, '還沒連續三秒不換');
+    slow();
+    for (let i = 0; i < 8; i++) await settle();
+    assert.equal(s.display, 'direct');
+    assert.equal(s.want.direct, true);
+    assert.deepEqual([s.auto.fps, s.auto.area], [0, 0], '先換直接播，沒有先降張數或解析度');
+    assert.equal(directPreferred(), true, '記住這台裝置要直接播');
+    assert.equal(events.filter((e) => e[0] === 'giveUp').length, 0);
+    assert.equal(s.rtc.direct, true);
+    assert.equal(s.rtc.mode, '1');
+    const start = sent.filter((x) => x[0] === 'restart').at(-1);
+    assert.equal(start[2], true);
+    assert.deepEqual([start[1].w, start[1].h, start[1].fps], [1920, 1080, 60]);
+    assert.equal(typeof start[1].direct, 'number'); // start.direct 原本就是直連碼率，沒有加欄位
+    assert.equal('display' in start[1], false, '主機協定不變');
+
+    // 直接播收到影像軌：<video> 接 srcObject，第一張出現才換掉畫布；尺寸、輸入、音第一張事件照常
+    video.videoWidth = 0;
+    video.readyState = 0;
+    const track = { stop() {} };
+    s.rtc.cb.onDirectTrack(track);
+    assert.equal(video.srcObject.tracks[0], track);
+    video.frame(1920, 1080);
+    assert.equal(s.shownMode, 'direct');
+    assert.equal(video.hidden, false);
+    assert.equal(canvas.hidden, true);
+    assert.equal(events.filter((e) => e[0] === 'first').length, 1);
+    assert.deepEqual([s.info.w, s.info.h], [1920, 1080]);
+    await pass(250);
+    assert.ok(sent.some((x) => x[0] === 'frame' && x[1] > 0));
+
+    // 直接播跟不上（4K 或螢幕慢）時照既有規則降一階，仍留在直接播
+    const dslow = { k: 'stats', source: 'rtc', direct: true, fps: 20, decoded: 60, behind: 40, dropped: 40, undecoded: 0, stalls: 0, target: 60 };
+    for (let i = 0; i < 14; i++) {
+      s.fromWorker(dslow);
+      await settle();
+    }
+    for (let i = 0; i < 8; i++) await settle();
+    assert.equal(s.auto.fps, 30);
+    assert.equal(s.display, 'direct');
+    assert.equal(s.want.direct, true);
+
+    // 再開一場：記住了就直接用直接播開始，不必等畫布慢下來
+    const video2 = fakeVideo();
+    const second = make(video2);
+    await second.s.restart();
+    assert.deepEqual([second.s.display, second.s.want.direct], ['direct', true]);
+    const start2 = second.sent.filter((x) => x[0] === 'restart').at(-1);
+    assert.equal(start2[2], true);
+    assert.equal(second.s.want.direct, true);
+    assert.equal(directPreferred(), true);
+
+    // 直接播明明沒畫面就出錯：這場回畫布，不再來回換，也不重新配對
+    second.s.rtc.direct = true;
+    second.s.rtc.cb.onDirectTrack({ stop() {} });
+    video2.frame(1920, 1080);
+    assert.equal(second.s.shownMode, 'direct');
+    assert.equal(directPreferred(), true);
+    video2.fire('error');
+    for (let i = 0; i < 8; i++) await settle();
+    assert.equal(second.s.display, 'canvas');
+    assert.equal(second.s.want.direct, false);
+    assert.equal(second.s.directBroken, true);
+    assert.equal(directPreferred(), false, '沒看到畫面就出錯：忘掉直接播');
+    await pass(300);
+    assert.equal(second.s.directTimer, 0, '回畫布後直接播的計時器要收掉');
+  } finally {
+    globalThis.requestAnimationFrame = oldRaf;
+    if (oldVD === undefined) delete globalThis.VideoDecoder; else globalThis.VideoDecoder = oldVD;
+    if (oldPC === undefined) delete globalThis.RTCPeerConnection; else globalThis.RTCPeerConnection = oldPC;
+    if (oldMS === undefined) delete globalThis.MediaStream; else globalThis.MediaStream = oldMS;
+    Object.assign(settings, kept);
+    allowBlend();
+    if (oldDirect === null) localStorage.removeItem('viple.direct'); else localStorage.setItem('viple.direct', oldDirect);
+  }
+});
+
+await test('直接播張數看 getVideoPlaybackQuality 的 total-dropped 差值，rVFC 只判斷第一張；統計不能用才退回 rVFC', async () => {
+  const kept = { res: settings.res, fps: settings.fps, blend: settings.blend, auto: settings.auto, transport: settings.transport };
+  const oldVD = globalThis.VideoDecoder;
+  const oldPC = globalThis.RTCPeerConnection;
+  const oldMS = globalThis.MediaStream;
+  const oldRaf = globalThis.requestAnimationFrame;
+  const oldDirect = localStorage.getItem('viple.direct');
+  const oldListen = globalThis.addEventListener;
+  const oldUnlisten = globalThis.removeEventListener;
+  allowBlend();
+  Object.assign(settings, { res: '1080', fps: 60, blend: false, auto: false, transport: 'auto' });
+  globalThis.addEventListener = () => {};
+  globalThis.removeEventListener = () => {};
+  globalThis.VideoDecoder = { isConfigSupported: async (c) => ({ supported: /^avc/.test(c.codec) }) };
+  globalThis.RTCPeerConnection = class {};
+  globalThis.MediaStream = class {
+    constructor(tracks) {
+      this.tracks = tracks;
+    }
+  };
+  globalThis.requestAnimationFrame = () => 1;
+  const fakeVideo = (quality = 'ok') => {
+    const on = new Map();
+    const v = {
+      hidden: true, videoWidth: 0, videoHeight: 0, readyState: 0, paused: true, srcObject: null, frames: 0, dropped: 0, rvfc: null,
+      addEventListener(n, f) { on.set(n, [...(on.get(n) || []), f]); },
+      removeEventListener(n, f) { on.set(n, (on.get(n) || []).filter((x) => x !== f)); },
+      play() { this.paused = false; return Promise.resolve(); },
+      pause() { this.paused = true; },
+      requestVideoFrameCallback(f) { this.rvfc = f; return 1; },
+      // 假的 60 張畫面，但 rVFC 只回報 48 次（電視實測 47～50）
+      add(frames, rvfcCalls) {
+        for (let i = 0; i < frames; i++) {
+          this.frames++;
+          if (!this.videoWidth) {
+            this.videoWidth = 1920;
+            this.videoHeight = 1080;
+            this.readyState = 2;
+            this.paused = false;
+          }
+        }
+        for (let i = 0; i < rvfcCalls; i++) {
+          const f = this.rvfc;
+          this.rvfc = null;
+          f?.(performance.now(), { width: 1920, height: 1080 });
+        }
+      },
+    };
+    if (quality === 'ok') v.getVideoPlaybackQuality = function () { return { totalVideoFrames: this.frames, droppedVideoFrames: this.dropped }; };
+    if (quality === 'zero') v.getVideoPlaybackQuality = () => ({ totalVideoFrames: 0, droppedVideoFrames: 0 });
+    return v;
+  };
+  const make = (video) => {
+    const sent = [];
+    const events = [];
+    const on = new Proxy({}, { get: (_, k) => (...a) => events.push([k, ...a]) });
+    const canvas = { hidden: false, transferControlToOffscreen: () => ({}), cloneNode: () => canvas, replaceWith() {} };
+    const s = new Session(canvas, on, { video });
+    s.worker = {
+      postMessage: (m) => {
+        if (m.k === 'restart' || m.k === 'init') sent.push([m.k, m.start, m.direct]);
+        else if (m.k === 'directStats') sent.push(['dstats', m.s]);
+      },
+      terminate() {},
+    };
+    s.mode = Promise.resolve('0');
+    s.linkState = 'open';
+    return { s, sent, events, canvas };
+  };
+  const run = async (s, video, rvfcPer250, secs) => {
+    for (let i = 0; i < secs * 4; i++) {
+      video.add(15, rvfcPer250);
+      s.info.rtc = { frames: video.frames, decodeMs: 0 };
+      await pass(250);
+    }
+  };
+  try {
+    // 品質統計正常：60 張只回報 rVFC 48 次也不算跟不上
+    rememberDirect();
+    const video = fakeVideo('ok');
+    const { s, sent } = make(video);
+    await s.restart();
+    assert.deepEqual([s.display, s.want.direct], ['direct', true]);
+    s.rtc.cb.onDirectTrack({ stop() {} });
+    await run(s, video, 12, 3);
+    const ds = sent.filter((x) => x[0] === 'dstats').map((x) => x[1]);
+    assert.ok(ds.length >= 2);
+    const last = ds.at(-1);
+    assert.ok(last.fps > 58 && last.fps < 62, `fps 要看品質統計的 60 張，不是 rVFC 的 48：${last.fps}`);
+    assert.equal(last.behind, 0, '解出 60、顯示 60，behind 為 0');
+    assert.equal(last.dropped, 0);
+    // 直接把統計交給看門狗：留在直接播、不觸發 DirectWatch、不降張數
+    for (let i = 0; i < 20; i++) {
+      s.fromWorker({ k: 'stats', ...last });
+      await settle();
+    }
+    assert.equal(s.display, 'direct');
+    assert.deepEqual([s.auto.fps, s.auto.area], [0, 0]);
+    assert.equal(sent.filter((x) => x[0] === 'restart').length, 1);
+    s.close();
+    await pass(200);
+
+    // 沒有 getVideoPlaybackQuality：退回 rVFC 計數
+    rememberDirect();
+    const noQ = fakeVideo('none');
+    const noQS = make(noQ);
+    await noQS.s.restart();
+    noQS.s.rtc.cb.onDirectTrack({ stop() {} });
+    await run(noQS.s, noQ, 15, 3);
+    const dq = noQS.sent.filter((x) => x[0] === 'dstats').map((x) => x[1]).at(-1);
+    assert.ok(dq.fps > 58 && dq.fps < 62, `沒有品質統計時照 rVFC 的 60 張算：${dq.fps}`);
+    assert.equal(noQS.s.directQDead, true);
+    noQS.s.close();
+    await pass(200);
+
+    // 品質統計一直不動（一直回 0）：一秒後退回 rVFC 計數，不能當成 0 張而一直降階
+    rememberDirect();
+    const deadQ = fakeVideo('zero');
+    const deadQS = make(deadQ);
+    await deadQS.s.restart();
+    deadQS.s.rtc.cb.onDirectTrack({ stop() {} });
+    await run(deadQS.s, deadQ, 15, 3);
+    const zd = deadQS.sent.filter((x) => x[0] === 'dstats').map((x) => x[1]).at(-1);
+    assert.equal(deadQS.s.directQDead, true);
+    assert.ok(zd.fps > 58 && zd.fps < 62, `品質統計不動時退回 rVFC：${zd.fps}`);
+    assert.equal(zd.behind, 0);
+    deadQS.s.close();
+    await pass(200);
+  } finally {
+    globalThis.requestAnimationFrame = oldRaf;
+    globalThis.addEventListener = oldListen;
+    globalThis.removeEventListener = oldUnlisten;
+    if (oldVD === undefined) delete globalThis.VideoDecoder; else globalThis.VideoDecoder = oldVD;
+    if (oldPC === undefined) delete globalThis.RTCPeerConnection; else globalThis.RTCPeerConnection = oldPC;
+    if (oldMS === undefined) delete globalThis.MediaStream; else globalThis.MediaStream = oldMS;
+    Object.assign(settings, kept);
+    allowBlend();
+    if (oldDirect === null) localStorage.removeItem('viple.direct'); else localStorage.setItem('viple.direct', oldDirect);
+  }
+});
+
+await test('換直接播 5 秒沒有第一張就退回畫布；已經自動降過的張數與大小換直接播時還原', async () => {
+  const kept = { res: settings.res, fps: settings.fps, blend: settings.blend, auto: settings.auto, transport: settings.transport };
+  const oldVD = globalThis.VideoDecoder;
+  const oldPC = globalThis.RTCPeerConnection;
+  const oldMS = globalThis.MediaStream;
+  const oldRaf = globalThis.requestAnimationFrame;
+  const oldDirect = localStorage.getItem('viple.direct');
+  const oldListen = globalThis.addEventListener;
+  const oldUnlisten = globalThis.removeEventListener;
+  allowBlend();
+  Object.assign(settings, { res: '1080', fps: 60, blend: false, auto: false, transport: 'auto' });
+  globalThis.addEventListener = () => {};
+  globalThis.removeEventListener = () => {};
+  globalThis.VideoDecoder = { isConfigSupported: async (c) => ({ supported: /^avc/.test(c.codec) }) };
+  globalThis.RTCPeerConnection = class {};
+  globalThis.MediaStream = class {
+    constructor(tracks) {
+      this.tracks = tracks;
+    }
+  };
+  globalThis.requestAnimationFrame = () => 1;
+  const fakeVideo = () => {
+    const on = new Map();
+    return {
+      hidden: true, videoWidth: 0, videoHeight: 0, readyState: 0, paused: true, srcObject: null, frames: 0, dropped: 0, rvfc: null,
+      addEventListener(n, f) { on.set(n, [...(on.get(n) || []), f]); },
+      removeEventListener(n, f) { on.set(n, (on.get(n) || []).filter((x) => x !== f)); },
+      play() { this.paused = false; return Promise.resolve(); },
+      pause() { this.paused = true; },
+      requestVideoFrameCallback(f) { this.rvfc = f; return 1; },
+      getVideoPlaybackQuality() { return { totalVideoFrames: this.frames, droppedVideoFrames: this.dropped }; },
+    };
+  };
+  const make = (video) => {
+    const sent = [];
+    const events = [];
+    const on = new Proxy({}, { get: (_, k) => (...a) => events.push([k, ...a]) });
+    const canvas = { hidden: false, transferControlToOffscreen: () => ({}), cloneNode: () => canvas, replaceWith() {} };
+    const s = new Session(canvas, on, { video });
+    s.worker = {
+      postMessage: (m) => {
+        if (m.k === 'restart' || m.k === 'init') sent.push([m.k, m.start, m.direct]);
+      },
+      terminate() {},
+    };
+    s.mode = Promise.resolve('0');
+    s.linkState = 'open';
+    return { s, sent, events, canvas };
+  };
+  try {
+    // 記住直接播，但一直沒有第一張：5 秒到就退回畫布，忘掉直接播
+    rememberDirect();
+    const video = fakeVideo();
+    const { s, sent } = make(video);
+    await s.restart();
+    assert.deepEqual([s.display, s.want.direct], ['direct', true]);
+    await pass(4900);
+    await settle();
+    assert.equal(s.display, 'direct', '還沒滿 5 秒');
+    await pass(200);
+    for (let i = 0; i < 8; i++) await settle();
+    assert.equal(s.display, 'canvas');
+    assert.equal(s.want.direct, false);
+    assert.equal(s.directBroken, true);
+    assert.equal(directPreferred(), false, '沒看到第一張：忘掉直接播');
+    assert.equal(s.directWaitTimer, 0);
+    assert.equal(sent.filter((x) => x[0] === 'restart').at(-1)[2], false);
+    s.close();
+    await pass(200);
+
+    // 畫布已經自動降過張數與大小：換成直接播時還原再試
+    localStorage.removeItem('viple.direct');
+    const v2 = fakeVideo();
+    const two = make(v2);
+    await two.s.restart();
+    assert.deepEqual([two.s.display, two.s.want.direct], ['canvas', false]);
+    two.s.auto = { fps: 30, area: 1280 * 720, codec: 'avc1.64002a' };
+    two.sent.length = 0;
+    const slow = { k: 'stats', source: 'ws', target: 60, hz: 59, turns: 31, fps: 20, decoded: 35, undecoded: 6, stalls: 0, behind: 20, dropped: 14 };
+    for (let i = 0; i < 7; i++) {
+      two.s.fromWorker(slow);
+      await settle();
+    }
+    for (let i = 0; i < 8; i++) await settle();
+    assert.deepEqual([two.s.display, two.s.want.direct], ['direct', true]);
+    assert.deepEqual(two.s.auto, { fps: 0, area: 0 }, '自動降過的張數與大小已還原');
+    const start = two.sent.filter((x) => x[0] === 'restart').at(-1);
+    assert.deepEqual([start[1].w, start[1].h, start[1].fps], [1920, 1080, 60]);
+    two.s.close();
+  } finally {
+    globalThis.requestAnimationFrame = oldRaf;
+    globalThis.addEventListener = oldListen;
+    globalThis.removeEventListener = oldUnlisten;
+    if (oldVD === undefined) delete globalThis.VideoDecoder; else globalThis.VideoDecoder = oldVD;
+    if (oldPC === undefined) delete globalThis.RTCPeerConnection; else globalThis.RTCPeerConnection = oldPC;
+    if (oldMS === undefined) delete globalThis.MediaStream; else globalThis.MediaStream = oldMS;
+    Object.assign(settings, kept);
+    allowBlend();
+    if (oldDirect === null) localStorage.removeItem('viple.direct'); else localStorage.setItem('viple.direct', oldDirect);
+  }
 });
 
 console.log(`browser logic: ${done} tests passed`);

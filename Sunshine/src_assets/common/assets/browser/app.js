@@ -576,7 +576,11 @@ class StreamView {
     this.lostTime = new LostTime();
     this.abort = new AbortController();
     const canvas = h('canvas', { width: 1280, height: 720 }); // 重新連線時可能換成新的，要用就拿 session.canvas
-    this.surface = h('div.surface', { tabIndex: -1 }, canvas);
+    // 直接播用的 <video>：WebRTC 影像軌直接接上來，不經畫布；pointer-events 關掉，觸控與滑鼠照舊由 surface 收
+    const video = h('video', { muted: true, playsInline: true, autoplay: true, 'aria-hidden': 'true' });
+    video.hidden = true;
+    this.video = video;
+    this.surface = h('div.surface', { tabIndex: -1 }, canvas, video);
     this.session = new Session(canvas, {
       stage: (s) => this.setStage({ launching: 'stLaunching', connecting: 'stConnecting', streaming: 'stStreaming' }[s]),
       first: () => this.setLive(true),
@@ -607,7 +611,7 @@ class StreamView {
       },
       giveUp: (why) => this.onGiveUp(why),
       end: (m) => this.onEnd(m),
-    });
+    }, { video });
     this.input = new SurfaceInput(this.surface, {
       send: (b, mv) => this.gate.send(b, mv),
       video: () => ({ w: this.vw, h: this.vh, fill: settings.fill }),
@@ -720,6 +724,7 @@ class StreamView {
     document.title = t('appTitle');
     document.body.classList.add('streaming');
     this.session.canvas.classList.toggle('fill', settings.fill);
+    this.video.classList.toggle('fill', settings.fill);
 
     this.cover = h('div.cover', { role: 'status' });
     this.sound = h('button.sound', { type: 'button', hidden: true, onclick: () => this.session.audio.resume() },
@@ -1053,6 +1058,7 @@ class StreamView {
       streaming: true,
       onLive: () => {
         this.session.canvas.classList.toggle('fill', settings.fill);
+        this.video.classList.toggle('fill', settings.fill);
         this.input.releaseAll();
         this.paintHint(false);
       },

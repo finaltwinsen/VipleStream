@@ -5,10 +5,10 @@ import { AudioOut, dropAudio, prewarmAudio, resumeAudio } from './audio.js';
 import { barVisible, metrics } from './car.js';
 import { av1OnCpu, codecName, pickCodecs, rtcCodecs } from './codecs.js';
 import { wsUrl } from './link.js';
-import { DecodeRecovery, DecodeWatch, QualityWatch, SMALL_AREA, qualityStep } from './recovery.js';
-import { Rtc, bufferEarly, rtcMode } from './rtc.js';
+import { DecodeRecovery, DecodeWatch, DirectWatch, QualityWatch, SMALL_AREA, qualityStep } from './recovery.js';
+import { Rtc, bufferEarly, directRtc, rtcMode } from './rtc.js';
 import {
-  HD_AREA, allowBlend, blendBlocked, blockBlend, blockCodec, codecBlocked, directLimit, entryLimit, fitSize, hzReady, lastFit, lastRate, measuredHz, rememberFit, rememberRate, shownFps as screenFps, settings, wantFps, streamSize, visits,
+  HD_AREA, allowBlend, blendBlocked, blockBlend, blockCodec, codecBlocked, directLimit, directPreferred, entryLimit, fitSize, forgetDirect, hzReady, lastFit, lastRate, measuredHz, rememberDirect, rememberFit, rememberRate, shownFps as screenFps, settings, wantFps, streamSize, visits,
 } from './settings.js';
 import { Trace } from './trace.js';
 import { splitText } from './typing.js';
@@ -23,6 +23,8 @@ const CAPS_WAIT_MS = 5000;
 const WORKER_WAIT_MS = 10000;
 /** 主機說開始送了、卻一直沒有畫面：不可以無限等 */
 const PICTURE_WAIT_MS = 30000;
+/** 換成直接播後一直沒有第一張畫面：退回畫布，不可以停在黑畫面或舊畫面 */
+const DIRECT_FIRST_MS = 5000;
 /** 能換的都換過了：WebRTC 用的是瀏覽器另一套解碼器，等它接通看看 */
 const LAST_CHANCE_MS = 12000;
 
@@ -98,13 +100,41 @@ export class Session {
   /**
    * @param {HTMLCanvasElement} canvas
    * @param {object} on 事件：stage、first、link、audio、end、video、size、stats、rumble、cursor、fatal、smaller、renew、blendOff、giveUp
+   * @param {{video?: HTMLVideoElement}} [opts] video 有給才能把 WebRTC 影像軌直接交給 <video>（直接播）
    */
-  constructor(canvas, on) {
+  constructor(canvas, on, opts = {}) {
     this.canvas = canvas;
+    this.video = opts.video || null; // 直接播用的 <video>；沒有就一律走畫布
     this.told = 0;
     this.toldDirect = 0;
     this.on = on;
     this.exclude = [];
+    this.display = 'canvas'; // 這一場連線用哪一種顯示：canvas、direct
+    this.shownMode = 'canvas'; // 畫面上現在真的看得到的是哪一種（切換時等新的一張出來才換，不黑畫面）
+    this.boundCanvas = null; // 已經 transferControlToOffscreen 給 worker 的畫布
+    this.directBroken = false; // 這次場次直接播失敗過，不再自動換回去，免得來回重連
+    this.preferDirect = false; // 這一場已經決定用直接播（記住了或自動換過）
+    this.canDirect = false; // 這次連線有辦法用直接播（WebRTC 與解碼格式都行）
+    this.directWatch = new DirectWatch();
+    this.directHandlers = null;
+    this.directGen = 0; // 每次換新的影像軌就加一，舊的畫面回呼不算數
+    this.directRvfc = 0;
+    this.directTimer = 0;
+    this.directSeen = 0; // <video> 已經顯示的張數（累計，給每秒統計與回報）
+    this.directSent = 0;
+    this.directAltCount = 0; // rVFC／動畫節拍數到的畫面；getVideoPlaybackQuality 不存在或一直不動時才拿來算
+    this.directAltSeen = 0;
+    this.directQ = null; // 上一次 getVideoPlaybackQuality { total, dropped, shown }
+    this.directQAlive = false; // 這次的直接播，品質統計真的動過
+    this.directQDead = false; // 品質統計不存在或一直不動，改用 rVFC／動畫節拍計數
+    this.directQStuck = 0;
+    this.directWaitTimer = 0; // 換直接播後一直沒有第一張畫面的逾時
+    this.directStatAt = 0;
+    this.directStatSeen = 0;
+    this.directStatDecoded = null;
+    this.directStatDropped = 0;
+    this.directEverShown = false;
+    this.directNative = false; // 這個 <video> 有 requestVideoFrameCallback（判斷第一張；品質統計不能用時才拿來計數）
     this.size = null; // 這一場照螢幕算出來的解析度
     this.entry = 0; // 經過入口時的碼率上限
     this.motion = false; // 現在的畫布是不是給補幀用的
@@ -163,6 +193,9 @@ export class Session {
       // 沒有 worker 就是正在離開，軌留在原地跟著連線一起關。交不出去時這裡會丟例外，由 rtc.js 處理
       onTrack: (track, id) => this.worker?.postMessage({ k: 'track', track, id }, [track]),
       onTrackEnd: () => this.worker?.postMessage({ k: 'trackEnd' }),
+      onDirectTrack: (track) => this.#attachDirect(track),
+      onDirectEnd: () => this.#detachDirect(),
+      onDirectFailed: (why) => this.#directFail('rtc ' + why),
       onInput: () => this.#direct(),
       onAudio: (b) => this.worker?.postMessage({ k: 'audio', b }, [b]),
       onSound: (receiver) => this.#sound(receiver),
@@ -177,6 +210,16 @@ export class Session {
         this.#note(e);
       },
     });
+    this.rtc.direct = false;
+    if (this.video?.addEventListener) {
+      this.directHandlers = {
+        loadeddata: () => this.#directReady(),
+        playing: () => this.#directReady(),
+        resize: () => this.#directMeta(this.video.videoWidth, this.video.videoHeight),
+        error: () => this.#directFail('video error', true),
+      };
+      for (const [k, f] of Object.entries(this.directHandlers)) this.video.addEventListener(k, f);
+    }
   }
 
   /**
@@ -236,9 +279,9 @@ export class Session {
   }
 
   /** 這台裝置之前解不動的格式（同樣或更重的負載）先不列；負載輕一點還可以再試 */
-  #codecPick(w, h, fps, extra = []) {
+  #codecPick(w, h, fps, extra = [], hardwareOnly = false) {
     const slow = ['av1', 'hevc'].filter((c) => codecBlocked(c, w * h, fps));
-    return pickCodecs({ w, h, fps, exclude: [...this.exclude, ...extra, ...slow] });
+    return pickCodecs({ w, h, fps, exclude: [...this.exclude, ...extra, ...slow], hardwareOnly });
   }
 
   async #params(takeover) {
@@ -252,7 +295,9 @@ export class Session {
     this.info.blendOff = settings.blend ? this.blendOff || blendBlocked(w * h, motionFps) : '';
     let motion = settings.blend && !this.info.blendOff;
     let fps = motion ? motionFps : shownFps;
-    const pick = () => this.#codecPick(w, h, fps);
+    // 直接播要更高解析度時只用硬體解得動的格式（4K 的 H.264 也一樣）
+    const directIntent = () => !motion && !!this.video && !!directRtc(self) && settings.transport !== 'ws' && !this.directBroken && (this.preferDirect || directPreferred());
+    const pick = () => this.#codecPick(w, h, fps, [], directIntent() && w * h > HD_AREA);
     let codecs = await pick();
     if (!codecs.length && w * h > HD_AREA && !motion && fps > 60) { // 又大又快解不動：先試同樣大小的 60 張
       const was = fps;
@@ -277,12 +322,24 @@ export class Session {
     }
     const mode = await this.mode;
     // 補幀要用 RTP 時間把向量對回畫面。瀏覽器不給的話，走 WebRTC 就只剩一半的張數又補不出來
-    const rtc = (mode === '1' || (mode === 'worker' && (!motion || this.caps.rtpTime))) && !(motion && this.noRtpTime);
+    let rtc = (mode === '1' || (mode === 'worker' && (!motion || this.caps.rtpTime))) && !(motion && this.noRtpTime);
     if (rtc) {
       const direct = rtcCodecs(codecs);
       if (direct.length) codecs = direct; // 只剩 H.264 解不動的（例如大於 1080p）就照原本的走 WebSocket
     }
-    this.want = { w, h, fps, shownFps, motion };
+    // 直接播只走 WebRTC（把影像軌交給 <video>），不需要 MediaStreamTrackProcessor；補幀要畫布，不換
+    const canDirectTransport = !motion && !!this.video && !!directRtc(self) && settings.transport !== 'ws' && !this.directBroken;
+    let direct = false;
+    if (canDirectTransport && (this.preferDirect || directPreferred())) {
+      const supported = rtcCodecs(codecs);
+      if (supported.length) {
+        rtc = true;
+        codecs = supported;
+        direct = true;
+      }
+    }
+    this.canDirect = canDirectTransport && rtcCodecs(codecs).length > 0;
+    this.want = { w, h, fps, shownFps, motion, direct };
     return {
       t: 'start', app: this.app, w, h, fps, kbps: settings.auto ? entryLimit(w, h, fps, globalThis.location?.hostname) : settings.kbps, direct: settings.auto ? directLimit(w, h, fps) : settings.kbps, auto: settings.auto, from: settings.auto ? lastRate() : 0, fromDirect: settings.auto ? lastRate(true) : 0, motion, codecs,
       transport: rtc ? settings.transport : 'ws', takeover: !!takeover, role: 'view',
@@ -328,9 +385,335 @@ export class Session {
     });
   }
 
+  /** 畫面上換成另一種顯示；新的那一種已經有畫面才叫，所以不會黑畫面 */
+  #showSurface(mode) {
+    this.shownMode = mode;
+    if (!this.video) return;
+    const canvas = this.canvas;
+    if (mode === 'direct') {
+      this.video.hidden = false;
+      if (canvas && canvas.hidden !== undefined) canvas.hidden = true;
+    } else {
+      if (canvas && canvas.hidden !== undefined) canvas.hidden = false;
+      this.video.hidden = true;
+    }
+  }
+
+  /** 直接播的影片品質：顯示張數看 totalVideoFrames - droppedVideoFrames，不看 rVFC 次數 */
+  #directQuality() {
+    try {
+      const q = this.video?.getVideoPlaybackQuality?.();
+      if (q && Number.isFinite(q.totalVideoFrames)) {
+        const total = q.totalVideoFrames;
+        const dropped = Number.isFinite(q.droppedVideoFrames) ? q.droppedVideoFrames : 0;
+        return { total, dropped, shown: Math.max(0, total - dropped) };
+      }
+    } catch {
+      // 當作沒有這個統計
+    }
+    return null;
+  }
+
+  /** 把 <video> 顯示過的張數加進 directSeen；品質統計不存在或一直不動時才退回 rVFC 的計數 */
+  #directCount() {
+    const q = this.#directQuality();
+    const v = this.video;
+    if (!this.directQDead && q) {
+      if (!this.directQ) {
+        this.directQ = q;
+      } else if (q.total !== this.directQ.total || q.shown !== this.directQ.shown) {
+        const delta = q.total !== this.directQ.total ? Math.max(0, q.shown - this.directQ.shown) : 0;
+        this.directSeen += delta;
+        if (q.total !== this.directQ.total) this.directQAlive = true;
+        this.directQ = q;
+        this.directQStuck = 0;
+      } else if (this.directFirstSent && v && v.readyState >= 2 && !v.paused && !this.hidden) {
+        if (++this.directQStuck >= 4) this.directQDead = true; // 約一秒都沒動：不能靠它
+      }
+      if (!this.directQDead) {
+        if (this.directQAlive) this.directAltSeen = this.directAltCount; // 品質統計能用時 rVFC 只拿來判斷第一張
+        return;
+      }
+    } else {
+      this.directQDead = true;
+    }
+    const delta = Math.max(0, this.directAltCount - this.directAltSeen);
+    if (delta > 0) this.directSeen += delta;
+    this.directAltSeen = this.directAltCount;
+  }
+
+  /** 直接播的 <video> 尺寸變了：跟畫布走同一條 on.size，輸入座標與黑邊才對得上 */
+  #directMeta(w, h) {
+    if (!(w > 0 && h > 0)) return;
+    if (this.info.w === w && this.info.h === h) return;
+    this.info.w = w;
+    this.info.h = h;
+    this.on.size(w, h);
+  }
+
+  /** WebRTC 的影像軌直接交給 <video>（srcObject），不經過 worker 的畫布 */
+  #attachDirect(track) {
+    const v = this.video;
+    if (!v || this.closed || this.display !== 'direct') {
+      try {
+        track?.stop?.();
+      } catch {
+        // 已經停了
+      }
+      return;
+    }
+    this.#detachDirect();
+    const gen = ++this.directGen;
+    try {
+      const ms = typeof MediaStream !== 'undefined' ? new MediaStream([track]) : null;
+      if ('srcObject' in v) v.srcObject = ms || track;
+      else if ('mozSrcObject' in v) v.mozSrcObject = ms || track;
+    } catch (e) {
+      this.note('display direct attach failed ' + ((e && e.name) || ''));
+      this.#directFail('srcObject', true);
+      return;
+    }
+    v.muted = true;
+    v.playsInline = true;
+    v.autoplay = true;
+    try {
+      const p = v.play?.();
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    } catch {
+      // 自動播放被擋時由畫面事件接手
+    }
+    this.directSeen = this.directSent = 0;
+    this.directAltCount = this.directAltSeen = 0;
+    this.directFirstSent = false;
+    this.directStatAt = 0;
+    this.directStatSeen = 0;
+    this.directStatDecoded = null;
+    this.directStatDropped = 0;
+    this.directQ = this.#directQuality();
+    this.directQAlive = false;
+    this.directQDead = !this.directQ;
+    this.directQStuck = 0;
+    this.directNative = typeof v.requestVideoFrameCallback === 'function';
+    if (this.directNative) {
+      // rVFC 只用來判斷第一張；顯示張數看 getVideoPlaybackQuality 的差值
+      const onFrame = () => {
+        if (gen !== this.directGen || this.closed) return;
+        this.directAltCount++;
+        this.#directMeta(v.videoWidth, v.videoHeight);
+        this.#directFirst(gen);
+        try {
+          this.directRvfc = v.requestVideoFrameCallback(onFrame);
+        } catch {
+          this.directRvfc = 0;
+        }
+      };
+      try {
+        this.directRvfc = v.requestVideoFrameCallback(onFrame);
+      } catch {
+        this.directRvfc = 0;
+      }
+    } else {
+      // 沒有 requestVideoFrameCallback 的舊瀏覽器：照頁面的更新節拍數正在播放的畫面
+      const tick = () => {
+        if (gen !== this.directGen || this.closed) return;
+        if (v.readyState >= 2 && !v.paused && !this.hidden) {
+          this.directAltCount++;
+          this.#directMeta(v.videoWidth, v.videoHeight);
+          this.#directFirst(gen);
+        }
+        try {
+          requestAnimationFrame(tick);
+        } catch {
+          // 沒有就用計時器統計
+        }
+      };
+      try {
+        requestAnimationFrame(tick);
+      } catch {
+        // 同上
+      }
+    }
+    clearInterval(this.directTimer);
+    this.directTimer = setInterval(() => this.#directTick(gen), 250);
+  }
+
+  /** 收掉舊連線的直接播監看；畫面上最後一張留著，等新的顯示方式真的有畫面再換 */
+  #detachDirect() {
+    this.directGen++;
+    if (this.directRvfc && this.video?.cancelVideoFrameCallback) {
+      try {
+        this.video.cancelVideoFrameCallback(this.directRvfc);
+      } catch {
+        // 已經沒有了
+      }
+    }
+    this.directRvfc = 0;
+    if (this.directTimer) {
+      clearInterval(this.directTimer);
+      this.directTimer = 0;
+    }
+    this.directFirstSent = false;
+    this.directStatAt = 0;
+  }
+
+  #directReady() {
+    if (this.closed || this.display !== 'direct' || !this.video) return;
+    const v = this.video;
+    if (v.videoWidth > 0 && v.readyState >= 2) {
+      this.#directMeta(v.videoWidth, v.videoHeight);
+      if (!this.directNative && !this.directAltCount) this.directAltCount = 1;
+      this.#directFirst(this.directGen);
+    }
+  }
+
+  /** 直接播出現第一張：介面收起等待畫面、輸入打開、尺寸與統計都開始算 */
+  #directFirst(gen) {
+    if (gen !== this.directGen || this.closed || this.display !== 'direct' || this.directFirstSent) return;
+    const v = this.video;
+    if (!v || !(v.videoWidth > 0)) return;
+    this.directFirstSent = true;
+    this.directEverShown = true;
+    this.#clearDirectWait();
+    rememberDirect(); // 用過就續期；七天沒用才失效
+    this.#showSurface('direct');
+    this.#gotPicture();
+    this.#startRtc();
+    this.note(`display direct first ${v.videoWidth}x${v.videoHeight}`);
+    this.on.first();
+  }
+
+  #clearDirectWait() {
+    if (!this.directWaitTimer) return;
+    clearTimeout(this.directWaitTimer);
+    this.directWaitTimer = 0;
+  }
+
+  /** 換直接播後 DIRECT_FIRST_MS 內第一張還沒出來就退回畫布，不可以停在黑畫面或舊畫面 */
+  #armDirectWait() {
+    this.#clearDirectWait();
+    if (this.closed || this.display !== 'direct') return;
+    this.directWaitTimer = setTimeout(() => {
+      this.directWaitTimer = 0;
+      if (this.closed || this.display !== 'direct' || this.directFirstSent) return;
+      if (this.hidden) {
+        this.#armDirectWait(); // 在背景沒有畫面不算
+        return;
+      }
+      this.#directFail('no first frame');
+    }, DIRECT_FIRST_MS);
+  }
+
+  #directResetSample(now) {
+    this.directStatAt = now;
+    this.directStatSeen = this.directSeen;
+    const frames = this.info.rtc?.frames;
+    this.directStatDecoded = Number.isFinite(frames) ? frames : null;
+    const q = this.#directQuality();
+    this.directStatDropped = q ? q.dropped : 0;
+  }
+
+  /** 主執行緒每 250 毫秒：把 <video> 顯示的張數報給 worker，每秒算一次統計交給既有的品質看門狗 */
+  #directTick(gen) {
+    if (gen !== this.directGen || this.closed || this.display !== 'direct' || !this.video) return;
+    const v = this.video;
+    const now = performance.now();
+    if (!this.directFirstSent && v.videoWidth > 0 && v.readyState >= 2) {
+      if (!this.directNative && !this.directAltCount) this.directAltCount = 1;
+      this.#directMeta(v.videoWidth, v.videoHeight);
+      this.#directFirst(gen);
+    }
+    if (this.hidden) {
+      const q = this.#directQuality();
+      if (q) this.directQ = q;
+      this.directAltSeen = this.directAltCount;
+      this.#directResetSample(now);
+      return;
+    }
+    this.#directCount();
+    const delta = this.directSeen - this.directSent;
+    if (delta > 0) {
+      this.directSent = this.directSeen;
+      this.worker?.postMessage({ k: 'directFrame', n: delta });
+    }
+    if (!this.directStatAt) {
+      this.#directResetSample(now);
+      return;
+    }
+    const ms = now - this.directStatAt;
+    if (ms >= 1000) this.#directSample(ms);
+  }
+
+  #directSample(ms) {
+    const v = this.video;
+    const shown = Math.max(0, this.directSeen - this.directStatSeen);
+    this.directStatSeen = this.directSeen;
+    let decoded = shown;
+    const frames = this.info.rtc?.frames;
+    if (Number.isFinite(frames)) {
+      if (this.directStatDecoded === null) this.directStatDecoded = frames;
+      decoded = Math.max(0, frames - this.directStatDecoded);
+      this.directStatDecoded = frames;
+    }
+    let dropped = 0;
+    const q = this.#directQuality();
+    if (q) {
+      dropped = Math.max(0, q.dropped - (this.directStatDropped || 0));
+      this.directStatDropped = q.dropped;
+    }
+    const secs = Math.max(0.001, ms / 1000);
+    const fps = shown / secs;
+    const target = this.want?.fps || this.info.video?.fps || 0;
+    const s = {
+      fps, decoded: decoded / secs, blended: false, dropped,
+      // 解出來卻沒顯示的張數：跟 canvasSlow 看的「decoded 比顯示多多少」一致
+      behind: Math.max(0, Math.round(decoded - shown)),
+      undecoded: 0, stalls: 0, target,
+      wsKbps: 0, decodeMs: this.info.rtc?.decodeMs || 0, accel: 0, source: 'rtc', direct: true,
+      drawMs: 0, drawMax: 0, w: this.info.w || v.videoWidth || 0, h: this.info.h || v.videoHeight || 0,
+    };
+    this.directStatAt = performance.now();
+    this.worker?.postMessage({ k: 'directStats', s, secs });
+  }
+
+  /** 直接播在這一場不行（RTC 掉、video 出錯、一直沒有第一張）：忘掉或這次改用畫布，不重新配對 */
+  #directFail(why, forget = false) {
+    this.#clearDirectWait();
+    if (this.closed || this.display !== 'direct' || this.downgrading) return;
+    this.directBroken = true;
+    this.preferDirect = false;
+    if (forget || !this.directEverShown) forgetDirect();
+    this.directWatch.reset();
+    this.note(`display direct fail ${why}`);
+    this.downgrading = true;
+    this.restart().catch(() => {
+      this.downgrading = false;
+    });
+  }
+
   /** 這一秒一直解不動或畫不完：降一階再連；強裝置不會觸發 */
   #quality(s) {
     if (this.closed || this.hidden || this.downgrading || this.recovering || this.linkState !== 'open' || !this.want) return;
+    // 畫布連續幾秒轉不動、解碼有產出：先換直接播，趕在 QualityWatch 降張數之前；強的裝置不會觸發
+    if (this.display === 'canvas' && this.canDirect && !this.want.motion) {
+      if (this.directWatch.feed(s)) {
+        this.preferDirect = true;
+        rememberDirect();
+        this.directWatch.reset();
+        this.downgrading = true;
+        const restored = this.auto.fps || this.auto.area;
+        if (restored) {
+          // 已經自動降過張數或大小：換直接播時還原再試，不必沿用畫布撐不住的降階
+          this.note(`display direct restore fps=${this.auto.fps || 0} area=${this.auto.area || 0}`);
+          this.auto = { fps: 0, area: 0 };
+          rememberFit(this.auto);
+        }
+        this.note(`display direct switch shown=${Math.round(s.fps || 0)} decoded=${Math.round(s.decoded || 0)} turns=${Math.round(s.turns || 0)} hz=${Math.round(s.hz || 0)} target=${Math.round(s.target || 0)} undecoded=${Math.round(s.undecoded || 0)} restored=${restored ? 1 : 0}`);
+        this.restart().catch(() => {
+          this.downgrading = false;
+        });
+        return;
+      }
+    } else this.directWatch.reset();
     const codec = codecName(this.info.video?.codec || '');
     const stuck = this.decodeWatch.feed(s, codec === 'av1' && av1OnCpu());
     if (stuck) {
@@ -381,18 +764,34 @@ export class Session {
     const port = await audioPort;
     if (this.closed) return true;
     if (this.audio.failed) this.on.noAudio();
-    const canvas = this.canvas.transferControlToOffscreen();
+    const direct = !!this.want?.direct;
+    this.display = direct ? 'direct' : 'canvas';
+    this.rtc.direct = direct;
+    if (direct) {
+      if (this.rtc.mode === '0') this.rtc.mode = '1';
+      this.rtcReady = true;
+    }
+    this.#showSurface('canvas');
+    let canvas;
+    if (!direct) {
+      canvas = this.canvas.transferControlToOffscreen();
+      this.boundCanvas = this.canvas;
+    }
     this.motion = start.motion;
     this.entry = start.kbps;
-    worker.postMessage({ k: 'init', url: wsUrl(), start, canvas, audioPort: port }, port ? [canvas, port] : [canvas]);
+    const transfer = [];
+    if (canvas) transfer.push(canvas);
+    if (port) transfer.push(port);
+    worker.postMessage({ k: 'init', url: wsUrl(), start, canvas, direct, audioPort: port }, transfer);
     worker.postMessage({ k: 'audioOn', on: this.audio.running });
-    log(`start ${start.w}x${start.h}@${start.fps} kbps=${start.kbps} codecs=${start.codecs} transport=${start.transport}`);
+    if (direct) this.#armDirectWait();
+    log(`start ${start.w}x${start.h}@${start.fps} kbps=${start.kbps} codecs=${start.codecs} transport=${start.transport} display=${this.display}`);
     const chrome = /Chrome\/(\d+)/.exec(navigator.userAgent)?.[1] || '0';
     // 同一個問題在不同 iOS 版本結果不同（18 起 worker 才有影像軌處理器），要看得出是哪一版
     const safari = chrome === '0' && /Version\/([\d.]+).* Safari\//.exec(navigator.userAgent)?.[1];
     const m = metrics();
     this.#note(`chrome=${chrome}${safari ? ` safari=${safari}` : ''} view=${m.iw}x${m.ih} screen=${m.sw}x${m.sh} bar=${barVisible(m) ? 1 : 0} cores=${navigator.hardwareConcurrency || 0} memory=${navigator.deviceMemory || 0} visits=${visits()}`
-      + ` codecs=${start.codecs.join('+')} rtc=${this.rtc.mode}`);
+      + ` codecs=${start.codecs.join('+')} rtc=${this.rtc.mode} display=${this.display}`);
     this.trace.begin();
     this.workerTimer = setTimeout(() => {
       if (this.workerUp || this.closed) return;
@@ -449,6 +848,8 @@ export class Session {
 
   /** 換設定後重新連線。takeover 只有使用者剛按了「接手」才帶，不沿用上一次的 */
   async restart(takeover) {
+    this.#clearDirectWait();
+    const oldMotion = this.motion;
     const start = await this.#params(takeover);
     if (this.closed) return;
     this.recovering = false;
@@ -457,8 +858,15 @@ export class Session {
       this.#giveUp(true);
       return;
     }
+    const direct = !!this.want?.direct;
     clearTimeout(this.pictureTimer);
     this.rtc.close();
+    if (this.display === 'direct') this.#detachDirect();
+    this.rtc.direct = direct;
+    if (direct) {
+      if (this.rtc.mode === '0') this.rtc.mode = '1';
+      this.rtcReady = true;
+    }
     this.rtc.refuse = false;
     this.viaDirect = false;
     this.#release();
@@ -466,19 +874,28 @@ export class Session {
     // 畫布一旦用過 2D 就拿不到 WebGL（反過來也是），交給 worker 之後也收不回來：補幀開或關都要換一張新的。
     // 解析度變了也要重量一次這張顯示卡趕不趕得上，所以有補幀時每次都換
     let canvas;
-    if (start.motion || this.motion) {
-      const fresh = this.canvas.cloneNode();
-      this.canvas.replaceWith(fresh);
-      this.canvas = fresh;
-      canvas = fresh.transferControlToOffscreen();
+    if (!direct) {
+      if (start.motion || oldMotion) {
+        const fresh = this.canvas.cloneNode();
+        this.canvas.replaceWith(fresh);
+        this.canvas = fresh;
+        this.boundCanvas = fresh;
+        canvas = fresh.transferControlToOffscreen();
+      } else if (!this.boundCanvas) {
+        canvas = this.canvas.transferControlToOffscreen();
+        this.boundCanvas = this.canvas;
+      }
     }
+    this.display = direct ? 'direct' : 'canvas';
     this.motion = start.motion;
     this.entry = start.kbps;
-    this.worker.postMessage({ k: 'restart', start, canvas }, canvas ? [canvas] : []);
+    this.worker.postMessage({ k: 'restart', start, direct, canvas }, canvas ? [canvas] : []);
+    if (direct) this.#armDirectWait();
     this.quality.reset();
     this.decodeWatch.reset();
+    this.directWatch.reset();
     this.downgrading = false;
-    log(`restart ${start.w}x${start.h}@${start.fps} kbps=${start.kbps} codecs=${start.codecs}`);
+    log(`restart ${start.w}x${start.h}@${start.fps} kbps=${start.kbps} codecs=${start.codecs} display=${this.display}`);
   }
 
   /** 螢幕的大小跟開場時想的不一樣（視窗搬到另一個螢幕、開場時算不準）：換成對的。傳回有沒有換 */
@@ -503,8 +920,10 @@ export class Session {
     this.auto = { fps: 0, area: 0 };
     rememberFit(this.auto);
     this.downgrading = false;
+    this.directBroken = false;
     this.quality.reset();
     this.decodeWatch.reset();
+    this.directWatch.reset();
     return this.restart();
   }
 
@@ -540,7 +959,7 @@ export class Session {
   #others(name) {
     const { w, h } = this.info.video || this.size;
     const fps = this.motion ? Math.max(30, Math.floor(wantFps() / 2)) : wantFps();
-    return this.#codecPick(w, h, fps, [name]);
+    return this.#codecPick(w, h, fps, [name], !!this.want?.direct && w * h > HD_AREA);
   }
 
   /** 等畫面出來；時間到還沒有就停下來，讓使用者選 */
@@ -561,6 +980,10 @@ export class Session {
 
   #giveUp(failed) {
     if (this.closed || this.linkState === 'stopped') return;
+    if (this.display === 'direct' && !this.directEverShown) {
+      forgetDirect(); // 記住要用直接播卻一直沒有畫面：下次先回畫布，不要每場都黑著等
+      this.directBroken = true;
+    }
     this.#gotPicture();
     this.note('gave up: no picture');
     this.rtc.close();
@@ -637,6 +1060,7 @@ export class Session {
         this.trace.mark('link-' + d.state);
         break;
       case 'first':
+        if (this.display !== 'direct') this.#showSurface('canvas');
         this.#gotPicture();
         this.#startRtc();
         this.on.first();
@@ -726,6 +1150,7 @@ export class Session {
         this.earlyTimer = 0;
         if (this.rtc.pc && this.rtc.pc.connectionState !== 'connected') this.#note(`rtc not connected ${this.rtc.candidates}`);
         this.rtc.close();
+        if (this.display === 'direct') this.#directFail('rtc closed');
         break;
       case 'stats':
         this.info.server = m;
@@ -865,7 +1290,17 @@ export class Session {
     this.hidden = on;
     this.quality.reset();
     this.decodeWatch.reset();
+    this.directWatch.reset();
     this.rtc.resetBehind();
+    if (!on && this.display === 'direct' && this.video) {
+      this.directStatAt = 0; // 回到前景重新量，不要把在背景的時間算進去
+      try {
+        const p = this.video.play?.();
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+      } catch {
+        // 沒有 play 就由既有的播放繼續
+      }
+    }
     this.worker?.postMessage({ k: 'hidden', on });
   }
 
@@ -881,10 +1316,26 @@ export class Session {
     clearTimeout(this.earlyTimer);
     clearTimeout(this.capsTimer);
     clearTimeout(this.pictureTimer);
+    this.#clearDirectWait();
     this.capsTimer = 0;
     this.earlyTimer = 0;
     this.early.length = 0;
     this.dropTyping();
+    this.#detachDirect();
+    if (this.video) {
+      if (this.video.removeEventListener && this.directHandlers) {
+        for (const [k, f] of Object.entries(this.directHandlers)) this.video.removeEventListener(k, f);
+      }
+      this.directHandlers = null;
+      try {
+        this.video.pause?.();
+        if ('srcObject' in this.video) this.video.srcObject = null;
+        else if ('mozSrcObject' in this.video) this.video.mozSrcObject = null;
+      } catch {
+        // 已經收掉了
+      }
+      this.video.hidden = true;
+    }
     this.rtc.close();
     this.#release();
     this.audio.close();

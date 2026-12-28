@@ -13,7 +13,7 @@ const FPS_MAX = 240; // 閘道收得下的上限（controller.cpp 的 on_start�
 const VERSION = 2; // 第 2 版起預設跟螢幕一樣；之前是 720p、60 張
 
 const DEFAULTS = {
-  res: 'screen', // 720 | 900 | 1080 | screen
+  res: 'screen', // 720 | 900 | 1080 | 2160 | screen
   fps: SCREEN_FPS, // 30 | 60 | 90 | 120 | SCREEN_FPS
   kbps: 5000,
   auto: true, // 碼率完全自動；關掉才用 kbps
@@ -44,7 +44,7 @@ function load() {
   }
   const o = { ...DEFAULTS };
   for (const k of Object.keys(DEFAULTS)) if (typeof s[k] === typeof DEFAULTS[k]) o[k] = s[k];
-  o.res = oneOf(o.res, ['720', '900', '1080', 'screen'], DEFAULTS.res);
+  o.res = oneOf(o.res, ['720', '900', '1080', '2160', 'screen'], DEFAULTS.res);
   o.fps = oneOf(o.fps, [30, 60, 90, 120, SCREEN_FPS], DEFAULTS.fps);
   o.touch = oneOf(o.touch, ['direct', 'pad'], DEFAULTS.touch);
   o.transport = oneOf(o.transport, ['auto', 'ws', 'rtc'], DEFAULTS.transport);
@@ -245,6 +245,37 @@ export function lastFit() {
   }
 }
 
+const DIRECT = 'viple.direct';
+const DIRECT_DAYS = RATE_DAYS; // 跟線路能力一樣記七天；太久沒用就再從畫布試一次
+
+/** 這台裝置的畫布畫不動，記下以後直接用 <video> 播；寫不進去就下次再量 */
+export function rememberDirect(now = Date.now()) {
+  try {
+    localStorage.setItem(DIRECT, JSON.stringify({ on: true, at: now }));
+  } catch {
+    // 存不了就每次開始時再量一次
+  }
+}
+
+/** 使用者或硬體換了、直接播失敗：忘掉，重新從畫布判斷 */
+export function forgetDirect() {
+  try {
+    localStorage.removeItem(DIRECT);
+  } catch {
+    // 同上
+  }
+}
+
+/** 這台裝置上次畫布畫不動、改成直接播，而且還沒過期 */
+export function directPreferred(now = Date.now()) {
+  try {
+    const r = JSON.parse(localStorage.getItem(DIRECT));
+    return !!r && r.on === true && Number.isFinite(r.at) && now - r.at >= 0 && now - r.at < DIRECT_DAYS * 864e5;
+  } catch {
+    return false;
+  }
+}
+
 /** 上次這條線路撐得住多少，下次從附近開始；太舊的不算。直連常是經過入口的好幾倍，分開記（§REVIEW-1224 P10-6） */
 export function lastRate(direct = false) {
   try {
@@ -322,6 +353,8 @@ export const HD_AREA = 1920 * 1080;
 export function streamSize(res = settings.res) {
   if (res === '900') return { w: 1600, h: 900 };
   if (res === '1080') return { w: 1920, h: 1080 };
+  // 電視把網頁的螢幕回報成 1080p、影片圖層其實能到 4K 時，自己選的 4K 不受螢幕回報限制
+  if (res === '2160') return { w: 3840, h: 2160 };
   if (res !== 'screen') return { w: 1280, h: 720 };
   const [a, b] = screenPixels();
   const most = hostMost.soft ? 1280 * 720 : Math.min(SCREEN_AREA, hostMost.area || SCREEN_AREA);

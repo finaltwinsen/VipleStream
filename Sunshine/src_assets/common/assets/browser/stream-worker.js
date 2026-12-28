@@ -14,6 +14,16 @@ let rtc = null; // 主執行緒量到的 {loss, rtt, jb}
 let restartTimer = 0;
 let hidden = false; // 分頁在背景
 let wake = { until: 0, decoded: 0 }; // 剛回到前景：解碼器還沒重新開始
+let direct = false; // 畫面由頁面的 <video> 直接播（WebRTC 影像軌），worker 不解碼也不畫圖
+let directOn = false; // 這次連線的 <video> 已經出現過畫面
+let directFrames = 0; // 頁面回報 <video> 顯示過的張數（累計；fb 用差額）
+let directLast = 0;
+let directSize = 0;
+let directBytes = 0;
+const directSum = { secs: 0, fps: 0, decoded: 0, dropped: 0, undecoded: 0, stalls: 0, drawMs: 0, drawMax: 0, decodeMs: 0, target: 0 };
+const clearDirectSum = () => {
+  Object.assign(directSum, { secs: 0, fps: 0, decoded: 0, dropped: 0, undecoded: 0, stalls: 0, drawMs: 0, drawMax: 0, decodeMs: 0, target: 0 });
+};
 let lastDropped = 0;
 let lastDecoded = 0;
 const last = { at: 0, drawn: 0, blended: 0, decoded: 0, dropped: 0, behind: 0, undecoded: 0, stalls: 0, bytes: 0 };
@@ -81,6 +91,12 @@ function openLink(url) {
     hello: () => {
       video.relink();
       audio.relink();
+      if (direct) {
+        directOn = false;
+        directFrames = directLast = 0;
+        directBytes = 0;
+        clearDirectSum();
+      }
       // 「接手」是使用者對當下那個人說的，只能用一次。留在 start 裡的話，之後每次自動重連
       // 都會不經詢問搶走後來才開始用的人。萬一這一則沒送到，下次收到 busy 再問一次就好。
       const m = start;
@@ -96,13 +112,15 @@ function openLink(url) {
       if (b.byteLength < 1) return;
       const u = new Uint8Array(b);
       const type = u[0];
-      if (type === 1) video.packet(u);
-      else if (type === 2 || type === 4) audio.packet(b);
+      if (type === 1) {
+        if (!direct) video.packet(u);
+      } else if (type === 2 || type === 4) audio.packet(b);
     },
     onState: (s) => {
       if (s.state !== 'open') {
         rtc = null;
         ready = false;
+        if (direct) directOn = false;
       }
       if (s.state === 'waiting') note(`link lost ${s.why} attempt=${s.attempt}`);
       post({ k: 'link', state: s.state, attempt: s.attempt });
@@ -168,7 +186,7 @@ setInterval(() => {
   if (now - ticked > STALL_MS && !hidden && !wasHidden) note(`worker stalled ${Math.round(now - ticked)} ms`);
   ticked = now;
   wasHidden = hidden;
-  const quiet = !!link?.open && !hidden && video.first && now - link.lastRx > QUIET_MS && now - video.shownAt > QUIET_MS;
+  const quiet = !!link?.open && !hidden && (video.first || directOn) && now - link.lastRx > QUIET_MS && now - video.shownAt > QUIET_MS;
   if (quiet !== !!quietAt) {
     if (quiet) quietAt = link.lastRx;
     else {
@@ -179,24 +197,39 @@ setInterval(() => {
   }
   if (!link?.open || !video.config) return;
   const c = video.count;
-  const fb = {
-    t: 'fb',
-    dec: c.decoded - lastDecoded,
-    drop: c.dropped - lastDropped,
-    q: video.decoder ? video.decoder.decodeQueueSize : 0,
-    loss: rtc ? rtc.loss : 0,
-    rtt: Math.round(rtc && rtc.rtt ? rtc.rtt : link.rtt),
-    jb: rtc ? rtc.jb : 0,
-    // 讓閘道知道 WebRTC 的畫面真的出來了；RTP 收得到但解不出來時，閘道從自己那邊看不出差別
-    via: video.source,
-  };
+  let fb;
+  if (direct) {
+    fb = {
+      t: 'fb',
+      dec: directFrames - directLast,
+      drop: 0,
+      q: 0,
+      loss: rtc ? rtc.loss : 0,
+      rtt: Math.round(rtc && rtc.rtt ? rtc.rtt : link.rtt),
+      jb: 0,
+      via: directOn ? 'rtc' : 'ws',
+    };
+    directLast = directFrames;
+  } else {
+    fb = {
+      t: 'fb',
+      dec: c.decoded - lastDecoded,
+      drop: c.dropped - lastDropped,
+      q: video.decoder ? video.decoder.decodeQueueSize : 0,
+      loss: rtc ? rtc.loss : 0,
+      rtt: Math.round(rtc && rtc.rtt ? rtc.rtt : link.rtt),
+      jb: rtc ? rtc.jb : 0,
+      // 讓閘道知道 WebRTC 的畫面真的出來了；RTP 收得到但解不出來時，閘道從自己那邊看不出差別
+      via: video.source,
+    };
+    // WebRTC 的影像沒有我們的標頭。舊值一直重送會被算成越來越長的排隊延遲，所以不帶。
+    if (video.source === 'ws' && video.ack) {
+      fb.frame = video.ack.frame;
+      fb.at = video.ack.at;
+    }
+  }
   lastDecoded = c.decoded;
   lastDropped = c.dropped;
-  // WebRTC 的影像沒有我們的標頭。舊值一直重送會被算成越來越長的排隊延遲，所以不帶。
-  if (video.source === 'ws' && video.ack) {
-    fb.frame = video.ack.frame;
-    fb.at = video.ack.at;
-  }
   // 分頁切到背景時瀏覽器會停止解碼，不是解不出來。剛回來時也一樣：手機要等下一張關鍵幀才接得起來，
   // 這時說沒有解出東西的話，閘道會當成這個瀏覽器解不了，整場不再用 WebRTC
   if (hidden || (performance.now() < wake.until && c.decoded === wake.decoded)) fb.hid = true;
@@ -209,28 +242,47 @@ setInterval(() => {
   const c = video.count;
   const s = (now - last.at) / 1000;
   const bytes = link ? link.bytes : 0;
-  post({
-    k: 'stats',
-    fps: (c.drawn - last.drawn) / s,
-    decoded: (c.decoded - last.decoded) / s,
-    blended: c.blended > last.blended,
-    dropped: c.dropped - last.dropped,
-    behind: c.behind - last.behind,
-    undecoded: c.undecoded - last.undecoded,
-    stalls: c.stalls - last.stalls,
-    target: video.fps,
-    wsKbps: Math.max(0, bytes - last.bytes) * 8 / 1000 / s,
-    decodeMs: video.source === 'ws' ? video.decodeMs : 0,
-    accel: video.accel,
-    source: video.source,
-    rtt: link ? link.rtt : 0,
-    audio: audio.info,
-    audioLost: audio.info.lost,
-  });
+  const draw = video.takeDraw();
+  const turns = video.takeTurns();
+  const hz = video.refresh > 0 ? 1000 / video.refresh : 0;
+  if (!direct) {
+    post({
+      k: 'stats',
+      fps: (c.drawn - last.drawn) / s,
+      decoded: (c.decoded - last.decoded) / s,
+      blended: c.blended > last.blended,
+      dropped: c.dropped - last.dropped,
+      behind: c.behind - last.behind,
+      undecoded: c.undecoded - last.undecoded,
+      stalls: c.stalls - last.stalls,
+      target: video.fps,
+      wsKbps: Math.max(0, bytes - last.bytes) * 8 / 1000 / s,
+      decodeMs: video.source === 'ws' ? video.decodeMs : 0,
+      accel: video.accel,
+      source: video.source,
+      rtt: link ? link.rtt : 0,
+      audio: audio.info,
+      audioLost: audio.info.lost,
+      drawMs: draw.ms,
+      drawMax: draw.max,
+      turns,
+      hz,
+    });
+  }
   if (now - past.at >= REPORT_MS) {
     const secs = (now - past.at) / 1000;
     const work = video.takeWork();
-    if (link?.open && video.config && !hidden) {
+    if (direct) {
+      if (link?.open && (directOn || video.config) && !hidden && directSum.secs > 0) {
+        const ds = directSum.secs;
+        const avg = (k) => directSum[k] / ds;
+        // 閘道只留前 400 個字（util.cpp 的 clean_note）；直接播沒有 worker 畫圖，畫一張的時間記 0
+        note(`display=direct shown=${avg('fps').toFixed(1)}fps decoded=${avg('decoded').toFixed(1)} missed=0 empty=0 dropped=${Math.round(directSum.dropped)} undecoded=${Math.round(directSum.undecoded)} stalls=${Math.round(directSum.stalls)} target=${Math.round(avg('target'))} late=0 hz=${Math.round(1000 / video.refresh)} via=rtc mv=none`
+          + ` loss=${net.lost > 0 ? Math.round((net.lost * 1000) / (net.got + net.lost)) : 0} jb=${net.emitted ? Math.round(net.waited / net.emitted) : 0} rtt=${Math.round(rtc?.rtt || link.rtt)} decode=${avg('decodeMs').toFixed(1)} turns=0 work=${avg('drawMs').toFixed(1)}+${Math.round(directSum.drawMax)} size=${Math.floor(directSize / 65536)}x${directSize % 65536}`
+          + ` audio=${Math.round(audio.info.level)} atarget=${Math.round(audio.info.target)} underruns=${audio.info.underruns} alost=${audio.info.lost}`);
+      }
+      clearDirectSum();
+    } else if (link?.open && video.config && !hidden) {
       // 閘道只留前 400 個字（util.cpp 的 clean_note）
       note(`shown=${((c.drawn - past.drawn) / secs).toFixed(1)}fps decoded=${((c.decoded - past.decoded + unread.count) / secs).toFixed(1)} missed=${unread.count}${video.blender ? ` blended=${c.blended - past.blended} still=${c.still - past.still} jam=${c.jam - past.jam} unsure=${c.unsure - past.unsure} lost=${c.lost - past.lost} gap=${c.gap - past.gap}` : ''} empty=${c.empty - past.empty} dropped=${c.dropped - past.dropped} undecoded=${c.undecoded - past.undecoded} stalls=${c.stalls - past.stalls} target=${Math.round(video.play.target)} late=${Math.round(video.play.late)} hz=${Math.round(1000 / video.refresh)} via=${video.source} mv=${video.motionVia}`
         + ` loss=${net.lost > 0 ? Math.round((net.lost * 1000) / (net.got + net.lost)) : 0} jb=${net.emitted ? Math.round(net.waited / net.emitted) : 0} rtt=${Math.round((video.source === 'rtc' && rtc?.rtt) || link.rtt)} decode=${(video.source === 'ws' ? video.decodeMs : rtc?.decodeMs || 0).toFixed(1)} turns=${Math.round(work.turns / secs)} work=${(work.ms / Math.max(c.drawn - past.drawn, 1)).toFixed(1)}+${Math.round(work.longest)} size=${Math.floor(video.size / 65536)}x${video.size % 65536}`
@@ -247,7 +299,13 @@ self.onmessage = (ev) => {
   const d = ev.data;
   switch (d.k) {
     case 'init':
-      video.attach(d.canvas, !!d.start.motion);
+      direct = !!d.direct;
+      directOn = false;
+      directFrames = directLast = 0;
+      directSize = directBytes = 0;
+      clearDirectSum();
+      if (direct) video.enterDirect();
+      else video.attach(d.canvas, !!d.start.motion);
       if (d.audioPort) audio.setPort(d.audioPort);
       start = d.start;
       openLink(d.url);
@@ -281,7 +339,7 @@ self.onmessage = (ev) => {
     case 'rtc':
       rtc = d.s;
       for (const k of Object.keys(net)) net[k] += rtc[k];
-      if (video.source === 'rtc') unread.add(rtc.frames, video.count.read);
+      if (!direct && video.source === 'rtc') unread.add(rtc.frames, video.count.read);
       break;
     case 'audio':
       // WebRTC 的這條通道也帶補幀用的向量
@@ -294,7 +352,7 @@ self.onmessage = (ev) => {
     case 'hidden':
       if (hidden && !d.on) wake = { until: performance.now() + WAKE_MS, decoded: video.count.decoded };
       hidden = d.on;
-      video.setHidden(d.on);
+      if (!direct) video.setHidden(d.on);
       break;
     case 'pace':
       video.pace(d.at - performance.timeOrigin);
@@ -307,7 +365,15 @@ self.onmessage = (ev) => {
       // 不然閘道會看到同一個裝置同時有兩個場次。
       const url = link.url;
       link.stop({ t: 'stop', quit: false });
-      if (d.canvas) video.attach(d.canvas, !!d.start.motion);
+      direct = !!d.direct;
+      directOn = false;
+      directFrames = directLast = 0;
+      directSize = directBytes = 0;
+      clearDirectSum();
+      lastDecoded = video.count.decoded;
+      lastDropped = video.count.dropped;
+      if (direct) video.enterDirect();
+      else if (d.canvas) video.attach(d.canvas, !!d.start.motion);
       start = d.start;
       clearTimeout(restartTimer);
       restartTimer = setTimeout(() => openLink(url), 400);
@@ -318,6 +384,55 @@ self.onmessage = (ev) => {
       clearTimeout(restartTimer);
       link?.stop({ t: 'stop', quit: false });
       break;
+    case 'directFrame': {
+      const n = d.n > 0 ? d.n : 0;
+      if (!direct) break;
+      directFrames += n;
+      if (n > 0) {
+        if (!directOn) {
+          directOn = true;
+          if (!pictured) {
+            past.at = performance.now();
+            pictured = true;
+          }
+        }
+        video.directFrame();
+      }
+      break;
+    }
+    case 'directStats': {
+      if (!direct) break;
+      const ds = d.s || {};
+      const secs = d.secs > 0 ? d.secs : 1;
+      directSize = ((ds.w || 0) << 16) + (ds.h || 0);
+      directSum.secs += secs;
+      for (const k of ['fps', 'decoded', 'decodeMs', 'target', 'drawMs']) directSum[k] += (ds[k] || 0) * secs;
+      for (const k of ['dropped', 'undecoded', 'stalls']) directSum[k] += ds[k] || 0;
+      if ((ds.drawMax || 0) > directSum.drawMax) directSum.drawMax = ds.drawMax || 0;
+      const dbytes = link ? link.bytes : 0;
+      const wsKbps = Math.max(0, dbytes - directBytes) * 8 / 1000 / secs;
+      directBytes = dbytes;
+      post({
+        k: 'stats',
+        fps: ds.fps || 0,
+        decoded: ds.decoded || 0,
+        blended: false,
+        dropped: ds.dropped || 0,
+        behind: ds.behind || 0,
+        undecoded: ds.undecoded || 0,
+        stalls: ds.stalls || 0,
+        target: ds.target || 0,
+        wsKbps,
+        decodeMs: ds.decodeMs || 0,
+        accel: 0,
+        source: 'rtc',
+        direct: true,
+        rtt: link ? link.rtt : 0,
+        audio: audio.info,
+        audioLost: audio.info.lost,
+      });
+      break;
+    }
     case 'bye':
       clearTimeout(restartTimer);
       link?.stop({ t: 'stop', quit: !!d.quit });

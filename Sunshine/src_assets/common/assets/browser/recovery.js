@@ -183,3 +183,75 @@ export class DecodeWatch {
     return true;
   }
 }
+
+
+// ---- 一般頁的自動改用 <video> 直接播：畫布畫不完、解碼有跟上時才換 ----
+const V_WARMUP = 4; // 開場與換路的前幾秒不算
+const V_STREAK = 3; // 連續這麼多秒都畫不完才換；先換直接播，再談降張數
+const V_MIN_TARGET = 20; // 張數本來就很少時分不出是畫布慢還是主機送得少
+const V_SHOWN = 0.8; // 畫出來的張數不到目標的八成
+const V_TURNS = 0.75; // 畫面迴圈每秒轉不到 min(螢幕 Hz, target) 的這個比例
+const V_HZ = 60; // 統計沒帶螢幕更新率時當作 60 Hz
+
+/**
+ * 這一秒是不是「畫面迴圈轉不動、畫布來不及畫，但解碼還有產出」。
+ * turns 低於 min(螢幕 Hz, target) 的 V_TURNS 倍、顯示張數不到目標的八成，
+ * 而且有解出來卻沒顯示的張數（decoded 比 fps 多）或 undecoded > 0 才算。
+ * 不看單次畫圖尖峰，也不要求 decoded 幾乎等於 target 或 stalls 為 0：GPU 忙時解碼也會變慢。
+ * 網路掉張時解出多少就顯示多少、沒有解出來沒顯示的；主機畫面靜止時 decoded 和 fps 一樣少；
+ * 解碼慢但迴圈照常轉（turns 接近螢幕 Hz）也不算；直接播自己的統計不算。
+ * @param {{target: number, fps: number, turns?: number, hz?: number, decoded?: number,
+ *          undecoded?: number, stalls?: number, behind?: number, dropped?: number, direct?: boolean}} s
+ */
+export function canvasSlow(s) {
+  if (!s || s.direct || s.hidden) return false;
+  if (!(s.target >= V_MIN_TARGET)) return false;
+  const target = s.target;
+  const fps = s.fps > 0 ? s.fps : 0;
+  if (fps >= target * V_SHOWN) return false;
+  const hz = s.hz > 0 ? s.hz : V_HZ;
+  const turns = s.turns > 0 ? s.turns : 0;
+  if (!(turns > 0) || turns >= Math.min(hz, target) * V_TURNS) return false;
+  const decoded = s.decoded > 0 ? s.decoded : 0;
+  const undecoded = s.undecoded > 0 ? s.undecoded : 0;
+  if (!(decoded - fps > 1e-6) && !(undecoded > 0)) return false; // 沒有解出來卻沒顯示的，也沒有來不及解的
+  return true;
+}
+
+/**
+ * 每秒的統計：連續幾秒都符合 canvasSlow() 就回 true，通知主執行緒改用直接播一次。
+ * 中間有一秒跟得上就重新算，避免開場或換路時的幾次抖動誤判。
+ */
+export class DirectWatch {
+  constructor() {
+    this.reset();
+  }
+
+  reset() {
+    this.warm = 0;
+    this.streak = 0;
+    this.source = '';
+  }
+
+  /** @param {object} s 每秒統計，同 canvasSlow() @returns {boolean} */
+  feed(s) {
+    if (!s || !(s.target > 0)) return false;
+    if (s.direct || s.hidden) {
+      this.streak = 0;
+      return false;
+    }
+    if (s.source !== this.source) {
+      this.source = s.source || '';
+      this.warm = 0;
+      this.streak = 0;
+    }
+    if (this.warm < V_WARMUP) {
+      this.warm++;
+      return false;
+    }
+    this.streak = canvasSlow(s) ? this.streak + 1 : 0;
+    if (this.streak < V_STREAK) return false;
+    this.reset();
+    return true;
+  }
+}

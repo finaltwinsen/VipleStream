@@ -242,6 +242,8 @@ export class VideoPipe {
     this.count = { drawn: 0, decoded: 0, read: 0, dropped: 0, received: 0, behind: 0, undecoded: 0, stalls: 0, empty: 0, blended: 0, lost: 0, gap: 0, unsure: 0, still: 0, jam: 0 };
     // 這個執行緒每張花多久、每秒轉幾圈：解得出來卻顯示不完時，分得出是畫得慢還是沒輪到
     this.work = { ms: 0, longest: 0, turns: 0 };
+    this.ticks = 0; // 這一秒畫面迴圈轉了幾圈（每秒統計用，跟 30 秒的 work.turns 分開算）
+    this.draw = { ms: 0, max: 0, count: 0 }; // 這一秒每次畫圖花的時間，給自動改用直接播判斷
     this.decodeMs = 0;
     this.timer = setInterval(() => this.#watch(), 250);
   }
@@ -249,6 +251,7 @@ export class VideoPipe {
   /** 換設定重新連線時會再叫一次，畫布是新的 */
   attach(canvas, blend) {
     this.#drop();
+    this.ticks = 0;
     this.blender?.dispose();
     this.blender = this.ctx = this.pushed = null;
     this.lostTold = false;
@@ -874,6 +877,7 @@ export class VideoPipe {
   #tick(at = performance.now()) {
     this.drawPending = false;
     this.work.turns++;
+    this.ticks++;
     // 時間戳記和 performance.now() 起點不同的瀏覽器，或卡了很久才輪到：照現在的時間算
     if (!(Math.abs(performance.now() - at) < 100)) at = performance.now();
     // 連著兩格的間隔取平均；漏掉一格或晚叫一次不可以讓它跳走
@@ -963,6 +967,9 @@ export class VideoPipe {
     const ms = performance.now() - since;
     this.work.ms += ms;
     if (ms > this.work.longest) this.work.longest = ms;
+    this.draw.ms += ms;
+    if (ms > this.draw.max) this.draw.max = ms;
+    this.draw.count++;
   }
 
   /** 上次問到現在的，問完重新算 */
@@ -970,6 +977,50 @@ export class VideoPipe {
     const w = this.work;
     this.work = { ms: 0, longest: 0, turns: 0 };
     return w;
+  }
+
+  /** 這一秒的畫圖時間：平均與最長一次（毫秒）；還沒畫過回 0 */
+  takeDraw() {
+    const d = this.draw;
+    this.draw = { ms: 0, max: 0, count: 0 };
+    return { ms: d.count ? d.ms / d.count : 0, max: d.max };
+  }
+
+  /** 上一次問到現在，畫面迴圈轉了幾圈；每秒統計用 */
+  takeTurns() {
+    const n = this.ticks;
+    this.ticks = 0;
+    return n;
+  }
+
+  /** 改用頁面的 <video> 直接播：不再從 worker 解碼或畫圖，畫布上最後一張留著當切換前的畫面 */
+  enterDirect() {
+    this.generation++;
+    this.reader?.cancel().catch(() => {});
+    this.reader = null;
+    this.endTrack();
+    this.#drop();
+    this.#closeDecoder();
+    this.needKey = true;
+    this.first = false;
+    this.source = 'ws';
+    this.motionVia = 'ws';
+    this.vectors = new VectorWatch();
+    this.motions.clear();
+    this.used = null;
+    this.trials = [];
+    this.lead = 0;
+    this.size = 0;
+    this.ticks = 0;
+    this.draw = { ms: 0, max: 0, count: 0 };
+    this.passed = null;
+  }
+
+  /** 直接播的 <video> 顯示了一張：worker 不畫，只記下時間給靜止與回報判斷 */
+  directFrame() {
+    this.shownAt = performance.now();
+    this.first = true;
+    this.source = 'rtc';
   }
 
   #draw() {
