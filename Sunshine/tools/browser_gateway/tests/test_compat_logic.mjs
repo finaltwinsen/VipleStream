@@ -2724,11 +2724,11 @@ function probeNotesFromNextStream(env) {
   return sentLogs(ws);
 }
 
-test('4K60 判定門檻（>=57 張/秒且 <=3% 掉張）與紀錄狀態', () => {
-  assert.equal(rules.probe4kVerdict(57, 3), true);
+test('4K60 判定門檻（>=55 張/秒且 <=5% 掉張）與紀錄狀態', () => {
+  assert.equal(rules.probe4kVerdict(55, 5), true);
   assert.equal(rules.probe4kVerdict(60, 0), true);
-  assert.equal(rules.probe4kVerdict(56.9, 0), false);
-  assert.equal(rules.probe4kVerdict(60, 3.01), false);
+  assert.equal(rules.probe4kVerdict(54.9, 0), false);
+  assert.equal(rules.probe4kVerdict(60, 5.01), false);
   assert.equal(rules.probe4kVerdict(60, -0.1), false);
   assert.equal(rules.probe4kVerdict(NaN, 0), false);
   const now = 1700000000000;
@@ -2834,29 +2834,26 @@ test('4K60 量測太慢或掉張太多都判不可以，不給 60 張', () => {
   assert.equal(drops.sandbox.vipleCompatRules.capFps(2160, 60), 30);
 });
 
-test('4K60 量測逾時 6 秒或下載錯誤＝不可以；記號殘留 30 天內不再試', () => {
+test('4K60 短片抓不到不記結果；量到一半死掉 30 天內不再試', () => {
   const timeout = makeProbeEnv({ pending: true });
   seedProbeSettings(timeout);
   timeout.load();
-  assert.equal(JSON.parse(timeout.sandbox.localStorage.getItem(PROBE_KEY)).state, 'measuring');
+  assert.equal(JSON.parse(timeout.sandbox.localStorage.getItem(PROBE_KEY)).state, 'loading');
   timeout.advance(5999);
-  assert.equal(JSON.parse(timeout.sandbox.localStorage.getItem(PROBE_KEY)).state, 'measuring');
+  assert.equal(JSON.parse(timeout.sandbox.localStorage.getItem(PROBE_KEY)).state, 'loading');
   timeout.advance(1);
-  let rec = JSON.parse(timeout.sandbox.localStorage.getItem(PROBE_KEY));
-  assert.equal(rec.state, 'done');
-  assert.equal(rec.ok, 0);
-  assert.equal(rec.ms, 6000);
+  assert.equal(timeout.sandbox.localStorage.getItem(PROBE_KEY), null);
+  let rec;
   let logs = probeNotesFromNextStream(timeout);
-  assert.ok(logs.some((e) => e.startsWith('compat probe4k ok=0 fps=0 drop=100 ms=6000')), logs.filter((e) => e.includes('probe4k')).join(' | '));
+  assert.ok(logs.includes('compat probe4k skip=download'), logs.filter((e) => e.includes('probe4k')).join(' | '));
 
   const bad = makeProbeEnv({ xhrStatus: 404 });
   seedProbeSettings(bad);
   bad.load();
-  rec = JSON.parse(bad.sandbox.localStorage.getItem(PROBE_KEY));
-  assert.equal(rec.ok, 0);
+  assert.equal(bad.sandbox.localStorage.getItem(PROBE_KEY), null);
   assert.equal(bad.sandbox.vipleCompatRules.capFps(2160, 60), 30);
   logs = probeNotesFromNextStream(bad);
-  assert.ok(logs.some((e) => e.startsWith('compat probe4k ok=0 ')));
+  assert.ok(logs.includes('compat probe4k skip=download'));
 
   const residual = makeProbeEnv();
   seedProbeSettings(residual);

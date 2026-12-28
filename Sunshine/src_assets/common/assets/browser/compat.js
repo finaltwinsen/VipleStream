@@ -57,8 +57,8 @@
   var PROBE_SKIP_MS = 300; // 4K60 量測：影片開始播後先略過這麼久，避開開場
   var PROBE_MEASURE_MS = 1500; // 實際取樣長度
   var PROBE_LIMIT_MS = 6000; // 下載＋播放＋取樣全程上限，逾時當作不可以
-  var PROBE_MIN_FPS = 57;
-  var PROBE_MAX_DROP = 3;
+  var PROBE_MIN_FPS = 55; // 留一點量測誤差；實際串流跟不上還會自己降
+  var PROBE_MAX_DROP = 5;
   var PROBE_DAYS = 30;
   var PROBE_KEY = 'viple.compat.probe4k';
   var HZ_MIN_SAMPLES = 20;
@@ -351,7 +351,7 @@
     if (h < 2160) return Math.min(maxH, 2160);
     return maxH;
   }
-  /** 4K60 解碼量測的判定：解出至少 57 張／秒，掉張不超過 3% */
+  /** 4K60 解碼量測的判定：解出至少 55 張／秒，掉張不超過 5% */
   function probe4kVerdict(fps, drop) {
     return typeof fps === 'number' && isFinite(fps) && typeof drop === 'number' && isFinite(drop)
       && fps >= PROBE_MIN_FPS && drop >= 0 && drop <= PROBE_MAX_DROP;
@@ -1222,7 +1222,15 @@
     if (!run || run.done) return;
     run.done = true;
     if (probeRun === run) probeRun = null;
+    var played = !!run.video;
     probeCleanup(run);
+    if (!played) {
+      // 短片沒抓到（網路慢或斷）不代表解不動：不記結果，下次再量
+      probe4kClearRaw();
+      setProbe4kAllowed(false);
+      probe4kSkip('download', run.cb);
+      return;
+    }
     var good = probe4kSaveResult(!!ok, fps, drop, ms);
     probeNote('compat probe4k ok=' + (good ? 1 : 0) + ' fps=' + Math.round(fps || 0)
       + ' drop=' + Math.round(drop || 0) + ' ms=' + Math.round(ms || 0));
@@ -1256,6 +1264,7 @@
   }
   function probeStartVideo(run, blob) {
     try {
+      probe4kSaveRaw(JSON.stringify({ state: 'measuring', at: Date.now() }));
       var v = document.createElement('video');
       run.video = v;
       v.muted = true;
@@ -1322,7 +1331,8 @@
       probe4kSkip('recent', cb);
       return false;
     }
-    if (!probe4kSaveRaw(JSON.stringify({ state: 'measuring', at: Date.now() }))) {
+    // 下載中關掉頁面不算當機：真的開始解碼才寫「正在量」
+    if (!probe4kSaveRaw(JSON.stringify({ state: 'loading', at: Date.now() }))) {
       setProbe4kAllowed(false);
       probe4kSkip('storage', cb);
       return false;
@@ -4656,6 +4666,7 @@
     pointerLockElement: pointerLockElement, pointerLockRequest: pointerLockRequest, pointerLockExit: pointerLockExit,
   };
   refreshProbe4k();
+  if (window.addEventListener) window.addEventListener('pagehide', function () { cancelProbe4k(); });
   document.addEventListener('visibilitychange', function () {
     if (!document.hidden && !stream && appPage && settings.h === 2160 && settings.fps === 60) probe4k(function () {});
   });

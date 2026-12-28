@@ -5445,7 +5445,7 @@ client（Qt `SDL_Log`／Android logcat）：
 [VIPLE-BROWSER] gateway: [page] compat audio underrun underruns=<累計> audio=<ms> atarget=<ms> agap=<累計 ms> arate=<ppm> aover=<累計 ms>
    （相容版第一次見底、之後最多每 30 秒一行；欄位同上）
 [VIPLE-BROWSER] gateway: [page] compat probe4k ok=<0|1> fps=<n> drop=<%> ms=<總毫秒>
-   （2.1.248 起：相容版在程式清單頁選 2160p60 時，用 probe4k.mp4 短片實測 H.264 4K60 解碼。fps＝略過開頭 300 ms 後取樣約 1.5 秒的每秒解出張數，drop＝取樣期間掉張百分比，ms＝從開始下載到量完的總毫秒。ok=1 需 fps>=57 且 drop<=3，才允許 2160p60；否則 4K 一律 30 張。量測前先在 localStorage 寫記號、結果記 30 天，逾時或錯誤記 ok=0）
+   （2.1.248 起：相容版在程式清單頁選 2160p60 時，用 probe4k.mp4 短片實測 H.264 4K60 解碼。fps＝略過開頭 300 ms 後取樣約 1.5 秒的每秒解出張數，drop＝取樣期間掉張百分比，ms＝從開始下載到量完的總毫秒。ok=1 需 fps>=55 且 drop<=5，才允許 2160p60；否則 4K 一律 30 張。量測前先在 localStorage 寫記號、結果記 30 天，播不出來或逾時記 ok=0）
 [VIPLE-BROWSER] gateway: [page] compat probe4k skip=<原因>
    （沒有量測：not4k（沒選 2160）／not60（沒選 60 張）／codec（MSE 不收 avc1.640034）／hidden（頁面看不見）／stream（正在串流）／recent（30 天內已有結果）／residual（上次量到一半死掉，當作不可以且 30 天不再試）／storage（localStorage 不能用，當作不可以）／busy／cancel（量測中按下程式或改設定））
 [VIPLE-BROWSER] gateway: [page] display direct switch why=<loop|decode|quality> shown=<N> decoded=<N> turns=<N> hz=<N> target=<N> undecoded=<N> restored=<0|1>   （網頁畫不動，改用 <video> 直接播並重連；why＝連續幾秒轉不動、或正要換格式／降級時發現是畫不動。之後 [page] display=direct shown= 是瀏覽器自己回報的顯示張數，turns 與 work 固定 0）
