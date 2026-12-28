@@ -240,6 +240,8 @@ export class VideoPipe {
     };
     // 累計值，由 stats() 換成每秒
     this.count = { drawn: 0, decoded: 0, read: 0, dropped: 0, received: 0, behind: 0, undecoded: 0, stalls: 0, empty: 0, blended: 0, lost: 0, gap: 0, unsure: 0, still: 0, jam: 0 };
+    // 這個執行緒每張花多久、每秒轉幾圈：解得出來卻顯示不完時，分得出是畫得慢還是沒輪到
+    this.work = { ms: 0, longest: 0, turns: 0 };
     this.decodeMs = 0;
     this.timer = setInterval(() => this.#watch(), 250);
   }
@@ -684,6 +686,7 @@ export class VideoPipe {
         this.lastRtcAt = performance.now();
         this.count.decoded++;
         this.#show(value, 'rtc');
+        this.#worked(this.lastRtcAt);
       }
     } catch {
       // 連線關掉時讀取會被拒絕；WSS 那條會接手
@@ -870,6 +873,7 @@ export class VideoPipe {
    */
   #tick(at = performance.now()) {
     this.drawPending = false;
+    this.work.turns++;
     // 時間戳記和 performance.now() 起點不同的瀏覽器，或卡了很久才輪到：照現在的時間算
     if (!(Math.abs(performance.now() - at) < 100)) at = performance.now();
     // 連著兩格的間隔取平均；漏掉一格或晚叫一次不可以讓它跳走
@@ -938,7 +942,9 @@ export class VideoPipe {
     this.lag = at - next.p - back;
     this.due = at - this.due < gap + 0.6 * refresh ? this.due + gap - back : at;
     this.wasMid = next.mid;
+    const began = performance.now();
     this.#draw();
+    this.#worked(began);
     if (this.lead) this.blender?.mark();
     // 不可以再加餘裕：剛好晚一格多一點的會一直留著那一格
     this.behind = over > Math.max(refresh, short) ? this.behind + 1 : 0;
@@ -951,6 +957,19 @@ export class VideoPipe {
     }
     this.#stage();
     this.#schedule();
+  }
+
+  #worked(since) {
+    const ms = performance.now() - since;
+    this.work.ms += ms;
+    if (ms > this.work.longest) this.work.longest = ms;
+  }
+
+  /** 上次問到現在的，問完重新算 */
+  takeWork() {
+    const w = this.work;
+    this.work = { ms: 0, longest: 0, turns: 0 };
+    return w;
   }
 
   #draw() {
