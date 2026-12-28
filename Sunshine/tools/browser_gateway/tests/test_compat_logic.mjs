@@ -1870,12 +1870,13 @@ test('WebRTC 已接通還沒接手時不降 MSE；接手機會沒了且真的掉
   video.readyState = 4;
   compat.player.started = true;
   const lowerings = () => ws.sent.filter((s) => /compat (fps|size) /.test(s)).length;
-  const play = (ms) => { for (let k = 0; k < ms / 250; k++) { quality = { totalVideoFrames: quality.totalVideoFrames + 15, droppedVideoFrames: quality.droppedVideoFrames + 6 }; env.advance(250); } };
+  const tick = () => { ws.onmessage({ data: '{"t":"x"}' }); env.advance(250); }; // 一直有訊息，不然 10 秒後當成斷線
+  const play = (ms) => { for (let k = 0; k < ms / 250; k++) { quality = { totalVideoFrames: quality.totalVideoFrames + 15, droppedVideoFrames: quality.droppedVideoFrames + 6 }; tick(); } };
   play(7000);
   assert.equal(lowerings(), 0, '開場 8 秒內不判斷');
   play(5000);
   assert.equal(lowerings(), 1);
-  for (let k = 0; k < 40; k++) env.advance(250); // 累計沒有再增加：同一批掉張不可以再降一次
+  for (let k = 0; k < 40; k++) tick(); // 累計沒有再增加：同一批掉張不可以再降一次
   assert.equal(lowerings(), 1);
   const lowered = ws.sent.map((s) => { try { return JSON.parse(s); } catch (e) { return {}; } })
     .filter((m) => m.t === 'log' && /compat fps 30 drops.*from=60/.test(m.e)).map((m) => m.e);
