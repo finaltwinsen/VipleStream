@@ -81,6 +81,12 @@ test('跳過去要等畫面恢復才能再跳；能用放快追上就不跳', ()
   assert.equal(rules.seekState(false, 0, 2000), '', '等太久就放行，不會永遠不跳');
   assert.equal(rules.shouldJump(0.6, 0.25), false);
   assert.equal(rules.shouldJump(0.9, 0.25), true, '落後太多還是要跳');
+  assert.equal(rules.shouldJump(1, 0.33, 30), false, '30 張放寬到 1.2 秒');
+  assert.equal(rules.shouldJump(1.6, 0.33, 30), true);
+  assert.equal(rules.shouldJump(1, 0.33, 60), true);
+  assert.equal(rules.seekReady(10.5, 10, 10.6, 0.6), false, '新的關鍵幀後面只有 0.1 秒：等');
+  assert.equal(rules.seekReady(10.5, 10, 11.2, 0.6), true);
+  assert.equal(rules.seekReady(9, 9, 9.6, 0.6), true);
   assert.equal(rules.chaseRate(0.6, 0.25, 1), 1.2);
   assert.equal(rules.chaseRate(0.4, 0.25, 1), 1.1);
   assert.equal(rules.chaseRate(0.2, 0.25, 1.2), 1, '追上就回到原速');
@@ -522,7 +528,7 @@ test('稀疏時每張長度用實際到達間隔，時間軸不因 MAX_DUR_US �
   assert.equal(rules.arrivalsSince(times, 1380, 300), 3);
   assert.equal(rules.arrivalsSince(times, 1500, 300), 2);
   assert.equal(rules.arrivalsSince(times, 1500, 200), 1);
-  assert.equal(rules.shouldJumpLive(1, 0.12, 30, 30), true, '節奏正常才追趕跳轉');
+  assert.equal(rules.shouldJumpLive(1.5, 0.12, 30, 30), true, '節奏正常才追趕跳轉');
   assert.equal(rules.shouldJumpLive(1, 0.12, 14, 30), false, '稀疏時不要跳過還沒顯示的畫面');
   assert.equal(rules.shouldJumpLive(0.2, 0.12, 30, 30), false, '沒落後不跳');
 });
@@ -2166,7 +2172,7 @@ test('Player 緩衝不足放慢到 0.9 補回 keep，稀疏時不放慢，補到
   assert.equal(video.playbackRate, 1, '補到 keep 回原速');
 });
 
-test('Player 跳到後面的關鍵幀後緩衝剩很少，會放慢補回來', () => {
+test('Player 等新的關鍵幀後面有緩衝才跳；緩衝不足時放慢補回來', () => {
   const env = makeCompatEnv({ mse: true, touch: true });
   env.load();
   env.find('.poster')[0].click();
@@ -2191,23 +2197,27 @@ test('Player 跳到後面的關鍵幀後緩衝剩很少，會放慢補回來', (
   player.floorAt = at;
   player.was = 10;
   video.currentTime = 10;
-  video.buffered = { length: 1, start: () => 0, end: () => 11.4 }; // 落後 1.4 秒，超過 keep+0.6
-  // 目標 11.067，前面的 9.4 太遠，後面 11.2 較近
-  player.keys = [9.4, 11.2];
+  let end = 11.6; // 落後 1.6 秒，超過 keep+1.2
+  video.buffered = { length: 1, start: () => 0, end: () => end };
+  // 目標 11.267，前面的 9.4 太遠，11.5 剛到、後面只有 0.1 秒
+  player.keys = [9.4, 11.5];
   player.counts = () => ({ dec: 100, drop: 0 });
   player.arriveTimes = Array.from({ length: 30 }, (_, i) => at - 967 + i * 32);
   player.chase();
-  assert.equal(video.currentTime, 11.2, '前面沒有夠近的關鍵幀才跳到後面的 11.2');
+  assert.equal(video.currentTime, 10, '後面還沒有緩衝：先不跳');
+  end = 11.9;
+  player.chase();
+  assert.ok(video.currentTime >= 11.5 && end - video.currentTime >= 0.33, '累積夠了才跳，跳完還有緩衝');
   assert.equal(player.keepFloor, 0.383, '跳過就把下限提高一階');
-  // 跳過去後緩衝只剩 0.2 秒（11.4-11.2），明顯小於 keep 0.383
+  // 緩衝只剩 0.2 秒，明顯小於 keep 0.383
   const at2 = env.now();
-  video.currentTime = 11.2;
-  player.was = 11.2;
+  video.currentTime = 11.7;
+  player.was = 11.7;
   player.dryAt = at2;
   player.seekAt = 0;
   player.arriveTimes = Array.from({ length: 30 }, (_, i) => at2 - 967 + i * 32);
   player.chase();
-  assert.equal(video.playbackRate, 0.9, '跳到後面關鍵幀害緩衝變少，要放慢補回');
+  assert.equal(video.playbackRate, 0.9, '緩衝變少，要放慢補回');
 });
 
 test('4K 的 SPS level 5.1 MSE 不收：直接退回 1080p60，MSE 仍然可用', () => {

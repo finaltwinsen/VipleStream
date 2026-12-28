@@ -24,6 +24,7 @@
   var LAG_SLOW = 0.9; // 緩衝明顯不足時放慢補回來
   var LAG_SLOW_GAP = 0.08; // 比 keep 少這麼多才算明顯不足
   var JUMP_EXTRA = 0.6; // 多出這麼多才跳過去：慢的電視跳一次要停 0.5～2 秒，能用放快追上就不跳
+  var JUMP_EXTRA_FRAMES = 36;
   var SEEK_WAIT_MS = 2000; // 跳過去之後最多等這麼久，等到畫面恢復前不再跳
   var JUMP_WINDOW_MS = 10000;
   var RTC_WAIT_FIT_MS = 10000; // WebRTC 接通到接手之間，MSE 這條最多這麼久不判斷跟不跟得上
@@ -100,12 +101,18 @@
     var h = typeof height === 'number' && isFinite(height) && height > 0 ? height * scale : 0;
     return Math.max(w, h) >= 1920 && Math.min(w, h) >= 1080 ? 1080 : 720;
   }
-  function shouldJump(lag, keep) { return lag > keep + JUMP_EXTRA; }
+  /** 落後多少才跳：至少 0.6 秒，張數低時照張數放寬（30 張 1.2 秒）。解碼器剛起步也會落後一段，用放快追上就好 */
+  function shouldJump(lag, keep, fps) {
+    var byFrames = typeof fps === 'number' && fps > 0 ? JUMP_EXTRA_FRAMES / fps : 0;
+    return lag > keep + Math.max(JUMP_EXTRA, byFrames);
+  }
   /** 跳過去之後的狀態：wait＝還沒有新畫面，不可以再跳（每跳一次解碼器都要重來）；done＝恢復了；'' ＝等太久，放行 */
   function seekState(seeking, newFrames, elapsedMs) {
     if (!seeking && newFrames > 0) return 'done';
     return elapsedMs < SEEK_WAIT_MS ? 'wait' : '';
   }
+  /** 關鍵幀剛到、後面還沒有緩衝時先不跳：跳過去解碼器馬上又沒東西可解，會一直停 */
+  function seekReady(seek, target, end, keep) { return seek <= target || end - seek >= keep; }
   /** 追趕的播放速度：緩衝明顯不足時放慢到 0.9 補回 keep，到了才回 1；落後不多用 1.1，較多用 1.2 */
   function chaseRate(lag, keep, current, sparse, sparseFlag) {
     if (typeof sparse === 'number') sparse = !!sparseFlag; // (lag, keep, current, fps, sparse)
@@ -124,7 +131,7 @@
   }
   /** 稀疏時不要跳過還沒顯示的畫面：最近收到的節奏至少要有要求張數的一半才允許追趕跳轉 */
   function shouldJumpLive(lag, keep, rate, fps) {
-    if (!shouldJump(lag, keep)) return false;
+    if (!shouldJump(lag, keep, fps)) return false;
     if (typeof fps === 'number' && isFinite(fps) && fps > 0) {
       if (typeof rate !== 'number' || !isFinite(rate) || rate < fps * STALL_RATE_RATIO) return false;
     }
@@ -2073,6 +2080,7 @@
     var recent = span > 0 ? arrivalsSince(this.arriveTimes, at, span) : 0;
     var fps = this.config && this.config.fps ? this.config.fps : 60;
     var kind = stallKind(pending, quiet, fps, recent, span);
+    if (this.seekAt && at - this.seekAt < SEEK_WAIT_MS) kind = ''; // 剛跳過去，還在等它恢復
     if (kind === 'stall') {
       this.lastStallAt = at;
       var act = stallAction(true, this.stallKeys, at, this.lastStallKeyAt, this.stallBottom);
@@ -2151,12 +2159,14 @@
         this.seekAt = 0;
       }
     }
-    var far = !seekWait && (this.started || this.rescued) && shouldJump(lag, this.keep)
+    var far = !seekWait && (this.started || this.rescued) && shouldJump(lag, this.keep, this.fps)
       && (!this.started || shouldJumpLive(lag, this.keep, liveRate, liveFps));
     if ((v.currentTime < from && !seekWait) || far) {
       var target = Math.max(from, end - this.keep);
       var seek = jumpTarget(this.keys, target, JUMP_KEY_MS / 1000);
-      if (seek === null) {
+      if (seek !== null && v.currentTime >= from && !seekReady(seek, target, end, this.keep)) {
+        // 等它後面累積到 keep 再跳
+      } else if (seek === null) {
         this.requestKey(at); // 附近沒有關鍵幀：先要一張，等它到了再跳
       } else {
         if (!this.started) {
@@ -4044,7 +4054,7 @@
   }
 
   window.vipleCompatRules = {
-    seekState: seekState, chaseRate: chaseRate, countStep: countStep, dropWindow: dropWindow,
+    seekReady: seekReady, seekState: seekState, chaseRate: chaseRate, countStep: countStep, dropWindow: dropWindow,
     compatDefaultHeight: compatDefaultHeight,
     shouldJump: shouldJump, trimJumps: trimJumps, fpsLowerReason: fpsLowerReason, fpsBehind: fpsBehind, fitStep: fitStep, rtcFitCounts: rtcFitCounts,
     jumpKeeps: jumpKeeps, raiseKeep: raiseKeep, jumpKeep: jumpKeep, keepMin: keepMin, keepMax: keepMax,
