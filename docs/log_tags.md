@@ -5654,3 +5654,17 @@ client（Qt `SDL_Log`／Android logcat）：
 - host：`[VIPLE-INPUT] turned off in the settings, so ignored in this session: mouse, touch and pen; keyboard; gamepad;`，每場一行，只列關掉的；都開著不印。輸入統計裡「收到」照樣會增加，「送進系統」是 0。
 - Android client：`[VIPLE-INPUT] turned off in the host's settings (VipleStreamInput=<n>)`。`VipleStreamInput` 是位元：1＝收累計位移滑鼠、2＝鍵盤關、4＝滑鼠關（觸控與筆也算）、8＝手把關。2.1.234 以前的主機只會是 1。
 - `[VIPLE-VR-UNIFY]` 行尾的 `hiddenNoSteam=<n>`：這台沒有裝 Steam，沒列給用戶端的 `steam://` 項目數（§NO-STEAM）。
+
+### `[VIPLE-LIN-STEAM]`：Linux 主機的一般 Steam 遊戲（host，2.1.235 起）
+
+```
+[VIPLE-LIN-STEAM] listed <n> Steam games; skipped <n> (tool=<n> manual=<n> vrListed=<n> vrOnly=<n> noName=<n>)
+[VIPLE-LIN-STEAM] app=<id> launched how=<systemd-run|direct> detail=…
+[VIPLE-LIN-STEAM] app=<id> game processes appeared: <行程(pid)> …
+[VIPLE-LIN-STEAM] app=<id> game exited (3 checks without the game process); ending stream
+[VIPLE-LIN-STEAM] quit app=<id> "<名稱>": found=<n> termed=<n> killed=<n> remaining=<n> elapsed=<n>ms
+```
+
+- 清單在啟動時與收藏庫有變時重建（VR 關著時由 `/applist` 在背景最多每 60 秒檢查一次）。`steam executable not found in PATH`＝有收藏庫但找不到 `steam`，一款都不列。
+- 遊戲由背景執行緒啟動，每秒看一次行程；遊戲結束後約 3 秒結束串流。5 分鐘都沒出現就不再監看，串流照常。
+- 結束時 `launched moments ago and no process yet; checking again`：剛送出啟動就按結束，會再等最多 10 秒把它關掉。`the game started before this session is still running; leaving it alone`：串流前使用者自己就開著的遊戲不關。

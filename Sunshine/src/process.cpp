@@ -388,8 +388,8 @@ namespace proc {
     return closing;
   }
 
-#ifdef _WIN32
-  // §STEAM-QUIT-EARLY：最近一次送出的啟動要求（見 steam_relaunch.h）。不解構的理由同上。只有 Windows 路徑用到
+#if defined(_WIN32) || defined(__linux__)
+  // §STEAM-QUIT-EARLY：最近一次送出的啟動要求（見 steam_relaunch.h）。不解構的理由同上
   static steam_launch_mark_t &steam_launches() {
     static auto &launches = *new steam_launch_mark_t;
     return launches;
@@ -796,6 +796,8 @@ namespace proc {
         lr.how = "none";
         lr.detail = "steam executable not found in PATH";
       } else {
+        // §STEAM-QUIT-EARLY：先登記再送。送出之後才登記的話，最多 5 秒的空檔裡按「結束」會以為沒有東西要等
+        steam_launches().issued(app_id, clock::now());
         lr = platf::linux_vr::launch_steam_url(steam_exe, url);
       }
       if (_steam_watchdog_gen.load() != my_gen) {
@@ -1083,6 +1085,7 @@ namespace proc {
     steam_launches().clear();
 #endif
 #if defined(__linux__)
+    steam_launches().clear();  // §STEAM-QUIT-EARLY：由看門狗在送出啟動要求時登記
     // §VR-LINUX-STEAM：Linux 的 Steam 遊戲不經 platf::run_command 跑 steam:// 網址，交給看門狗執行緒呼叫
     // launch_steam_url()（最多會擋約 5 秒，不可以在 HTTPS 這條執行緒上跑）。
     const bool linux_steam_url = _app.source == "steam" && _app.cmd.starts_with("steam://");
@@ -1692,12 +1695,23 @@ namespace proc {
     const auto quit_at = std::chrono::steady_clock::now();
     // §STEAM-RELAUNCH：在這裡就登記「正在關閉」，不等執行緒跑起來——同一款的下一次啟動才會等它關完。
     const uint64_t ticket = steam_closing().begin(steam_id, quit_at);
-    std::thread([steam_id, name, before, ticket]() {
+    // §STEAM-QUIT-EARLY：啟動要求剛送出、行程還沒出現時，找不到行程不代表已經關了——不再找一下的話，
+    // 遊戲幾秒後照樣開起來、留在主機上沒人串流
+    const auto recheck_until = quit_at + steam_launches().recheck_window(steam_id, quit_at);
+    std::thread([steam_id, name, before, ticket, recheck_until]() {
       auto closing_done = util::fail_guard([ticket]() {
         steam_closing().finish(ticket, std::chrono::steady_clock::now());
       });
       try {
-        const auto now_procs = platf::linux_vr::find_game_processes(steam_id);
+        auto now_procs = platf::linux_vr::find_game_processes(steam_id);
+        if (now_procs.empty() && std::chrono::steady_clock::now() < recheck_until) {
+          BOOST_LOG(info) << "[VIPLE-LIN-STEAM] quit app=" << steam_id << " \"" << name
+                          << "\": launched moments ago and no process yet; checking again";
+          while (now_procs.empty() && std::chrono::steady_clock::now() < recheck_until) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(500));
+            now_procs = platf::linux_vr::find_game_processes(steam_id);
+          }
+        }
         if (now_procs.empty()) {
           BOOST_LOG(info) << "[VIPLE-LIN-STEAM] quit app=" << steam_id << " \"" << name
                           << "\": no running game process";
