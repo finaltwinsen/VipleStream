@@ -1,13 +1,16 @@
 #pragma once
 
+#include "backend/appfilter.h"
 #include "backend/boxartmanager.h"
 #include "backend/computermanager.h"
 #include "backend/nvhttp.h"   // VipleStream H.4: SteamProfile struct
 #include "streaming/session.h"
 
 #include <QAbstractListModel>
+#include <QHash>
 #include <QList>
 #include <QMap>
+#include <QSet>
 #include <QVariant>
 
 class AppModel : public QAbstractListModel
@@ -209,6 +212,8 @@ private:
     void applyFilter(const QString& tab, const QString& text, bool saveRemembered);
     void refreshFilterMeta(const QVector<NvApp>& pool);
     bool passesFilter(const NvApp& app, int runningId, const QString& normalizedQuery, qint64 nowSecs) const;
+    // 每款的搜尋正規化快取（名稱／別名變了才重算，打字時不對每款重做正規化）
+    AppFilter::CachedSearchFields searchFieldsFor(const NvApp& app) const;
     bool showVideoShortcut() const;
     void applyPerHostDirectLaunchDesktop(QVector<NvApp>& apps) const;
 
@@ -243,6 +248,7 @@ private:
     bool m_NotedValid = false;
 
     // app 選單過濾器
+    mutable QHash<int, AppFilter::CachedSearchFields> m_SearchCache;
     QString m_FilterTab = QStringLiteral("all");
     QString m_FilterText;
     QStringList m_FilterTabs = {QStringLiteral("all")};

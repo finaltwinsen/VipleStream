@@ -19,6 +19,8 @@
 #define SER_APPISVR "is_vr"
 // §VR-UNIFY：only／optional／flat。舊存檔沒有這個鍵 → Unset（不要當成 flat）
 #define SER_APPVRKIND "vr_kind"
+// 各語言名稱（<AliasName>）。舊存檔沒有這個鍵 → 空清單，搜尋照舊只比對名稱
+#define SER_APPALIASES "aliases"
 
 NvApp::NvApp(QSettings& settings)
 {
@@ -44,6 +46,7 @@ NvApp::NvApp(QSettings& settings)
     } else {
         vrKind = Kind::Unset;
     }
+    aliases = settings.value(SER_APPALIASES).toStringList();
 }
 
 void NvApp::serialize(QSettings& settings) const
@@ -73,5 +76,10 @@ void NvApp::serialize(QSettings& settings) const
     case Kind::Unset:
         settings.remove(SER_APPVRKIND);
         break;
+    }
+    if (aliases.isEmpty()) {
+        settings.remove(SER_APPALIASES);
+    } else {
+        settings.setValue(SER_APPALIASES, aliases);
     }
 }

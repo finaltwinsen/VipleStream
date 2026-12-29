@@ -4,6 +4,8 @@
 // 規則全文見 docs/specs/app_filter.md，測試資料見同目錄的 app_filter_cases.tsv（三個平台共用）。
 // 只依賴 QString，不碰 QObject，主機端的 /applist 不變。
 
+#include "appfilter_t2s.h"
+
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -122,11 +124,18 @@ inline QString normalize(const QString& raw)
         }
     }
 
-    // 4. 轉小寫（不看系統語言），再把字尾的 sigma 統一成普通的 sigma
-    QString lowered = step3.toLower();
+    // 4. 繁體字換簡體（查詢與欄位同做；對照由 appfilter_t2s.h 產生，見 docs/specs/app_filter.md）
+    QString converted;
+    converted.reserve(step3.size());
+    for (const QChar c : step3) {
+        converted.append(AppFilterT2s::convert(c));
+    }
+
+    // 5. 轉小寫（不看系統語言），再把字尾的 sigma 統一成普通的 sigma
+    QString lowered = converted.toLower();
     lowered.replace(QChar(0x03C2), QChar(0x03C3));
 
-    // 5. 標點換成空白；6. 連續空白收成一個，去掉頭尾
+    // 6. 標點換成空白；7. 連續空白收成一個，去掉頭尾
     QString out;
     out.reserve(lowered.size());
     for (const QChar c : lowered) {
@@ -171,6 +180,50 @@ inline bool matchesNormalized(const QString& normalizedName, const QString& norm
 inline bool matches(const QString& name, const QString& query)
 {
     return matchesNormalized(normalize(name), normalize(query));
+}
+
+// 多欄位比對：查詢字正規化後不空時，每個詞必須在同一個欄位裡全部命中才算（跨欄位不湊）。
+// normalizedFields 已各自正規化，順序第一個是主名稱。沒有別名時等同 matchesNormalized。
+inline bool matchesNormalizedFields(const QStringList& normalizedFields, const QString& normalizedQuery)
+{
+    if (normalizedQuery.isEmpty()) {
+        return true;
+    }
+    for (const QString& field : normalizedFields) {
+        if (matchesNormalized(field, normalizedQuery)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+inline QStringList normalizeFields(const QString& name, const QStringList& aliases)
+{
+    QStringList fields;
+    fields.reserve(aliases.size() + 1);
+    fields.append(normalize(name));
+    for (const QString& alias : aliases) {
+        fields.append(normalize(alias));
+    }
+    return fields;
+}
+
+inline bool matchesFields(const QString& name, const QStringList& aliases, const QString& query)
+{
+    return matchesNormalizedFields(normalizeFields(name, aliases), normalize(query));
+}
+
+// 一款 app 的搜尋快取單位：名稱或別名變了才重算正規化（呼叫端比對 name／aliases 後才沿用）。
+// 打字時不可對每款遊戲重做正規化，所以快取由 AppModel 持有、跨次輸入保留。
+struct CachedSearchFields {
+    QString name;
+    QStringList aliases;
+    QStringList normalizedFields;
+};
+
+inline CachedSearchFields makeCachedSearchFields(const QString& name, const QStringList& aliases)
+{
+    return CachedSearchFields{name, aliases, normalizeFields(name, aliases)};
 }
 
 inline int countMatching(const QString& tab, const QVector<Item>& items, qint64 nowSecs)
