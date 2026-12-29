@@ -17,10 +17,8 @@
 //     最後一幀，就是 XrContext 自有的最後一幀複本：decoder 因 RENDER_DEVICE_RESET 重建時 XrVideo
 //     不動，XR thread 繼續重送）。解析度改變時舊 swapchain 先退休，等 XR thread 用新一代送出
 //     xrEndFrame（frameEnded）後才銷毀，避免 layer 引用已銷毀的 swapchain。
-//   - 鎖的順序（§VR-LATCH-RELATCH，2026-10-08）：XrContext::queueMutex() 與 m_SwMutex 原本從不巢狀持有。
-//     Config::atomicPublish 開著時，影像 render thread 在 queueMutex 內 release 之後接著拿 m_SwMutex 發布
-//     （queueMutex → m_SwMutex）——這是唯一的巢狀，而且只在影像 render thread。其他執行緒不可以持著 m_SwMutex
-//     再去拿 queueMutex：XR frame thread 的 current()／peek()／frameEnded()／drainPublished() 都在 queue 鎖外呼叫。
+//   - 鎖的順序：XrContext::queueMutex() 與 m_SwMutex 從不巢狀持有；XR frame thread 的
+//     current()／peekSettled()／frameEnded()／drainPublished() 都在 queue 鎖外呼叫。
 //
 // swapchain 格式：libplacebo 的 pl_fmt 沒有 sRGB 格式，所以
 //   1. runtime 有 *_SRGB 且接受 MUTABLE_FORMAT：以對應的 UNORM 包裝，libplacebo 直接寫 sRGB 編碼值
@@ -34,7 +32,6 @@
 #include "xrsynthguard.h"  // §VR-SWAP-REUSE：SwapchainSet 裡的 SwapReuse（header-only，只用標準函式庫）
 #include "xrswapring.h"    // §VR-SYNTH-SHARED：四條共用 swapchain 的 slot／切換判斷（header-only）
 #include "xrcontext.h"
-#include "xrflight.h"      // §VR-LATCH-FLIGHT：xrflight::GpuTyp（GPU 時間的典型值；header-only）
 #include "xrlatchstats.h"  // §VR-LDIAG：xrlatch::Jitter（dev 的到達抖動注入）
 #include "xrvideostats.h"  // §VR-XRLOOP／§VR-PASS：RenderDiag（10s video 行尾那幾欄）、PassStats（header-only）
 #include "streaming/video/flatmvstore.h"  // §FLAT-SYNTH：FlatMv::FrameDecision
@@ -92,7 +89,7 @@ public:
         // §VR-SYNTH：合成中間格（只在 PCVR 半速串流時開）。swapchain 高度加倍，下半是合成影像
         bool synth = false;
         // §VR-SYNTH-AUTO（2026-12-05）：synth 只是起始值，場次中途可以用 setSynthWanted() 開關（自動半速時開、升回全速時關）。
-        // 開著時 XrVideo 自己把互斥的幾樣（atomicPublish、notifyPublish、buffer、bufferAuto）關掉，關掉時還原成這裡給的值，
+        // 開著時 XrVideo 自己把互斥的幾樣（buffer、bufferAuto）關掉，關掉時還原成這裡給的值，
         // 所以這幾欄一律填「補幀關著時」要用的值。gameMv 則是「補幀開著時」用不用外部 MV
         bool synthAuto = false;
         // §VR-GAME-MV（M-MV2）：合成那一格改用遊戲自己的動態向量與深度（host 有送時），拿不到或不可信就
@@ -106,19 +103,6 @@ public:
         bool gameMvHold = true;
         // §VR-LDIAG（dev，--vr-test-jitter）：畫每一張串流影像之前照這個字串延後（xrlatch::Jitter 的格式），空字串＝不注入
         QString testJitter;
-        // §VR-LATCH-RELATCH：xrReleaseSwapchainImage 與發布放進同一段 queue 鎖。frame thread 在 queue 鎖內看到
-        // releaseNo() 變了，就保證 peek() 拿到的已經是新的那一張。關著（預設）時照舊：先 release、放掉 queue 鎖再發布。
-        // 不可以和 synth 一起開——§VR-SYNTH 的第二次發布不在 queue 鎖內，這個保證對它不成立（建構子會把它關掉）
-        bool atomicPublish = false;
-        // §VR-LATCH-WAIT：每發布一張新影像就叫醒 waitNewerThan()（frame thread 在等這一格的影像）。要和 atomicPublish
-        // 一起開；同樣不可以和 synth 一起開（建構子會把它關掉）
-        bool notifyPublish = false;
-        // §VR-LATCH-FLIGHT：(1) 一張影像的 GPU 工作都送出去之後、發布之前，標出「有一張在途」（flightInfo()）；
-        // (2) 第一次發布（seq 會變的那一次）一律叫醒 waitNewerThan()；(3) 估 GPU 時間的典型值（gpuTypUs()）。
-        // 和上面兩個不同，synth 開著時也作用，建構子不會把它關掉：frame thread 等的是第一次發布，§VR-SYNTH 的第二次
-        // 發布不改 seq，waitNewerThan() 的條件不會被它滿足。也不需要 atomicPublish——等到的那一格 frame thread 是先看到
-        // 新的快照才往下走，而 release 一定排在發布之前。關著（預設）時這三件事都不做
-        bool flightNotify = false;
         // §VR-PASS（量測）：把 libplacebo 每個 pass 的 GPU 計時接出來，影像 render thread 每 60 秒印一行
         // [VIPLE-VR-PASS]。只給 PCVR 開（VR 的 tag 不可以出現在一般 session）
         bool passTimers = false;
@@ -164,8 +148,6 @@ public:
         VIPLE_VR_FRAME_META meta = {};
         // 2026-10-05（§VR 錯配計數）：這張影像 xrReleaseSwapchainImage 後的 release 序號
         uint64_t releaseNo = 0;
-        // §VR-LATCH-WAIT：這張影像發布的時刻（steady 時鐘，µs；和 PubRec::pubUs 是同一個值）
-        uint64_t publishedUs = 0;
         // §VR-MTP-SPLIT：這張影像解碼完成的時刻（steady µs；0＝沒有登記）。只用來拆 MTP，不影響呈現
         uint64_t decodedUs = 0;
         // §VR-RATE-CAUSE-HOST：到這張影像為止，host 累計少出了幾個顯示格（xrrate::HostCadence；32 bit 會繞回，只拿來相減）。
@@ -224,8 +206,7 @@ public:
     //（換 swapchain 的配置：補幀＝一條兩倍高的；不補＝原本的高度、照 buffer 的條數）。沒有 Config::synthAuto 也可以呼叫：
     // 開場選了「半速並補幀」、量到更新率才發現半速不成立時，Session 用它把補幀關掉
     void setSynthWanted(bool on) { m_SynthWant.store(on, std::memory_order_release); }
-    // 補幀的配置還在用，或已經要求、還沒套用（XR frame thread 每格讀）。true 的期間 frame thread 不可以用
-    // §VR-LATCH-RELATCH 與 §VR-LATCH-WAIT：補幀的配置下 atomicPublish／notifyPublish 是關的。
+    // 補幀的配置還在用，或已經要求、還沒套用（XR frame thread 每格讀）。
     // 要求是 frame thread 自己設的（setSynthWanted(true) 之後這裡馬上是 true）；關掉時要等 render thread 真的換回去才變 false
     bool synthBusy() const
     {
@@ -333,10 +314,7 @@ public:
     // XR frame thread：有可顯示的影像（至少 release 過一次）就回 true。predNs／periodNs＝這一格的預測顯示時刻與顯示週期
     //（§VR-SYNTH-TIMELINE 數格子用；只看相鄰兩格的差，什麼時鐘都可以）
     bool current(Current* out, int64_t predNs = 0, int64_t periodNs = 0);
-    // §VR-LATCH-RELATCH（XR frame thread）：current() 的無副作用版——只看目前發布的是哪一張，不算成「顯示過一次」
-    // （不動 §VR-SYNTH 的輪替，回傳的一律是真的那一半）。不可以持著 queueMutex 呼叫
-    bool peek(Current* out);
-    // §VR-SYNTH-RACE（XR frame thread）：同 peek()，但先等「發布的快照」跟上最後一次 release（補幀時 release 與發布不在
+    // §VR-SYNTH-RACE（XR frame thread）：先等「發布的快照」跟上最後一次 release（補幀時 release 與發布不在
     // 同一段鎖內，中間有幾微秒）；最多等 maxWaitUs 微秒，等不到就回當下的快照。不可以持著 queueMutex 呼叫
     // §VR-SYNTH-RING：slot ≥ 0＝看那一條 swapchain 最後發布的那一張（補幀輪流兩條時，錯配一定是 cur 那一條又 release 了；
     // 最新的一張可能在另一條）。*timedOut（可為 nullptr）＝等到期限都沒跟上（量測 guardStale 用）
@@ -344,21 +322,6 @@ public:
     // §VR-SYNTH-RACE（XR frame thread）：seq 這一張已經以「真的那一半」顯示過一次（送出前才換成它的那一格）——
     // 下一格輪到它補出來的那一半。seq 不是目前發布的那一張就不動
     void markFirstShown(uint64_t seq);
-    // §VR-LATCH-WAIT（XR frame thread）：目前發布的是哪一張、什麼時候發布的；還沒有影像回 false
-    bool latest(uint64_t* seq, uint64_t* pubUs);
-    // §VR-LATCH-WAIT（XR frame thread）：等到發布的影像不是 seq 這一張，或到了 deadlineUs（steady 時鐘，µs）。
-    // true＝有新的一張。等的時候不持鎖；呼叫時不可以持 queueMutex（影像 render thread 要它才 release 得出去）。
-    // 要 Config::notifyPublish 或 Config::flightNotify 才會被叫醒（否則只會等到逾時）。等不到的那一次多久才返回，
-    // 取決於條件變數逾時的精度：Linux 預期數十微秒；Windows 是毫秒級，所以 XrContext 在 Windows 上不用它
-    // （pcvrLatchWaitSupported）
-    bool waitNewerThan(uint64_t seq, uint64_t deadlineUs);
-    // §VR-LATCH-FLIGHT（XR frame thread）：目前發布的是哪一張（還沒有發布過＝0）、有沒有一張已經送進 GPU 還沒發布
-    // （flightSeq＝它發布之後的序號，0＝沒有）、它送出的時刻（steady 時鐘，µs；flightSeq 是 0 時沒有意義）。
-    // 沒有副作用（不算成「顯示過一次」）。要 Config::flightNotify，否則 flightSeq 恆為 0。不可以持著 queueMutex 呼叫
-    void flightInfo(uint64_t* latestSeq, uint64_t* flightSeq, uint64_t* flightSubmitUs);
-    // §VR-LATCH-FLIGHT（任何執行緒）：一張影像的 GPU 工作「送出 → 做完」的典型時間（µs），見 xrflight::GpuTyp。
-    // 只有 Config::flightNotify 開著才會更新，否則一直是起始值
-    uint32_t gpuTypUs() const { return m_GpuTypUs.load(std::memory_order_relaxed); }
     // XR frame thread：xrEndFrame 已送出引用 generation 這一代 swapchain 的 layer
     // §VR-SYNTH-RING（量測）：relNo＝送出時 runtime 會用的那一張的 release 序號（queue 鎖內讀的 releaseNoFor）、lower＝顯示的是
     // 補出的那一半；relNo＝0 不記（只給 reuseReal 用）
@@ -743,8 +706,6 @@ private:
     xrsynth::DualSwitch m_DualSwitch;  // 上一張有沒有右眼（影像 render thread）：換了就不能拿上一張的縮圖來比
     bool m_LoggedDualSynth = false;
     std::atomic<bool> m_SynthUnavailable{false};  // pl_dispatch 建不起來：這一場開不了補幀（影像 render thread）
-    bool m_BaseAtomicPublish = false;
-    bool m_BaseNotifyPublish = false;
     bool m_BaseBufferAuto = false;
     bool m_BaseGameMv = false;
     int m_BaseBuffer = 0;
@@ -836,18 +797,9 @@ private:
     uint64_t m_NextGeneration = 1;
 
     std::mutex m_SwMutex;
-    std::condition_variable m_PubCv;       // §VR-LATCH-WAIT：發布了新影像（配 m_SwMutex）
     bool m_HavePublished = false;          // 至少 release 過一次
     Current m_Published;                   // XR thread 讀的快照
     std::atomic<uint64_t> m_ReleaseNo{0};  // 2026-10-05：xrReleaseSwapchainImage 次數（在 queueMutex 內遞增）
-    // §VR-LATCH-FLIGHT：在途的標記。只有影像 render thread 寫，XR frame thread 經 flightInfo() 讀。兩個值是一對：
-    // 寫的一側先存送出的時刻、再存序號；讀的一側先讀序號、再讀時刻、再讀一次序號，兩次序號相同才算數。
-    // 這個讀法要全部的存取排得出一個先後順序，所以這兩個一律用預設的 memory order（seq_cst），不要改成 relaxed
-    std::atomic<uint64_t> m_FlightSeq{0};       // 已經送進 GPU、還沒發布的那一張發布之後的序號；0＝沒有
-    std::atomic<uint64_t> m_FlightSubmitUs{0};  // 它送出的時刻（pl_vulkan_hold_ex 返回；steady 時鐘，µs）
-    // §VR-LATCH-FLIGHT：GPU 時間（送出 → 做完）的典型值。估計器只在影像 render thread 用，結果放 atomic 給 frame thread 讀
-    xrflight::GpuTyp m_GpuTyp;
-    std::atomic<uint32_t> m_GpuTypUs{xrflight::kGpuTypInitUs};
     std::vector<SwapchainSet> m_Retired;   // 等 XR thread 送出新一代後銷毀
     // §VR-BUFFER：輪流使用的 swapchain。影像 render thread 畫第 i 張之前把 m_RingSets[i % kRing] 換進 m_Sw（持
     // m_StatsMutex，takeStatsDeferred 會讀 m_Sw 的尺寸），畫完換回去。實際輪用 buffer+2 條（ringSize()）：寫入的永遠是

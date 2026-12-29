@@ -83,10 +83,6 @@
 #define SER_VRRATEAUTO "vrrateauto"
 #define SER_VR10BIT "vr10bit"
 #define SER_VRTRACKLOCK "vrtracklock"
-#define SER_VRLATCHRELATCH "vrlatchrelatch"
-#define SER_VRLATCHABSEC "vrlatchabsec"
-#define SER_VRLATCHWAITMS "vrlatchwaitms"
-#define SER_VRLATCHFLIGHTMS "vrlatchflightms"
 #define SER_VRREPAIRRTT "vrrepairrtt"
 #define SER_VRREPAIRHOLDMS "vrrepairholdms"
 #define SER_VRSYNTH "vrsynth"
@@ -110,6 +106,10 @@
 static const char* const k_RemovedKeys[] = {
     "frucQuality",
     "vrtrackrelock",
+    "vrlatchrelatch",
+    "vrlatchabsec",
+    "vrlatchwaitms",
+    "vrlatchflightms",
     "vkfrucEnableNvOf",
     SER_VKFRUCPASSIVE,
     "vkfrucEdgeMvThreshold",
@@ -313,18 +313,6 @@ void StreamingPreferences::reload()
     vrRateAuto = settings.value(SER_VRRATEAUTO, true).toBool();
     vr10Bit = settings.value(SER_VR10BIT, false).toBool();
     vrTrackLock = settings.value(SER_VRTRACKLOCK, true).toBool();
-    vrLatchRelatch = settings.value(SER_VRLATCHRELATCH, false).toBool();
-    {
-        // 0＝不切換；其他值要在 20～600 秒內（視窗是 10 s 一個，太短比不出東西），超出範圍當成 0
-        const int ab = settings.value(SER_VRLATCHABSEC, 0).toInt();
-        vrLatchAbSec = (ab >= 20 && ab <= 600) ? ab : 0;
-    }
-    vrLatchWaitMs = qBound(0.0, settings.value(SER_VRLATCHWAITMS, 0.0).toDouble(), 1.0);
-    {
-        // §VR-LATCH-FLIGHT：0～1.0 ms。超出範圍（或不是數字）當成 0＝關，不夾到上限——手動設錯值時寧可不作用
-        const double flight = settings.value(SER_VRLATCHFLIGHTMS, 0.0).toDouble();
-        vrLatchFlightMs = (flight >= 0.0 && flight <= 1.0) ? flight : 0.0;
-    }
     vrRepairRtt = settings.value(SER_VRREPAIRRTT, true).toBool();
     {
         // 0＝自動；其他值要在 8～100 ms 內，超出範圍當成 0
@@ -691,10 +679,6 @@ QVariantMap StreamingPreferences::settingsMap() const
     kv.insert(SER_VRRATEAUTO, vrRateAuto);
     kv.insert(SER_VR10BIT, vr10Bit);
     kv.insert(SER_VRTRACKLOCK, vrTrackLock);
-    kv.insert(SER_VRLATCHRELATCH, vrLatchRelatch);
-    kv.insert(SER_VRLATCHABSEC, vrLatchAbSec);
-    kv.insert(SER_VRLATCHWAITMS, vrLatchWaitMs);
-    kv.insert(SER_VRLATCHFLIGHTMS, vrLatchFlightMs);
     kv.insert(SER_VRREPAIRRTT, vrRepairRtt);
     kv.insert(SER_VRREPAIRHOLDMS, vrRepairHoldMs);
     kv.insert(SER_VRSYNTH, vrSynth);

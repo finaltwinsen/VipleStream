@@ -22,8 +22,6 @@
 #include "streaming/xr/xrphase.h"       // §VR-XRLOOP：相位換算（同上，--selftest-latch 接著跑它的案例）
 #include "streaming/xr/xrvideostats.h"  // §VR-XRLOOP／§VR-PASS：10s video 行尾與 pass 計時的組字串（同上）
 #include "streaming/xr/xrasynclog.h"    // §VR-LOGASYNC：10 s 行交給另一條執行緒印（同上）
-#include "streaming/xr/xrflight.h"      // §VR-LATCH-FLIGHT：等不等在途的幀（同上）
-#include "streaming/xr/xrguard.h"       // §VR-LATCH-FLIGHT：runtime 防護的狀態機（同上）
 #include "streaming/player/playerformat.h"  // §VR-PLAYER：影片的畫面格式（同上）
 #include "streaming/player/playersync.h"    // §VR-PLAYER：影片幀的顯示格（同上）
 #include "streaming/xr/xrruntimejson.h"
@@ -415,8 +413,6 @@ int runXrProbe(const XrProbeOptions& options)
         int failures = xrlatch::selfTest(report);
         failures += xrphase::selfTest(report);
         failures += xrvideostats::selfTest(report);
-        failures += xrflight::selfTest(report);
-        failures += xrguard::selfTest(report);
         failures += xrlog::selfTest(report);
         failures += playerfmt::selfTest(report);   // §VR-PLAYER
         failures += playersync::selfTest(report);

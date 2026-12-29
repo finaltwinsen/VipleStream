@@ -6198,12 +6198,6 @@ bool Session::createXrContext(bool isRebuild, QString* error)
     }
     xo.pcvrTrackLock = m_XrPcvr && m_Preferences->vrTrackLock;  // §VR-TRACK-LOCK
     xo.pcvrLatchDelayUs = m_XrPcvr ? static_cast<uint32_t>(m_Preferences->vrLatchDelayMs * 1000.0) : 0u;  // §VR-LATE-LATCH
-    xo.pcvrLatchRelatch = m_XrPcvr && m_Preferences->effectiveLatchRelatch();  // §VR-LATCH-RELATCH（--vr-latch-relatch 優先）
-    xo.pcvrLatchAbSec = m_XrPcvr ? m_Preferences->effectiveLatchAbSec() : 0;   // §VR-LATCH A/B（--vr-latch-ab 優先）
-    // §VR-LATCH-WAIT（--vr-latch-wait 優先）。串流是不是半速要等量到更新率才知道，見 setupXrPcvr() 的 setPcvrStreamDiv
-    xo.pcvrLatchWaitUs = m_XrPcvr ? static_cast<uint32_t>(std::lround(std::clamp(m_Preferences->effectiveLatchWaitMs(), 0.0, 1.0) * 1000.0)) : 0u;
-    // §VR-LATCH-FLIGHT（--vr-latch-flight 優先）。設了它上面的等待就不作用（XrContext::pcvrLatchWaitEffUs）
-    xo.pcvrLatchFlightUs = m_XrPcvr ? static_cast<uint32_t>(std::lround(std::clamp(m_Preferences->effectiveLatchFlightMs(), 0.0, 1.0) * 1000.0)) : 0u;
     xo.pcvrOverscanDeg = m_XrPcvr ? static_cast<float>(m_Preferences->vrOverscanDeg) : 0.0f;  // dev：--vr-overscan
     xo.dumpFramePath = isRebuild ? QString() : m_Preferences->xrDumpFramePath;  // dev：--xr-dump-frame
     xo.testStallMs = isRebuild ? 0 : m_Preferences->xrTestStallMs;             // dev：--xr-test-stall-ms
@@ -6230,19 +6224,10 @@ bool Session::createXrContext(bool isRebuild, QString* error)
         // §VR-LDIAG：這一場 client 端和 latch 有關的設定值。事後看 log 要對得上是哪一組（延後挑影像幾毫秒只看
         // predictAhead 是猜不準的）。halfRate 是設定值，實際有沒有減半看 [VIPLE-VR-SESSION] half-rate 那一行
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VR-LDIAG] client cfg: latchDelay=%.1f ms trackLock=%d halfRate=%d synth=%d fovea=%d overscan=%.1f jitter=%s"
-                    " latchRelatch=%d latchWait=%.2f ms abSec=%d flight=%.2f ms",
+                    "[VIPLE-VR-LDIAG] client cfg: latchDelay=%.1f ms trackLock=%d halfRate=%d synth=%d fovea=%d overscan=%.1f jitter=%s",
                     xo.pcvrLatchDelayUs / 1000.0, xo.pcvrTrackLock ? 1 : 0, m_Preferences->vrHalfRate ? 1 : 0, xo.pcvrSynth ? 1 : 0,
                     m_Preferences->vrFoveation, static_cast<double>(xo.pcvrOverscanDeg),
-                    xo.testJitter.isEmpty() ? "off" : qUtf8Printable(xo.testJitter),
-                    // 補幀開著時 relatch 與等待都不作用：印實際會用的值（等待另外受「延後＋等待 ≤ 6 ms」限制，
-                    // 而且 Windows 上不作用，見 XrContext::pcvrLatchWaitSupported；生效的上限在 10 s 行的 wait=）。
-                    // 設了 §VR-LATCH-FLIGHT 時等待也不作用，同樣印 0
-                    xo.pcvrLatchRelatch && !xo.pcvrSynth ? 1 : 0,
-                    (xo.pcvrSynth || xo.pcvrLatchFlightUs > 0) ? 0.0 : xo.pcvrLatchWaitUs / 1000.0, xo.pcvrLatchAbSec,
-                    // §VR-LATCH-FLIGHT：行尾新增，印的是設定值（補幀開著也作用）。平台、延後量、更新率造成的不作用由
-                    // XrContext 另外印一行 `latch flight … ignored`；實際的上限在 10 s 行的 flight=
-                    xo.pcvrLatchFlightUs / 1000.0);
+                    xo.testJitter.isEmpty() ? "off" : qUtf8Printable(xo.testJitter));
     }
     // X5（dev）：--xr-test-fail。首次：bringup＝直接失敗；loss／loss3／exit＝15 s 後模擬。
     // 重建：loss3＝每次都失敗（驗 3 次後退回平面）；loss＝重建成功且不再注入。
@@ -7338,7 +7323,7 @@ bool Session::setupXrPcvr()
         // vrDispHz：host 的姿態預測要知道頭盔實際的顯示更新率（vrHz 這時是串流的）。沒減半時維持 0＝不帶：
         // m_VrLaunch 每次 decideVrRequest() 都重新建構，不會留著上一次的值
         m_VrLaunch.displayHz = hz;
-        m_XrContext->setPcvrStreamDiv(2);  // §VR-LATCH-WAIT：串流一幀佔兩個顯示格（沒有新影像的那一格不等）
+        m_XrContext->setPcvrStreamDiv(2);  // 串流一幀佔兩個顯示格
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-SESSION] half-rate: display %d Hz, stream %d Hz", hz, hz / 2);
     }
     else {

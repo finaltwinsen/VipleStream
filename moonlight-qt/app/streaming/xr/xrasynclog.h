@@ -8,7 +8,7 @@
 // 2026-10-18 頭盔細分：改成非同步之後剩下的大頭是排序與組字串（10s video 約 200～250 µs、POSEERR 約 220～280 µs），
 // 所以另有 postTask：frame thread 只把這個視窗的資料整包交出來，字串到了這條執行緒才算。
 //
-// header-only，只用標準函式庫（不依賴 Qt／OpenXR／SDL），做法同 xrguard.h：`xr-probe --selftest-latch` 會接著跑這裡的 selfTest()。
+// header-only，只用標準函式庫（不依賴 Qt／OpenXR／SDL），做法同 xrphase.h：`xr-probe --selftest-latch` 會接著跑這裡的 selfTest()。
 //
 // 執行緒：post／postf 可以從任何執行緒呼叫；stop() 印完佇列裡剩下的、收掉執行緒才返回（XrContext::shutdown 在 frame thread
 // 結束之後呼叫），之後再 post 會重新起一條（同一個 XrContext 可以再開一場）；stop() 進行中的 post 直接在呼叫端印（不丟）。

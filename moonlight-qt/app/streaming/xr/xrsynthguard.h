@@ -61,7 +61,7 @@ namespace xrsynth {
             return f;  // 情況 C，或新的快照還沒換上來（這一格照舊，計入 mismatch）
         }
         if (insetsOn && !newHasInset) {
-            // 圖層裡已經有注視點的 quad，新的那一張卻沒有那兩塊：quad 會貼到不存在的區域，不換（同 §VR-LATCH-RELATCH 的規則）
+            // 圖層裡已經有注視點的 quad，新的那一張卻沒有那兩塊：quad 會貼到不存在的區域，不換
             return f;
         }
         // 情況 B

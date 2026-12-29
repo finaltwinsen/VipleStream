@@ -10,7 +10,7 @@
 // 「半寬／全寬」並排不在這裡判斷：呈現時看整張的長寬比（左右並排的整張比 2.5:1 還寬＝全寬，每一眼用半張的比例；
 // 否則＝半寬，每一眼還原成整張的比例），見 eyeAspect()。
 //
-// header-only，只用標準函式庫（不依賴 Qt／FFmpeg／OpenXR），做法同 xrflight.h：`xr-probe --selftest-latch` 會接著跑這裡的
+// header-only，只用標準函式庫（不依賴 Qt／FFmpeg／OpenXR），做法同 xrphase.h：`xr-probe --selftest-latch` 會接著跑這裡的
 // selfTest()。
 
 #pragma once
