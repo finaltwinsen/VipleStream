@@ -1,6 +1,6 @@
 /**
  * @file src/vr/steam_appinfo.cpp
- * @brief Steam 二進位 appcache/appinfo.vdf（v28／v29）純邏輯解析與 VR 啟動項選取。
+ * @brief Steam 二進位 appcache/appinfo.vdf（v28／v29）與 v30 分片純邏輯解析：VR 啟動項選取與多語言名稱（§LOCNAMES）。
  */
 #include "steam_appinfo.h"
 
@@ -9,6 +9,7 @@
 #include <cctype>
 #include <climits>
 #include <cstring>
+#include <unordered_set>
 
 namespace vr::steam_appinfo {
   namespace {
@@ -117,6 +118,8 @@ namespace vr::steam_appinfo {
     enum class vdf_stage_e {
       root,
       appinfo,
+      common,
+      name_localized,
       config,
       launch,
       launch_item,
@@ -136,6 +139,8 @@ namespace vr::steam_appinfo {
       uint32_t nodes = 0;
       const std::vector<std::string_view> *strings = nullptr;
       std::vector<ordered_launch_t> items;
+      bool want_localized = false;                     ///< §LOCNAMES：要不要收 name_localized
+      std::vector<localized_name_t> localized;         ///< name_localized 的條目（照檔案順序；上限見 kMaxLocalizedPerApp）
     };
 
     bool read_vdf_key(walk_ctx_t &ctx, std::string_view &key) {
@@ -178,6 +183,10 @@ namespace vr::steam_appinfo {
             launch_entry_t *next_item = cur_item;
             if (stage == vdf_stage_e::root && iequals(key, "appinfo")) {
               next_stage = vdf_stage_e::appinfo;
+            } else if (stage == vdf_stage_e::appinfo && iequals(key, "common")) {
+              next_stage = vdf_stage_e::common;
+            } else if (stage == vdf_stage_e::common && iequals(key, "name_localized")) {
+              next_stage = vdf_stage_e::name_localized;
             } else if (stage == vdf_stage_e::appinfo && iequals(key, "config")) {
               next_stage = vdf_stage_e::config;
             } else if (stage == vdf_stage_e::config && iequals(key, "launch")) {
@@ -200,6 +209,13 @@ namespace vr::steam_appinfo {
             std::string_view val;
             if (!read_cstr_view(ctx.vdf, ctx.pos, kMaxValBytes, val)) {
               return false;
+            }
+            if (stage == vdf_stage_e::name_localized && ctx.want_localized) {
+              // §LOCNAMES：key 是 lang、value 是名稱。條目數有上限，超過整筆回失敗（不收一半）。
+              if (ctx.localized.size() >= kMaxLocalizedPerApp) {
+                return false;
+              }
+              ctx.localized.push_back({std::string(key), std::string(val)});
             }
             if (cur_item != nullptr) {
               if (stage == vdf_stage_e::launch_item) {
@@ -297,11 +313,18 @@ namespace vr::steam_appinfo {
       return true;
     }
 
-    /// 走一筆 app 的二進位 VDF，取出 config/launch（v28／v29／v30 共用）
-    bool collect_launches(std::string_view vdf, const std::vector<std::string_view> *strings, parse_result_t &res) {
+    /// 一筆 app 走訪的累積結果（launch 與 localized 都收，呼叫端取需要的）
+    struct collected_app_t {
+      std::vector<launch_entry_t> launches;
+      std::vector<localized_name_t> localized;
+    };
+
+    /// 走一筆 app 的二進位 VDF（v28／v29／v30 共用）；want_localized 為真時一起收 common/name_localized
+    bool collect_app(std::string_view vdf, const std::vector<std::string_view> *strings, bool want_localized, collected_app_t &out) {
       walk_ctx_t ctx;
       ctx.vdf = vdf;
       ctx.strings = strings;
+      ctx.want_localized = want_localized;
       if (!walk_map(ctx, 0, vdf_stage_e::root, nullptr)) {
         return false;
       }
@@ -311,17 +334,22 @@ namespace vr::steam_appinfo {
         }
         return a.seq < b.seq;
       });
-      res.ok = true;
-      res.found = true;
-      res.launches.reserve(ctx.items.size());
+      out.launches.reserve(ctx.items.size());
       for (auto &it : ctx.items) {
-        res.launches.push_back(std::move(it.entry));
+        out.launches.push_back(std::move(it.entry));
       }
+      out.localized = std::move(ctx.localized);
       return true;
     }
 
-    parse_result_t parse_v30_shard(std::string_view bytes, uint32_t target_appid) {
-      parse_result_t res;
+    struct multi_result_t {
+      bool ok = false;
+      std::map<uint32_t, collected_app_t> apps;  ///< appid -> 走訪結果（鍵＝在這份檔案裡找到的 appid）
+    };
+
+    /// v30 一個分片裡找 targets 裡的 appid（鍵是分片字串表索引，跟 v29 同一格式）
+    multi_result_t parse_v30_shard_multi(std::string_view bytes, const std::unordered_set<uint32_t> &targets) {
+      multi_result_t res;
       if (bytes.size() < kV30HeaderBytes) {
         return res;
       }
@@ -343,122 +371,183 @@ namespace vr::steam_appinfo {
       }
       const size_t str_off = kV30HeaderBytes + index_bytes;
       const size_t data_off = str_off + str_bytes;
-      if (target_appid == 0) {
+      if (targets.empty()) {
         res.ok = true;
         return res;
       }
+      std::vector<std::string_view> strings;
+      bool strings_ready = false;  // 字串表只在真的找到要的 appid 時才解析（跟舊版單一 appid 同一行為）
       for (uint32_t k = 0; k < n; ++k) {
         const size_t e = kV30HeaderBytes + static_cast<size_t>(k) * kV30IndexEntryBytes;
         uint32_t appid = 0, off = 0, size = 0;
         if (!read_u32(bytes, e, appid) || !read_u32(bytes, e + 4, off) || !read_u32(bytes, e + 8, size)) {
-          return res;
+          return {};
         }
-        if (appid != target_appid) {
-          continue;
+        if (targets.count(appid) == 0 || res.apps.count(appid) != 0) {
+          continue;  // 不在要找的清單、或同 appid 重複出現（只取第一筆）
         }
         if (off > data_bytes || size > data_bytes - off || size <= kV30DataPrefixBytes) {
-          return res;
+          return {};
         }
-        std::vector<std::string_view> strings;
-        if (!parse_string_table_v30(bytes, str_off, str_bytes, n_strings, strings)) {
-          return res;
+        if (!strings_ready) {
+          if (!parse_string_table_v30(bytes, str_off, str_bytes, n_strings, strings)) {
+            return {};
+          }
+          strings_ready = true;
         }
         const std::string_view vdf = bytes.substr(data_off + off + kV30DataPrefixBytes, size - kV30DataPrefixBytes);
-        if (!collect_launches(vdf, &strings, res)) {
-          res = {};
+        collected_app_t coll;
+        if (!collect_app(vdf, &strings, true, coll)) {
+          return {};
         }
+        res.apps.emplace(appid, std::move(coll));
+        if (res.apps.size() >= targets.size()) {
+          break;  // 都找到了，後面的索引不用再看
+        }
+      }
+      res.ok = true;  // 格式正常（沒找到的 appid 不在 apps 裡）
+      return res;
+    }
+
+    /// v28／v29 單檔或一個 v30 分片裡找 targets 裡的 appid（單一與多個 appid 共用這一條路）
+    multi_result_t parse_appinfo_multi(std::string_view bytes, const std::unordered_set<uint32_t> &targets) {
+      multi_result_t res;
+      if (bytes.size() > kMaxAppinfoBytes || bytes.size() < 8) {
         return res;
       }
-      res.ok = true;  // 格式正常、這一片沒有這個 appid
+      {
+        uint32_t m = 0;
+        if (read_u32(bytes, 0, m) && m == kMagicV30) {
+          return parse_v30_shard_multi(bytes, targets);
+        }
+      }
+      uint32_t magic = 0;
+      uint32_t universe = 0;
+      if (!read_u32(bytes, 0, magic) || !read_u32(bytes, 4, universe)) {
+        return res;
+      }
+      (void) universe;
+      if (magic != kMagicV28 && magic != kMagicV29) {
+        return res;
+      }
+      const bool is_v29 = (magic == kMagicV29);
+
+      size_t pos = 8;
+      size_t entries_end = bytes.size();
+      size_t str_off = 0;
+      if (is_v29) {
+        uint64_t raw_off = 0;
+        if (!read_u64(bytes, 8, raw_off)) {
+          return res;
+        }
+        if (raw_off < 16 || raw_off >= bytes.size()) {
+          return res;
+        }
+        str_off = static_cast<size_t>(raw_off);
+        if (bytes.size() - str_off < 4) {
+          return res;
+        }
+        pos = 16;
+        entries_end = str_off;
+      }
+
+      if (targets.empty()) {
+        res.ok = true;
+        return res;
+      }
+
+      std::vector<std::string_view> strings;
+      bool strings_ready = false;  // 字串表只在真的找到要的 appid 時才解析（跟舊版單一 appid 同一行為）
+      for (uint32_t iter = 0; iter < kMaxAppEntries && pos < entries_end; ++iter) {
+        uint32_t appid = 0;
+        if (!read_u32(std::string_view(bytes.data(), entries_end), pos, appid)) {
+          return res;
+        }
+        pos += 4;
+        if (appid == 0) {
+          res.ok = true;
+          return res;
+        }
+        uint32_t size = 0;
+        if (!read_u32(std::string_view(bytes.data(), entries_end), pos, size)) {
+          return res;
+        }
+        pos += 4;
+        if (static_cast<size_t>(size) > entries_end - pos) {
+          return res;
+        }
+        const size_t entry_end = pos + static_cast<size_t>(size);
+        if (targets.count(appid) != 0 && res.apps.count(appid) == 0) {
+          if (size < kAppEntryHeaderBytes) {
+            return res;
+          }
+          if (!strings_ready) {
+            if (is_v29 && !parse_string_table(bytes, str_off, strings)) {
+              return res;
+            }
+            strings_ready = true;
+          }
+          collected_app_t coll;
+          if (!collect_app(bytes.substr(pos + kAppEntryHeaderBytes, static_cast<size_t>(size) - kAppEntryHeaderBytes),
+                           is_v29 ? &strings : nullptr, true, coll)) {
+            return {};
+          }
+          res.apps.emplace(appid, std::move(coll));
+          if (res.apps.size() >= targets.size()) {
+            res.ok = true;
+            return res;  // 都找到了，後面的筆目錄不用再看
+          }
+        }
+        pos = entry_end;
+      }
+
+      if (pos == entries_end) {
+        res.ok = true;
+      }
       return res;
     }
 
   }  // namespace
 
   parse_result_t parse_app_launches(std::string_view bytes, uint32_t target_appid) {
+    std::unordered_set<uint32_t> targets;
+    if (target_appid != 0) {
+      targets.insert(target_appid);
+    }
+    auto multi = parse_appinfo_multi(bytes, targets);
     parse_result_t res;
-    if (bytes.size() > kMaxAppinfoBytes || bytes.size() < 8) {
+    if (!multi.ok) {
       return res;
     }
-    {
-      uint32_t m = 0;
-      if (read_u32(bytes, 0, m) && m == kMagicV30) {
-        return parse_v30_shard(bytes, target_appid);
-      }
-    }
-    uint32_t magic = 0;
-    uint32_t universe = 0;
-    if (!read_u32(bytes, 0, magic) || !read_u32(bytes, 4, universe)) {
+    res.ok = true;
+    const auto it = multi.apps.find(target_appid);
+    if (it == multi.apps.end()) {
       return res;
     }
-    (void) universe;
-    if (magic != kMagicV28 && magic != kMagicV29) {
+    res.found = true;
+    res.launches = std::move(it->second.launches);
+    return res;
+  }
+
+  localized_result_t parse_localized_names(std::string_view bytes, const std::vector<uint32_t> &appids) {
+    localized_result_t res;
+    if (appids.size() > kMaxLocalizedAppIds) {
       return res;
     }
-    const bool is_v29 = (magic == kMagicV29);
-
-    size_t pos = 8;
-    size_t entries_end = bytes.size();
-    size_t str_off = 0;
-    if (is_v29) {
-      uint64_t raw_off = 0;
-      if (!read_u64(bytes, 8, raw_off)) {
-        return res;
+    std::unordered_set<uint32_t> targets;
+    targets.reserve(appids.size() * 2);
+    for (const uint32_t id : appids) {
+      if (id != 0) {
+        targets.insert(id);
       }
-      if (raw_off < 16 || raw_off >= bytes.size()) {
-        return res;
-      }
-      str_off = static_cast<size_t>(raw_off);
-      if (bytes.size() - str_off < 4) {
-        return res;
-      }
-      pos = 16;
-      entries_end = str_off;
     }
-
-    if (target_appid == 0) {
-      res.ok = true;
+    auto multi = parse_appinfo_multi(bytes, targets);
+    if (!multi.ok) {
       return res;
     }
-
-    for (uint32_t iter = 0; iter < kMaxAppEntries && pos < entries_end; ++iter) {
-      uint32_t appid = 0;
-      if (!read_u32(std::string_view(bytes.data(), entries_end), pos, appid)) {
-        return res;
-      }
-      pos += 4;
-      if (appid == 0) {
-        res.ok = true;
-        return res;
-      }
-      uint32_t size = 0;
-      if (!read_u32(std::string_view(bytes.data(), entries_end), pos, size)) {
-        return res;
-      }
-      pos += 4;
-      if (static_cast<size_t>(size) > entries_end - pos) {
-        return res;
-      }
-      const size_t entry_end = pos + static_cast<size_t>(size);
-      if (appid == target_appid) {
-        if (size < kAppEntryHeaderBytes) {
-          return res;
-        }
-        std::vector<std::string_view> strings;
-        if (is_v29 && !parse_string_table(bytes, str_off, strings)) {
-          return res;
-        }
-        if (!collect_launches(bytes.substr(pos + kAppEntryHeaderBytes, static_cast<size_t>(size) - kAppEntryHeaderBytes),
-                              is_v29 ? &strings : nullptr, res)) {
-          return parse_result_t {};
-        }
-        return res;
-      }
-      pos = entry_end;
-    }
-
-    if (pos == entries_end) {
-      res.ok = true;
+    res.ok = true;
+    for (auto &[appid, coll] : multi.apps) {
+      res.names.emplace(appid, std::move(coll.localized));
     }
     return res;
   }

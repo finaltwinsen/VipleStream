@@ -1,7 +1,7 @@
 /**
  * @file src/vr/steam_appinfo.h
- * @brief Steam 二進位 appcache/appinfo.vdf（v28／v29）與分片的 appcache/appinfo/appinfo_XX.vdf（v30）純邏輯解析器：只讀取指定 appid 的
- *        config/launch 項目並挑選最合適的 VR／OpenXR 執行檔，供 Windows 自動遊戲探測使用。
+ * @brief Steam 二進位 appcache/appinfo.vdf（v28／v29）與分片的 appcache/appinfo/appinfo_XX.vdf（v30）純邏輯解析器：讀取指定 appid 的
+ *        config/launch 項目並挑選最合適的 VR／OpenXR 執行檔；另一次解析多個 appid 的 common/name_localized（各語言名稱，§LOCNAMES）。
  *
  * 安全性原則（外部不可信檔案）：
  *   - 限制檔案總大小（kMaxAppinfoBytes = 128 MiB），拒絕超限輸入
@@ -14,9 +14,13 @@
 // standard includes
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <string>
 #include <string_view>
 #include <vector>
+
+// local includes
+#include "src/locnames_policy.h"  // §LOCNAMES：localized_name_t 共用同一型別（lang＋name）
 
 namespace vr::steam_appinfo {
 
@@ -50,6 +54,26 @@ namespace vr::steam_appinfo {
 
   /// 解析 appinfo.vdf（v28／v29）或一個 v30 分片的二進位內容，僅提取 target_appid 的 config/launch 各項。
   parse_result_t parse_app_launches(std::string_view bytes, uint32_t target_appid);
+
+  /// §LOCNAMES：common/name_localized 的一筆（lang → 名稱），型別跟 locnames_policy::alias_t 同一個
+  using localized_name_t = locnames_policy::alias_t;
+
+  inline constexpr size_t kMaxLocalizedPerApp = 256;     ///< 同一款 name_localized 的條目上限（超出回失敗，不收截斷的資料）
+  inline constexpr size_t kMaxLocalizedAppIds = 100000;  ///< 一次要求的 appid 數上限
+
+  struct localized_result_t {
+    bool ok = false;  ///< false＝格式錯誤、截斷或越界（跟 parse_result_t 同一原則）；names 的鍵＝在這份檔案裡找到的 appid（有沒有別名都列）
+    std::map<uint32_t, std::vector<localized_name_t>> names;
+  };
+
+  /**
+   * 一次解析多個 appid 的 common/name_localized（v28／v29 單檔或一個 v30 分片）。
+   * 只走訪被要求的 appid（其他 appid 只跳過、不解析內容）；同一個 appid 在檔案裡重複出現只取第一筆。
+   * appids 裡的 0 忽略、重複的只算一個；超過 kMaxLocalizedAppIds 個回失敗。
+   * 檔案裡沒找到的 appid 不在 names 裡。找到但沒有 name_localized 的 appid 在 names 裡是空清單。
+   * 順序：names 照 appid 遞增（std::map）；同一款的別名照檔案裡的順序（輸出前的排序在 locnames_policy）。
+   */
+  localized_result_t parse_localized_names(std::string_view bytes, const std::vector<uint32_t> &appids);
 
   /// 依規則從 launches 選取執行檔：
   ///   - oslist 為空或包含 "windows"
