@@ -106,7 +106,7 @@ int lcEnumNetInterfaces(PLC_NET_INTERFACE out, int maxCount) {
     // FirstPrefix 清單。Windows client 的 log 實際印過 `§MP-ONLINK: if … /24`（前綴非 0，§MP-ONLINK 有生效）
     ret = GetAdaptersAddresses(
         AF_UNSPEC,
-        GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER,
+        GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER | GAA_FLAG_INCLUDE_GATEWAYS,
         NULL, adapterList, &bufLen);
 
     if (ret == ERROR_BUFFER_OVERFLOW) {
@@ -115,7 +115,7 @@ int lcEnumNetInterfaces(PLC_NET_INTERFACE out, int maxCount) {
         if (!adapterList) return -1;
         ret = GetAdaptersAddresses(
             AF_UNSPEC,
-            GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER,
+            GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER | GAA_FLAG_INCLUDE_GATEWAYS,
             NULL, adapterList, &bufLen);
     }
 
@@ -132,6 +132,10 @@ int lcEnumNetInterfaces(PLC_NET_INTERFACE out, int maxCount) {
             continue;
 
         ifType = classifyWindowsAdapter(adapter->IfType, adapter->Description);
+        // Hyper-V 外部交換器：實體網卡的位址搬到 vEthernet 上，它有預設閘道，就是這台真正對外的網路。
+        // 純本機的（WSL、Default Switch、內部交換器）沒有閘道，照舊當虛擬網卡略過。
+        if (ifType == LC_NETIF_TYPE_VIRTUAL && adapter->FirstGatewayAddress != NULL)
+            ifType = LC_NETIF_TYPE_ETHERNET;
         if (ifType == LC_NETIF_TYPE_LOOPBACK)
             continue;
 

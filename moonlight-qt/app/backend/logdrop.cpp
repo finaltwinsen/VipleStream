@@ -88,7 +88,7 @@ const char kEndpoint[] = "https://script.google.com/macros/s/AKfycbzaTG_jii7H848
 const char kAlphabet[] = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 constexpr int kInstallIdLength = 8;
 constexpr qint64 kTriggerGapMs = 10LL * 60LL * 1000LL;
-constexpr int kDailyLimit = 8;
+constexpr int kDailyLimit = 16;  // 收件端每個安裝每天收 20 份，留幾份給手動上傳
 constexpr qint64 kLogTailBytes = 4LL * 1024LL * 1024LL;
 // §LOGDROP-1127：串流結束只送最後 512 KB（crash 與手動上傳維持 4 MB）。
 constexpr qint64 kSessionEndTailBytes = 512LL * 1024LL;
@@ -514,6 +514,40 @@ QString readTail(const QString& path, bool previous, qint64 maxBytes)
         }
     }
     return text;
+}
+
+bool logHasStream(const QString& path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        return false;
+    }
+    while (!file.atEnd()) {
+        if (file.readLine(4096).contains("[VIPLE-STREAM-ID] start")) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// 手動上傳用：這次打開還沒串流過時，人想回報的多半是上一場。找一天內、最近一份有串流的 log；沒有就回空字串。
+QString latestStreamLogPath(const QString& current)
+{
+    const QFileInfoList files = QDir(Path::getLogDir()).entryInfoList(
+            QStringList(QStringLiteral("VipleStream-*.log")), QDir::Files | QDir::NoSymLinks);
+    const QDateTime oldest = QDateTime::currentDateTime().addDays(-1);
+    QString best;
+    QDateTime bestTime = oldest;
+    for (const QFileInfo& info : files) {
+        if (info.absoluteFilePath() == QFileInfo(current).absoluteFilePath() || info.lastModified() <= bestTime) {
+            continue;
+        }
+        if (logHasStream(info.absoluteFilePath())) {
+            best = info.absoluteFilePath();
+            bestTime = info.lastModified();
+        }
+    }
+    return best;
 }
 
 QString readHead(const QString& path, qint64 maxBytes)
@@ -1452,7 +1486,17 @@ public:
         const qint64 tailBytes = (m_Trigger == QLatin1String("session-end")
                                   || m_Trigger == QLatin1String(LogDropExitMark::kKilledInBackgroundTrigger))
                 ? kSessionEndTailBytes : kLogTailBytes;
-        const QString text = readTail(path, m_Previous, tailBytes);
+        QString text;
+        const QString streamLog = m_Manual && !logHasStream(path) ? latestStreamLogPath(path) : QString();
+        if (!streamLog.isEmpty()) {
+            // 這次還沒串流過：上一場的 log 放前面，這次的接在後面，合計不超過 4 MB
+            text = readTail(streamLog, true, kLogTailBytes - kSessionEndTailBytes)
+                    + QStringLiteral("\n# ---- current run ----\n")
+                    + readTail(path, false, kSessionEndTailBytes);
+        }
+        else {
+            text = readTail(path, m_Previous, tailBytes);
+        }
         const bool crash = m_Trigger == QLatin1String("crash");
         QString crashHash;
         if (crash && m_Previous) {
@@ -1465,7 +1509,7 @@ public:
             }
         }
         QString prefix;
-        const QString head = readHead(path, kSummaryHeadBytes);
+        const QString head = readHead(streamLog.isEmpty() ? path : streamLog, kSummaryHeadBytes);
         const QString summary = QString::fromStdString(
                 LogSummary::summarize(head.toStdString(), text.toStdString(), m_Trigger == QLatin1String("session-end")));
         if (!summary.isEmpty()) {

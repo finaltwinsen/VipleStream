@@ -66,7 +66,7 @@ public final class LogDrop {
     private static final String ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
     private static final int INSTALL_ID_LENGTH = 8;
     private static final long TRIGGER_GAP_MS = 10L * 60L * 1000L;
-    private static final int DAILY_LIMIT = 8;
+    private static final int DAILY_LIMIT = 16;
     private static final int LOGCAT_LIMIT = 4 * 1024 * 1024;
     // §LOGDROP-1127：串流結束只送最後 512 KB（crash 與手動上傳維持 4 MB）。
     private static final int SESSION_END_LOGCAT_LIMIT = 512 * 1024;

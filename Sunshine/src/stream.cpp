@@ -7820,7 +7820,8 @@ namespace stream {
       }
       if (replay != ::ctrl_replay::verdict_e::fresh) {
         if (replayDrop.log) {
-          BOOST_LOG(warning) << "[VIPLE-CTRL-REPLAY] dropped "sv << replayDrop.count
+          // §Q-DUP-INPUT 開著時每筆輸入本來就會到兩三次，擋掉副本是正常的，不當警告
+          BOOST_LOG((session->config.quicDupInput ? info : warning)) << "[VIPLE-CTRL-REPLAY] dropped "sv << replayDrop.count
                              << " control packet(s) since the last line: "sv << ::ctrl_replay::name(replay)
                              << " seq="sv << seq << " newest="sv << replayNewest
                              << " via="sv << (t_ctrl_via_quic ? "quic"sv : "enet"sv)
