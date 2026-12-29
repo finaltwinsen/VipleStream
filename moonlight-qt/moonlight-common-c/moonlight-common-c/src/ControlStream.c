@@ -10,6 +10,7 @@ void LiSetVrFeedbackClockOffsetUs(int64_t offsetUs) {
 #include "StreamGuards.h"
 #include "ControlReplayWindow.h"  // §REVIEW-1214 U007#3'
 #include "AudioHeartbeat.h"       // §LOGFIX-1215 LD-038／LD-007
+#include "ViewPhase.h"            // §VIEW-PHASE
 
 // §CTRL-ALIVE-VIDEO：最近一次收到影像封包的時刻（VideoStream.c；0＝這一場還沒收過）
 uint32_t videoStreamLastRxMs(void);
@@ -956,6 +957,24 @@ void LiRequestFpsChange(int newFps) {
     }
 
     Limelog("FPS change request sent: %d fps\n", newFps);
+}
+
+// §VIEW-PHASE：把 pacer 等垂直同步的等待彙總（p05／p50，約每秒一則）送給主機。
+// 沒協商到（StreamConfig.viewPhase＝0，舊 host 或這一場沒談成）直接回 -1 不送任何東西；
+// 串流結束中／還沒開始也回 -1。送不出去回 -1，呼叫端自己決定下一個窗再送（不要因此收場）。
+int LiSendViewPhaseReport(bool enabled, uint32_t seq, uint32_t waitP05Us, uint32_t waitP50Us,
+                          uint32_t screenPeriodUs, uint32_t streamFpsX100, uint16_t samples) {
+    uint8_t payload[VIPLE_VIEW_PHASE_WIRE_SIZE];
+
+    if (!vrApiReady || stopping || StreamConfig.viewPhase == 0) {
+        return -1;
+    }
+    viewPhaseEncode(enabled, seq, waitP05Us, waitP50Us, screenPeriodUs, streamFpsX100, samples, payload);
+    if (!sendMessageAndForget((short)VIPLE_VIEW_PHASE_PTYPE, (short)sizeof(payload), payload,
+                              CTRL_CHANNEL_GENERIC, ENET_PACKET_FLAG_RELIABLE, false)) {
+        return -1;
+    }
+    return 0;
 }
 
 // ── §VR 恢復狀態機（docs/vr_architecture.md §2.3「VR 恢復」）──────────────

@@ -66,6 +66,10 @@ public:
     // §FRUC-SESSION：串流中途請主機改了幀率。任何執行緒都可以呼叫；initialize() 之後才有意義
     void setMaxVideoFps(int maxVideoFps);
 
+    // §VIEW-PHASE：協商成功且非 VR 才設 true（decode 建立 Pacer 時設定，之後不變）。
+    // true 以後 render thread 每約 1 秒回報一次等待；false 時整段不做，行為與以前相同。
+    void setViewPhaseEnabled(bool enabled);
+
     void signalVsync();
 
     void renderOnMainThread();
@@ -92,6 +96,9 @@ private:
     void renderFrame(AVFrame* frame);
 
     void dropFrameForEnqueue(QQueue<AVFrame*>& queue);
+
+    // §VIEW-PHASE：render thread 在 renderFrame 末尾呼叫，滿 1 秒才真的送。
+    void viewPhaseTick(uint64_t nowUs);
 
     QQueue<AVFrame*> m_RenderQueue;
     QQueue<AVFrame*> m_PacingQueue;
@@ -129,4 +136,14 @@ private:
     uint32_t m_DiagN = 0;
     uint64_t m_DiagStartUs = 0;
     std::atomic<uint32_t> m_DiagVsEmpty{0}, m_DiagVsOne{0}, m_DiagVsMore{0}, m_DiagVsLate{0};
+
+    // §VIEW-PHASE：未滿 1 秒窗的 pace 樣本（只在 render thread 讀寫，與上面的 10 秒診斷窗分開，
+    // PACER10 的行為不變）。m_ViewPhaseLastSent：-1 還沒送過、0 停用、1 啟用。
+    static constexpr uint32_t kViewPhaseMax = 1024;
+    uint32_t m_ViewPhaseUs[kViewPhaseMax];
+    uint32_t m_ViewPhaseN = 0;
+    uint64_t m_ViewPhaseWindowStartUs = 0;
+    uint32_t m_ViewPhaseSeq = 0;
+    int m_ViewPhaseLastSent = -1;
+    std::atomic<bool> m_ViewPhaseEnabled{false};
 };

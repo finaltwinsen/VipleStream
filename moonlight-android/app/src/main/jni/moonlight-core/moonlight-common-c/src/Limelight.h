@@ -126,6 +126,11 @@ typedef struct _STREAM_CONFIGURATION {
     // <VipleStreamFlatMl>1 時才可以設；和 vrFlags 無關（VR 場次留 0）
     int flatMultilink;
 
+    // §VIEW-PHASE：host 在 /launch、/resume 回應帶 <VipleStreamViewPhase>1 而且這一場會回報
+    // pacer 等待時才設為 1（LiSendViewPhaseReport 據此送 0x5515）。0（預設，舊 host 或沒協商成）
+    // ＝不送任何回報，行為與以前相同。
+    int viewPhase;
+
     int vrRepairNoAhead;  // 開發用：非 0＝後面整幀沒到的幀不一起回報（只給對照用）
 
 #ifdef VIPLE_MPQUIC
@@ -1211,6 +1216,14 @@ void LiRequestIdrFrame(void);
 // VipleStream: Request the server to change its encoding framerate mid-stream.
 // Used when toggling FRUC on/off via hotkey to switch between halved and full FPS.
 void LiRequestFpsChange(int newFps);
+
+// §VIEW-PHASE：把 pacer 等垂直同步的等待彙總送給主機（約每秒一則，desktop client）。
+// enabled＝這一則是啟用的等待統計（否則是「停用」，條件不成立時只送一次）。seq 是呼叫端
+// 自己的遞增序號（每送一則 +1，停用那則也算），主機靠它擋重複與舊的。回 0＝已送出；
+// 負值＝這一場沒協商到或控制通道送不出去（呼叫端下一個窗再送，不要因此收場）。
+// 可從任何執行緒呼叫。
+int LiSendViewPhaseReport(bool enabled, uint32_t seq, uint32_t waitP05Us, uint32_t waitP50Us,
+                          uint32_t screenPeriodUs, uint32_t streamFpsX100, uint16_t samples);
 
 // ── VipleStream 2.0 §VR（docs/vr_protocol.md §4）──────────────────
 // 以下 API 只在 VR session（StreamConfig.vrFlags 含 VIPLE_VR_SF_ENABLED）有效，

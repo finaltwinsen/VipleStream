@@ -1710,6 +1710,7 @@ bool FFmpegVideoDecoder::completeInitialization(const AVCodec* decoder, enum AVP
         if (!isVrSession()) {
             m_Pacer->onRendered = [this](uint64_t b, uint64_t a, const AVFrame* f) { onPacerRendered(b, a, f); };
         }
+        m_Pacer->setViewPhaseEnabled(params->viewPhase && !isVrSession());  // §VIEW-PHASE
         // §VR M3a X5（設計 §2.4 ⑥）：XR 模式的顯示節拍由 XR frame thread 決定，Pacer 只轉交幀、
         // 不取視窗的 vsync 來源（無頭 offscreen 時也取不到，舊寫法會讓整組 renderer 初始化失敗）
         const bool xrPacingOff = params->xr != nullptr;
@@ -4052,6 +4053,7 @@ bool FFmpegVideoDecoder::initializePyroWave(PDECODER_PARAMETERS params)
             if (!isVrSession()) {
                 m_Pacer->onRendered = [this](uint64_t b, uint64_t a, const AVFrame* f) { onPacerRendered(b, a, f); };
             }
+            m_Pacer->setViewPhaseEnabled(initParams.viewPhase && !isVrSession());  // §VIEW-PHASE
             const bool xrPacingOff = initParams.xr != nullptr;
             if (!m_Pacer->initialize(initParams.window, initParams.frameRate,
                                      !xrPacingOff &&

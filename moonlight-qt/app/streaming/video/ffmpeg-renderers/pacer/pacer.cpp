@@ -1,6 +1,7 @@
 #include "pacer.h"
 #include "present_skip.h"
 #include "streaming/streamutils.h"
+#include "ViewPhase.h"  // §VIEW-PHASE
 
 #ifdef Q_OS_WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -484,6 +485,13 @@ void Pacer::renderFrame(AVFrame* frame)
             m_DiagRendUs[m_DiagN] = (uint32_t)(beforeRender - handoff);
             m_DiagN++;
         }
+        // §VIEW-PHASE：同一筆 pace 樣本另存一份給 1 秒窗（PACER10 的 10 秒窗不動）
+        if (handoff >= (uint64_t)frame->pkt_dts && beforeRender >= handoff && m_ViewPhaseN < kViewPhaseMax) {
+            m_ViewPhaseUs[m_ViewPhaseN++] = (uint32_t)(handoff - (uint64_t)frame->pkt_dts);
+            if (m_ViewPhaseWindowStartUs == 0) {
+                m_ViewPhaseWindowStartUs = beforeRender;
+            }
+        }
         if (m_DiagStartUs == 0) {
             m_DiagStartUs = beforeRender;
         }
@@ -492,6 +500,8 @@ void Pacer::renderFrame(AVFrame* frame)
         // 最小化不是節拍變差：這兩段不留樣本，還原後從乾淨的窗重新量
         m_DiagN = 0;
         m_DiagStartUs = beforeRender;
+        m_ViewPhaseN = 0;
+        m_ViewPhaseWindowStartUs = beforeRender;
     }
 
     // Render it
@@ -576,6 +586,8 @@ void Pacer::renderFrame(AVFrame* frame)
             m_DiagStartUs = beforeRender;
         }
     }
+
+    viewPhaseTick(beforeRender);  // §VIEW-PHASE：滿 1 秒才送，沒滿直接返回（不持有任何鎖）
 
     // Wait until after next frame to free this one to ensure the GPU
     // doesn't stall or read garbage if the backing buffer gets returned
@@ -735,4 +747,60 @@ Pacer::AbandonStopResult Pacer::stopForAbandonedDecoder(int timeoutMs, bool skip
     }
 
     return res;
+}
+
+void Pacer::setViewPhaseEnabled(bool enabled)
+{
+    m_ViewPhaseEnabled.store(enabled, std::memory_order_relaxed);
+}
+
+// §VIEW-PHASE：每約 1 秒把 pacer 等待的 p05／p50 送給主機（主機據此微調擷取節拍）。
+// 只在 pacer 真的等垂直同步（有 vsync 來源）、沒開補幀、螢幕與串流幀率差 1% 內時送啟用；
+// 條件不成立送一次停用就停（主機會把微調平滑收回 0）。協商沒成立時整段不做；
+// VR 與協商成功在建立 Pacer 時已先把關（params->viewPhase 與 !isVrSession()）。
+void Pacer::viewPhaseTick(uint64_t nowUs)
+{
+    if (!m_ViewPhaseEnabled.load(std::memory_order_relaxed)) {
+        return;
+    }
+    if (m_ViewPhaseWindowStartUs == 0 || nowUs < m_ViewPhaseWindowStartUs ||
+        nowUs - m_ViewPhaseWindowStartUs < 1000000) {
+        return;
+    }
+
+    const int streamFps = m_MaxVideoFps.load(std::memory_order_relaxed);
+    const int displayFps = m_DisplayFps;
+    const uint32_t periodUs = displayFps > 0 ? (uint32_t)(1000000 / displayFps) : 0;
+    const bool eligible = m_VsyncSource != nullptr && displayFps > 0 && streamFps > 0 &&
+                          viewPhaseFpsWithin1Percent(displayFps, streamFps) &&
+                          !m_VsyncRenderer->isFRUCActive() && m_ViewPhaseN >= 10;
+
+    if (eligible) {
+        // 與 PACER10 相同的選法（nth_element 依序取）；這一窗之後就丟棄，直接在陣列上選。
+        const double ps[2] = { 0.05, 0.5 };
+        size_t from = 0;
+        for (double p : ps) {
+            const size_t k = (size_t)(p * (m_ViewPhaseN - 1));
+            if (k >= from) {
+                std::nth_element(m_ViewPhaseUs + from, m_ViewPhaseUs + k, m_ViewPhaseUs + m_ViewPhaseN);
+                from = k + 1;
+            }
+        }
+        const uint32_t p05 = m_ViewPhaseUs[(size_t)(0.05 * (m_ViewPhaseN - 1))];
+        const uint32_t p50 = m_ViewPhaseUs[(size_t)(0.5 * (m_ViewPhaseN - 1))];
+        if (LiSendViewPhaseReport(true, ++m_ViewPhaseSeq, p05, p50, periodUs,
+                                  (uint32_t)(streamFps * 100), (uint16_t)m_ViewPhaseN) == 0) {
+            m_ViewPhaseLastSent = 1;
+        }
+    }
+    else if (m_ViewPhaseLastSent != 0) {
+        // 條件不成立只送一次停用；送不出去（重連中）不記，下一個窗再試。
+        if (LiSendViewPhaseReport(false, ++m_ViewPhaseSeq, 0, 0, periodUs,
+                                  streamFps > 0 ? (uint32_t)(streamFps * 100) : 0, 0) == 0) {
+            m_ViewPhaseLastSent = 0;
+        }
+    }
+
+    m_ViewPhaseN = 0;
+    m_ViewPhaseWindowStartUs = nowUs;
 }

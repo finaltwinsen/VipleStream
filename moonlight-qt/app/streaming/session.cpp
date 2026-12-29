@@ -2281,6 +2281,7 @@ bool Session::chooseDecoder(StreamingPreferences::VideoDecoderSelection vds,
     params.vds = vds;
     // §VR M3a X2：只有真正串流的 decoder 才接 XR（能力探測的 testOnly 實例一律平面）
     params.xr = testOnly ? nullptr : xr;
+    params.viewPhase = !testOnly && xr == nullptr && m_StreamConfig.viewPhase != 0;  // §VIEW-PHASE
 
     // [VIPLE-STARTUP]：這一次（探測或真的解碼器）花多久，出函式時印，成功與失敗都印
     struct StartupTimer {
@@ -7536,6 +7537,8 @@ bool Session::startConnectionAsync()
             m_Preferences->mpQuicScheduler == 3 && !m_VrRequested;
         // §Q-PUNCH（中繼）：會走 MPQUIC、非 VR 就提（中繼場次不走平面多連線，不要求 dup 排程）
         const bool relayQuicPunchAsked = m_Preferences->enableMpQuic && relayMpQuic && !m_VrRequested;
+        // §VIEW-PHASE（中繼）：桌面場次提（host 回元素才算數；未驗證的中繼回應下面不採信）
+        const bool relayViewPhaseAsked = !m_VrRequested;
         QString verb = relayResumeSent ? "resume" : "launch";
         QString launchPath = QString("/%1?appid=%2&mode=%3x%4x%5&additionalStates=1&sops=%6"
             "&rikey=%7&rikeyid=%8&localAudioPlayMode=%9&surroundAudioInfo=%10"
@@ -7555,7 +7558,8 @@ bool Session::startConnectionAsync()
             + "&vipleStreamId=" + m_VipleStreamId  // §STREAM-ID：字元集不含保留字，不必再編碼
             // §Q-DUP：使用者選了每條路同時送、這場會走 MPQUIC、非 VR 才提（中繼場次不走平面多連線）
             + (relayQuicDupAsked ? QStringLiteral("&quicDup=1&quicDupInput=1") : QString())  // §Q-DUP-INPUT：帶了代表看得懂 <VipleStreamQuicDupInput>
-            + (relayQuicPunchAsked ? QStringLiteral("&quicPunch=1") : QString());  // §Q-PUNCH
+            + (relayQuicPunchAsked ? QStringLiteral("&quicPunch=1") : QString())  // §Q-PUNCH
+            + (relayViewPhaseAsked ? QStringLiteral("&viewPhase=1") : QString());  // §VIEW-PHASE
 
         // Pre-cancel any app the previous session left running. The
         // normal quitApp() path goes through direct HTTPS which the
@@ -7670,6 +7674,16 @@ bool Session::startConnectionAsync()
                         m_StreamConfig.quicPunch ? "on" : "off",
                         relayQuicPunchAsked ? 1 : 0, relayTlsVerified ? 1 : 0);
 #endif
+            // §VIEW-PHASE（中繼）：回 <VipleStreamViewPhase>1 才啟用；未驗證的中繼回應不可採信（比照 dup）
+            m_StreamConfig.viewPhase = 0;
+            if (relayViewPhaseAsked && relayTlsVerified &&
+                NvHTTP::getXmlString(launchResp, "VipleStreamViewPhase") == QLatin1String("1")) {
+                m_StreamConfig.viewPhase = 1;
+            }
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-VIEW-PHASE] %s (asked=%d, relayVerified=%d)",
+                        m_StreamConfig.viewPhase ? "on" : "off",
+                        relayViewPhaseAsked ? 1 : 0, relayTlsVerified ? 1 : 0);
             rtspSessionUrl = NvHTTP::getXmlString(launchResp, "sessionUrl0");
             useRelayForStream = true;
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
@@ -7933,12 +7947,15 @@ bool Session::startConnectionAsync()
             // 備援模式的第二條路也要能打洞）；host 回 <VipleStreamQuicPunch>1 才生效
             const bool quicPunchAsked = m_Preferences->enableMpQuic && launchMpQuic &&
                 !m_VrRequested && !flatMlAsked;
+            // §VIEW-PHASE：桌面場次提（不要求 MPQUIC）；host 回 <VipleStreamViewPhase>1 才算數
+            const bool viewPhaseAsked = !m_VrRequested;
             QString directExtraQuery =
                 (m_VrRequested ? m_VrLaunch.toQuery() : (flatMlAsked ? QStringLiteral("&flatMl=1") : QString()))
                     + interpolationLaunchQuery()  // §FLAT-FRUC-SRV
                     + QStringLiteral("&vipleStreamId=") + m_VipleStreamId  // §STREAM-ID
                     + (quicDupAsked ? QStringLiteral("&quicDup=1&quicDupInput=1") : QString())  // §Q-DUP-INPUT
-                    + (quicPunchAsked ? QStringLiteral("&quicPunch=1") : QString());  // §Q-PUNCH
+                    + (quicPunchAsked ? QStringLiteral("&quicPunch=1") : QString())  // §Q-PUNCH
+                    + (viewPhaseAsked ? QStringLiteral("&viewPhase=1") : QString());  // §VIEW-PHASE
             {
                 const std::string declared = RelayTunnelPeers::declarationValue(directPeers);
                 if (!declared.empty()) {
@@ -7999,6 +8016,18 @@ bool Session::startConnectionAsync()
                             quicPunchAccepted ? "on" : "off",
                             quicPunchAsked ? 1 : 0,
                             quicPunchAccepted ? "accepted" : "none");
+            }
+            // §VIEW-PHASE：提了 viewPhase=1 而且 server 回 <VipleStreamViewPhase>1 才啟用；
+            // 沒元素（舊 host）維持 0＝不回報、行為不變。每個嘗試都先清回 0。
+            {
+                const bool viewPhaseAccepted = viewPhaseAsked &&
+                    NvHTTP::getXmlString(launchResponse, "VipleStreamViewPhase") == QLatin1String("1");
+                m_StreamConfig.viewPhase = viewPhaseAccepted ? 1 : 0;
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-VIEW-PHASE] %s (asked=%d, hostReply=%s)",
+                            viewPhaseAccepted ? "on" : "off",
+                            viewPhaseAsked ? 1 : 0,
+                            viewPhaseAccepted ? "accepted" : "none");
             }
 #ifdef VIPLE_MPQUIC
             // §REVIEW-1213 H4：host（2.1.14 起）在已配對的 /launch、/resume 回應帶 QUIC 憑證的 SHA-256 指紋，交給

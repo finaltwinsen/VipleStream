@@ -58,6 +58,8 @@ typedef struct _DECODER_PARAMETERS {
     // （separate test decoder，C20），不可把幀送進 XR mailbox。
     class XrContext* xr = nullptr;
     bool testFrameOnly = false;
+    // §VIEW-PHASE：協商成功且非 VR 時為 true，Pacer 據此回報等待給主機（預設 false）。
+    bool viewPhase = false;
 } DECODER_PARAMETERS, *PDECODER_PARAMETERS;
 
 #define WINDOW_STATE_CHANGE_SIZE 0x01
