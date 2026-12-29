@@ -252,10 +252,10 @@ TEST(QuicDupLightTest, RecoveryProbeAndDoubling) {
   const std::uint64_t light_at = entered[0].first;
   EXPECT_EQ(entered[0].second.probe_wait_us, LIGHT_PROBE_MIN_US);
 
-  // 通暢（主載排隊低）但未待滿 10 秒不回去；待滿才試，改變時刻就是進 LIGHT + 10 秒
+  // 通暢（主載排隊低）但未待滿 10 秒不回去；待滿才開始加量，加量每級都過才回 FULL
   const auto probed = rig.run(12, calm);
   ASSERT_EQ(probed.size(), 1u);
-  EXPECT_EQ(probed[0].first, light_at + LIGHT_PROBE_MIN_US);
+  EXPECT_EQ(probed[0].first, light_at + LIGHT_PROBE_MIN_US + LIGHT_RAMP_STEPS * LIGHT_RAMP_STEP_US);
   EXPECT_EQ(probed[0].second.to, mode_e::full);
   EXPECT_EQ(probed[0].second.reason, reason_e::probe_calm);
 
@@ -271,7 +271,7 @@ TEST(QuicDupLightTest, RecoveryProbeAndDoubling) {
   // 這段 LIGHT 待滿 20 秒才再試（中途通暢也不提前回去）
   const auto probed2 = rig.run(22, calm);
   ASSERT_EQ(probed2.size(), 1u);
-  EXPECT_EQ(probed2[0].first, reentered_at + LIGHT_PROBE_MIN_US * 2);
+  EXPECT_EQ(probed2[0].first, reentered_at + LIGHT_PROBE_MIN_US * 2 + LIGHT_RAMP_STEPS * LIGHT_RAMP_STEP_US);
   EXPECT_EQ(probed2[0].second.reason, reason_e::probe_calm);
 
   // FULL 活滿 30 秒，等待重置回下限；之後再塞進 LIGHT 也是下限，不加倍
@@ -297,7 +297,7 @@ TEST(QuicDupLightTest, ProbeWaitDoublesAndCaps) {
 
   std::uint64_t expected_wait = LIGHT_PROBE_MIN_US;
   for (int cycle = 0; cycle < 5; ++cycle) {
-    const auto probed = rig.run(expected_wait / 1000000 + 1, calm);
+    const auto probed = rig.run(expected_wait / 1000000 + 3, calm);
     ASSERT_EQ(probed.size(), 1u) << "cycle=" << cycle;
     EXPECT_EQ(probed[0].second.reason, reason_e::probe_calm);
     rig.dropped += LIGHT_ALL_DROPPED_MIN + 100;  // 試回去立刻爆量：allDropped 條件（排隊時間低）
@@ -485,7 +485,7 @@ TEST(QuicDupLightTest, CalmUsesPrimaryOwnThreshold) {
   };
   const auto probed = rig.run(12, jittery_calm);
   ASSERT_EQ(probed.size(), 1u);
-  EXPECT_EQ(probed[0].first, light_at + LIGHT_PROBE_MIN_US);
+  EXPECT_EQ(probed[0].first, light_at + LIGHT_PROBE_MIN_US + LIGHT_RAMP_STEPS * LIGHT_RAMP_STEP_US);
   EXPECT_EQ(probed[0].second.reason, reason_e::probe_calm);
 }
 
@@ -930,4 +930,55 @@ TEST(QuicDupLightTest, FailedProbeBacksOffQuickly) {
   const auto back = rig.run(1, busy);
   ASSERT_EQ(back.size(), 1u);
   EXPECT_LE(back[0].first - probed, LIGHT_PROBE_SUSTAINED_US + 200000);
+}
+
+// 試回 FULL 前逐級加量；中途主載排隊就停在 LIGHT、等待加倍，而且這段期間自動碼率不跟著降
+TEST(QuicDupLightTest, RampStopsBeforeFullWhenPrimaryQueues) {
+  using namespace quic_dup_policy;
+  dup_rig_t rig;
+  const auto busy = [](std::uint64_t at) {
+    return std::vector<sample_t> {dup_sample(100, 40000, 20000, at), dup_sample(101, 40000, 20000, at)};
+  };
+  const auto calm = [](std::uint64_t at) {
+    return std::vector<sample_t> {dup_sample(100, 1000, 20000, at), dup_sample(101, 1000, 20000, at)};
+  };
+  ASSERT_EQ(rig.run(2, busy).size(), 1u);
+  EXPECT_EQ(rig.machine.ramp_quarters(), 0u);
+  unsigned seen = 0;
+  for (int i = 0; i < 200 && seen < 2; ++i) {
+    EXPECT_FALSE(rig.step(calm(rig.now)).changed);
+    EXPECT_LE(rig.machine.ramp_quarters(), seen + 1);  // 一級一級加
+    seen = std::max(seen, rig.machine.ramp_quarters());
+  }
+  ASSERT_EQ(seen, 2u);
+  EXPECT_TRUE(rig.machine.shedding(rig.now));
+  const auto tr = rig.step(busy(rig.now));
+  EXPECT_FALSE(tr.changed);
+  EXPECT_EQ(tr.ramp_stopped_at, 2u);
+  EXPECT_EQ(rig.machine.mode(), mode_e::light);
+  EXPECT_EQ(rig.machine.ramp_quarters(), 0u);
+  EXPECT_EQ(rig.machine.probe_wait_us(), LIGHT_PROBE_MIN_US * 2);
+  // 加倍後的等待要從停下來那刻重新算
+  EXPECT_TRUE(rig.run(19, calm).empty());
+  EXPECT_EQ(rig.machine.ramp_quarters(), 0u);
+}
+
+// 加量途中丟段（排隊時間沒變）也要停
+TEST(QuicDupLightTest, RampStopsOnDrop) {
+  using namespace quic_dup_policy;
+  dup_rig_t rig;
+  const auto busy = [](std::uint64_t at) {
+    return std::vector<sample_t> {dup_sample(100, 40000, 20000, at), dup_sample(101, 40000, 20000, at)};
+  };
+  const auto calm = [](std::uint64_t at) {
+    return std::vector<sample_t> {dup_sample(100, 1000, 20000, at), dup_sample(101, 1000, 20000, at)};
+  };
+  ASSERT_EQ(rig.run(2, busy).size(), 1u);
+  for (int i = 0; i < 200 && rig.machine.ramp_quarters() == 0; ++i) {
+    rig.step(calm(rig.now));
+  }
+  ASSERT_EQ(rig.machine.ramp_quarters(), 1u);
+  rig.dropped += 1;
+  EXPECT_EQ(rig.step(calm(rig.now)).ramp_stopped_at, 1u);
+  EXPECT_EQ(rig.machine.mode(), mode_e::light);
 }

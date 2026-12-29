@@ -223,6 +223,10 @@ namespace quic_dup_policy {
   constexpr std::uint64_t LIGHT_DRAIN_US = 1500000;
   /// LIGHT／standby 不載影像的路徑至少這麼久要有一個封包，否則對方會當成斷線，反覆斷開又接回
   constexpr std::uint64_t KEEP_WARM_US = 200000;
+  /// 試回 FULL 之前先逐步加量：非主載路徑依序多收 1/4、2/4、3/4 的影像，每級這麼久；主載一排隊或丟段就停。
+  /// 一口氣加倍的話，線路放不下時每試一次畫面就頓一下（實測最長 480 ms）
+  constexpr std::uint64_t LIGHT_RAMP_STEP_US = 600000;
+  constexpr unsigned LIGHT_RAMP_STEPS = 3;
   /// 試回 FULL 後這麼短時間內又進 LIGHT＝試失敗，下一次等待加倍；FULL 活滿 PROBE_OK 才把等待重置回下限。
   constexpr std::uint64_t LIGHT_PROBE_FAST_FAIL_US = 10000000;
   constexpr std::uint64_t LIGHT_PROBE_OK_US = 30000000;
@@ -305,6 +309,7 @@ namespace quic_dup_policy {
   /// 一次 update 的結果：changed 為真時呼叫端印一行狀態改變 log；其餘欄位是當下數字（進 log 與餵自動碼率用）
   struct transition_t {
     bool changed = false;
+    unsigned ramp_stopped_at = 0;  ///< 這次停掉加量試探時加到四分之幾（0＝沒有停），呼叫端印一行
     mode_e to = mode_e::full;
     reason_e reason = reason_e::none;
     std::int64_t least_queueing_us = -1;    ///< 各合格路徑排隊時間的最小值（沒有合格路徑是 -1）
@@ -339,6 +344,9 @@ namespace quic_dup_policy {
     /// 否則同一次塞車降兩遍，畫質白白掉一半。FULL 的累積最多 LIGHT_SUSTAINED_US，不會一直擋著。
     [[nodiscard]] bool shedding(std::uint64_t now_us) const {
       if (_mode == mode_e::light) {
+        if (_ramp_since_us != 0) {
+          return true;  // 加量試探造成的排隊由試探自己收掉
+        }
         return now_us >= _light_since_us && now_us - _light_since_us < LIGHT_DRAIN_US;
       }
       return _queue_since_us != 0;
@@ -347,6 +355,14 @@ namespace quic_dup_policy {
     /// §CELL-BIND：standby 是否正在代班（呼叫端這時要把全部影像也排給它）
     [[nodiscard]] bool standby_carry() const {
       return _standby_carry;
+    }
+
+    /// 試探加量中：非主載路徑這時要多收四分之幾的影像（0＝沒在試探）
+    [[nodiscard]] unsigned ramp_quarters() const {
+      if (_mode != mode_e::light || _ramp_since_us == 0 || _last_us < _ramp_since_us) {
+        return 0;
+      }
+      return (unsigned) std::min<std::uint64_t>(LIGHT_RAMP_STEPS, 1 + (_last_us - _ramp_since_us) / LIGHT_RAMP_STEP_US);
     }
 
     /// 重置成剛開場的 FULL（dup 關掉時呼叫端在 drain 裡呼叫；場次之間不帶狀態）
@@ -389,6 +405,7 @@ namespace quic_dup_policy {
         _drop_window_active = false;
         _full_since_us = now_us;
         _light_since_us = _mode == mode_e::light ? now_us : 0;
+        _ramp_since_us = 0;
         _primary_since_us = now_us;
         _primary_progress_us = now_us;
         _last_progress_by_path.clear();
@@ -587,6 +604,7 @@ namespace quic_dup_policy {
         _resume_light = false;
         _mode = mode_e::light;
         _light_since_us = now_us;
+        _ramp_since_us = 0;
         _calm_since_us = 0;
         _forced_stable_since_us = now_us;
         _forced_stable_all_dropped = all_dropped_total;
@@ -656,12 +674,12 @@ namespace quic_dup_policy {
           // 試回去後很快又進 LIGHT：下一次等待加倍（本段 LIGHT 就用加倍後的等待）。
           if (_full_was_probe && _full_since_us != 0 && now_us >= _full_since_us &&
               now_us - _full_since_us < LIGHT_PROBE_FAST_FAIL_US) {
-            _probe_wait_us = std::min(LIGHT_PROBE_MAX_US,
-                                      _probe_wait_us > LIGHT_PROBE_MAX_US / 2 ? LIGHT_PROBE_MAX_US : _probe_wait_us * 2);
+            back_off_probe();
           }
           _mode = mode_e::light;
           _full_was_probe = false;
           _light_since_us = now_us;
+          _ramp_since_us = 0;
           _calm_since_us = 0;
           _forced_stable_since_us = now_us;
           _forced_stable_all_dropped = all_dropped_total;
@@ -688,6 +706,15 @@ namespace quic_dup_policy {
       } else {
         _calm_since_us = 0;
       }
+      if (_ramp_since_us != 0 && (_calm_since_us == 0 || _calm_since_us > _ramp_since_us)) {
+        // 加量途中主載開始排隊或丟段：放不下，停掉、重新等（等待加倍）
+        tr.ramp_stopped_at = ramp_quarters();
+        _ramp_since_us = 0;
+        _light_since_us = now_us;
+        _calm_since_us = 0;
+        back_off_probe();
+        return finish(false, mode_e::light, reason_e::none);
+      }
       const bool calm_ready = _light_since_us != 0 && now_us >= _light_since_us &&
                               now_us - _light_since_us >= _probe_wait_us && _calm_since_us != 0 &&
                               now_us >= _calm_since_us && now_us - _calm_since_us >= LIGHT_CALM_US;
@@ -695,7 +722,12 @@ namespace quic_dup_policy {
                                 now_us - _light_since_us >= forced_probe_after_us(_probe_wait_us) &&
                                 _forced_stable_since_us != 0 && now_us >= _forced_stable_since_us &&
                                 now_us - _forced_stable_since_us >= LIGHT_FORCED_STABLE_US;
-      if (calm_ready || forced_ready) {
+      if (calm_ready && _ramp_since_us == 0) {
+        _ramp_since_us = now_us;
+      }
+      const bool ramp_done = calm_ready && now_us - _ramp_since_us >= LIGHT_RAMP_STEPS * LIGHT_RAMP_STEP_US;
+      if (ramp_done || (forced_ready && !calm_ready)) {
+        _ramp_since_us = 0;
         _mode = mode_e::full;
         _full_was_probe = true;
         _full_since_us = now_us;
@@ -709,6 +741,11 @@ namespace quic_dup_policy {
     }
 
   private:
+    void back_off_probe() {
+      _probe_wait_us = std::min(LIGHT_PROBE_MAX_US,
+                                _probe_wait_us > LIGHT_PROBE_MAX_US / 2 ? LIGHT_PROBE_MAX_US : _probe_wait_us * 2);
+    }
+
     static const sample_t *find(std::span<const sample_t> samples, std::uint64_t id) {
       for (const auto &s : samples) {
         if (s.id == id) {
@@ -807,6 +844,7 @@ namespace quic_dup_policy {
     std::uint64_t _drop_window_base = 0;
     bool _drop_window_active = false;
     std::uint64_t _light_since_us = 0;  // 進 LIGHT 的時刻
+    std::uint64_t _ramp_since_us = 0;   // 試探加量的起點（0＝沒在試探）
     std::uint64_t _calm_since_us = 0;   // 主載通暢的起點（0＝沒在累積）
     std::uint64_t _calm_all_dropped = 0;
     std::uint64_t _forced_stable_since_us = 0;       // allDropped 上次增加的時刻（強制試回的穩定計時）

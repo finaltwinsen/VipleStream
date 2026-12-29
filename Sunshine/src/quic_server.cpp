@@ -949,6 +949,11 @@ namespace quic_server {
                                ? dupTransition.primary_queueing_us
                                : dupTransition.least_queueing_us,
                            std::memory_order_relaxed);
+      if (dupTransition.ramp_stopped_at != 0) {
+        BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-DUP: probe stopped at " << dupTransition.ramp_stopped_at
+                        << "/4 (primaryQueueingUs=" << dupTransition.primary_queueing_us
+                        << " probeWaitUs=" << dupTransition.probe_wait_us << ")";
+      }
       if (dupTransition.changed) {
         BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-DUP: " << (dupLightNow ? "light" : "full")
                         << " (reason=" << quic_dup_policy::reason_name(dupTransition.reason)
@@ -2351,6 +2356,10 @@ namespace quic_server {
         // 其餘 LIGHT 非關鍵幀只排主載。FEC 群組用開始時快照（第一片 shard 才重記）：中途切換狀態或主載時，
         // 同一群組的資料與 parity 不會一半在這條、一半在那條而解不回來；parity 在快照之後若群組出現過
         // 關鍵幀也每條都送（資料已在別條收齊、parity 只在主載時會湊不齊）。
+        // 加量試探：LIGHT 時每四個群組（沒有 FEC 就是每四段）有幾個照 FULL 多送一份
+        const auto lightForNext = [&]() {
+          return dupLightNow && _dupRampSeq++ % 4 >= _dupLight.ramp_quarters();
+        };
         bool effLight = dupLightNow;
         bool effHasPrimary = dupHasPrimary;
         std::uint64_t effPrimaryId = dupPrimaryId;
@@ -2363,7 +2372,7 @@ namespace quic_server {
             const uint16_t fecSeq = ntohs(hdr->seq);
             const uint16_t groupBase = fecParity ? fecSeq : (uint16_t) (fecSeq - (fecShard - 1));
             if ((!fecParity && fecShard == 1) || !_dupGroupSnap.valid || _dupGroupSnap.baseSeq != groupBase) {
-              _dupGroupSnap = {true, groupBase, dupLightNow, dupPrimaryId, dupHasPrimary, dg.keyFrame};
+              _dupGroupSnap = {true, groupBase, lightForNext(), dupPrimaryId, dupHasPrimary, dg.keyFrame};
             } else if (!fecParity && dg.keyFrame) {
               _dupGroupSnap.anyKey = true;
             }
@@ -2371,6 +2380,8 @@ namespace quic_server {
             effHasPrimary = _dupGroupSnap.hasPrimary;
             effPrimaryId = _dupGroupSnap.primaryId;
             groupAnyKey = _dupGroupSnap.anyKey;
+          } else {
+            effLight = lightForNext();
           }
         }
         std::vector<int> routeIdx;

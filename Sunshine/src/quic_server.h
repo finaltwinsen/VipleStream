@@ -619,6 +619,7 @@ namespace quic_server {
       bool anyKey = false;
     };
     DupGroupSnap _dupGroupSnap;
+    unsigned _dupRampSeq = 0;  // 加量試探：每四個群組挑幾個多送一份（見 light_mode_t::ramp_quarters）
 
     // §5b FEC: video datagram RS encoding (4 data + 2 parity)
     struct FecGroupState {
