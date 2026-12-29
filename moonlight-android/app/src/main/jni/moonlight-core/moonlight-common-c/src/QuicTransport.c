@@ -5764,9 +5764,8 @@ static int quicJitterComputeMaxWait(QUIC_TRANSPORT_CTX* ctx) {
     for (int i = 0; i < ctx->subflowCount; i++) {
         QUIC_SUBFLOW* sf = &ctx->subflows[i];
         if (!sf->active || sf->picoquicDeleted || sf->rttMs <= 0.0f ||
-            sf->lastRecvTime == 0 || now < sf->lastRecvTime ||
-            now - sf->lastRecvTime >= 1000000) // 跟 §MP-FAST-STALL 一樣：停了 1 秒的路，等它的複本只是白等
-            continue;
+            !quicDupPathStillSending(now, sf->lastRecvTime, (uint32_t)(sf->rttMs * 1000.0f)))
+            continue; // §Q-DUP-CUT：靜默超過 max(3×RTT, 60ms) 的路等它的複本只是白等（舊版固定 1 秒，主路斷掉時缺口還要等滿雙路 lag 才跳；存活路的正常複本間隔遠小於門檻，不受影響）
         if (sending == 0 || sf->rttMs < minRttMs)
             minRttMs = sf->rttMs;
         if (sending == 0 || sf->rttMs > maxRttMs)

@@ -14,6 +14,7 @@
 #define QUIC_DUP_WAIT_MIN_US         10000 // 等待下限（同正常流程 floor）
 #define QUIC_DUP_WAIT_CAP_US         120000 // 慢的那條落後超過這個值就不等它：重要一張畫面比較快，也不讓慢路拖累快路
 #define QUIC_DUP_WAIT_MARGIN_US      5000  // p95 之上再留的餘裕
+#define QUIC_DUP_CUT_MIN_US          60000u // §Q-DUP-CUT：路徑靜默門檻下限（同 host 端 CUT_MIN_US）
 #define QUIC_DUP_LAG_WINDOW_US       3000000ULL // p95 只計近 3 秒的樣本
 #define QUIC_DUP_TRACK_WINDOW_US     2000000ULL // seq 首到紀錄有效窗：遠大於等待上限，seq 繞回（65536 包）晚到此窗外才不會誤判複本
 #define QUIC_DUP_TRACK_SIZE          2048 // 每個 flow 各一張、以 seq 直接索引（2 的次方）
@@ -65,6 +66,28 @@ static inline uint32_t quicDupWaitUs(int haveLagSample, uint32_t lagP95Us, uint3
     if (w > QUIC_DUP_WAIT_CAP_US)
         w = QUIC_DUP_WAIT_CAP_US;
     return w;
+}
+
+// §Q-DUP-CUT：收不到東西多久算「這條路不在送了」（µs）＝ max(3×RTT, 60ms)，溢位飽和。
+// 下限擋正常封包間隔（60fps 每幀約 16.7ms、聲音約 20ms 一包）與 ACK 合併，高 RTT 跟 RTT 走。
+static inline uint32_t quicDupCutThresholdUs(uint32_t rttUs)
+{
+    uint64_t thr = (uint64_t)rttUs * 3u;
+    if (thr < QUIC_DUP_CUT_MIN_US)
+        thr = QUIC_DUP_CUT_MIN_US;
+    if (thr > 0xffffffffULL)
+        thr = 0xffffffffULL;
+    return (uint32_t)thr;
+}
+
+// §Q-DUP-CUT：這條路徑現在還算不算「在送」（jitter 等待要不要等它的複本／把它算進雙路 lag）。
+// 從沒收過（lastRecvUs=0）、時鐘倒退、或靜默超過門檻都不算：在主路斷掉時等它的複本只會把
+// 缺口等待拉成整段雙路 lag（舊版固定等到 1 秒）。只在 dupMode 走這條，非 dup 行為不變。
+static inline int quicDupPathStillSending(uint64_t nowUs, uint64_t lastRecvUs, uint32_t rttUs)
+{
+    if (lastRecvUs == 0 || nowUs < lastRecvUs)
+        return 0;
+    return (nowUs - lastRecvUs) < quicDupCutThresholdUs(rttUs) ? 1 : 0;
 }
 
 typedef struct _QUIC_DUP_TRACK_ENTRY {

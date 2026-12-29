@@ -191,6 +191,35 @@ static void test_cell_cap(void)
     CHECK(quicCellCapAction(999999999ULL, 1000000000ULL, 0, 1) == QUIC_CELL_CAP_ACTION_NONE);
 }
 
+// §Q-DUP-CUT：靜默門檻 max(3×RTT, 60ms) 與「還算不算在送」。
+// 劇本：主路 RTT 4ms 斷掉、慢路 RTT 34ms 還在收（聲音每約 20ms 一包）——主路靜默 70ms 後
+// 就不該再把它算進雙路 lag 等待；RTT 200ms 的正常路徑封包間隔遠小於 600ms 門檻，不誤判。
+static void test_dup_cut(void)
+{
+    CHECK(quicDupCutThresholdUs(0) == 60000u);
+    CHECK(quicDupCutThresholdUs(4000) == 60000u);    // RTT 4ms：取下限
+    CHECK(quicDupCutThresholdUs(20000) == 60000u);   // 剛好下限
+    CHECK(quicDupCutThresholdUs(21000) == 63000u);
+    CHECK(quicDupCutThresholdUs(200000) == 600000u); // RTT 200ms
+    CHECK(quicDupCutThresholdUs(0xffffffffu) == 0xffffffffu); // 溢位飽和
+
+    const uint64_t t0 = T0;
+    // 主路 RTT 4ms：靜默 59ms 還在送（複本可能只是晚到），60ms 整不算在送（邊界）
+    CHECK(quicDupPathStillSending(t0 + 59999, t0, 4000) == 1);
+    CHECK(quicDupPathStillSending(t0 + 60000, t0, 4000) == 0);
+    CHECK(quicDupPathStillSending(t0 + 70000, t0, 4000) == 0);
+    // 慢路 RTT 34ms 還在收：門檻 102ms，聲音間隔約 20ms 遠小於門檻
+    CHECK(quicDupPathStillSending(t0 + 20000, t0, 34000) == 1);
+    CHECK(quicDupPathStillSending(t0 + 101999, t0, 34000) == 1);
+    CHECK(quicDupPathStillSending(t0 + 102000, t0, 34000) == 0);
+    // RTT 200ms 正常：600ms 門檻內都算在送
+    CHECK(quicDupPathStillSending(t0 + 599999, t0, 200000) == 1);
+    CHECK(quicDupPathStillSending(t0 + 600000, t0, 200000) == 0);
+    // 從沒收過／時鐘倒退不算在送
+    CHECK(quicDupPathStillSending(t0 + 1000, 0, 4000) == 0);
+    CHECK(quicDupPathStillSending(t0, t0 + 1000, 4000) == 0);
+}
+
 int main(void)
 {
     test_clean();
@@ -201,6 +230,7 @@ int main(void)
     test_wait_clamps();
     test_fec_group_count();
     test_cell_cap();
+    test_dup_cut();
 
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail != 0;
