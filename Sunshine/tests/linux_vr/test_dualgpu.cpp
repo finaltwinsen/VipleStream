@@ -76,19 +76,14 @@ TEST(DualGpu, Decision) {
   EXPECT_FALSE(decide(one).dual);
   EXPECT_EQ(decide(one).code, VIPLE_VR_DUAL_UNAVAIL_NO_SECOND_GPU);
   EXPECT_EQ(decide(one).reason_text, "only 1 NVIDIA GPU");
-  // client 不支援、不是 PCVR、不是 HEVC：一律單路，開發開關也救不了
+  // client 不支援、不是 PCVR、不是 HEVC：一律單路
   for (int k = 0; k < 3; ++k) {
     decision_inputs_t in = ready(488310);
-    in.dev_switch = true;
     if (k == 0) in.client_dual = false;
     if (k == 1) in.pcvr = false;
     if (k == 2) in.hevc = false;
     EXPECT_FALSE(decide(in).dual) << k;
   }
-  // 開發開關：其他條件不看（Windows 驗 client 的兩路解碼）
-  decision_inputs_t dev;
-  dev.client_dual = dev.pcvr = dev.hevc = dev.dev_switch = true;
-  EXPECT_TRUE(decide(dev).dual);
 }
 
 TEST(DualGpu, TrialProfileIsConservative) {
@@ -124,9 +119,6 @@ TEST(DualGpu, FailedBeforeForcesSingle) {
   EXPECT_FALSE(d.dual);
   EXPECT_EQ(d.code, VIPLE_VR_DUAL_UNAVAIL_FAILED_BEFORE);
   EXPECT_NE(d.reason_text.find("Xid 79"), std::string::npos);
-  // 開發開關照舊直接成立（Windows 驗 client 用）
-  in.dev_switch = true;
-  EXPECT_TRUE(decide(in).dual);
 }
 
 TEST(DualGpuState, ParseAndRecord) {

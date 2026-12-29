@@ -238,9 +238,7 @@ namespace vr::dualgpu {
 
   /// 依已知設定與是否為 Windows DXVK D3D11 路徑，選出下發給 layer 的設定與 log 描述；沒有已知設定的遊戲用試用設定。
   /// Windows DXVK D3D11 上 verified="smoke" 的遊戲改以 kWinDxvkTrialLayer 疊在原本設定上；"worn"／"emulated" 維持原樣。
-  /// known_only＝只有開發開關 vr_dual_eye 讓這一場成立時帶 true：沒有已知設定就回空的（不放 layer，runtime 自己擷取並排），
-  /// 那個開關是拿來驗兩路編碼與 client 的，不是要分眼。
-  inline selected_profile_t select_layer_profile(uint32_t steam_appid, bool known_only, bool win_dxvk_d3d11 = false, platform_e platform = kCurrentPlatform) {
+  inline selected_profile_t select_layer_profile(uint32_t steam_appid, bool win_dxvk_d3d11 = false, platform_e platform = kCurrentPlatform) {
     selected_profile_t out;
     out.listed = find(steam_appid, platform);
     if (out.listed) {
@@ -255,7 +253,7 @@ namespace vr::dualgpu {
       }
       return out;
     }
-    if (steam_appid != 0 && !known_only) {
+    if (steam_appid != 0) {
       if (win_dxvk_d3d11) {
         out.win_dxvk_d3d11_auto = true;
         out.layer_profile = win_dxvk_trial_profile();

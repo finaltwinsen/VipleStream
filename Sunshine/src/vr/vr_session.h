@@ -204,7 +204,7 @@ namespace vr {
     /// §VR-MV-HALF：srv_fruc 成立、而且 client 只要「半速時的向量」（vr::mv_half::half_only）。true 時全速期間不估、不送，
     /// <VipleStreamVRSession> 多一個 vrMvHalf=1
     bool mv_half = false;
-    /// §VR-DUAL-EYE：兩隻眼各一段位元流，接在同一幀裡送（VipleVr.h 的 VIPLE_VR_DUAL_*）。兩端都支援、vr_dual_eye 開著才成立
+    /// §VR-DUAL-EYE：兩隻眼各一段位元流，接在同一幀裡送（VipleVr.h 的 VIPLE_VR_DUAL_*）。協商結果（vr_dualgpu_decision.h）
     bool dual_eye = false;
     /// §VR-AV1-LOSS：true 時 <VipleStreamVRSession> 多一個 lossHold=1——client 丟幀後照樣回報 LOSS，但 IDR 到達之前
     /// 不把幀送進解碼器。只在 recovery_intra 為 true 時有意義（vr/vr_av1_policy.h 的 loss_hold_for）。
@@ -217,8 +217,6 @@ namespace vr {
     /// §VR-WIN-RUNTIME（異色瞳 Windows M1）：這一場走「我們的 OpenXR runtime＋CUDA 編碼」，不經 SteamVR（只在 host 內部用，不上線）。
     /// /launch 協商時決定一次（vr/vr_win_runtime_policy.h），RTSP 選 display 與編排器選流程都讀這個值。Linux 永遠是 false
     bool win_runtime = false;
-    /// 只有開發開關 vr_dual_eye 讓 dual_eye 成立（client 沒有選「啟用」）：沒有已知設定的遊戲不放 layer（select_layer_profile 的 known_only）
-    bool dual_dev_only = false;
     /// §VR-RSCALE-RT：走我們自己的 runtime 的場次，這一場的算圖比例（%）與基準（自動調整的上限），/launch 協商時定（只在 host
     /// 內部用，不上線）。分塊的尺寸照它算、編排器照它下發遊戲的建議尺寸。0＝不適用（SteamVR 路徑、/resume）
     int render_pct = 0;

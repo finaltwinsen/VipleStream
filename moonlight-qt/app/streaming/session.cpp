@@ -3875,7 +3875,7 @@ bool Session::initialize(QQuickWindow* qtWindow)
             else if (m_StreamConfig.supportedVideoFormats & VIDEO_FORMAT_MASK_H265) {
                 m_VrLaunch.codecs = VIPLE_VR_CODEC_HEVC;
                 // §VR-DUAL-EYE：一幀兩張影像要兩個 HEVC 解碼器同時開著。這裡只表明「解得了」，用不用由 host 的
-                // vr_dual_eye 決定（預設關）。條件＝這一場選到 HEVC，而且這個尺寸的 HEVC 已經探測到是硬體解碼
+                // host 協商決定（client 的雙顯卡模式與主機規則）。條件＝這一場選到 HEVC，而且這個尺寸的 HEVC 已經探測到是硬體解碼
                 // （只讀這一次 initialize() 已經做過的探測結果，不為了這個多建一個測試解碼器；使用者強制硬體解碼時不必探測）。
                 // 每隻眼的影像是半張寬，硬體解得了整張就解得了半張；「同時開兩個」沒有辦法事先確認，第二個開不起來時
                 // 解碼器建立失敗、log 有 [VIPLE-VR-DUAL] could not open the second decoder

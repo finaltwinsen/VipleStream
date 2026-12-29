@@ -3495,7 +3495,7 @@ namespace video {
     // §VR-DUAL-EYE：協商成「一幀兩張影像」時只有原生 NVENC（與上面的 Linux VR 擷取）做得到。其他編碼器會送出一張並排的影像，
     // client 的兩個解碼器都解不了，所以寧可明確失敗
     if (config.vrDualEye && !dynamic_cast<platf::nvenc_encode_device_t *>(encode_device.get())) {
-      BOOST_LOG(error) << "[VIPLE-VR-DUAL] two pictures per frame need the NVENC encoder (using "sv << encoder.name << "); turn vr_dual_eye off"sv;
+      BOOST_LOG(error) << "[VIPLE-VR-DUAL] two pictures per frame need the NVENC encoder (using "sv << encoder.name << ")"sv;
       return nullptr;
     }
     if (dynamic_cast<platf::avcodec_encode_device_t *>(encode_device.get())) {

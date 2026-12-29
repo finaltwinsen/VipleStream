@@ -1333,7 +1333,6 @@ VKAPI_ATTR void VKAPI_CALL CmdDispatch(VkCommandBuffer cb, uint32_t x, uint32_t 
   }
   bool from_cs_split = false;
   int eye = c ? cs_dispatch_route(c, 0, x, y, z, &from_cs_split) : 2;
-  if (eye == 2 && c && g.cseye) eye = cs_eye(c, x);  // 看得出只屬於一隻眼：只在那張卡做
   img_note_dispatch(c, eye);
   bind_flush(c, eye != 1, eye != 0);
   const bool b = !a_only && c && c->b_recording && c->b_ok && g.B.cmd_dispatch;

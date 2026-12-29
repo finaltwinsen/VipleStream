@@ -81,7 +81,7 @@ Windows runtime 路徑原本只收硬編碼表 `kGames` 裡的遊戲；未列在
 - 每一步都被擋還是用最底那一步（不能因為紀錄就不開遊戲），log 標 `floor`。
 - 遊戲換了 build（快取裡現在的 buildid 跟紀錄的不同）：一律不擋，從最好的那一步再試一次；那一次的結果寫回紀錄時，
   舊 build 的結果清掉（舊 build 號留在 `prev_buildid`）。「再試一次」靠紀錄改成新 build 號自然成立：失敗一次之後就又被擋。
-- 開發開關 `vr_dual_eye` 照舊不看紀錄。`/resume` 照進行中那一場的決定（Windows 的既有快照），不走階梯。
+- `/resume` 照進行中那一場的決定（Windows 的既有快照），不走階梯。
 
 協商（HTTP 執行緒）只讀 server 自己設定目錄裡的紀錄檔與記憶體。現在的 buildid 來自記憶體快取
 （`note_buildid()`），由編排器的維護執行緒在重建 Steam 清單時填（Windows `steam_scanner` 的 `App::buildid`、
@@ -184,7 +184,7 @@ client 在 ORCHESTRATING 期間沒有逾時：server 的 display 送等待畫面
   dual 那一次；`hello_timeout` 與 `shim` 跟一卡一眼無關，直接記在 `runtime` 並結束；`game_exited`／`game_exited_early` 記在當下這一步且同一次啟動不重試，避免遊戲被開兩次）時，`run_with_ladder()` 結束遊戲、還原守護，再以「不放 layer」重跑一次（`attempt_opts_t::no_layer`）。
   「自動」與「啟用」都一樣：這些是這一場真的出了問題。速度、分工比例、溫度不會走到這裡。
   串流形狀照協商（兩段位元流、HEVC），runtime 在 xrCreateSession 看到 layer 沒載入就自己擷取並排，display 走 `DualMode::Sbs`
-  切成兩眼——跟開發開關 `vr_dual_eye` 不放 layer 的那條路相同。STATE 回到 ORCHESTRATING 從 PRECHECK 再走一遍（舊 client 只看到
+  切成兩眼。STATE 回到 ORCHESTRATING 從 PRECHECK 再走一遍（舊 client 只看到
   進度又走一次）；另外送 NOTICE 6（`VIPLE_VR_NOTICE_DUAL_GPU_DEGRADED`），reason 依檢查種類：第二張卡出錯送 `0x81`
   （`VIPLE_VR_DUAL_NOTICE_SECOND_GPU`）、沒有畫面送 `0x82`（`VIPLE_VR_DUAL_NOTICE_NO_PICTURE`），其他 `0x80`（`VIPLE_VR_DUAL_NOTICE_RELAUNCH_ONE_GPU`）；
   新 client 在頭盔顯示原因並留在串流狀態面板，舊 client 顯示既有的「雙顯卡 VR 加速：已關閉」。

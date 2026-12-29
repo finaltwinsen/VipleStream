@@ -245,7 +245,7 @@ TEST(VrDualGpuWin, WinDxvkD3d11AutoProfileUsesAggressiveLayer) {
   ASSERT_TRUE(dxvk_d3d11);
   EXPECT_TRUE(wr::is_auto_dxvk_d3d11(dxvk_d3d11));
 
-  const auto win_sel = dg::select_layer_profile(999999, false, wr::is_auto_dxvk_d3d11(dxvk_d3d11));
+  const auto win_sel = dg::select_layer_profile(999999, wr::is_auto_dxvk_d3d11(dxvk_d3d11));
   EXPECT_TRUE(win_sel.win_dxvk_d3d11_auto);
   EXPECT_EQ(win_sel.listed, nullptr);
   EXPECT_EQ(win_sel.layer_profile, dg::win_dxvk_trial_profile());
@@ -261,7 +261,7 @@ TEST(VrDualGpuWin, WinDxvkD3d11AutoProfileUsesAggressiveLayer) {
   });
   ASSERT_TRUE(vulkan_game);
   EXPECT_FALSE(wr::is_auto_dxvk_d3d11(vulkan_game));
-  const auto vk_sel = dg::select_layer_profile(999998, false, wr::is_auto_dxvk_d3d11(vulkan_game));
+  const auto vk_sel = dg::select_layer_profile(999998, wr::is_auto_dxvk_d3d11(vulkan_game));
   EXPECT_FALSE(vk_sel.win_dxvk_d3d11_auto);
   EXPECT_EQ(vk_sel.layer_profile, dg::trial_profile());
   EXPECT_EQ(vk_sel.layer_profile.find("VIPLE_MIRROR_BDA_DIFF=ignore"), std::string::npos);
@@ -281,7 +281,7 @@ TEST(VrDualGpuWin, WinDxvkD3d11AutoProfileUsesAggressiveLayer) {
   EXPECT_FALSE(wr::is_auto_dxvk_d3d11(unknown_api));
 
   // Linux 沒有已知設定的遊戲（win_dxvk_d3d11_auto=false）：維持保守設定
-  const auto linux_sel = dg::select_layer_profile(999999, false, false);
+  const auto linux_sel = dg::select_layer_profile(999999, false);
   EXPECT_FALSE(linux_sel.win_dxvk_d3d11_auto);
   EXPECT_EQ(linux_sel.layer_profile, dg::trial_profile());
   EXPECT_NE(linux_sel.description.find("conservative"), std::string::npos);
@@ -298,10 +298,10 @@ TEST(VrDualGpuWin, WinDxvkD3d11AutoProfileUsesAggressiveLayer) {
   // 12-17 起在白名單：原生 Vulkan 的分眼要靠設定檔指定引擎名稱，少了就整場兩張卡都畫兩眼
   ASSERT_NE(dg::find(2482940, dg::platform_e::windows), nullptr);
   ASSERT_NE(dg::find(2482940, dg::platform_e::linux_os), nullptr);
-  EXPECT_NE(dg::select_layer_profile(2482940, true, lnvr.game()->dxvk).layer_profile.find("VIPLE_MIRROR_MP_ENGINE=Unity"), std::string::npos);
+  EXPECT_NE(dg::select_layer_profile(2482940, lnvr.game()->dxvk).layer_profile.find("VIPLE_MIRROR_MP_ENGINE=Unity"), std::string::npos);
 
   // 白名單 verified 等級（worn／emulated）仍維持原本設定，不被覆寫（494150 兩個平台各列一筆、設定不同）
-  const auto verified_sel = dg::select_layer_profile(494150, true, true, dg::platform_e::linux_os);
+  const auto verified_sel = dg::select_layer_profile(494150, true, dg::platform_e::linux_os);
   EXPECT_NE(verified_sel.listed, nullptr);
   EXPECT_FALSE(verified_sel.win_dxvk_d3d11_auto);
   EXPECT_FALSE(verified_sel.win_dxvk_d3d11_smoke);
@@ -316,13 +316,13 @@ TEST(VrDualGpuWin, WinDxvkD3d11AutoProfileUsesAggressiveLayer) {
     return out;
   };
   for (const uint32_t appid : {494150u, 2899670u, 846470u, 2059670u}) {
-    const auto w = dg::select_layer_profile(appid, true, true, dg::platform_e::windows);
+    const auto w = dg::select_layer_profile(appid, true, dg::platform_e::windows);
     ASSERT_NE(w.listed, nullptr) << appid;
     EXPECT_TRUE(w.win_dxvk_d3d11_smoke) << appid;
     EXPECT_EQ(lines(w.layer_profile), lines(dg::win_dxvk_trial_profile())) << appid;
   }
 
-  const auto ett_sel = dg::select_layer_profile(488310, true, true);
+  const auto ett_sel = dg::select_layer_profile(488310, true);
   EXPECT_NE(ett_sel.listed, nullptr);
   EXPECT_FALSE(ett_sel.win_dxvk_d3d11_smoke);
   EXPECT_EQ(ett_sel.layer_profile, dg::layer_profile(488310));
@@ -331,7 +331,7 @@ TEST(VrDualGpuWin, WinDxvkD3d11AutoProfileUsesAggressiveLayer) {
 TEST(VrDualGpuWin, WinDxvkD3d11SmokeProfileOverlaysAggressiveLayer) {
   // Toy Trains（2494440，smoke）：Windows DXVK D3D11 改用 kWinDxvkTrialLayer 疊在原設定上
   for (const uint32_t appid : {3133010u, 2494440u}) {
-    const auto win_smoke = dg::select_layer_profile(appid, false, true);
+    const auto win_smoke = dg::select_layer_profile(appid, true);
     ASSERT_NE(win_smoke.listed, nullptr);
     EXPECT_FALSE(win_smoke.win_dxvk_d3d11_auto);
     EXPECT_TRUE(win_smoke.win_dxvk_d3d11_smoke);
@@ -344,7 +344,7 @@ TEST(VrDualGpuWin, WinDxvkD3d11SmokeProfileOverlaysAggressiveLayer) {
     EXPECT_NE(win_smoke.description.find("Windows DXVK D3D11 overlay"), std::string::npos);
 
     // Linux（或非 DXVK D3D11）維持原本的 smoke 保守設定
-    const auto linux_smoke = dg::select_layer_profile(appid, false, false);
+    const auto linux_smoke = dg::select_layer_profile(appid, false);
     EXPECT_FALSE(linux_smoke.win_dxvk_d3d11_smoke);
     EXPECT_EQ(linux_smoke.layer_profile, dg::layer_profile(appid));
     EXPECT_NE(linux_smoke.layer_profile.find("VIPLE_MIRROR_VRAM_SPECTATOR=0\n"), std::string::npos);
