@@ -94,25 +94,27 @@ const char *vcfg(const char *key) {
 // 設定只有這一邊有（vcfg：正式場次看 server 下發的 profile，開發場次看環境變數；規則同 VIPLE_MIRROR_ASYM_VRS），
 // runtime 在 xrCreateSession 用下面的匯出 viple_dualgpu_swap_eyes() 來問；runtime 決定完用
 // viple_vr_swap_eyes_state() 公布，layer 送標籤前再問回來。兩邊都確定才對調（../common/viple_swap_eyes.h 的 decide）。
-// 決定過一次就鎖存（g_swap_decision）：mine 是 off 時不用問 runtime 就確定 off；runtime 還 unknown
-// （場次還沒建）時不鎖存，下一次再問。熱路徑（每幀每個 fence）只讀 g_swap_on_cached，不查設定、不找匯出。
+// 決定結果存在 g_swap_decision／g_swap_on_cached：mine 是 off 時不用問 runtime 就確定 off。
+// 建環時（send_init）每次重新問 runtime，runtime 那邊一場只決定一次、不會中途變；runtime 還 unknown
+// （場次還沒建）時沿用上一次已定的值。熱路徑（每幀每個 fence）只讀 g_swap_on_cached，不查設定、不找匯出。
 std::atomic<uint32_t> g_swap_decision {(uint32_t) vswap::decision_e::unknown};
 std::atomic<bool> g_swap_on_cached {false};
 
 uint32_t swap_eyes_decision() {
-  uint32_t d = g_swap_decision.load(std::memory_order_acquire);
-  if (d != (uint32_t) vswap::decision_e::unknown) return d;
   const vswap::decision_e mine = vswap::parse(vcfg("VIPLE_MIRROR_SWAP_EYES"));
   uint32_t rt = (uint32_t) vswap::decision_e::unknown;
   if (mine == vswap::decision_e::on) {
+    // 每一次建環都重新問（建環不頻繁）：同一個行程換一場 XR session 時 runtime 的決定可能不同，
+    // 不能用第一場的鎖存套到第二場。runtime 還 unknown（場次未建）時沿用上一次已定的值、沒定過就 unknown
     using SwapEyesStateFn = uint32_t (*)();
     if (auto fn = (SwapEyesStateFn) viple_vr_ipc::find_runtime_export("viple_vr_swap_eyes_state")) rt = fn();
   }
   const vswap::decision_e eff = vswap::decide(mine, (vswap::decision_e) rt);
-  if (eff == vswap::decision_e::unknown) return (uint32_t) eff;  // runtime 還沒決定：不鎖存，下一次再問
+  if (eff == vswap::decision_e::unknown) return g_swap_decision.load(std::memory_order_acquire);
+  const bool was_on = g_swap_on_cached.load(std::memory_order_acquire);
   g_swap_decision.store((uint32_t) eff, std::memory_order_release);
   g_swap_on_cached.store(vswap::enabled(eff), std::memory_order_release);
-  if (vswap::enabled(eff)) {
+  if (vswap::enabled(eff) && !was_on) {
     logfmt("[VIPLE-VR-DUAL] swap-eyes: on (VIPLE_MIRROR_SWAP_EYES=1, runtime confirmed) the strong GPU draws the user's right eye; eye 0's ring is labelled right");
   }
   return (uint32_t) eff;
