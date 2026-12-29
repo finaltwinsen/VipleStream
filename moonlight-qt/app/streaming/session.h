@@ -392,7 +392,8 @@ private:
                        int frameRate, bool enableVsync, bool enableFramePacing,
                        bool testOnly,
                        IVideoDecoder*& chosenDecoder,
-                       XrContext* xr = nullptr);  // §VR M3a X2：真正串流的 decoder 才傳
+                       XrContext* xr = nullptr,  // §VR M3a X2：真正串流的 decoder 才傳
+                       bool viewPhase = false);  // §VIEW-PHASE：協商成功才傳
 
     static
     void clStageStarting(int stage);

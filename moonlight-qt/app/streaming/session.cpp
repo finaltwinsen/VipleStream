@@ -2261,7 +2261,7 @@ void Session::clScHidFeatureRequest(uint8_t reportId, uint8_t op, uint8_t seq,
 bool Session::chooseDecoder(StreamingPreferences::VideoDecoderSelection vds,
                             SDL_Window* window, int videoFormat, int width, int height,
                             int frameRate, bool enableVsync, bool enableFramePacing, bool testOnly, IVideoDecoder*& chosenDecoder,
-                            XrContext* xr)
+                            XrContext* xr, bool viewPhase)
 {
     DECODER_PARAMETERS params;
 
@@ -2281,7 +2281,7 @@ bool Session::chooseDecoder(StreamingPreferences::VideoDecoderSelection vds,
     params.vds = vds;
     // §VR M3a X2：只有真正串流的 decoder 才接 XR（能力探測的 testOnly 實例一律平面）
     params.xr = testOnly ? nullptr : xr;
-    params.viewPhase = !testOnly && xr == nullptr && m_StreamConfig.viewPhase != 0;  // §VIEW-PHASE
+    params.viewPhase = !testOnly && xr == nullptr && viewPhase;  // §VIEW-PHASE
 
     // [VIPLE-STARTUP]：這一次（探測或真的解碼器）花多久，出函式時印，成功與失敗都印
     struct StartupTimer {
@@ -10683,7 +10683,8 @@ void Session::exec()
                                    enableFramePacing,
                                    false,
                                    s_ActiveSession->m_VideoDecoder,
-                                   s_ActiveSession->m_XrContext)) {
+                                   s_ActiveSession->m_XrContext,
+                                   m_StreamConfig.viewPhase != 0)) {
                     SDL_UnlockMutex(m_DecoderLock);
                     SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                                  "Failed to recreate decoder after reset");
