@@ -107,12 +107,6 @@ namespace quic_server {
     int64_t dupQueueingUs() const {
       return _dupMode.load(std::memory_order_acquire) ? _dupQueueingUs.load(std::memory_order_relaxed) : -1;
     }
-
-    /// §Q-DUP-CUT：主路靜默切到存活路徑時，該路徑能承受的碼率上限（kbps，bandwidth_estimate×85%）。
-    /// 沒有 cutaway 或量不到回 0（不夾）；自動碼率在 cutaway 期間用它夾目標碼率，否則關鍵幀會排很久。
-    int dupCutCeilingKbps() const {
-      return _dupMode.load(std::memory_order_acquire) ? _dupCutCeilingKbps.load(std::memory_order_relaxed) : 0;
-    }
     bool dupMode() const {
       return _dupMode.load(std::memory_order_acquire);
     }
@@ -591,7 +585,7 @@ namespace quic_server {
     quic_punch_policy::host_limiter_t _punchLimiter;  // §Q-PUNCH：限流狀態，只有 IO 執行緒會碰
     std::atomic<bool> _dupShedding{false};  // 塞車正由減量處理，自動碼率先不降
     std::atomic<int64_t> _dupQueueingUs{-1};  // 最通暢那條的排隊時間（給自動碼率），沒有合格路徑是 -1
-    std::atomic<int> _dupCutCeilingKbps{0};   // §Q-DUP-CUT：cutaway 時存活路徑的碼率上限（kbps），平時 0
+    uint64_t _dupCutLogUs = 0;  // §Q-DUP-CUT：上次印開關的時刻（只有 IO 執行緒會碰）
     uint64_t _dupOpenedUs = 0;                 // 複製集第一次有路徑的時刻
     struct DupPathState {
       uint64_t id = 0;

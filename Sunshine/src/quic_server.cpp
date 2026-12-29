@@ -826,7 +826,6 @@ namespace quic_server {
     if (!dupMode) {
       _dupLight.reset();       // §Q-DUP LIGHT：dup 關掉就回 FULL，下次協商不帶舊狀態
       _dupGroupSnap = {};
-      _dupCutCeilingKbps.store(0, std::memory_order_relaxed);  // §Q-DUP-CUT：不夾碼率
     }
     if (!dupMode) {
       _dupPrevEligibleIds.clear();
@@ -956,27 +955,11 @@ namespace quic_server {
                                      ? dupTransition.primary_queueing_us
                                      : dupTransition.least_queueing_us,
                            std::memory_order_relaxed);
-      // §Q-DUP-CUT：cutaway 這段時間把存活路徑的碼率上限（既有 bandwidth_estimate）告訴自動碼率夾目標，
-      // 否則照主路碼率送、關鍵幀在窄路上排很久；主路恢復進步 cut 收掉就不再夾。量不到（估計 0）不夾。
-      {
-        std::int64_t cutCeiling = 0;
-        if (dupCutNow) {
-          for (int idx : dupEligibleIdx) {
-            auto *p = _cnx->path[idx];
-            if (p != nullptr && p->unique_path_id == dupCutSurvivorId) {
-              cutCeiling = quic_dup_policy::cut_ceiling_kbps(p->bandwidth_estimate);
-              break;
-            }
-          }
-        }
-        _dupCutCeilingKbps.store((int) std::min<std::int64_t>(cutCeiling, std::numeric_limits<int>::max()),
-                                 std::memory_order_relaxed);
-      }
-      if (dupTransition.cut_changed) {
+      if (dupTransition.cut_changed && (_dupCutLogUs == 0 || dupNowUs - _dupCutLogUs >= 1000000)) {  // 線路抖動時可能反覆開關，一秒最多一行
+        _dupCutLogUs = dupNowUs;
         BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-DUP-CUT: " << (dupCutNow ? "on" : "off")
                         << " survivor=" << (dupCutNow ? std::to_string(dupCutSurvivorId) : std::string("-"))
-                        << " primary=" << (dupHasPrimary ? std::to_string(dupPrimaryId) : std::string("-"))
-                        << " ceilingKbps=" << _dupCutCeilingKbps.load(std::memory_order_relaxed);
+                        << " primary=" << (dupHasPrimary ? std::to_string(dupPrimaryId) : std::string("-"));
       }
       if (dupTransition.ramp_stopped_at != 0) {
         BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-DUP: probe stopped at " << dupTransition.ramp_stopped_at

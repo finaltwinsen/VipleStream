@@ -270,8 +270,6 @@ namespace quic_dup_policy {
   /// 下限 60ms 擋 ACK 合併的延遲（client 可能把 ACK 攢一批再送；每張約 16ms，60ms 是約 4 張），
   /// 高 RTT 時改看 3 倍 smoothed_rtt。
   constexpr std::uint64_t CUT_MIN_US = 60000;
-  /// §Q-DUP-CUT 切到存活路徑時碼率上限的保守比例（%）：bandwidth_estimate 是估計值，留餘裕給聲音與標頭。
-  constexpr std::int64_t CUT_CEILING_PCT = 85;
 
   /// 主載靜默（送達量沒有進步）超過多久算「沒有任何 ACK」（µs）：max(3×smoothed_rtt, CUT_MIN_US)；溢位時飽和。
   [[nodiscard]] inline std::uint64_t cut_threshold_us(std::uint64_t smoothed_rtt_us) {
@@ -279,19 +277,6 @@ namespace quic_dup_policy {
       return std::numeric_limits<std::uint64_t>::max();
     }
     return std::max(3 * smoothed_rtt_us, CUT_MIN_US);
-  }
-
-  /// §Q-DUP-CUT 存活路徑能承受的碼率上限（kbps）：該路徑 bandwidth_estimate（bytes/sec）換 kbps 再打 CUT_CEILING_PCT。
-  /// 量不到（0）回 0＝不夾，呼叫端不套用。
-  [[nodiscard]] inline std::int64_t cut_ceiling_kbps(std::uint64_t bandwidth_bytes_per_sec) {
-    if (bandwidth_bytes_per_sec == 0) {
-      return 0;
-    }
-    if (bandwidth_bytes_per_sec > (std::uint64_t) std::numeric_limits<std::int64_t>::max() / 8) {
-      return std::numeric_limits<std::int64_t>::max();
-    }
-    const std::uint64_t kbps = bandwidth_bytes_per_sec * 8 / 1000 * (std::uint64_t) CUT_CEILING_PCT / 100;
-    return (std::int64_t) std::min<std::uint64_t>(kbps, (std::uint64_t) std::numeric_limits<std::int64_t>::max());
   }
 
   /// §Q-DUP-CUT 純判定：主載有資料在途中（有在送）、送達量自 quiet_since_us 起超過門檻沒有進步、

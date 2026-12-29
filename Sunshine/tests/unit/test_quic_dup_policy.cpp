@@ -1095,11 +1095,6 @@ TEST(QuicDupCutTest, CutThresholdAndCeiling) {
   EXPECT_FALSE(primary_cut(q + 60001, q, 4000, true, false));  // 別條也沒進步不算
   EXPECT_FALSE(primary_cut(q + 60001, 0, 4000, true, true));   // 還沒量到進步時刻不算
 
-  EXPECT_EQ(cut_ceiling_kbps(0), 0);              // 量不到＝不夾
-  EXPECT_EQ(cut_ceiling_kbps(125000), 850);       // 1 Mbps × 85%
-  EXPECT_EQ(cut_ceiling_kbps(1250000), 8500);     // 10 Mbps × 85%
-  EXPECT_EQ(cut_ceiling_kbps(std::numeric_limits<std::uint64_t>::max()),
-            std::numeric_limits<std::int64_t>::max());
 }
 
 // §Q-DUP-CUT 真斷線：LIGHT 主路凍結（有資料在途中、存活路持續進步），超過 60ms 就同時送存活路；
