@@ -457,6 +457,7 @@ HEADERS += \
     streaming/audio/audioretrypolicy.h \
     streaming/audio/renderers/renderer.h \
     streaming/audio/renderers/sdl.h \
+    streaming/audio/renderers/playout_buffer.h \
     gui/computermodel.h \
     gui/appmodel.h \
     streaming/video/decoder.h \

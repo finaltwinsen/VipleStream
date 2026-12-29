@@ -727,6 +727,12 @@ static bool rtpaLiveBlocksOverLimit(PRTP_AUDIO_QUEUE queue) {
     return false;
 }
 
+static uint32_t pathLagUs;
+
+void RtpaSetPathLagUs(uint32_t lagUs) {
+    pathLagUs = lagUs > 100000u ? 100000u : lagUs;
+}
+
 static void handleMissingPackets(PRTP_AUDIO_QUEUE queue) {
     // Nothing to do for an empty queue
     if (queue->blockHead == NULL) {
@@ -779,7 +785,7 @@ static void handleMissingPackets(PRTP_AUDIO_QUEUE queue) {
     // If we've never seen OOS data from this host, we'll assume the first one is lost and skip forward.
     // If we have seen OOS data, we'll wait for a little while longer to see if OOS packets arrive before giving up.
     // §AUDIO-FEC-DELAY：協商成功時，即使沒看過亂序也要等同位包（主機把它延到下一組的資料包之後），等到它該過了為止。
-    const bool canWait = queue->receivedOosData || (audioFecDelayNegotiated && !audioFecDelayParityPassed(queue));
+    const bool canWait = pathLagUs != 0 || queue->receivedOosData || (audioFecDelayNegotiated && !audioFecDelayParityPassed(queue));
     bool overLimit = canWait && rtpaLiveBlocksOverLimit(queue);  // §REVIEW-1214 U094#5
     if (overLimit) {
         static uint64_t lastOverLimitLogMs;
@@ -794,7 +800,7 @@ static void handleMissingPackets(PRTP_AUDIO_QUEUE queue) {
     // 沒協商時延後量是 0，與原本完全相同。
     const uint64_t waitLimitUs =
         ((uint64_t)AudioPacketDuration * RTPA_DATA_SHARDS + RTPQ_OOS_WAIT_TIME_MS) * 1000u +
-        (audioFecDelayNegotiated ? audioFecDelayUs() : 0u);
+        (audioFecDelayNegotiated ? audioFecDelayUs() : 0u) + pathLagUs;
     if (!canWait || overLimit ||
             PltGetMicroseconds() - queue->blockHead->queueTimeUs > waitLimitUs) {
         LC_ASSERT(!isBefore16(queue->nextRtpSequenceNumber, queue->blockHead->fecHeader.baseSequenceNumber));

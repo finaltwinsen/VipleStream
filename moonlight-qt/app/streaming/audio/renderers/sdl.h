@@ -1,6 +1,7 @@
 #pragma once
 
 #include "renderer.h"
+#include "playout_buffer.h"
 #include "SDL_compat.h"
 
 class SdlAudioRenderer : public IAudioRenderer
@@ -38,4 +39,5 @@ private:
     Uint32 m_StatMaxMs = 0;
     Uint32 m_StatPendingMaxMs = 0;
     Uint32 m_TrimTotal = 0;
+    PlayoutBuffer m_Playout;        // §AUDIO-PLAYOUT
 };

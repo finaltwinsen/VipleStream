@@ -98,6 +98,7 @@ bool SdlAudioRenderer::prepareForPlayback(const OPUS_MULTISTREAM_CONFIGURATION* 
         m_StatMaxMs = 0;
         m_StatPendingMaxMs = 0;
         m_TrimTotal = 0;
+        m_Playout.reset(frameMs);
 
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-AUDIO-Q] trim threshold: floor > %u ms (frame %u ms, device period %u ms)",
@@ -157,7 +158,8 @@ bool SdlAudioRenderer::submitAudio(int bytesWritten)
     // 也就是絕大多數封包）時兩次讀是同一瞬間，直接沿用，不再多拿一次 SDL 音訊裝置鎖
     // （SDL_GetQueuedAudioSize 會鎖住 audio callback 執行緒用的那把）與 common-c 的佇列查詢。
     const int pendingAudioMs = LiGetPendingAudioDuration();
-    if (pendingAudioMs > 30) {
+    // §AUDIO-PLAYOUT：留緩衝的時候，停頓後一次補到的聲音就是要拿來填緩衝的，不可丟
+    if (pendingAudioMs > 30 + (int)m_Playout.targetMs()) {
         return true;
     }
 
@@ -177,7 +179,7 @@ bool SdlAudioRenderer::submitAudio(int bytesWritten)
         // Only queue more samples where there are 10 frames or less in SDL's queue
         // §REVIEW-1215 R054：m_FrameSize 來自 moonlight-common-c 固定的 samplesPerFrame（240／480）× channelCount × 4，必為正數
         lastQueuedBytes = SDL_GetQueuedAudioSize(m_AudioDevice);
-        if (lastQueuedBytes / m_FrameSize <= 10) {
+        if (lastQueuedBytes / m_FrameSize <= 10 + m_Playout.targetMs() * m_BytesPerMs / m_FrameSize) {
             queuedFresh = true;
             pendingFresh = (i == 0);
             break;
@@ -191,6 +193,7 @@ bool SdlAudioRenderer::submitAudio(int bytesWritten)
     // 那一段純粹是延遲、不是抖動緩衝。每個觀察窗最多丟一個 Opus 幀（不做重取樣調速），
     // 丟之前先等一個接近無聲的幀（最多等 1 秒），把爆音的機會壓低。
     if (m_BytesPerMs != 0) {
+        const Uint32 trimThresholdMs = m_TrimThresholdMs + m_Playout.targetMs();
         const Uint32 kTrimWindowMs = 3000;      // 觀察窗長度，同時也是兩次丟幀的最短間隔
         const Uint32 kTrimQuietWaitMs = 1000;   // 等安靜幀的上限
         const float kTrimQuietPeak = 0.003f;    // 約 -50 dBFS
@@ -218,7 +221,7 @@ bool SdlAudioRenderer::submitAudio(int bytesWritten)
                 if (m_TrimWinFloorMs != 0xFFFFFFFFu && m_TrimWinFloorMs <= frameMs) {
                     m_LastLowFloorAt = now;
                 }
-                if (m_TrimWinFloorMs != 0xFFFFFFFFu && m_TrimWinFloorMs > m_TrimThresholdMs &&
+                if (m_TrimWinFloorMs != 0xFFFFFFFFu && m_TrimWinFloorMs > trimThresholdMs &&
                     now - m_LastLowFloorAt > kTrimQuietAfterLowMs) {
                     m_TrimArmed = true;
                     m_TrimArmedAt = now;
@@ -229,7 +232,7 @@ bool SdlAudioRenderer::submitAudio(int bytesWritten)
         }
 
         if (m_TrimArmed) {
-            if (queuedMs <= m_TrimThresholdMs) {
+            if (queuedMs <= trimThresholdMs) {
                 // 等待期間深度自己降下來了，不必丟
                 m_TrimArmed = false;
                 m_TrimWinStart = now;
@@ -258,9 +261,10 @@ bool SdlAudioRenderer::submitAudio(int bytesWritten)
         // 節流：30 秒一行，含這段時間的佇列深度範圍與累計丟幀數
         if (now - m_StatStart >= kStatIntervalMs) {
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-AUDIO-Q] sdl queue min=%u max=%u ms, pending max=%u ms, trimmed=%u frames (thr %u ms)",
+                        "[VIPLE-AUDIO-Q] sdl queue min=%u max=%u ms, pending max=%u ms, trimmed=%u frames (thr %u ms), buffer target=%u ms, ran dry=%u",
                         m_StatMinMs == 0xFFFFFFFFu ? 0 : m_StatMinMs, m_StatMaxMs,
-                        m_StatPendingMaxMs, m_TrimTotal, m_TrimThresholdMs);
+                        m_StatPendingMaxMs, m_TrimTotal, trimThresholdMs,
+                        m_Playout.targetMs(), m_Playout.underruns());
             m_StatStart = now;
             m_StatMinMs = 0xFFFFFFFFu;
             m_StatMaxMs = 0;
@@ -269,6 +273,17 @@ bool SdlAudioRenderer::submitAudio(int bytesWritten)
 
         if (dropThisFrame) {
             return true;
+        }
+
+        // §AUDIO-PLAYOUT：斷音之後先墊一段靜音，讓後面的停頓有東西可以播
+        const Uint32 silenceMs = m_Playout.onSubmit(now, queuedMs, pendingMs, (Uint32)LiGetAudioPathLagMs());
+        if (silenceMs != 0) {
+            const Uint32 bytes = silenceMs * m_BytesPerMs;
+            void* silence = SDL_calloc(1, bytes);
+            if (silence != nullptr) {
+                SDL_QueueAudio(m_AudioDevice, silence, bytes);
+                SDL_free(silence);
+            }
         }
     }
 

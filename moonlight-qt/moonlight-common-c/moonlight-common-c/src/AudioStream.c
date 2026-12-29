@@ -588,6 +588,7 @@ static void AudioReceiveThreadProc(void* context) {
         rtp->timestamp = BE32(rtp->timestamp);
         rtp->ssrc = BE32(rtp->ssrc);
 
+        RtpaSetPathLagUs((uint32_t)LiGetAudioPathLagMs() * 1000u);
         queueStatus = RtpaAddPacket(&rtpAudioQueue, (PRTP_PACKET)&packet->data[0], (uint16_t)packet->header.size);
         if (RTPQ_HANDLE_NOW(queueStatus)) {
             if ((AudioCallbacks.capabilities & CAPABILITY_DIRECT_SUBMIT) == 0) {
@@ -789,6 +790,14 @@ int LiGetPendingAudioFrames(void) {
 
 int LiGetPendingAudioDuration(void) {
     return LiGetPendingAudioFrames() * AudioPacketDuration;
+}
+
+int LiGetAudioPathLagMs(void) {
+#ifdef VIPLE_MPQUIC
+    return (int)(quicGetDupLagUs() / 1000);
+#else
+    return 0;
+#endif
 }
 
 const RTP_AUDIO_STATS* LiGetRTPAudioStats(void) {

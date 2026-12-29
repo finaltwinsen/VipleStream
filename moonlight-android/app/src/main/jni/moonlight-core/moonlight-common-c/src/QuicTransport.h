@@ -319,6 +319,9 @@ void quicVideoGetRingStats(int* depth, int* capacity, uint64_t* drops);
 // Returns 1 if a failover is in progress (primary dead, standby active).
 int quicIsFailoverActive(void);
 
+// §Q-DUP：兩條路各送一份時，慢的那份通常晚多少（近窗 p95，微秒）。沒有同時送、或兩秒內沒有量到＝0。
+uint32_t quicGetDupLagUs(void);
+
 // Fix M v1.5.194: 查詢 primary path（slot 0）是否確認有問題。
 // Returns 1 if primary is deleted/inactive/has timeouts; 0 if healthy.
 // Fix L bypass 用此做二次驗證：只在 primary 確認壞掉時才繞過 ENet。

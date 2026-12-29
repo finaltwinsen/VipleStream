@@ -4771,6 +4771,15 @@ int quicGetVideoRxLoss(float* rawPct, float* residualPct) {
 
 // ── Failover status ──────────────────────────────────────────
 
+// 只讀快取（IO thread 每 250 ms 更新一次），讀到舊一拍的值不影響用途
+uint32_t quicGetDupLagUs(void)
+{
+    uint64_t now = PltGetMicroseconds();
+    if (!g_ctx.dupMode || !g_ctx.dupLagHave || now < g_ctx.dupLagP95AtUs || now - g_ctx.dupLagP95AtUs > 2000000)
+        return 0;
+    return g_ctx.dupLagP95Us;
+}
+
 int quicIsFailoverActive(void) {
     // §Q-NOQUIC-STALE-FLAG-FIX (review batch 2 驗測發現)：QUIC 從未連線
     // （--no-quic、或 quicConnect 還沒跑）時 g_ctx 是零值初始化——

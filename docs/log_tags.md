@@ -3355,7 +3355,7 @@ pwsh scripts\benchmark\analyze_client_log.ps1 -Path C:\Users\me\Downloads -Json 
 - client `[VIPLE-DEC-PRIO] decoder thread: high priority ok|failed, timer slack …, pollUs=…`：解碼執行緒優先權與 timer slack 的要求結果，每個行程一次（2.0.176）。
 - client `[VIPLE-VR-DECPOLL]` 行尾 `recvWait p05 … preSleep … backoffs … nextPreSleep`：送進一張後先睡多久才開始輪詢、睡過頭而縮短的次數（2.0.176）；v4l2m2m 的平面串流現在也印這一行。
 - client `[VIPLE-VR-POSE] cost 10s: …`：姿態上行每拍的成本量測（2.0.176）。
-- client `[VIPLE-AUDIO-Q] trim threshold: floor > N ms …`（開場）、`sdl queue min/max … trimmed=N frames`（每 30 秒）：SDL 音訊佇列深度；3 秒內的谷底仍高於門檻才丟一個 Opus 幀（2.0.176）。區網下 `trimmed` 應接近 0。
+- client `[VIPLE-AUDIO-Q] trim threshold: floor > N ms …`（開場）、`sdl queue min/max … trimmed=N frames`（每 30 秒，2.1.262 起行尾加 `buffer target=N ms, ran dry=N`＝§AUDIO-PLAYOUT 目前留的緩衝與這一場斷音次數，停 30～500 ms 才算）：SDL 音訊佇列深度；3 秒內的谷底仍高於門檻才丟一個 Opus 幀（2.0.176）。區網下 `trimmed` 應接近 0。
 - client `[VIPLE-SHELL] XR back: UI changed while hidden, redraw ok|FAILED`：VR 介面在自己的 XR session 關著時不重畫，回來時補畫一張（2.0.176）。
 - Android `[VIPLE-THREAD-PRIO]`：影像送幀與音訊播放執行緒的優先權設定結果，每場各一行（2.0.176）。
 - host `[VIPLE-TIMER-RES]`：行程是否成功要求不受計時器解析度節流，每個行程一次（2.0.176）。

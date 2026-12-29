@@ -1024,6 +1024,9 @@ int LiGetPendingAudioFrames(void);
 // negotiated audio frame duration.
 int LiGetPendingAudioDuration(void);
 
+// VipleStream §Q-DUP：聲音每條路各送一份時，慢的那份通常晚幾毫秒；沒有同時送＝0。播放端用來決定要留多少緩衝。
+int LiGetAudioPathLagMs(void);
+
 // VipleStream §STARTUP-SUM：這一場送過幾次 IDR 請求（含丟包復原、解碼器要求；每場 LiStartConnection 歸零）
 int LiGetIdrRequestCount(void);
 
