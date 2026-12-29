@@ -7,6 +7,11 @@
  * 時間一點一點往後移，讓畫面剛好在垂直同步前一點點到（p05 留約 2.5 ms 餘裕，抖動才不會
  * 把它推過垂直同步、晚一整格才顯示）。
  *
+ * §VIEW-PHASE 第二輪：只在主機螢幕更新率 ≥ 串流張數的 1.8 倍時才調（host_ratio_allows）——
+ * 兩率相同時晚擷取只是讓同一張內容在主機多等，總延遲不變，還會關掉有用的 capture_phase_lock。
+ * 控制器不再輸出「離 0 的絕對微調」，只輸出「這一張把節拍原點移多少」（±100 µs 內）；
+ * 累計偏移不設上下限、沒有半格繞回，停用時就停在現在的相位。
+ *
  * 純邏輯、無相依，單元測試直接 include（tests/unit/test_view_phase_policy.cpp）。
  * 執行緒：on_report() 在編碼執行緒呼叫、advance_frame() 在擷取執行緒呼叫，呼叫端自己上鎖
  * （platform/common.h 的 display_t 包了一層）。
@@ -32,7 +37,7 @@ namespace view_phase {
 
   /// p05 等待的目標：離垂直同步 2.5 ms，留給抖動（解碼與網路的到達抖動）才不會錯過那一格。
   constexpr std::int64_t kTargetWaitUs = 2500;
-  /// 每張最多移動多少（套用在 sleep 目標上）：已套用的微調每張最多往目標走這麼多，
+  /// 每張最多把節拍原點移多少（控制器只輸出這個 delta，不輸出絕對微調）：
   /// 60 fps 時每秒最多 6 ms，任何一張的週期都不會忽長忽短。
   constexpr std::int64_t kMaxStepUsPerFrame = 100;
   /// 回報延遲約 1～2 秒（觀看端彙總 1 秒、網路再送一段），控制器用小增益積分追，
@@ -40,10 +45,12 @@ namespace view_phase {
   constexpr double kGainPerReport = 0.20;
   /// 死區：誤差在這麼小以內就不動（p05 本身有採樣噪聲，不追噪聲）。
   constexpr std::int64_t kDeadbandUs = 250;
-  /// 一則回報最多把目標改多少，避免起始相位差太大時第一步就衝過頭。
-  constexpr std::int64_t kMaxDesiredStepUs = 2500;
-  /// 超過這麼久沒收到回報就慢慢把微調收回 0（不跳格：靠每張 100 µs 的斜率收）。
+  /// 一則回報最多把「還沒移完的量」加多少，避免起始相位差太大時第一步就衝過頭。
+  constexpr std::int64_t kMaxStepPerReportUs = 2500;
+  /// 超過這麼久沒收到回報就停住（停在目前相位，不收回 0）。
   constexpr std::int64_t kStaleMs = 5000;
+  /// 樣本少於這麼多就不積分（靜態桌面）：維持相位不動，也不算抖動、不停用。
+  constexpr std::uint16_t kMinSamplesToTrack = 10;
 
   // 解析範圍（與觀看端 common-c 的 ViewPhase.h 對齊；超出就整則丟棄，串流行為不變）
   constexpr std::uint32_t kMinPeriodUs = 1000;    ///< 螢幕最快 1000 Hz
@@ -167,39 +174,130 @@ namespace view_phase {
     return period_us >= 10000 ? kTargetWaitUs : period_us / 4;
   }
 
+  /// 主機螢幕更新率至少是串流張數的 1.8 倍才調（整數運算，避免浮點邊界）。
+  /// host_refresh_x100 與 stream_fps_x100 都是「×100」單位（Hz×100、fps×100）；
+  /// 拿不到主機更新率（0）或串流幀率不合法時回 false。
+  inline bool host_ratio_allows(std::uint32_t host_refresh_x100, std::uint32_t stream_fps_x100) {
+    if (host_refresh_x100 == 0 || stream_fps_x100 == 0) {
+      return false;
+    }
+    return static_cast<std::uint64_t>(host_refresh_x100) * 10 >= static_cast<std::uint64_t>(stream_fps_x100) * 18;
+  }
+
+  /// 舊格子上「不早於 now_us」的下一個點（§VIEW-PHASE 第二輪第 3 點重新定錨用）：
+  /// 格子是 origin_us + k×interval_us。now 已在格上就回那一點；interval 不合法時回 now_us。
+  inline std::int64_t next_grid_point_us(std::int64_t origin_us, std::int64_t interval_us, std::int64_t now_us) {
+    if (interval_us <= 0) {
+      return now_us;
+    }
+    if (now_us <= origin_us) {
+      return origin_us;
+    }
+    const std::int64_t diff = now_us - origin_us;
+    const std::int64_t k = (diff + interval_us - 1) / interval_us;
+    return origin_us + k * interval_us;
+  }
+
+  enum class inactive_e : int {
+    none,                  ///< 正在追蹤（track）
+    never_reported,        ///< 還沒收到任何回報
+    disabled,              ///< 觀看端送了停用（條件不成立）
+    stale,                 ///< 超過 kStaleMs 沒收到回報
+    multi_viewer,          ///< 多人同時回報，不套用任何一邊
+    host_refresh_unknown,  ///< 拿不到主機螢幕更新率
+    host_refresh_low,      ///< 主機更新率不到串流張數的 1.8 倍
+    param_changed,         ///< 換幀率或觀看端螢幕週期，下一則重新接
+    insufficient_samples,  ///< 樣本不足，還沒接上（接上後樣本不足只是這一則不積分）
+  };
+
+  inline const char *inactive_name(inactive_e r) {
+    switch (r) {
+      case inactive_e::disabled:
+        return "disabled";
+      case inactive_e::stale:
+        return "stale";
+      case inactive_e::multi_viewer:
+        return "multi_viewer";
+      case inactive_e::host_refresh_unknown:
+        return "host_refresh_unknown";
+      case inactive_e::host_refresh_low:
+        return "host_refresh_low";
+      case inactive_e::param_changed:
+        return "param_changed";
+      case inactive_e::insufficient_samples:
+        return "insufficient_samples";
+      case inactive_e::never_reported:
+        return "never_reported";
+      default:
+        return "none";
+    }
+  }
+
   enum class state_e : int {
-    idle,   ///< 還沒協商到、或微調已經收回 0（值＝0，之後行為跟以前相同）
+    idle,   ///< 不調（值恆為 0，相位停在原地）
     track,  ///< 正在依回報調整
-    fade,   ///< 條件消失（停用／停報／換幀率換螢幕／多人／抖動大）：目標改回 0，慢慢收
   };
 
   inline const char *state_name(state_e s) {
     switch (s) {
       case state_e::track:
         return "track";
-      case state_e::fade:
-        return "fade";
       default:
         return "idle";
     }
   }
 
   /**
-   * @brief 一個畫面來源的微調狀態機。
-   * @details 目標（desired）是「要把擷取時間移多少」；已套用（applied）每張最多往目標走
-   *          100 µs，所以 desired 一次跳再多，節拍也只會慢慢斜過去（不增加重複張或漏張：
-   *          每張的間隔只被改動 ±100 µs，遠小於一格）。
+   * @brief 一個畫面來源的節拍原點控制狀態機。
+   * @details 只輸出增量：advance_frame() 每張回傳「把節拍原點移多少」（−100～+100 µs），
+   *          呼叫端直接把原點（Windows 的 frame_pacing_group_start、Linux 的 next_frame）
+   *          往那個方向移。控制器內只剩「已決定但還沒移完的量」pending_us_；
+   *          真正的累計偏移在呼叫端的原點上、不設上下限、沒有半格繞回——時脈差 50 ppm
+   *          就是每張穩定移一點點（約 0.8 µs／張），累計量自然成長，永遠不會有「整圈
+   *          轉回來」要走一整格的那幾秒。停用、停報、換參數、多人、主機更新率不夠時
+   *          一律停住（pending 丟棄、不再移動），相位就停在現在的位置，不收回任何原點。
    *
    *          回報的等待反映的是過去 1 秒的平均、又在網路上拖了約 1.5 秒才到，用積分型
-   *          小步進避免過度修正；兩邊時脈差幾十 ppm 時，誤差每秒只漂幾十 µs，
-   *          積分追得上（穩態誤差＝漂移率／增益，約兩百 µs 等級）。
+   *          小步進避免過度修正；誤差先繞回短邊（等待接近一整格＝剛錯過，方向才對）。
    *
-   *          多人同時看：兩個來源交替回報時誰都不接（fade 到 0、維持不套用），
-   *          只剩一個來源連續回報 5 秒才重新接。換幀率／換螢幕週期、抖動太大（p50−p05）、
-   *          停用、停報超過 5 秒也一樣先收回 0 再重新談，絕不突然跳一格。
+   *          樣本不足（靜態桌面）或等待值散開時只跳過這一則、不積分：不算抖動、不停用，
+   *          維持相位不動，避免反覆進出。只有適用的回報才把積分步加進 pending_us_。
+   *
+   *          多人同時看：兩個來源交替回報時誰都不接（idle、維持不移），只剩一個來源
+   *          連續回報 5 秒才重新接。換幀率／換螢幕週期：pending 丟棄、idle，那一則不積分，
+   *          下一則重新接。reset() 供換幀率（set_client_frame_rate）與擷取重開時呼叫。
    */
   class controller_t {
   public:
+    /// 主機螢幕更新率（×100，0＝不知道）。由 display_t 在擷取執行緒每張餵進來；
+    /// on_report() 用的是上一張的值（至多舊一張），advance_frame() 用的是這一張的。
+    void set_host_refresh_x100(std::uint32_t v) {
+      host_refresh_x100_ = v;
+    }
+    std::uint32_t host_refresh_x100() const {
+      return host_refresh_x100_;
+    }
+
+    /// 乾淨重來：pending 丟棄、忘掉來源／序號／參數與存活時間，下一則重新接。
+    /// 不動「已經移到哪」的相位（那在呼叫端的原點上）；ever_ 保留，讓 30 秒 log 繼續印。
+    void reset() {
+      state_ = state_e::idle;
+      inactive_reason_ = inactive_e::never_reported;
+      pending_us_ = 0;
+      last_step_us_ = 0;
+      multi_ = false;
+      slewing_ = false;
+      slew_start_ms_ = -1;
+      slew_end_ms_ = -1;
+      clear_acquisition();
+      last_report_ms_ = -1;
+      last_any_ms_ = -1;
+      single_source_ = 0;
+      single_since_ms_ = -1;
+      wait_p05_us_ = 0;
+      wait_p50_us_ = 0;
+    }
+
     /// 收到一則（已通過 parse_report 的）回報。source_id 區分同時在看的人（場次身分）。
     /// now_ms 是單調毫秒鐘。回 true＝這則被採納（至少刷新了存活時間）。
     bool on_report(const report_t &r, std::uint64_t source_id, std::int64_t now_ms) {
@@ -209,6 +307,7 @@ namespace view_phase {
       }
 
       // 停用那則：只認得現在的來源；別人送停用不該弄掉另一個人的調整。
+      // 相位停在原地（pending 丟棄），不收回 0。
       if (!r.enabled) {
         if (have_source_ && source_id != source_id_) {
           return false;
@@ -221,53 +320,46 @@ namespace view_phase {
         have_source_ = true;
         last_report_ms_ = now_ms;
         note_single(source_id, now_ms);
-        if (state_ == state_e::track) {
-          state_ = state_e::fade;
-        }
+        enter_idle(inactive_e::disabled);
         return true;
       }
 
       // 多人同時看（已判定）：誰都不接，只看「同一個來源連續回報」累積了多久。
-      // 判定多人後微調收回 0 也不重新接，免得下一個回報的人又把調整打開、兩邊互鬥。
+      // 判定多人後維持不移也不重新接，免得下一個回報的人又把調整打開、兩邊互鬥。
       if (multi_) {
         note_single(source_id, now_ms);
         last_any_ms_ = now_ms;
         if (now_ms - single_since_ms_ >= kStaleMs) {
           multi_ = false;
           clear_acquisition();
-          if (applied_us_ == 0) {
-            return acquire(r, source_id, now_ms);
-          }
-          if (state_ == state_e::idle) {
-            state_ = state_e::fade;
-          }
-        } else if (state_ == state_e::track) {
-          state_ = state_e::fade;
+          return acquire(r, source_id, now_ms);
         }
         return true;
       }
 
-      // 協商後第一則、或微調已經收回 0：重新接（見 acquire）。
+      // 還沒接上：試著接（樣本與主機更新率的閘在 acquire 裡）；序號重送／倒退一樣擋，
+      // 但觀看端重建（序號從頭來）且沉默超過 3 秒時 seq_acceptable 會放行。
       if (state_ == state_e::idle) {
+        if (have_seq_ && have_source_ && source_id == source_id_ && !seq_acceptable(r, source_id, now_ms)) {
+          return false;
+        }
         return acquire(r, source_id, now_ms);
       }
 
-      // 調整中／收尾中來了別人的回報。
+      // 調整中來了別人的回報。
       if (have_source_ && source_id != source_id_) {
-        if (multi_ || now_ms - last_report_ms_ <= kStaleMs) {
+        if (now_ms - last_report_ms_ <= kStaleMs) {
           // 兩個人同時在看：不套用任何一邊的相位（兩邊要的相位不一樣，硬調只會互鬥）。
           multi_ = true;
           note_single(source_id, now_ms);
           last_any_ms_ = now_ms;
-          if (state_ == state_e::track) {
-            state_ = state_e::fade;
-          }
+          enter_idle(inactive_e::multi_viewer);
           return true;
         }
-        // 現在這個來源已經沉默超過 5 秒，換這一個接手：先收回 0 再談，不直接跳過去。
-        begin_fade();
+        // 現在這個來源已經沉默超過 5 秒，乾淨交接：pending 丟棄、忘掉舊來源，下一則接新的。
         clear_acquisition();
         last_any_ms_ = now_ms;
+        enter_idle(inactive_e::stale);
         return true;
       }
 
@@ -275,24 +367,15 @@ namespace view_phase {
         return false;
       }
 
-      // 收尾中：只刷新存活時間，不更新目標（還沒收回 0 之前談新目標沒有意義）。
-      if (state_ == state_e::fade) {
-        accept_seq(r);
-        last_report_ms_ = now_ms;
-        last_any_ms_ = now_ms;
-        wait_p05_us_ = r.wait_p05_us;
-        wait_p50_us_ = r.wait_p50_us;
-        return true;
-      }
-
-      // 換了幀率或螢幕週期：舊目標作廢，先收回 0 再重新談。
+      // 換了幀率或螢幕週期：舊的積分作廢，pending 丟棄、idle；這一則的量測窗口多半還在
+      // 舊參數下，不積分，下一則重新接。
       if (r.screen_period_us != period_us_ || r.stream_fps_x100 != fps_x100_) {
         accept_seq(r);
         last_report_ms_ = now_ms;
         last_any_ms_ = now_ms;
         wait_p05_us_ = r.wait_p05_us;
         wait_p50_us_ = r.wait_p50_us;
-        begin_fade();
+        enter_idle(inactive_e::param_changed);
         return true;
       }
 
@@ -303,22 +386,27 @@ namespace view_phase {
       return true;
     }
 
-    /// 擷取端每張呼叫一次，回傳要加在這張 sleep 目標上的微調（µs，正＝往後移）。
-    /// 順便處理停報：超過 5 秒沒回報就改成收回 0（靠每張的斜率慢慢收，不跳格）。
+    /// 擷取端每張呼叫一次，回傳「這一張要把節拍原點移多少」（µs，正＝往後移，
+    /// 絕對值 ≤ kMaxStepUsPerFrame）。順便處理停報與主機更新率閘：條件不成立就停住，
+    /// 不再移動（相位停在原地），之後的呼叫恆回 0。
     std::int64_t advance_frame(std::int64_t now_ms) {
-      if (state_ == state_e::track && last_report_ms_ >= 0 && now_ms - last_report_ms_ > kStaleMs) {
-        begin_fade();
+      last_step_us_ = 0;
+      if (state_ == state_e::track) {
+        if (last_report_ms_ >= 0 && now_ms - last_report_ms_ > kStaleMs) {
+          enter_idle(inactive_e::stale);
+        } else if (!host_ratio_allows(host_refresh_x100_, fps_x100_)) {
+          enter_idle(host_refresh_x100_ == 0 ? inactive_e::host_refresh_unknown : inactive_e::host_refresh_low);
+        }
       }
-      const std::int64_t target = state_ == state_e::track ? desired_us_ : 0;
-      if (applied_us_ < target) {
-        applied_us_ = std::min(target, applied_us_ + kMaxStepUsPerFrame);
-      } else if (applied_us_ > target) {
-        applied_us_ = std::max(target, applied_us_ - kMaxStepUsPerFrame);
+      if (state_ != state_e::track) {
+        return 0;
       }
-      // 記下這段「追目標」的時間區間：它量到的等待窗口之後會被回報送回來，
+      const std::int64_t step = std::clamp(pending_us_, -kMaxStepUsPerFrame, kMaxStepUsPerFrame);
+      pending_us_ -= step;
+      last_step_us_ = step;
+      // 記下這段「還要移很多」的時間區間：它量到的等待窗口之後會被回報送回來，
       // 那幾則的 p05/p50 反映的是中途相位，apply_tracking 要跳過它們。
-      const std::int64_t lag = target > applied_us_ ? target - applied_us_ : applied_us_ - target;
-      if (lag > 500) {
+      if (pending_us_ > 500 || pending_us_ < -500) {
         if (!slewing_) {
           slew_start_ms_ = now_ms;
         }
@@ -327,25 +415,24 @@ namespace view_phase {
       } else {
         slewing_ = false;
       }
-      if (state_ == state_e::fade && applied_us_ == 0) {
-        state_ = state_e::idle;
-        desired_us_ = 0;
-        clear_acquisition();
-      }
-      return applied_us_;
+      return step;
     }
 
     state_e state() const {
       return state_;
     }
+    inactive_e inactive_reason() const {
+      return inactive_reason_;
+    }
     bool ever_reported() const {
       return ever_;
     }
-    std::int64_t applied_us() const {
-      return applied_us_;
+    /// 已決定但還沒移完的量（µs，正＝還要往後移這麼多；呼叫端每張最多移其中 100 µs）。
+    std::int64_t pending_us() const {
+      return pending_us_;
     }
-    std::int64_t desired_us() const {
-      return desired_us_;
+    std::int64_t last_step_us() const {
+      return last_step_us_;
     }
     std::uint32_t last_wait_p05_us() const {
       return wait_p05_us_;
@@ -355,13 +442,22 @@ namespace view_phase {
     }
 
   private:
-    void begin_fade() {
-      if (state_ == state_e::track) {
-        state_ = state_e::fade;
-      }
+    static std::int64_t abs_us(std::int64_t v) {
+      return v < 0 ? -v : v;
     }
 
-    /// 忘掉上一個來源的序號與參數（微調已歸零或來源已沉默），下一則重新接。
+    /// 停住：pending 丟棄、狀態 idle，相位停在呼叫端原點現在的位置（不收回任何原點）。
+    /// 來源／序號／參數保留下來，讓停用與序號檢查還認得人；下一則進 acquire 時覆寫。
+    void enter_idle(inactive_e reason) {
+      state_ = state_e::idle;
+      inactive_reason_ = reason;
+      pending_us_ = 0;
+      slewing_ = false;
+      slew_start_ms_ = -1;
+      slew_end_ms_ = -1;
+    }
+
+    /// 忘掉上一個來源的序號與參數，下一則重新接。
     void clear_acquisition() {
       have_source_ = false;
       have_seq_ = false;
@@ -395,8 +491,9 @@ namespace view_phase {
       }
     }
 
-    /// 從零開始接一個來源：目標先放著，用這一則的誤差走第一步積分（邏輯與追蹤時相同，
-    /// 所以直接落進 track 後把這一則當追蹤回報處理）。
+    /// 接一個來源（或在本來沒接上的狀態下再試）：先記下身分與存活時間，
+    /// 樣本不夠或主機更新率不到 1.8 倍就維持 idle（reason 寫原因），夠了才進 track
+    /// 並把這一則當追蹤回報處理（積分第一步）。
     bool acquire(const report_t &r, std::uint64_t source_id, std::int64_t now_ms) {
       source_id_ = source_id;
       have_source_ = true;
@@ -405,67 +502,78 @@ namespace view_phase {
       have_seq_ = true;
       period_us_ = r.screen_period_us;
       fps_x100_ = r.stream_fps_x100;
-      desired_us_ = 0;
-      multi_ = false;
+      pending_us_ = 0;
+      slewing_ = false;
+      slew_start_ms_ = -1;
+      slew_end_ms_ = -1;
       note_single(source_id, now_ms);
       last_report_ms_ = now_ms;
       last_any_ms_ = now_ms;
+      if (r.samples < kMinSamplesToTrack) {
+        enter_idle(inactive_e::insufficient_samples);
+        return true;
+      }
+      if (!host_ratio_allows(host_refresh_x100_, r.stream_fps_x100)) {
+        enter_idle(host_refresh_x100_ == 0 ? inactive_e::host_refresh_unknown : inactive_e::host_refresh_low);
+        return true;
+      }
       state_ = state_e::track;
+      inactive_reason_ = inactive_e::none;
       // 這一則的誤差直接算第一步（與追蹤時同一段邏輯）。
       apply_tracking(r, now_ms);
       return true;
     }
 
-    /// 追蹤中用一則回報更新目標：抖動太大就停，否則積分一步。
-    /// 注意呼叫前 seq 與存活時間要先記好、period_us_ 要是這一則的週期。
+    /// 追蹤中用一則回報更新 pending：樣本不足、還在移很多、量測窗口被移動污染、
+    /// 等待值散開時都只跳過這一則（不積分、不停用）。注意呼叫前 seq 與存活時間要先記好、
+    /// period_us_ 要是這一則的週期。
     void apply_tracking(const report_t &r, std::int64_t now_ms) {
       wait_p05_us_ = r.wait_p05_us;
       wait_p50_us_ = r.wait_p50_us;
-      // 已套用還在追目標的途中（包含繞回半格時要走一整格的大移動）：這段時間量到的
-      // 等待反映的是中途的相位，不是目標相位，拿它積分或判抖動只會誤判、來回亂跳。
-      // 先不動目標也不停下來，等每張 100 µs 追上再說（seq 與存活時間已在呼叫前記好）。
-      const std::int64_t lag = desired_us_ > applied_us_ ? desired_us_ - applied_us_ : applied_us_ - desired_us_;
-      if (lag > 500) {
+      // 靜態桌面：樣本不足就維持相位不動，不算抖動、不停用（不反覆進出）。
+      if (r.samples < kMinSamplesToTrack) {
         return;
       }
-      // 這則的量測窗口（送達前約 1.5 秒的網路延遲＋它彙總的那 1 秒）若曾經在追目標
-      // 的途中，同樣不可信：例如繞回半格的追趕結束後剛好量到的是旋轉中的相位，
-      // p50−p05 會很大，看起來像網路抖動、其實是自己在移動。
+      // 還有很多量沒移完：這段時間量到的等待反映的是中途相位，不是目標相位，
+      // 拿它積分只會來回亂跳。先不積分，等每張 100 µs 移完再說（seq 與存活時間已記好）。
+      if (abs_us(pending_us_) > 500) {
+        return;
+      }
+      // 這則的量測窗口（送達前約 1.5 秒的網路延遲＋它彙總的那 1 秒）若曾經在「移很多」的
+      // 途中，同樣不可信：那段時間的相位在動，散開不是網路抖動、積分也會偏。
       if (slew_start_ms_ >= 0 && now_ms > slew_start_ms_ + 1500 && now_ms < slew_end_ms_ + 2500) {
         return;
       }
-      // 網路抖動大：p50−p05 太寬時 p05 不代表節拍相位，停下來比較安全。
-      // 但要先繞回短邊：相位剛好跨過垂直同步邊界時，等到的值會一半接近 0、一半接近一整格，
-      // 線性 spread 看起來巨大，其實是同一附近的相位（修正途中一定會經過那裡，不可以誤判停下）。
+      // 等待值散開（p50−p05 太寬）：這一則的 p05 不代表相位，跳過積分、維持相位，
+      // 不停用。先繞回短邊：相位剛跨過垂直同步邊界時，等到的值會一半接近 0、一半接近
+      // 一整格，線性 spread 看起來巨大，其實是同一附近的相位。
       std::int64_t spread = static_cast<std::int64_t>(r.wait_p50_us) - r.wait_p05_us;
       if (spread > static_cast<std::int64_t>(period_us_) / 2) {
         spread = static_cast<std::int64_t>(period_us_) - spread;
       }
       const std::int64_t spread_max = std::max<std::int64_t>(3000, static_cast<std::int64_t>(period_us_) / 4);
       if (spread > spread_max) {
-        begin_fade();
         return;
       }
-      // 積分追蹤：等待太長就把擷取往後移（wait 變短），等待太短（接近 0 或繞回接近一整格）
-      // 就往前移。誤差先繞回短邊，方向才對。
+      // 積分追蹤：等待太長就把原點往後移（wait 變短），等待太短（接近 0 或繞回接近一整格）
+      // 就往前移。步子加進還沒移完的量，之後每張最多移 100 µs；累計不夾限、不繞回。
       const std::int64_t period = period_us_;
       const std::int64_t err = wrap_half_us(static_cast<std::int64_t>(r.wait_p05_us) - target_wait_us(period), period);
       if (err > kDeadbandUs || err < -kDeadbandUs) {
         std::int64_t step = static_cast<std::int64_t>(std::llround(kGainPerReport * static_cast<double>(err)));
-        step = std::clamp(step, -kMaxDesiredStepUs, kMaxDesiredStepUs);
-        // 目標是圓形的：時脈漂移會讓需要的微調一直往同一個方向走，走到半格邊界
-        // 要繞回另一側（+半格與−半格是同一個相位），不可以夾在邊界上停住。
-        // 繞回時已套用的值會照每張 100 µs 的斜率慢慢走過去，不會跳格。
-        desired_us_ = wrap_half_us(desired_us_ + step, period);
+        step = std::clamp(step, -kMaxStepPerReportUs, kMaxStepPerReportUs);
+        pending_us_ += step;
       }
     }
 
     state_e state_ = state_e::idle;
+    inactive_e inactive_reason_ = inactive_e::never_reported;
     bool ever_ = false;
     bool multi_ = false;
 
-    std::int64_t desired_us_ = 0;  ///< 目標微調（正＝把擷取往後移）
-    std::int64_t applied_us_ = 0;  ///< 已套用（每張最多往目標走 kMaxStepUsPerFrame）
+    std::uint32_t host_refresh_x100_ = 0;  ///< 主機更新率 ×100（0＝不知道，由擷取執行緒餵）
+    std::int64_t pending_us_ = 0;          ///< 已決定但還沒移完的量（正＝還要往後移）
+    std::int64_t last_step_us_ = 0;        ///< 上一張回傳的增量（log 用）
 
     bool have_source_ = false;
     std::uint64_t source_id_ = 0;
@@ -478,8 +586,8 @@ namespace view_phase {
 
     std::int64_t last_report_ms_ = -1;  ///< 現在來源上一則被採納的時刻
     std::int64_t last_any_ms_ = -1;     ///< 任何來源上一則的時刻（log 與判斷用）
-    bool slewing_ = false;              ///< 上一張是否還在追目標（lag > 500 µs）
-    std::int64_t slew_start_ms_ = -1;   ///< 最近一次追趕的起訖（判量測窗口是否被污染）
+    bool slewing_ = false;              ///< 上一張是否還有很多沒移完（|pending| > 500 µs）
+    std::int64_t slew_start_ms_ = -1;   ///< 最近一次「移很多」的起訖（判量測窗口是否被污染）
     std::int64_t slew_end_ms_ = -1;
     std::uint64_t single_source_ = 0;
     std::int64_t single_since_ms_ = -1;
