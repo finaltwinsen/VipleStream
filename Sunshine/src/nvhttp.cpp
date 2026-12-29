@@ -701,6 +701,13 @@ namespace nvhttp {
       get_arg(args, "flatMl", "0") == "1",
       get_arg(args, "vr", "0") == "1"
     );
+    // §Q-DUP：client 要求 MPQUIC 內複製（quicDup=1）。接受條件：這場有 MPQUIC、不是 VR、不是平面多連線
+    // （平面多連線走 RTP、不用 QUIC）；成立才在回應放 <VipleStreamQuicDup>1</...>，舊 client 不送這個參數、行為不變。
+    // VR 協商成功後在 launch／resume 的 VR 分支再清一次（flat_ml 在那裡也是這樣清的）。
+    launch_session->quic_dup = config::stream.mpquic_enabled &&
+                               get_arg(args, "quicDup", "0") == "1" &&
+                               get_arg(args, "vr", "0") != "1" &&
+                               !launch_session->flat_ml;
     // §FLAT-FRUC-SRV（2026-12-01）：client 要求 server 協力補幀（支援 H.264=0 / HEVC=1 / AV1=2）。舊 client 不會送；VR 場次不理
     const bool flat_fruc_asked = get_arg(args, "flatFrucSrv", "0") == "1";
     const auto flat_fruc_codec = get_arg(args, "flatFrucSrvCodec", "");
@@ -3630,12 +3637,16 @@ namespace nvhttp {
       tree.put("root.VipleStreamVRSession", ::vr::format_session_element(*launch_session->vr));
       ::vr::reserve(caller_uuid, vr_reservation_ttl());
       launch_session->flat_ml = false;
+      launch_session->quic_dup = false;  // §Q-DUP：VR 場次不做 MPQUIC 複製（和 flat_ml 同一處清）
       if (launch_session->flat_fruc_srv) {
         launch_session->flat_fruc_srv = false;
         launch_session->flat_fruc_srv_reason = "vr";
       }
     } else if (launch_session->flat_ml) {
       tree.put("root.VipleStreamFlatMl", 1);  // §FLAT-ML：client 看到這個元素才啟用
+    }
+    if (launch_session->quic_dup) {
+      tree.put("root.VipleStreamQuicDup", "1");  // §Q-DUP：client 看到這個元素才啟用逐路徑複製；沒有就照舊備援切換
     }
     withdraw_flat_fruc_srv_if_unusable(*launch_session);
     if (launch_session->flat_fruc_srv) {
@@ -4005,12 +4016,16 @@ namespace nvhttp {
       tree.put("root.VipleStreamVRSession", ::vr::format_session_element(*launch_session->vr));
       ::vr::reserve(caller_uuid, vr_reservation_ttl());
       launch_session->flat_ml = false;
+      launch_session->quic_dup = false;  // §Q-DUP：VR 場次不做 MPQUIC 複製（和 flat_ml 同一處清）
       if (launch_session->flat_fruc_srv) {
         launch_session->flat_fruc_srv = false;
         launch_session->flat_fruc_srv_reason = "vr";
       }
     } else if (launch_session->flat_ml) {
       tree.put("root.VipleStreamFlatMl", 1);  // §FLAT-ML：client 看到這個元素才啟用
+    }
+    if (launch_session->quic_dup) {
+      tree.put("root.VipleStreamQuicDup", "1");  // §Q-DUP：client 看到這個元素才啟用逐路徑複製；沒有就照舊備援切換
     }
     withdraw_flat_fruc_srv_if_unusable(*launch_session);
     if (launch_session->flat_fruc_srv) {

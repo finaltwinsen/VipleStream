@@ -67,6 +67,10 @@ namespace rtsp_stream {
     // §FLAT-ML：平面場次協商了多連線（/launch 或 /resume 帶 flatMl=1、不是 VR、vr_multilink 沒關）
     bool flat_ml = false;
 
+    // §Q-DUP：這場協商了 MPQUIC 內複製（/launch 或 /resume 帶 quicDup=1、這場有 MPQUIC、不是 VR、不是平面多連線）。
+    // host 回 <VipleStreamQuicDup>1</...> 才算成立；沒協商時行為跟以前逐項相同。
+    bool quic_dup = false;
+
     // §FLAT-FRUC-SRV（2026-12-01）：平面場次協商了 server 協力補幀（/launch 或 /resume 帶 flatFrucSrv=1、不是 VR、
     // flat_fruc_srv 沒關、Windows）。server 在每張 H.264／HEVC（SEI）或 AV1（OBU_PADDING）影像尾端附向量（見 src/flat_mv_wire.h）
     bool flat_fruc_srv = false;
