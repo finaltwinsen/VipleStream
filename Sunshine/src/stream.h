@@ -56,6 +56,9 @@ namespace stream {
 
     // §Q-DUP：這場協商了 MPQUIC 內「每條可用路徑各送一份」（由 launch_session 複製）；quic_f3_install_locked 據此設 QuicSession 的 dup 模式
     bool quicDup = false;
+    // §Q-DUP-INPUT：輸入也協商了「ENet 加每條可用 QUIC 路徑各一份、host 以加密 seq 去重並重排」。
+    // true 時 IDX_ENCRYPTED handler 在認證成功後經 input_dup_filter 分派；false 時行為與以前相同
+    bool quicDupInput = false;
   };
 
   /// §STREAM-MENU：請控制迴圈對所有已連線的 client 送一次「正常結束」通知（不收 session；約一個迴圈週期內送出）。

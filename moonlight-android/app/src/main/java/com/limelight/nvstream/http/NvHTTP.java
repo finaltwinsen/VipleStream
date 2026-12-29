@@ -1377,6 +1377,7 @@ public class NvHTTP {
                 && context.streamConfig.getMpQuicEnabled()
                 && context.streamConfig.getMpQuicScheduler() == 3;
         context.quicDup = false;
+        context.quicDupInput = false;  // §Q-DUP-INPUT：每次先清（比照 quicDup）
 
         String xmlStr = openHttpConnectionToString(httpClientLongConnectNoReadTimeout, getHttpsUrl(true), verb,
             "appid=" + appId +
@@ -1398,7 +1399,7 @@ public class NvHTTP {
                     ? "&" + com.limelight.relay.RelayTunnelPeers.PARAM_NAME + "=" + context.relayTcpPeerUuid
                     : "") +
             FlatFrucLaunch.query(flatFrucSrvAsked, flatFrucCodec, context.streamConfig.getFrucServerAssistRatio()) +
-            (quicDupAsked ? "&quicDup=1" : ""));
+            (quicDupAsked ? "&quicDup=1&quicDupInput=1" : ""));  // §Q-DUP-INPUT：帶了代表看得懂 <VipleStreamQuicDupInput>
         // §QUEST-VR：為什麼只在 VR 檢查——Sunshine 的錯誤是 HTTP 200，status_code 寫在 root。
         // 不檢查的話 VRLINK_ACTIVE 只會讓 launchApp 回 false，vrForce 重試不會發生。
         // 一般 session 不走這裡，成敗仍只看 gamesession／resume 是不是 0。
@@ -1422,9 +1423,15 @@ public class NvHTTP {
             // §Q-DUP：提了 quicDup=1 而且回 <VipleStreamQuicDup>1 才啟用；沒元素就照舊備援切換
             String quicDupReply = getXmlString(xmlStr, "VipleStreamQuicDup", false);
             context.quicDup = quicDupAsked && quicDupReply != null && "1".equals(quicDupReply.trim());
+            // §Q-DUP-INPUT：host 另回 <VipleStreamQuicDupInput>1 才算（值不裝進 QuicDup，
+            // 舊 client 只認精確的 "1"，改成 2 會連影音 dup 一起失去）；沒元素輸入維持單路
+            String quicDupInputReply = getXmlString(xmlStr, "VipleStreamQuicDupInput", false);
+            context.quicDupInput = context.quicDup && quicDupInputReply != null
+                    && "1".equals(quicDupInputReply.trim());
             LimeLog.info("[VIPLE-MPQUIC] §Q-DUP: " + (context.quicDup ? "on" : "off")
                     + " (asked=" + quicDupAsked + ", scheduler="
-                    + context.streamConfig.getMpQuicScheduler() + ")");
+                    + context.streamConfig.getMpQuicScheduler()
+                    + ", dupInput=" + context.quicDupInput + ")");
             // §QUEST-VR：沒要求 VR 就不讀這個元素，避免多一次解析改到一般 session 的失敗路徑。
             if (vrLaunch != null) {
                 context.vrSession = VrSessionInfo.parse(getXmlString(xmlStr, "VipleStreamVRSession", false));

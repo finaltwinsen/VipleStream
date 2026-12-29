@@ -14,6 +14,7 @@
 #include <future>
 #include <condition_variable>  // §HOTSPOT-JOIN（2026-11-26）：背景執行緒的睡眠要能被關閉打斷，不能用拆不掉的 sleep_for
 #include <cstdlib>  // §HOTSPOT-JOIN（2026-11-26）：atexit，在靜態物件解構前匯合背景執行緒
+#include <map>  // §Q-DUP-INPUT：dupInputPending
 #include <mutex>  // §S11 (review batch 2)：decryptMutex / abrMutex
 #include <queue>
 #include <thread>  // §HOTSPOT-JOIN（2026-11-26）：熱點背景執行緒改為可匯合（macOS／FreeBSD 的 libc++ 沒有 std::jthread）
@@ -61,6 +62,8 @@ extern "C" {
 #include "bcast_session_gate.h"
 #include "cap_verdict.h"
 #include "control_replay_window.h"
+#include "input_dup_classify.h"  // §Q-DUP-INPUT
+#include "input_dup_filter.h"  // §Q-DUP-INPUT
 #include "cursor_watch.h"  // §BROWSER-CURSOR
 #include "ctrl_bad_tag.h"
 #include "ctrl_wake.h"  // §REVIEW-1224 P3-2
@@ -1107,6 +1110,22 @@ namespace stream {
       ::ctrl_replay::drop_log_t replayLog;
       // §CTRL-BADTAG-BUDGET：控制訊息解密失敗額度（規則在 ctrl_bad_tag.h），由 decryptMutex 保護
       ::ctrl_bad_tag::budget_t badTagBudget;
+
+      // §Q-DUP-INPUT：協商了輸入去重（config.quicDupInput）時，IDX_ENCRYPTED handler 在認證成功後
+      // 經 dupInputFilter 分派（規則在 input_dup_filter.h）。filter 的 seq 只能在解密成功後記下：
+      // 本來就有的 §CTRL-REPLAY 視窗先擋重播（V2），filter 補非 V2 的副本與重排。
+      // 全部由 dupInputMutex 保護；admit 決定後必須在同一把鎖內依序執行，否則兩個執行緒會倒過順序。
+      // dupInputOnLogged／dupInputLogAt 只在 controlBroadcastThread 的 tick 用，不必進鎖。
+      struct dup_input_pending_t {
+        std::vector<std::uint8_t> plaintext;
+        bool via_quic = false;
+      };
+      std::atomic<bool> dupPingPending {false};  // §Q-DUP-INPUT：ping 從 QUIC 先到，RTT 取樣留給控制執行緒補
+      std::mutex dupInputMutex;
+      ::input_dup::filter_t dupInputFilter;
+      std::map<std::uint32_t, dup_input_pending_t> dupInputPending;
+      bool dupInputOnLogged {false};
+      std::chrono::steady_clock::time_point dupInputLogAt {};
 
       // §F4 2026-09-23：這個 session 要求的控制迴圈逾時
       // （controlBroadcastThread 每輪 enet_host_service 的等待上限）。
@@ -7081,6 +7100,62 @@ namespace stream {
     s_lastArrival = now;
   }
 
+  // §Q-DUP-INPUT：把一則已認證的輸入交給 input 佇列（跟原本 IDX_INPUT_DATA 分支同一件事：
+  // 拿掉 4 bytes 內層標頭之後 passthrough 本體（含補零與佇列上限））
+  static void dup_input_dispatch(session_t *session, std::uint16_t type, std::vector<std::uint8_t> plaintext, bool via_quic) {
+    static std::atomic<bool> inputDecryptOkLogged {false};
+    if (!inputDecryptOkLogged.exchange(true)) {
+      BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-INPUT-DIAG: first input "
+                      << "decrypt OK (type=0x"
+                      << util::hex(type).to_string_view()
+                      << ", plaintext_len=" << plaintext.size() << ")";
+    }
+    plaintext.erase(std::begin(plaintext), std::begin(plaintext) + 4);
+    note_input_arrival();  // §LAT-2D
+    input::passthrough(session->input, std::move(plaintext), via_quic);
+  }
+
+  // §Q-DUP-INPUT：控制迴圈每輪呼叫——逾時放行還在等的輸入、每 10 秒一行彙總。
+  // 回傳 true 表示還有緩衝中的輸入（呼叫端把迴圈逾時縮短，才不會等一整個 150ms）。
+  static bool dup_input_tick(session_t *session, std::chrono::steady_clock::time_point now) {
+    if (!session->config.quicDupInput) {
+      return false;
+    }
+    bool pending_after = false;
+    {
+      std::lock_guard<std::mutex> lk(session->control.dupInputMutex);
+      if (!session->control.dupInputOnLogged) {
+        session->control.dupInputOnLogged = true;
+        BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-DUP-INPUT: on";
+      }
+      const auto now_us = static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(now.time_since_epoch()).count());
+      for (auto rel_seq : session->control.dupInputFilter.poll(now_us)) {
+        auto it = session->control.dupInputPending.find(rel_seq);
+        if (it == session->control.dupInputPending.end()) {
+          continue;
+        }
+        auto item = std::move(it->second);
+        session->control.dupInputPending.erase(it);
+        dup_input_dispatch(session, static_cast<std::uint16_t>(packetTypes[IDX_INPUT_DATA]),
+                           std::move(item.plaintext), item.via_quic);
+      }
+      pending_after = session->control.dupInputFilter.has_buffered();
+      if (session->control.dupInputLogAt.time_since_epoch().count() == 0) {
+        session->control.dupInputLogAt = now;
+      } else if (now - session->control.dupInputLogAt >= std::chrono::seconds(10)) {
+        session->control.dupInputLogAt = now;
+        auto c = session->control.dupInputFilter.take_counters();
+        if (c.quic_first + c.enet_first + c.dup_drop + c.timeout_release + c.stale_drop > 0) {
+          BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-DUP-INPUT 10s: quicFirst=" << c.quic_first
+                          << " enetFirst=" << c.enet_first << " dupDrop=" << c.dup_drop
+                          << " staleDrop=" << c.stale_drop << " timeoutRelease=" << c.timeout_release;
+        }
+      }
+    }
+    return pending_after;
+  }
+
   // §STREAM-MENU：見 controlBroadcastThread 裡的 notify_graceful_termination_now
   static std::atomic<bool> g_graceful_notify_req {false};
 
@@ -7137,6 +7212,9 @@ namespace stream {
         if (session->video.vrAbrFast && session->video.abrRttSampled) {
           session->video.vrAbrFast->on_rtt((int) session->video.abrRttLastMs, std::chrono::steady_clock::now());
         }
+      }
+      if (t_ctrl_via_quic && session->config.quicDupInput) {
+        session->control.dupPingPending.store(true, std::memory_order_release);
       }
       abr_zero_loss_tick(session);
     });
@@ -7736,6 +7814,13 @@ namespace stream {
                              << " total="sv << replayDrop.total
                              << " id="sv << (session->viple_stream_id.empty() ? "-" : session->viple_stream_id.c_str());
         }
+        // §Q-DUP-INPUT：副本多半在這裡就被 §CTRL-REPLAY 擋下（連解密都沒做）。
+        // 補一筆 dup 計數給 10 秒彙總；note_seen_drop 不改任何 seq 狀態，
+        // 偽造的舊 seq 計到也只是數字，不會把真封包擠掉
+        if (session->config.quicDupInput) {
+          std::lock_guard<std::mutex> lk(session->control.dupInputMutex);
+          session->control.dupInputFilter.note_seen_drop(seq);
+        }
         return;
       }
       if (decryptFailed) {
@@ -7782,6 +7867,68 @@ namespace stream {
       if (type == packetTypes[IDX_ENCRYPTED]) {
         BOOST_LOG(error) << "Bad packet type [IDX_ENCRYPTED] found"sv;
         session::stop(*session);
+        return;
+      }
+
+      // §Q-DUP-INPUT：協商了輸入去重時，解密成功後先經 filter（規則在 input_dup_filter.h）：
+      // 同一個 seq 的第二份在這裡丟掉（非 V2 時 §CTRL-REPLAY 不啟用、副本是解密成功第二次才到這），
+      // 有序事件缺號時短暫緩衝、逾時或補齊時依序放出。filter 只在認證成功後被餵（上方 decryptFailed
+      // 已 return），偽造封包記不到 seq。非輸入訊息（other）照舊立即執行，只是順便讓 filter 知道
+      // seq 已見（缺號可能是它們佔的）。未協商的場次走下面原本的路徑，行為不變。
+      if (session->config.quicDupInput) {
+        const auto dup_class = ::input_dup::classify(type == packetTypes[IDX_INPUT_DATA], plaintext.data(), plaintext.size());
+        const auto dup_kind = dup_class.kind;
+        const auto dup_via = t_ctrl_via_quic ? ::input_dup::via_e::quic : ::input_dup::via_e::enet;
+        const auto dup_now_us = static_cast<std::uint64_t>(
+          std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count());
+        bool dispatch_current_other = false;
+        bool wake_control_after_buffered = false;
+        {
+          std::lock_guard<std::mutex> lk(session->control.dupInputMutex);
+          if (dup_kind != ::input_dup::kind_e::other) {
+            session->control.dupInputPending[seq] = {plaintext, t_ctrl_via_quic};
+          }
+          auto outcome = session->control.dupInputFilter.admit(seq, dup_kind, dup_via, dup_now_us, dup_class.late, dup_class.source);
+          for (auto rel_seq : outcome.release) {
+            auto it = session->control.dupInputPending.find(rel_seq);
+            if (it == session->control.dupInputPending.end()) {
+              continue;
+            }
+            auto item = std::move(it->second);
+            session->control.dupInputPending.erase(it);
+            dup_input_dispatch(session, type, std::move(item.plaintext), item.via_quic);
+          }
+          if (outcome.decision == ::input_dup::decision_e::execute) {
+            if (dup_kind == ::input_dup::kind_e::other) {
+              dispatch_current_other = true;  // 鎖外再送（handler 的鎖序跟原本相同）
+            } else if (dup_kind == ::input_dup::kind_e::state) {
+              auto it = session->control.dupInputPending.find(seq);
+              if (it != session->control.dupInputPending.end()) {
+                auto item = std::move(it->second);
+                session->control.dupInputPending.erase(it);
+                dup_input_dispatch(session, type, std::move(item.plaintext), item.via_quic);
+              }
+            }
+            // ordered 的 execute：本次 seq 已在 release 清單裡依序送出（放在 pending 才有這個保證）；
+            // 逾時後才到的放開也走這條（filter 把它放進 release），送出後不會再被當按下補執行
+          } else if (outcome.decision != ::input_dup::decision_e::buffered) {
+            session->control.dupInputPending.erase(seq);  // drop：副本／過舊不可執行
+          }
+          // buffered：payload 留在 pending，等補齊缺號或逾時放行（dup_input_tick）
+          wake_control_after_buffered = outcome.decision == ::input_dup::decision_e::buffered;
+        }
+        if (wake_control_after_buffered) {
+          // §Q-DUP-INPUT：QUIC 執行緒先把輸入緩衝起來時，控制迴圈可能正等在
+          // enet_host_service 裡（預設逾時 150 ms）。叫醒它回去跑 dup_input_tick，
+          // 看到還有緩衝就把等待縮到 10 ms，逾時放行才不會多等一整輪迴圈。
+          // 喚醒走 ctrl_wake 既有的本機權杖封包（ctrl_wake.h），ENet 執行緒
+          // 被叫回只是空跑一輪，不碰這一則的順序；鎖已在上方放掉才呼叫。
+          wake_control_loop();
+        }
+        if (dispatch_current_other) {
+          server->call(type, session, next_payload, true);
+        }
         return;
       }
 
@@ -8079,6 +8226,18 @@ namespace stream {
               vr_hotspot_status_tick(session, now);  // §HOTSPOT-ADAPT
               flat_link_tick(session, now);  // §FLAT-ML
             }
+          }
+
+          // §Q-DUP-INPUT：逾時放行緩衝中的輸入（沒有新封包時不會有 admit 來觸發 poll），
+          // 順便每 10 秒印一行彙總。還有緩衝時把本輪逾時縮到 10ms，不要等滿預設的 150ms；
+          // 緩衝是 QUIC 執行緒先建立的時由 admit 那側 wake_control_loop() 叫醒（見上方）
+          // ping 的 ENet 那份會被當副本丟掉，不補的話自動碼率整場拿不到 RTT 樣本、塞車時不會降
+          if (session->control.dupPingPending.exchange(false, std::memory_order_acq_rel)) {
+            std::lock_guard<std::mutex> lk(session->video.abrMutex);
+            abr_sample_rtt(session);
+          }
+          if (dup_input_tick(session, now)) {
+            loop_timeout = std::min(loop_timeout, std::chrono::milliseconds {10});
           }
 
           // §STREAM-ID：每 60 秒一行。平面、VR、多連線都在這條迴圈，同時多場各記各的。
@@ -11842,6 +12001,7 @@ namespace stream {
 
       session->config = config;
       session->config.quicDup = launch_session.quic_dup;  // §Q-DUP：協商結果帶進場次設定，quic_f3_install_locked 據此設 QuicSession
+      session->config.quicDupInput = launch_session.quic_dup_input;  // §Q-DUP-INPUT：輸入去重的收端 filter 據此開關（IDX_ENCRYPTED handler 讀）
 
       session->control.connect_data = launch_session.control_connect_data;
       session->control.feedback_queue = mail->queue<platf::gamepad_feedback_msg_t>(mail::gamepad_feedback);

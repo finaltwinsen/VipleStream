@@ -7552,7 +7552,7 @@ bool Session::startConnectionAsync()
             + interpolationLaunchQuery()  // §FLAT-FRUC-SRV：以前中繼沒帶，從外面連回家的場次一直沒有主機協力
             + "&vipleStreamId=" + m_VipleStreamId  // §STREAM-ID：字元集不含保留字，不必再編碼
             // §Q-DUP：使用者選了每條路同時送、這場會走 MPQUIC、非 VR 才提（中繼場次不走平面多連線）
-            + (relayQuicDupAsked ? QStringLiteral("&quicDup=1") : QString());
+            + (relayQuicDupAsked ? QStringLiteral("&quicDup=1&quicDupInput=1") : QString());  // §Q-DUP-INPUT：帶了代表看得懂 <VipleStreamQuicDupInput>
 
         // Pre-cancel any app the previous session left running. The
         // normal quitApp() path goes through direct HTTPS which the
@@ -7642,15 +7642,20 @@ bool Session::startConnectionAsync()
             // §Q-DUP（中繼）：回 <VipleStreamQuicDup>1 才啟用；明文未驗證的中繼
             // 回應不可採信（比照指紋），直接照舊備援切換並記一行。
             m_StreamConfig.quicDup = 0;
+            m_StreamConfig.quicDupInput = 0;  // §Q-DUP-INPUT：每次嘗試先清回 0（比照 quicDup）
             if (relayQuicDupAsked && relayTlsVerified &&
                 NvHTTP::getXmlString(launchResp, "VipleStreamQuicDup") == QLatin1String("1")) {
                 m_StreamConfig.quicDup = 1;
+                // §Q-DUP-INPUT：host 另回 <VipleStreamQuicDupInput>1 才算（舊 host 沒有＝輸入單路）
+                if (NvHTTP::getXmlString(launchResp, "VipleStreamQuicDupInput") == QLatin1String("1")) {
+                    m_StreamConfig.quicDupInput = 1;
+                }
             }
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-MPQUIC] §Q-DUP: %s (asked=%d, scheduler=%d, relayVerified=%d)",
+                        "[VIPLE-MPQUIC] §Q-DUP: %s (asked=%d, scheduler=%d, relayVerified=%d, dupInput=%d)",
                         m_StreamConfig.quicDup ? "on" : "off",
                         relayQuicDupAsked ? 1 : 0, m_Preferences->mpQuicScheduler,
-                        relayTlsVerified ? 1 : 0);
+                        relayTlsVerified ? 1 : 0, m_StreamConfig.quicDupInput);
 #endif
             rtspSessionUrl = NvHTTP::getXmlString(launchResp, "sessionUrl0");
             useRelayForStream = true;
@@ -7915,7 +7920,7 @@ bool Session::startConnectionAsync()
                 (m_VrRequested ? m_VrLaunch.toQuery() : (flatMlAsked ? QStringLiteral("&flatMl=1") : QString()))
                     + interpolationLaunchQuery()  // §FLAT-FRUC-SRV
                     + QStringLiteral("&vipleStreamId=") + m_VipleStreamId  // §STREAM-ID
-                    + (quicDupAsked ? QStringLiteral("&quicDup=1") : QString());
+                    + (quicDupAsked ? QStringLiteral("&quicDup=1&quicDupInput=1") : QString());  // §Q-DUP-INPUT
             {
                 const std::string declared = RelayTunnelPeers::declarationValue(directPeers);
                 if (!declared.empty()) {
@@ -7953,14 +7958,20 @@ bool Session::startConnectionAsync()
             {
                 bool quicDupAccepted = quicDupAsked &&
                     NvHTTP::getXmlString(launchResponse, "VipleStreamQuicDup") == QLatin1String("1");
+                // §Q-DUP-INPUT：另一個元素才算成立（不把值改成 2：舊 client 只認精確的 "1"，
+                // 改成 2 會連影音 dup 一起失去）；沒元素（舊 host）輸入維持 ENet 單路
+                bool quicDupInputAccepted = quicDupAccepted &&
+                    NvHTTP::getXmlString(launchResponse, "VipleStreamQuicDupInput") == QLatin1String("1");
 #ifdef VIPLE_MPQUIC
                 m_StreamConfig.quicDup = quicDupAccepted ? 1 : 0;
+                m_StreamConfig.quicDupInput = quicDupInputAccepted ? 1 : 0;
 #endif
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                            "[VIPLE-MPQUIC] §Q-DUP: %s (asked=%d, scheduler=%d, hostReply=%s)",
+                            "[VIPLE-MPQUIC] §Q-DUP: %s (asked=%d, scheduler=%d, hostReply=%s, dupInput=%d)",
                             quicDupAccepted ? "on" : "off",
                             quicDupAsked ? 1 : 0, m_Preferences->mpQuicScheduler,
-                            quicDupAccepted ? "accepted" : "none");
+                            quicDupAccepted ? "accepted" : "none",
+                            quicDupInputAccepted ? 1 : 0);
             }
 #ifdef VIPLE_MPQUIC
             // §REVIEW-1213 H4：host（2.1.14 起）在已配對的 /launch、/resume 回應帶 QUIC 憑證的 SHA-256 指紋，交給
