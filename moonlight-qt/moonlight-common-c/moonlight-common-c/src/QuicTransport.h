@@ -257,6 +257,10 @@ uint64_t quicGetAudioDgramsReceived(void);
 // Return the number of currently active subflows.
 int quicGetActiveSubflowCount(void);
 
+// §Q-RTT-PICK：目前正在用、而且有在收資料的路徑裡 RTT 最小的那一條（給控制連線挑路用）。
+// 沒有可用的回 false。localOut 的位址可能是未指定（path 0 沒綁定時）。
+bool quicGetFastestPath(struct sockaddr_storage* localOut, struct sockaddr_storage* peerOut, float* rttMsOut);
+
 // §OVL-RXLOSS（12-03）：影像下行的遺失率，從 jitter buffer 的計數推算（兩次呼叫之間的差）。
 // rawPct＝網路上掉的（FEC 重建回來的＋最後仍被跳過的）；residualPct＝FEC 之後仍遺失的。
 // 回傳這段期間的影像封包數（0＝沒有樣本，兩個輸出不動）。只給一個呼叫端（統計浮層）用。

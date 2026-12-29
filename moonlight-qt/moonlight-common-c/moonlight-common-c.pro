@@ -134,6 +134,7 @@ contains(DEFINES, VIPLE_MPQUIC) {
         $$COMMON_C_DIR/src/QuicTransport.h \
         $$COMMON_C_DIR/src/QuicFailoverPolicy.h \
         $$COMMON_C_DIR/src/QuicLossPolicy.h \
+        $$COMMON_C_DIR/src/QuicRttPick.h \
         $$COMMON_C_DIR/src/QuicAckOnlyWatch.h
     INCLUDEPATH += $$PICOQUIC_DIR
     # §REVIEW-1213 H4：QuicTransport.c 的 QUIC 憑證指紋驗證要 picotls 標頭（picotls.h、picotls/openssl.h）。

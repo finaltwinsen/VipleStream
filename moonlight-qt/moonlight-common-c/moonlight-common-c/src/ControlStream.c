@@ -21,6 +21,7 @@ int PltCreatePersistentConditionVariable(PLT_COND* cond, PLT_MUTEX* mutex);
 
 #ifdef VIPLE_MPQUIC
 #include "QuicTransport.h"
+#include "QuicRttPick.h"  // §Q-RTT-PICK
 #endif
 
 // This is a private header, but it just contains some time macros
@@ -3034,6 +3035,20 @@ static int enetReconnectProbeRoute(const struct sockaddr_storage* remote,
     return -1;
 }
 
+// §Q-RTT-PICK（2026-12-29）：控制連線原本只照 OS 路由連 session 位址，不看 QUIC 量到哪條路快。實例：影像因為 WARP 出事
+// 換到 100 ms 的 Tailscale，控制連線重連卻又接回 WARP，整場停在 190 ms。這裡找 QUIC 正在用的最快那條，回傳它的 host 位址。
+// 只在 OS 路由本來就會從那條路的本機位址出去時才用（不必綁網卡，各平台都成立）。
+static bool enetPickFastPath(struct sockaddr_storage* peerOut, struct sockaddr_storage* localOut,
+                             SOCKADDR_LEN* localLenOut, float* rttMsOut) {
+    struct sockaddr_storage pathLocal;
+    if (vrmlLinkCount() > 0 || !quicIsConnected() || !quicGetFastestPath(&pathLocal, peerOut, rttMsOut) ||
+            peerOut->ss_family != RemoteAddr.ss_family) {
+        return false;
+    }
+    return enetReconnectProbeRoute(peerOut, localOut, localLenOut) == 0 &&
+           enetReconnectSameIp(localOut, &pathLocal);
+}
+
 // §M01-C：連線嘗試失敗後的指數退避（1→2→4→8→10 s）。host 連續拒絕 ≥20 次
 //（stale peer 遲遲不清）時上限放寬到 30 s，降低 host「Rejected connection」
 // 警告的 log 量。
@@ -3059,6 +3074,9 @@ static void controlReceiveThreadFunc(void* context) {
     int ctrlRouteFails = 0;
     uint64_t ctrlStaleCheckMs = 0;  // §CTRL-STALE-ENET：上一次檢查
     uint64_t ctrlStaleLastMs = 0;   // §CTRL-STALE-ENET：上一次因此重連（0＝還沒有）
+    uint64_t ctrlFastCheckMs = 0;   // §Q-RTT-PICK：上一次檢查
+    uint64_t ctrlSlowSinceMs = 0;   // §Q-RTT-PICK：控制連線從什麼時候起比別條路慢（0＝沒有）
+    uint64_t ctrlFastMoveMs = 0;    // §Q-RTT-PICK：上一次因此搬動（0＝還沒有）
     uint64_t ctrlLagSinceMs = 0;    // §CTRL-LAG-ENET：連線正常而 ENet RTT 膨脹開始的時刻（0＝沒有）
     uint64_t ctrlGoneCheckMs = 0;   // §CTRL-HOST-GONE：上一次檢查
     uint64_t ctrlGoneLastMs = 0;    // §CTRL-HOST-GONE：上一次因此重連（0＝還沒有）
@@ -3220,6 +3238,25 @@ enet_main_loop:
                 Limelog("[VIPLE-VR-LINK] control route: lost %s (no route, or no answer on its link); reconnecting the control connection now (%s is up)\n",
                         fromStr, toStr);
                 ctrlRouteFails = 0;
+                enetReconnectPending = 1;
+                goto enet_reconnect_wait;
+            }
+        }
+        // §Q-RTT-PICK：控制連線持續比 QUIC 最快的路慢很多，而且那條路是另一個 host 位址 → 搬過去（重連期間輸入走 QUIC）
+        if (err == 0 && !disconnectPending && !ConnectionInterrupted && enetRttValid &&
+                PltGetMillis() - ctrlFastCheckMs >= 1000) {
+            struct sockaddr_storage fastPeer, fastLocal;
+            SOCKADDR_LEN fastLocalLen = 0;
+            float fastRtt = 0;
+            ctrlFastCheckMs = PltGetMillis();
+            if (!enetPickFastPath(&fastPeer, &fastLocal, &fastLocalLen, &fastRtt) || enetReconnectSameIp(&fastPeer, &enetPeerAddr)) {
+                ctrlSlowSinceMs = 0;
+            }
+            else if (quicCtrlShouldMove(fastRtt, (float)enetRttSnap, ctrlFastCheckMs, ctrlFastMoveMs, &ctrlSlowSinceMs)) {
+                Limelog("[VIPLE-MPQUIC] §Q-RTT-PICK: control connection is at %u ms while another path is at %.0f ms - moving it there\n",
+                        (unsigned int)enetRttSnap, fastRtt);
+                ctrlFastMoveMs = ctrlFastCheckMs;
+                ctrlSlowSinceMs = 0;
                 enetReconnectPending = 1;
                 goto enet_reconnect_wait;
             }
@@ -3869,6 +3906,7 @@ enet_reconnect_wait:
         struct sockaddr_storage reconnTarget;
         bool reconnAlt = false;
         bool ctrlForceLogged = false;  // §CTRL-LINK-LOCAL
+        bool fastTried = false;        // §Q-RTT-PICK：這一輪已經改連過最快那條路
         int targetTries = 0;
         memcpy(&reconnTarget, &RemoteAddr, sizeof(reconnTarget));
 
@@ -3947,6 +3985,27 @@ enet_reconnect_wait:
             // §REVIEW-1119：切到備援位址之後若它沒有路由，targetTries 不會加（下面 !haveRoute 就 continue），
             // 條件又要求 !reconnAlt，於是再也切不回 session 位址。先確認 session 位址有路由才切，兩邊都沒有就不要互切。
             bool sessionRouteBack = false;
+            // §Q-RTT-PICK：第一次就連 QUIC 正在用的最快那條路；連著兩次沒連上，下面的規則會換回 session 位址
+            if (!fastTried && !reconnAlt) {
+                struct sockaddr_storage fastPeer, fastLocal;
+                SOCKADDR_LEN fastLocalLen = 0;
+                float fastRtt = 0;
+                if (enetPickFastPath(&fastPeer, &fastLocal, &fastLocalLen, &fastRtt)) {
+                    fastTried = true;
+                    if (!enetReconnectSameIp(&fastPeer, &RemoteAddr)) {
+                        char toStr[URLSAFESTRING_LEN];
+                        addrToUrlSafeString(&fastPeer, toStr, sizeof(toStr));
+                        Limelog("[VIPLE-MPQUIC] §Q-RTT-PICK: control reconnect via %s (fastest live path, %.0f ms)\n", toStr, fastRtt);
+                        memcpy(&reconnTarget, &fastPeer, sizeof(reconnTarget));
+                        memcpy(&probeLocal, &fastLocal, sizeof(probeLocal));
+                        probeLocalLen = fastLocalLen;
+                        probeErr = 0;
+                        haveRoute = true;
+                        reconnAlt = true;
+                        targetTries = 0;
+                    }
+                }
+            }
             if (reconnAlt && !haveRoute) {
                 struct sockaddr_storage backLocal;
                 SOCKADDR_LEN backLen = 0;

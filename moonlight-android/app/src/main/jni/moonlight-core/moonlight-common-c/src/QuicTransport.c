@@ -6,6 +6,7 @@
 #include "VrMultiLink.h"  // §Q-STALL-DGRAM
 #include "QuicFailoverPolicy.h"  // §REVIEW-1213 H25
 #include "QuicLossPolicy.h"      // §Q-LOSS-ACKONLY
+#include "QuicRttPick.h"         // §Q-RTT-PICK
 #include "AudioHeartbeat.h"      // §LOGFIX-1215 LD-038／LD-007
 #include "QuicSessionProof.h"    // §Q-SESSION-TOKEN（R020）
 
@@ -208,6 +209,8 @@ typedef struct _QUIC_SUBFLOW {
     // 無應用流量且跳過 stall 偵測，光靠計時器無法證明路徑活著——REGAIN
     // 要求此章新鮮（<25s）才升級。0 = 尚未通過或最近一次探測失敗。
     uint64_t lastStandbyProbeOk;
+    // §Q-RTT-PICK：standby 探測連續幾次都明顯比目前載影像的路快（同等級的路徑靠這個歸隊）
+    int fasterProbes;
 
     // §Q-LOSS-DEMOTE (2026-07-06 凍結事故)：瞬時 loss 首次越檻
     // （LOSS_DEMOTE_PCT）的時刻；0 = 目前不超標。合格樣本
@@ -1553,11 +1556,17 @@ static bool quicIsVpnOnlyAddr(const struct sockaddr_storage* a) {
 static unsigned int quicProbeReachable(
     const struct sockaddr_storage* localAddr,
     const struct sockaddr_storage* peerAddr,
-    unsigned int timeoutMs) {
+    unsigned int timeoutMs,
+    unsigned int* measuredMs) {
     unsigned int rtt = quicIcmpProbeReachable(localAddr, peerAddr, timeoutMs);
+    if (measuredMs != NULL)
+        *measuredMs = rtt;
     if (rtt > 0)
         return rtt;
     rtt = quicTcpProbeReachable(localAddr, peerAddr, timeoutMs);
+    // §Q-RTT-PICK：TCP 交握時間只會比真的 RTT 大，當上限用（拿來證明「比較快」是安全的）
+    if (measuredMs != NULL)
+        *measuredMs = rtt;
     // TCP 三向交握的時間不等於路徑 RTT（實測 LAN 0.2 ms 的路徑量到 12 ms），
     // 拿去套 §Q-MP-STANDBY 的「比 path0 慢 10 ms」會把好路徑誤放 standby。
     // 只用它判斷通不通（回 1＝RTT 不明）；實際延遲交給 QUIC 的 RTT（§Q-MP-DYN-STANDBY）。
@@ -1845,7 +1854,7 @@ int quicAddSubflowEx(int interfaceIndex,
         // path 0 不做此檢查（它是 handshake 用的初始路徑）。
         if (g_ctx.subflowCount > 0) {
             icmpRtt = quicProbeReachable(localAddr, effPeer,
-                                         ICMP_PROBE_TIMEOUT_MS);
+                                         ICMP_PROBE_TIMEOUT_MS, NULL);
             if (icmpRtt == 0) {
                 Limelog("[VIPLE-MPQUIC] Subflow on if %d cannot reach peer "
                         "(ICMP probe failed); skipping path\n",
@@ -2499,7 +2508,10 @@ static void quicMaybeRegainStandby(QUIC_SUBFLOW* sf, int slot, uint64_t now) {
     // （全滅情境交給既有 §Q-DYN-STANDBY-ALIVE / §Q-MP-FAILOVER）。
     // 健康定義與呼叫端 anyAliveRef 一致：active、非 standby、未刪除、
     // 無連續 timeout、lastRecvTime 在 stall 門檻內。
+    // §Q-RTT-PICK（2026-12-29）：同等級的路徑（例如兩條都是 VPN）原本永遠不歸隊，出事後就整場留在慢的那條。
+    // 連續幾次探測都明顯比較快時，同等級也可以換回來。
     int myRank = quicIfTypeRank(sf->type);
+    bool fasterPeer = sf->fasterProbes >= QUIC_RTT_PICK_PROBES;
     int worseRefs = 0;
     for (int j = 0; j < g_ctx.subflowCount; j++) {
         QUIC_SUBFLOW* ref = &g_ctx.subflows[j];
@@ -2513,8 +2525,9 @@ static void quicMaybeRegainStandby(QUIC_SUBFLOW* sf, int slot, uint64_t now) {
         if (refStall < 3000000) refStall = 3000000;
         if ((now - ref->lastRecvTime) >= refStall)
             continue;
-        if (quicIfTypeRank(ref->type) <= myRank)
-            return;     // 存在同級或更優的健康 available 路徑 → 不動
+        int refRank = quicIfTypeRank(ref->type);
+        if (refRank < myRank || (refRank == myRank && !fasterPeer))
+            return;     // 存在更優、或同級但沒有比較慢的健康 available 路徑 → 不動
         worseRefs++;
     }
     if (worseRefs == 0)
@@ -2524,6 +2537,7 @@ static void quicMaybeRegainStandby(QUIC_SUBFLOW* sf, int slot, uint64_t now) {
     sf->keepAsStandby = false;
     sf->recoveryStandbyUntil = 0;
     sf->regainEligibleAt = 0;
+    sf->fasterProbes = 0;
     quicResetSubflowHealthOnPromote(sf, now);
     quicSetPathStatusTracked(sf, picoquic_path_status_available);
 
@@ -2534,9 +2548,11 @@ static void quicMaybeRegainStandby(QUIC_SUBFLOW* sf, int slot, uint64_t now) {
         if (ref == sf || !ref->active || ref->keepAsStandby ||
             ref->picoquicDeleted)
             continue;
-        if (quicIfTypeRank(ref->type) > myRank) {
+        if (quicIfTypeRank(ref->type) > myRank ||
+            (fasterPeer && quicIfTypeRank(ref->type) == myRank)) {
             ref->keepAsStandby = true;
             ref->regainEligibleAt = 0;
+            ref->fasterProbes = 0;
             ref->lastStandbyProbeOk = 0;  // 新 standby episode，章重蓋
             quicSetPathStatusTracked(ref, picoquic_path_status_backup);
             demoted++;
@@ -3641,8 +3657,9 @@ static void quicTryRecoverPaths(int* rejectedIfs, int* rejectedCount) {
             }
         }
         unsigned int rtt = 0;
+        unsigned int measuredMs = 0;
         if (ifUp) {
-            rtt = quicProbeReachable(&sf->localAddr, &sf->peerUsed, 200);
+            rtt = quicProbeReachable(&sf->localAddr, &sf->peerUsed, 200, &measuredMs);
         }
 
         uint64_t nowP = picoquic_current_time();
@@ -3650,6 +3667,20 @@ static void quicTryRecoverPaths(int* rejectedIfs, int* rejectedCount) {
         if (ifUp && rtt > 0) {
             uint64_t prevOk = sf->lastStandbyProbeOk;
             sf->lastStandbyProbeOk = nowP;
+            // §Q-RTT-PICK：每一條正在用的路都明顯比較慢才算一次
+            {
+                int refs = 0;
+                bool faster = true;
+                for (int j = 0; j < g_ctx.subflowCount; j++) {
+                    QUIC_SUBFLOW* ref = &g_ctx.subflows[j];
+                    if (j == s || !ref->active || ref->keepAsStandby || ref->picoquicDeleted)
+                        continue;
+                    refs++;
+                    if (!quicRttClearlyFaster((float)measuredMs, ref->rttMs))
+                        faster = false;
+                }
+                sf->fasterProbes = (refs > 0 && faster) ? sf->fasterProbes + 1 : 0;
+            }
 
             // §Q-REVIVE-STANDBY last-resort (Fix A3)：若不存在任何健康的
             // available 路徑（全滅），跳過「連續兩輪 OK」與斷路器——
@@ -3700,6 +3731,7 @@ static void quicTryRecoverPaths(int* rejectedIfs, int* rejectedCount) {
             }
         } else {
             sf->lastStandbyProbeOk = 0;
+            sf->fasterProbes = 0;
             if (armedStandby) {
                 sf->regainEligibleAt = nowP +
                     (uint64_t)REGAIN_HEALTH_S * 1000000;  // 健康觀察歸零重來
@@ -4048,6 +4080,32 @@ int quicGetSubflowStats(PQUIC_SUBFLOW_STATS out, int maxCount) {
     }
 
     return outIdx;
+}
+
+bool quicGetFastestPath(struct sockaddr_storage* localOut, struct sockaddr_storage* peerOut, float* rttMsOut) {
+    bool found = false;
+    uint64_t now = picoquic_current_time();
+
+    PltLockMutex(&g_ctx.picoquicMutex);
+    if (g_ctx.cnx != NULL) {
+        for (int i = 0; i < g_ctx.subflowCount; i++) {
+            QUIC_SUBFLOW* sf = &g_ctx.subflows[i];
+            // 沒在收資料、或統計太舊的路徑，RTT 是凍結的舊值，不能拿來比
+            if (!sf->active || sf->keepAsStandby || sf->picoquicDeleted || sf->consecutiveTimeouts > 0 ||
+                    sf->rttMs <= 0 || sf->peerUsed.ss_family == 0 ||
+                    sf->lastRecvTime == 0 || now - sf->lastRecvTime > 3000000 ||
+                    sf->statsUpdatedUs == 0 || now - sf->statsUpdatedUs > 3000000)
+                continue;
+            if (!found || sf->rttMs < *rttMsOut) {
+                memcpy(localOut, &sf->localAddr, sizeof(*localOut));
+                memcpy(peerOut, &sf->peerUsed, sizeof(*peerOut));
+                *rttMsOut = sf->rttMs;
+                found = true;
+            }
+        }
+    }
+    PltUnlockMutex(&g_ctx.picoquicMutex);
+    return found;
 }
 
 int quicGetActiveSubflowCount(void) {
