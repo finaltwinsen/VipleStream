@@ -348,7 +348,7 @@ namespace vr::steam_appinfo {
     };
 
     /// v30 一個分片裡找 targets 裡的 appid（鍵是分片字串表索引，跟 v29 同一格式）
-    multi_result_t parse_v30_shard_multi(std::string_view bytes, const std::unordered_set<uint32_t> &targets) {
+    multi_result_t parse_v30_shard_multi(std::string_view bytes, const std::unordered_set<uint32_t> &targets, bool want_localized) {
       multi_result_t res;
       if (bytes.size() < kV30HeaderBytes) {
         return res;
@@ -397,7 +397,7 @@ namespace vr::steam_appinfo {
         }
         const std::string_view vdf = bytes.substr(data_off + off + kV30DataPrefixBytes, size - kV30DataPrefixBytes);
         collected_app_t coll;
-        if (!collect_app(vdf, &strings, true, coll)) {
+        if (!collect_app(vdf, &strings, want_localized, coll)) {
           return {};
         }
         res.apps.emplace(appid, std::move(coll));
@@ -410,7 +410,9 @@ namespace vr::steam_appinfo {
     }
 
     /// v28／v29 單檔或一個 v30 分片裡找 targets 裡的 appid（單一與多個 appid 共用這一條路）
-    multi_result_t parse_appinfo_multi(std::string_view bytes, const std::unordered_set<uint32_t> &targets) {
+    /// want_localized 決定要不要收 name_localized：launch 探測的呼叫端傳 false，
+    /// 這樣 localized 的條目上限不會連帶讓 launch 解析失敗（兩條路互不影響）
+    multi_result_t parse_appinfo_multi(std::string_view bytes, const std::unordered_set<uint32_t> &targets, bool want_localized) {
       multi_result_t res;
       if (bytes.size() > kMaxAppinfoBytes || bytes.size() < 8) {
         return res;
@@ -418,7 +420,7 @@ namespace vr::steam_appinfo {
       {
         uint32_t m = 0;
         if (read_u32(bytes, 0, m) && m == kMagicV30) {
-          return parse_v30_shard_multi(bytes, targets);
+          return parse_v30_shard_multi(bytes, targets, want_localized);
         }
       }
       uint32_t magic = 0;
@@ -489,7 +491,7 @@ namespace vr::steam_appinfo {
           }
           collected_app_t coll;
           if (!collect_app(bytes.substr(pos + kAppEntryHeaderBytes, static_cast<size_t>(size) - kAppEntryHeaderBytes),
-                           is_v29 ? &strings : nullptr, true, coll)) {
+                           is_v29 ? &strings : nullptr, want_localized, coll)) {
             return {};
           }
           res.apps.emplace(appid, std::move(coll));
@@ -514,7 +516,7 @@ namespace vr::steam_appinfo {
     if (target_appid != 0) {
       targets.insert(target_appid);
     }
-    auto multi = parse_appinfo_multi(bytes, targets);
+    auto multi = parse_appinfo_multi(bytes, targets, false);  // launch 探測不要 localized（上限互不影響）
     parse_result_t res;
     if (!multi.ok) {
       return res;
@@ -541,7 +543,7 @@ namespace vr::steam_appinfo {
         targets.insert(id);
       }
     }
-    auto multi = parse_appinfo_multi(bytes, targets);
+    auto multi = parse_appinfo_multi(bytes, targets, true);
     if (!multi.ok) {
       return res;
     }

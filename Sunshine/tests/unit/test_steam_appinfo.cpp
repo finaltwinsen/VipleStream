@@ -583,6 +583,10 @@ TEST(SteamAppinfo, LocalizedNamesMalformedInputsFail) {  // §LOCNAMES：截斷�
     }
     const std::string bin = build_appinfo_vdf(false, {{111, {{"0", "a.exe", "", "windows", "", false}}, many}});
     EXPECT_FALSE(sa::parse_localized_names(bin, {111}).ok);
+    // localized 超量不該連帶弄壞 launch 解析（兩條路的上限互不影響）
+    const auto launches = sa::parse_app_launches(bin, 111);
+    ASSERT_TRUE(launches.ok && launches.found);
+    EXPECT_EQ(launches.launches.at(0).executable, "a.exe");
   }
   // 超深巢狀
   {
