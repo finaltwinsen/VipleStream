@@ -59,9 +59,6 @@ void s1b_env() {
     cap_status_deactivate();  // §VR-CAP-WAIT：單卡直通，不等
     logf("多 pass 立體只記錄：這個裝置單卡直通（所有 draw 只在第一張卡），不擷取");
   }
-  const char *ce = vcfg("VIPLE_MIRROR_CSEYE");
-  g.cseye = ce && ce[0] == '1';
-  if (g.cseye) logf("compute 後處理分眼：開");
   const char *np = vcfg("VIPLE_MIRROR_NOPRESENT");
   g.s1b_nopresent = np && np[0] == '1';
   const char *er = vcfg("VIPLE_MIRROR_EYE_RT");

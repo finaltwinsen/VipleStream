@@ -5,7 +5,7 @@
 // 連上、送自己的 SteamAppId，server 回這一場的 layer_mode 與這款遊戲的設定（KEY=VALUE，鍵名＝開發用的 VIPLE_MIRROR_*）。
 //   - layer_mode=Off（不是這一場的遊戲、或這一場不分眼）：所有 VIPLE_MIRROR_* 一律視為沒設＝直通，環境變數也不看。
 //   - 有設定：只照 server 的設定，環境變數不看（Steam 開的遊戲本來就收不到環境變數）。
-//   - layer_mode 不是 Off 但沒有設定（白名單外的遊戲、開發用的 vr_dual_eye）：照環境變數（開發腳本的用法）。
+//   - layer_mode 不是 Off 但沒有設定（白名單外的遊戲）：照環境變數（開發腳本的用法）。
 // 連不上（沒有場次、開發腳本自己開的 server 只有路徑式 socket）：照環境變數，和搬進 repo 之前一樣。
 //
 // 連線只在 layer_mode 不是 Off 時保持開著（server 以此知道遊戲裡的 layer 還在）；Off 的立刻關掉，
