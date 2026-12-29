@@ -132,6 +132,43 @@ variable rate shading（`VK_KHR_fragment_shading_rate` 的密度附件）少算�
   隔很多幀才重畫一次、而另一眼第一次讀得比較晚的貼圖也是。
 - log：`[VIPLE-DUAL-INTER]`（見 `docs/log_tags.md`）。
 
+## 每條執行緒在等什麼（THREAD-WAIT，跟 `VIPLE_MIRROR_RPTIME` 同一個開關）
+
+雙卡時兩張卡可能都只忙六成、卻只有約 49 fps：時間花在執行緒互相等，但原本的統計看不出是
+哪條執行緒在等哪個呼叫。`VIPLE_MIRROR_RPTIME=1`（server 設定檔或環境變數，讀法和逐 pass
+GPU 計時相同）開著時，layer 會多量這一項；沒開就只多一個布林判斷，不查表、不取時間。
+
+- 純邏輯在 `viple_layer_thread_wait.h`：固定表 32 格專用列加最後一格 `other`
+  （超過 32 條執行緒都記到 `other`，格子不回收），每格記累計奈秒、次數、單次最大值。
+  熱路徑只有兩次取時間、一次查表與 relaxed 原子累加，不拿鎖、不配置記憶體；
+  TLS 只多一個指標（指向自己那一列），沒有解構時要等人的靜態物件。
+- 分兩層，各自互斥、可以重疊：外層是應用程式的 API 呼叫（巢狀只算最外層），
+  內層是 layer 內部的原因——等外層鎖 `g.mu.lock_outer()`、等第二張卡錄製佇列
+  `Bq::wait`、等第二張卡做完 `s1b_wait_b`／`s1b_drain_b`。所以「submit 6 ms 裡有
+  2 ms 在等鎖」會同時出現在外層的 submit 與內層的 lock。
+- 外層掛在這些進入點的最外層：`vkQueueSubmit`／`vkQueueSubmit2`（submit）、
+  `vkQueuePresentKHR`（present）、`vkWaitForFences`（fence）、`vkWaitSemaphores`（sem）、
+  `vkAcquireNextImage(2)KHR`（acquire）、`vkQueueWaitIdle`／`vkDeviceWaitIdle`（idle）、
+  `vkMapMemory` 家族含 Map2／Unmap2（map）。`vkGetQueryPoolResults` 特殊：
+  帶 `WAIT` 旗標、或 layer 自己在 `s2b_get_query` 裡等第二張卡才計時到 query；
+  純輪詢只記呼叫次數 `n` 與回 `NOT_READY` 的次數 `notready`。
+- 每 5 秒跟 MP-STAT 同一個視窗（`viple_layer_mp.inc` 的 `mp_stats_tick`）印一行
+  （第一個視窗只建基準快照、不印）：
+
+  ```
+  THREAD-WAIT 5.0s frames=N tid=… name=… | per_frame ms: submit=… present=… fence=… sem=… query=…(n=…,notready=…) acquire=… idle=… map=… | inside: lock=… bq=… waitB=…
+  ```
+
+  依總等待時間取前 8 條，只印不為零的欄，每幀總計不到 0.05 ms 的執行緒不印。
+  執行緒名稱只在列印時讀（Linux 的 `/proc/self/task/<tid>/comm`、Windows 的
+  `GetThreadDescription`，經 `vos::thread_name`），讀不到就空白；`other` 列沒有
+  單一執行緒，tid 印 0、name 印 `other`。
+- 沒掛的：內層鎖（只量外層鎖的等待）、其他 mutex／condition variable、以及
+  `s1b_wait_oldest_unlocked`、背壓、`wait_fly` 這類等第二張卡的幫手函式——
+  它們的時間仍算在最外層 API 裡，但不會進 `waitB`。純邏輯的單元測試是
+  `tests/unit/test_dualgpu_thread_wait.cpp`（巢狀、兩層分類、33 條以上、
+  快照相減、並行加總）。
+
 ## 授權
 
 GPL-3.0，與 VipleStream server 相同。`gen/` 的產生器讀 Khronos 的 `vk.xml`（Apache-2.0）。
