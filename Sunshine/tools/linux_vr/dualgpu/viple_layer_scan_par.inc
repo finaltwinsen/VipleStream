@@ -85,7 +85,14 @@ static bool wp_pool_start() {
   std::call_once(g_wpp.once, [] {
     const char *e = vcfg("VIPLE_MIRROR_SCAN_THREADS");
     const unsigned hc = std::thread::hardware_concurrency();
-    int n = e && *e ? atoi(e) : 3;
+#if defined(_WIN32)
+    const int def = 3;
+#else
+    // PAGEMAP_SCAN 每筆才約 0.1 ms，而且重新上寫保護要動整個行程的頁表：4 核實測在呼叫端自己掃 76 fps，
+    // 用一條輔助執行緒 58、三條 55
+    const int def = 0;
+#endif
+    int n = e && *e ? atoi(e) : def;
     if (hc) n = std::min<int>(n, (int) hc / 2 - 1);  // 至少留一半的邏輯核心給遊戲
     n = std::max(0, std::min(n, 8));
     if (const char *s = vcfg("VIPLE_MIRROR_SCAN_SPIN_US"); s && *s) g_wpp.spin_ns = (uint64_t) std::max(0, atoi(s)) * 1000;

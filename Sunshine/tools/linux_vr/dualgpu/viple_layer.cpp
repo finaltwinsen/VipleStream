@@ -68,6 +68,7 @@
 #include "viple_layer_stats.h"  // 每幀統計只留最近一段
 #include "viple_layer_timing.h"  // §VR-ARRIVAL-JITTER：分段計時累積器與相位集中度
 #include "viple_layer_wait_stats.h"  // 每一幀第二張卡錄製佇列的等待統計
+#include "viple_layer_wcread.h"  // §WC-READ：讀顯示卡記憶體的映射
 #include "viple_layer_upload_par.h"  // §UPLOAD-PAR：第二張卡 CPU 上傳的輔助執行緒與範圍切割
 #include "viple_layer_quad_spv.h"  // §DUAL-QUAD
 #include "../common/viple_xr_quads.h"
@@ -1298,6 +1299,13 @@ namespace {
   bool prescan_on() {
     static const bool on = [] {
       const char *e = vcfg("VIPLE_MIRROR_PRESCAN");
+      return !(e && e[0] == '0');
+    }();
+    return on;
+  }
+  bool wc_read_on() {
+    static const bool on = [] {
+      const char *e = vcfg("VIPLE_MIRROR_WC_READ");
       return !(e && e[0] == '0');
     }();
     return on;

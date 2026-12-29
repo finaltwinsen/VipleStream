@@ -210,6 +210,34 @@ void s1b_pull(Mem &m, uint64_t lo, uint64_t hi, bool on_b) {
   upload_wait_range(m.last, lo, hi);  // §UPLOAD-PAR：讀回要改到 last 的這段，先等第二張卡的拷貝做完
   const uint8_t *src = (const uint8_t *) (on_b ? m.ptr_b : m.ptr_a);
   auto *sh = (uint8_t *) m.shadow, *ls = (uint8_t *) m.last;
+  const uint64_t t0 = now_ns();
+  struct PullTime {
+    uint64_t t0;
+    ~PullTime() { g.up.pull_ns += now_ns() - t0; }
+  } pull_time {t0};
+  (m.cached ? g.up.pull_cached : g.up.pull_wc) += hi > lo ? hi - lo : 0;
+  if (!m.cached && wc_read_on()) {
+    // §WC-READ：這種記憶體 CPU 直接讀很慢。每個位元組只讀一次：先用串流讀進暫存，再跟 last 比、寫進影子
+    alignas(64) uint8_t tmp[16384];
+    for (uint64_t a = lo; a < hi;) {
+      const uint64_t b = std::min(hi, (a / sizeof tmp + 1) * sizeof tmp);
+      const size_t n = (size_t) (b - a);
+      viple_dual_wc::read(tmp, src + a, n);
+      if (memcmp(sh + a, ls + a, n) == 0) {
+        if (n < 4096 || memcmp(ls + a, tmp, n) != 0) {
+          memcpy(ls + a, tmp, n);
+          memcpy(sh + a, tmp, n);
+        }
+      } else {
+        for (size_t i = 0; i < n; i++) {
+          if (sh[a + i] == ls[a + i]) sh[a + i] = ls[a + i] = tmp[i];
+          else g.s1b_kept++;
+        }
+      }
+      a = b;
+    }
+    return;
+  }
   for (uint64_t a = lo; a < hi;) {
     uint64_t b = std::min(hi, (a / 65536 + 1) * 65536);
     size_t n = (size_t) (b - a);

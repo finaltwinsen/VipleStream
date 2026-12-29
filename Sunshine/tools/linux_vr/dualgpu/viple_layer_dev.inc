@@ -99,6 +99,7 @@ struct UploadStat {
   uint64_t wait_b_ns = 0;                   // 上傳前等 B 的時間
   uint64_t wa_local = 0, wa_nonlocal = 0;   // 目標記憶體是否 device-local
   uint64_t wb_local = 0, wb_nonlocal = 0;
+  uint64_t pull_ns = 0, pull_wc = 0, pull_cached = 0;  // GPU 寫過的內容讀回影子：時間、從不快取／可快取的映射讀了多少
 };
 struct DevState {
   std::atomic<uint64_t> hit_n[kHitMax] {};  // 各呼叫點的次數
@@ -185,6 +186,7 @@ struct DevState {
   uint64_t prescan_stat2[10] {};
   UploadStat up, up_stat;  // §UPLOAD-STAT：累計與上一個 MP-STAT 視窗的快照
   uint64_t up_stat_exact = 0;
+  uint64_t up_stat_rb = 0;
   uint64_t up_stat_worker_ns = 0;  // 上一次統計時輔助執行緒的 copy_ns 累計
   HalfSnap snaps[6];
   int snap_rr = 0;

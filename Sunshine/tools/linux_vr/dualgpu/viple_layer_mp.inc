@@ -1030,6 +1030,9 @@ void mp_stats_tick() {
       ms(c.cmp_ns, s.cmp_ns), mb(c.wa_bytes, s.wa_bytes), ms(c.wa_ns, s.wa_ns), mb(c.wb_bytes, s.wb_bytes), wb_ms,
       ms(c.lock_ns, s.lock_ns), ms(c.wait_b_ns, s.wait_b_ns), cnt(c.ranges, s.ranges),
       cnt(g.s1b_exact_blk, g.up_stat_exact), mb(c.wa_local, s.wa_local), mb(c.wb_local, s.wb_local), mb(c.wa_nonlocal, s.wa_nonlocal), mb(c.wb_nonlocal, s.wb_nonlocal));
+    logfmt("READBACK-STAT %.1fs per_frame: ms=%.3f uncached_MB=%.3f cached_MB=%.3f ranges=%.1f", secs, ms(c.pull_ns, s.pull_ns), mb(c.pull_wc, s.pull_wc),
+      mb(c.pull_cached, s.pull_cached), cnt(g.s1b_rb_ranges, g.up_stat_rb));
+    g.up_stat_rb = g.s1b_rb_ranges;
     g.up_stat = c;
     g.up_stat_exact = g.s1b_exact_blk;
   }
