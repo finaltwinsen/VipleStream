@@ -38,6 +38,7 @@
 #include "quic_audio_starve.h"
 #include "quic_session_proof.h"
 #include "quic_session_registry.h"
+#include "quic_dup_policy.h"  // §Q-DUP
 #include "quic_video_backlog.h"  // §Q-STALE-RATE
 
 struct _reed_solomon;
@@ -93,6 +94,13 @@ namespace quic_server {
     // keyFrame：這一個屬於完整畫面（IDR），佇列塞住時不丟（§Q-KEYFRAME-FIRST）
     bool sendDatagramScheduled(uint8_t flowType, const uint8_t *data,
                                size_t len, int scheduler, bool keyFrame = false);
+
+    // §Q-DUP：這場協商了「每條可用路徑各送一份」時設 true（由 stream.cpp 的場次設定帶進來，/resume 換設定時跟著更新或清掉）。
+    // 任何執行緒可呼叫，只寫 atomic；true 的那一刻印一次 on。
+    void setDupMode(bool on);
+    bool dupMode() const {
+      return _dupMode.load(std::memory_order_acquire);
+    }
 
     // §Q-REINJECT v1.5.172: 對所有 active path 同送同一個 datagram
     // （XLINK SIGCOMM 2021 reinjection 模式）。用於 PATH-SWITCH 後
@@ -204,6 +212,8 @@ namespace quic_server {
     std::atomic<bool> _proofVerified{false};
     std::atomic<bool> _videoPathConfirmed{false};  // §PACE-2D 開場：影像 datagram 已被 ACK
     int purgeVideoFromPath(picoquic_path_t *p);  // §MP-PURGE／§MP-BACKUP-FLIP 共用（IO 執行緒專用）
+    int purgeFlowFromPath(picoquic_path_t *p, uint8_t flow);  // §Q-DUP：路徑移出複製集時只清那條（IO 執行緒專用）
+    int64_t countQueuedDupFlow(picoquic_path_t *p, uint8_t flow) const;  // §Q-DUP：逐路徑佇列深度實數（IO 執行緒專用）
     int64_t countQueuedVideo() const;  // §Q-GRACE-BOUND（IO 執行緒專用）
     int64_t trimQueuedVideo(int64_t keep);  // §Q-GRACE-BOUND（IO 執行緒專用）
     uint64_t _graceCapLogUs = 0;
@@ -226,6 +236,8 @@ namespace quic_server {
       unsigned char attempts = 0;  // §Q-DGRAM-RETRY：picoquic 拒收後已重排幾次
       bool keyFrame = false;  // §Q-KEYFRAME-FIRST：屬於完整畫面
       bool keyFrameStart = false;  // §Q-KEYFRAME-FIRST：完整畫面的第一個，前面排著的影像都用不到了
+      bool dup = false;          // §Q-DUP：入列當下場次是 dup 模式（影像／聲音），drain 對每條合格路徑各排一份
+      uint64_t enqueuedUs = 0;   // §Q-DUP：進 pending 佇列的時刻（µs），逐路徑過期用；0＝不知道
     };
     std::mutex _pendingMutex;
     std::vector<PendingDgram> _pendingQueue;
@@ -549,12 +561,29 @@ namespace quic_server {
     // 只要狀態沒變就不再印）。索引＝stats[i].pathId 對應的位置。
     std::vector<std::string> _prevPathSig;
 
+    // §Q-DUP：逐路徑複本的深度與累計（只有 IO 執行緒會碰，key 都是 unique_path_id，
+    // picoquic 刪路徑壓縮陣列時 index 會漂移、id 不會）。counter 是整場累計，給 10 秒彙總行用。
+    std::atomic<bool> _dupMode{false};
+    struct DupPathState {
+      uint64_t id = 0;
+      int64_t depthVideo = 0;   // 這條路徑佇列裡的影像複本（drain 開頭實數，本批排入時遞增）
+      int64_t depthAudio = 0;
+      uint64_t copies = 0;      // 成功排進這條路徑的複本累計
+      uint64_t capDrops = 0;    // 這條路徑深度到上限、跳過的複本累計
+      uint64_t expiredDrops = 0;  // 這條路徑因過期跳過的複本累計
+    };
+    std::unordered_map<uint64_t, DupPathState> _dupPaths;
+    std::vector<uint64_t> _dupPrevEligibleIds;  // 上一輪 drain 的複製集（判「還有另一條在送」與集合變動）
+    uint64_t _dupAllDropped = 0;                 // 所有合格路徑都丟了的同一段（真的丟）累計
+    uint64_t _dupLogUs = 0;                      // §Q-DUP 10s 行的節流
+
     // §5b FEC: video datagram RS encoding (4 data + 2 parity)
     struct FecGroupState {
       std::vector<uint8_t> payloads[4];
       uint16_t seqs[4] = {};
       int count = 0;
       uint16_t baseSeq = 0;
+      bool dup = false;  // §Q-DUP：這組開始時場次是不是 dup 模式，parity 要跟資料用同一份
     };
     FecGroupState _fecGroup;
     ::_reed_solomon *_fecRs = nullptr;

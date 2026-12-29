@@ -196,10 +196,21 @@ namespace quic_server {
     std::memcpy(frame.data() + DGRAM_HDR_SIZE, data, len);
 
     {
+      PendingDgram item {flowType, SCHED_AUTO, false, false, std::move(frame)};
+      item.enqueuedUs = picoquic_current_time();  // §Q-DUP：逐路徑過期要用
       std::lock_guard<std::mutex> lock(_pendingMutex);
-      enqueuePendingLocked({flowType, SCHED_AUTO, false, false, std::move(frame)});  // §REVIEW-1215 R020
+      enqueuePendingLocked(std::move(item));  // §REVIEW-1215 R020
     }
     return true;
+  }
+
+  // §Q-DUP（§Q-IDR-VIA-QUIC 同款三個註冊點會呼叫）：場次在 /launch 或 /resume 協商了複製就設 true，
+  // 換設定時跟著更新或清掉。只在 false → true 那一刻印一行。
+  void QuicSession::setDupMode(bool on) {
+    const bool was = _dupMode.exchange(on, std::memory_order_acq_rel);
+    if (on && !was) {
+      BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-DUP: on (client asked)";
+    }
   }
 
   // §Q-KEYFRAME-FIRST：影像由同一條送出執行緒依序送，前一個不是完整畫面、這一個是，就是它的開頭
@@ -244,6 +255,7 @@ namespace quic_server {
       uint16_t seq = _seqCounters[flowType]++;
       if (si == 0) g.baseSeq = seq;
       g.seqs[si] = seq;
+      if (si == 0) g.dup = _dupMode.load(std::memory_order_relaxed);  // §Q-DUP：群組開始時記下，parity 跟資料一致
 
       std::vector<uint8_t> frame(DGRAM_HDR_SIZE + len);
       QuicDgramHeader hdr{};
@@ -255,6 +267,8 @@ namespace quic_server {
 
       {
         PendingDgram item {flowType, scheduler, false, false, std::move(frame)};
+        item.dup = _dupMode.load(std::memory_order_relaxed);  // §Q-DUP：影像在 dup 場次一律標記
+        item.enqueuedUs = picoquic_current_time();
         markKeyFrame(item, keyFrame);
         std::lock_guard<std::mutex> lock(_pendingMutex);
         enqueuePendingLocked(std::move(item));  // §REVIEW-1215 R020
@@ -290,6 +304,8 @@ namespace quic_server {
 
     {
       PendingDgram item {flowType, scheduler, false, false, std::move(frame)};
+      item.dup = flowType == FLOW_AUDIO && _dupMode.load(std::memory_order_relaxed);  // §Q-DUP：聲音跟影像一起複製，控制 datagram 不複製
+      item.enqueuedUs = picoquic_current_time();
       if (flowType == FLOW_VIDEO) {
         markKeyFrame(item, keyFrame);
       }
@@ -331,19 +347,36 @@ namespace quic_server {
   // 容易遺失，多路同送確保至少一條 path 送達。
   // §MP-PURGE／§MP-BACKUP-FLIP 共用：刪掉某條路徑 per-path queue 裡的 video
   // datagram，並把 approxVQ 扣回來（IO 執行緒專用）。回傳刪掉的數量。
-  int QuicSession::purgeVideoFromPath(picoquic_path_t *p) {
+  int QuicSession::purgeFlowFromPath(picoquic_path_t *p, uint8_t flow) {
     int purged = 0;
     picoquic_misc_frame_header_t *f = p->first_datagram;
     while (f != nullptr) {
       picoquic_misc_frame_header_t *next = f->next_misc_frame;
-      if (picoquic_queued_datagram_flow(f) == FLOW_VIDEO) {
+      if (picoquic_queued_datagram_flow(f) == flow) {
         picoquic_delete_misc_or_dg(&p->first_datagram, &p->last_datagram, f);
         purged++;
       }
       f = next;
     }
+    return purged;
+  }
+
+  int QuicSession::purgeVideoFromPath(picoquic_path_t *p) {
+    const int purged = purgeFlowFromPath(p, FLOW_VIDEO);
     _approxVideoQueueDepth = std::max<int64_t>(0, (int64_t) _approxVideoQueueDepth - purged);
     return purged;
+  }
+
+  // §Q-DUP：這條路徑佇列裡某個 flow 的複本數（實數，不用位元組估的）。深度上限由呼叫端在每一批 drain 開頭數一次，
+  // 本批排入時遞增；深度有上限（約 150ms 份），走訪成本有界。
+  int64_t QuicSession::countQueuedDupFlow(picoquic_path_t *p, uint8_t flow) const {
+    int64_t n = 0;
+    for (picoquic_misc_frame_header_t *f = p->first_datagram; f != nullptr; f = f->next_misc_frame) {
+      if (picoquic_queued_datagram_flow(f) == flow) {
+        n++;
+      }
+    }
+    return n;
   }
 
   // §Q-GRACE-BOUND：連線層與各路徑佇列裡的影像實際有幾個（IO 執行緒專用；走訪整條佇列，不可每批都呼叫）
@@ -476,6 +509,8 @@ namespace quic_server {
     {
       // reinject=true → drain loop 看到此 flag 會 fan-out 到所有 active path
       PendingDgram item {flowType, SCHED_AUTO, false, true, std::move(frame)};
+      item.dup = _dupMode.load(std::memory_order_relaxed);  // §Q-DUP：dup 場次裡 reinject 的 IDR 也走逐路徑複製（一條一份），不用同路三份
+      item.enqueuedUs = picoquic_current_time();
       if (flowType == FLOW_VIDEO) {
         markKeyFrame(item, true);  // 只有完整畫面會走這裡
       }
@@ -530,8 +565,11 @@ namespace quic_server {
       std::memcpy(meta + META_SIZE, shards[FEC_DATA_SHARDS + p], maxLen);
 
       {
+        PendingDgram item {FLOW_VIDEO, scheduler, false, false, std::move(frame)};
+        item.dup = g.dup;  // §Q-DUP：parity 也要複製，跟它那組資料同一份旗標
+        item.enqueuedUs = picoquic_current_time();
         std::lock_guard<std::mutex> lock(_pendingMutex);
-        enqueuePendingLocked({FLOW_VIDEO, scheduler, false, false, std::move(frame)});  // §REVIEW-1215 R020
+        enqueuePendingLocked(std::move(item));  // §REVIEW-1215 R020
       }
     }
   }
@@ -687,13 +725,23 @@ namespace quic_server {
     {
       uint64_t currentBytesSent = 0;
       uint64_t delivered = 0;
+      uint64_t deliveredPerPath[32] = {};
+      int deliveredCount = 0;
       for (int i = 0; i < _cnx->nb_paths; i++) {
         if (_cnx->path[i]) {
           currentBytesSent += _cnx->path[i]->bytes_sent;
           delivered += _cnx->path[i]->delivered;
+          if (deliveredCount < 32) {
+            deliveredPerPath[deliveredCount++] = _cnx->path[i]->delivered;
+          }
         }
       }
-      if (_deliveryRate.on_total(delivered, picoquic_current_time())) {
+      // §Q-DUP：dup 時同一個 datagram 在每條路徑各送一份，delivered 相加會變兩倍、餵給 ABR 的值就高估一倍。
+      // 改取送達最好的那條（各路徑累計值只增不減，取大者一樣單調，速率的算法不用改）。
+      const uint64_t deliveredForRate = _dupMode.load(std::memory_order_relaxed)
+          ? quic_dup_policy::best_delivered(deliveredPerPath, (size_t) deliveredCount)
+          : delivered;
+      if (_deliveryRate.on_total(deliveredForRate, picoquic_current_time())) {
         _deliveredKbps.store(_deliveryRate.kbps(), std::memory_order_relaxed);
       }
       int64_t delta = (int64_t)(currentBytesSent - _lastTotalBytesSent);
@@ -733,6 +781,128 @@ namespace quic_server {
                           << (found >= 0 ? std::to_string(found) : std::string("gone"));
         }
         _lastVideoPath = resolved;
+      }
+    }
+
+    // §Q-DUP：這一輪的複製集（合格路徑）與逐路徑狀態。合格＝已驗證（challenge_verified，路徑 0 除外）、
+    // 沒有 demoted、沒有 backup、cwin 不是 0（quic_dup_policy）。一條都沒有時 dupHandled 恆假，
+    // 下面全部走原本的選路與備援路徑，行為跟沒協商時逐項相同。
+    // 集合變動時：移出的路徑只清它自己的佇列（影像＋聲音複本），不像 §MP-PURGE 清舊影像路徑那樣整批退回；
+    // 還在集裡的路徑（包括上一輪的最佳路徑）繼續載複本，所以最佳路徑中途換人不是 failover（見下方 !dupStillCarrying）。
+    const bool dupMode = _dupMode.load(std::memory_order_relaxed);
+    std::vector<int> dupEligibleIdx;
+    std::vector<uint64_t> dupEligibleIds;
+    bool dupStillCarrying = false;  // 上一輪與這一輪的複製集有交集＝同一份資料一直有路徑在送
+    if (dupMode) {
+      std::vector<quic_dup_policy::path_t> pinfos;
+      pinfos.reserve((size_t) std::max(0, _cnx->nb_paths));
+      for (int i = 0; i < _cnx->nb_paths; i++) {
+        auto *p = _cnx->path[i];
+        if (p == nullptr) continue;
+        quic_dup_policy::path_t info;
+        info.index = i;
+        info.id = p->unique_path_id;
+        info.verified = p->first_tuple != nullptr && p->first_tuple->challenge_verified;
+        info.demoted = p->path_is_demoted;
+        info.backup = p->path_is_backup;
+        info.cwin = p->cwin;
+        pinfos.push_back(info);
+      }
+      dupEligibleIdx = quic_dup_policy::eligible_indices(pinfos);
+      dupEligibleIds.reserve(dupEligibleIdx.size());
+      for (int idx : dupEligibleIdx) {
+        dupEligibleIds.push_back(_cnx->path[idx]->unique_path_id);
+      }
+      for (uint64_t prevId : _dupPrevEligibleIds) {
+        if (std::find(dupEligibleIds.begin(), dupEligibleIds.end(), prevId) != dupEligibleIds.end()) {
+          dupStillCarrying = true;
+          break;
+        }
+      }
+      for (uint64_t id : dupEligibleIds) {
+        auto &st = _dupPaths[id];
+        st.id = id;
+      }
+      if (dupEligibleIds != _dupPrevEligibleIds) {
+        std::vector<uint64_t> known;
+        known.reserve(_dupPaths.size());
+        for (const auto &kv : _dupPaths) {
+          known.push_back(kv.first);
+        }
+        for (uint64_t oldId : known) {
+          if (std::find(dupEligibleIds.begin(), dupEligibleIds.end(), oldId) != dupEligibleIds.end()) {
+            continue;
+          }
+          picoquic_path_t *op = nullptr;
+          for (int i = 0; i < _cnx->nb_paths; i++) {
+            if (_cnx->path[i] != nullptr && _cnx->path[i]->unique_path_id == oldId) {
+              op = _cnx->path[i];
+              break;
+            }
+          }
+          if (op != nullptr) {
+            // 路徑還在、只是離開複製集（被標 backup／demoted）：只清這條的複本，深度歸零；其他路徑照送
+            purgeFlowFromPath(op, FLOW_VIDEO);
+            purgeFlowFromPath(op, FLOW_AUDIO);
+            auto &st = _dupPaths[oldId];
+            st.depthVideo = 0;
+            st.depthAudio = 0;
+          } else {
+            _dupPaths.erase(oldId);  // 路徑已經被 picoquic 刪了，狀態也跟著收掉
+          }
+        }
+        std::string sig = "[";
+        for (size_t i = 0; i < dupEligibleIds.size(); ++i) {
+          if (i > 0) sig += " ";
+          sig += std::to_string(dupEligibleIds[i]);
+        }
+        sig += "]";
+        BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-DUP: paths=" << sig;
+        _dupPrevEligibleIds = dupEligibleIds;
+      }
+      // 有 dup 資料要排時，先把每條合格路徑的佇列深度實數一次（本批排入再遞增，見 countQueuedDupFlow）
+      const bool batchHasDup = std::any_of(batch.begin(), batch.end(), [](const PendingDgram &dg) {
+        return dg.dup && !dg.isStream && (dg.flowType == FLOW_VIDEO || dg.flowType == FLOW_AUDIO);
+      });
+      if (batchHasDup) {
+        for (int idx : dupEligibleIdx) {
+          auto *p = _cnx->path[idx];
+          auto &st = _dupPaths[p->unique_path_id];
+          st.depthVideo = countQueuedDupFlow(p, FLOW_VIDEO);
+          st.depthAudio = countQueuedDupFlow(p, FLOW_AUDIO);
+        }
+      }
+      // §Q-DUP 10s：逐路徑複本／上限丟／過期丟累計與 RTT；allDropped 是整場「所有合格路徑都丟了同一段」的累計
+      const uint64_t nowDupLog = picoquic_current_time();
+      if (_dupLogUs == 0) {
+        _dupLogUs = nowDupLog;
+      } else if (nowDupLog - _dupLogUs >= 10000000) {
+        _dupLogUs = nowDupLog;
+        std::vector<uint64_t> ids;
+        ids.reserve(_dupPaths.size());
+        for (const auto &kv : _dupPaths) {
+          ids.push_back(kv.first);
+        }
+        std::sort(ids.begin(), ids.end());
+        for (uint64_t id : ids) {
+          const auto &st = _dupPaths[id];
+          uint64_t rttMs = 0;
+          for (int i = 0; i < _cnx->nb_paths; i++) {
+            if (_cnx->path[i] != nullptr && _cnx->path[i]->unique_path_id == id) {
+              rttMs = _cnx->path[i]->smoothed_rtt / 1000;
+              break;
+            }
+          }
+          const bool elig = std::find(dupEligibleIds.begin(), dupEligibleIds.end(), id) != dupEligibleIds.end();
+          BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-DUP 10s: path " << id
+                          << " copies=" << st.copies
+                          << " capDrop=" << st.capDrops
+                          << " expired=" << st.expiredDrops
+                          << " rtt=" << rttMs << "ms"
+                          << " depth=" << st.depthVideo
+                          << " eligible=" << (elig ? 1 : 0)
+                          << " allDropped=" << _dupAllDropped;
+        }
       }
     }
 
@@ -777,6 +947,19 @@ namespace quic_server {
         }
         // §Q-STALE: 用實際遍歷值校正估計量，防止 bytes_sent 估算偏移
         _approxVideoQueueDepth = videoQueueDepth;
+        if (dupMode && !dupEligibleIdx.empty()) {
+          // §Q-DUP：實數是所有路徑複本加總（dup 時同一個 datagram 有好幾份節點），直接用它判 §Q-STALE 會把
+          // 慢路徑堆的深度算到快路徑頭上、整批丟掉。改用最通暢那條的逐路徑深度（上限在上面已實數）。
+          std::int64_t depths[32] = {};
+          std::size_t depthCount = 0;
+          for (uint64_t id : dupEligibleIds) {
+            const auto it = _dupPaths.find(id);
+            if (it != _dupPaths.end() && depthCount < 32) {
+              depths[depthCount++] = it->second.depthVideo;
+            }
+          }
+          _approxVideoQueueDepth = quic_dup_policy::min_depth(depths, depthCount);
+        }
         // 用 _lastVideoPath（上一次 drain cycle 的結果），因為此處
         // 新一輪的 bestVideoPath 還沒計算（Pass 1/2/3 在 §K.11 之後）。
         int diagPathIdx = (_lastVideoPath >= 0) ? _lastVideoPath : 0;
@@ -1059,7 +1242,8 @@ namespace quic_server {
     // PATH_BACKUP 翻回 backup，picoquic 不會再從它排程 datagram，per-path queue 會
     // 一直堆（Frame 實測：resume 後幾秒就卡住，§Q-STALE 每 ~6 s 觸發一次安全閥）。
     // 立刻退回 cnx-level queue，並清掉卡在該路徑上的舊影像（下一個 IDR 會補上）。
-    if (!_failoverCnxQueue && _lastVideoPath >= 0 && _lastVideoPath < _cnx->nb_paths &&
+    // §Q-DUP：dup 時路徑被翻 backup 由複製集變動處理（上面只清那條），不整批退回 cnx-level queue
+    if (!dupMode && !_failoverCnxQueue && _lastVideoPath >= 0 && _lastVideoPath < _cnx->nb_paths &&
         _cnx->path[_lastVideoPath] != nullptr && _cnx->path[_lastVideoPath]->path_is_backup) {
       auto *bp = _cnx->path[_lastVideoPath];
       int purged = purgeVideoFromPath(bp);
@@ -1214,7 +1398,9 @@ namespace quic_server {
             _escSnaps[s].availSinceUs = 0;
           }
         }
-        if (videoAvail && !_failoverCnxQueue &&
+        // §Q-DUP：dup 場次故意讓複製集裡每條路徑都 available（每條都要送），整個跳過這段，不把另一條設回 backup。
+        // 量測（上面的視窗更新）照常跑，只是不做這個動作。
+        if (!dupMode && videoAvail && !_failoverCnxQueue &&
             (_lastPathSwitchTime == 0 || _lastSwitchWasInitial ||
              nowEsc - _lastPathSwitchTime >= 3000000)) {
           for (int i = 0; i < _cnx->nb_paths; i++) {
@@ -1436,7 +1622,9 @@ namespace quic_server {
     // path 的 cwin 是冷的（閒置不會 warm），Pass 1 的 warm 門檻選不到
     // 它、Pass 2 又偏好大 cwin 的當前路徑，sticky 也會把結果黏回去；
     // 唯一出路是評估通過後直接指定。
-    if (escapeCandidate >= 0 && escapeCandidate != bestVideoPath) {
+    // §Q-DUP：escape 的量測保留（上面照常累積），但動作停用——dup 時兩條都在送、換最佳路徑只是換統計口徑，
+    // 不可以把舊路徑設 backup（§Q-SEVERE-ESCAPE 的備援動作）、不可進 _failoverCnxQueue。
+    if (!dupMode && escapeCandidate >= 0 && escapeCandidate != bestVideoPath) {
       if (escapeSevere) {
         // 備援要先設成 available，picoquic 才會從它送；舊的同時設成 backup，否則下一輪選路會把影像帶回去
         picoquic_set_path_status(_cnx, _cnx->path[escapeCandidate]->unique_path_id, picoquic_path_status_available);
@@ -1460,7 +1648,8 @@ namespace quic_server {
     // per-path queue 送 datagram，裡面的幾千個 video 永遠卡住；approxVQ 的校正會把它們
     // 算進去而一直超過 §Q-STALE 門檻 → 新路徑上所有新 video 被當成過時丟掉，每 ~6 s
     // 凍結一次（Frame 雙路徑實測 46% 丟幀）。舊畫面本來就不該再送，換路後的 IDR 會補上。
-    if (bestVideoPath != _lastVideoPath && _lastVideoPath >= 0 &&
+    // §Q-DUP：舊的最佳路徑在 dup 時仍是複本載體，不清；只有路徑真的移出複製集時才清那條（上面的複製集變動）
+    if (!dupMode && bestVideoPath != _lastVideoPath && _lastVideoPath >= 0 &&
         _lastVideoPath < _cnx->nb_paths && _cnx->path[_lastVideoPath] != nullptr) {
       auto *op = _cnx->path[_lastVideoPath];
       int purged = purgeVideoFromPath(op);
@@ -1539,9 +1728,12 @@ namespace quic_server {
           _lastVideoPath == -1 && _hadVideoPathBefore &&
           _videoPathLostTime != 0 &&
           (nowUsForEpisode - _videoPathLostTime) >= RECOVERY_MIN_DOWN_US;
+      // §Q-DUP：還有另一條合格路徑在送（複製集與上一輪有交集）時，最佳路徑換人不是 failover：
+      // 不進 _failoverCnxQueue、不開 reinject 視窗、不要求 IDR（下面的 isRealFailover 區塊全跳過）。
+      // 最佳路徑照舊選出來給統計與非影像資料用；複製集真的空過（dupStillCarrying 為假）才照舊觸發。
       bool isRealFailover =
           (_lastVideoPath >= 0 || recoveredFromTotalLoss) &&
-          bestVideoPath >= 0;
+          bestVideoPath >= 0 && !dupStillCarrying;
 
       constexpr uint64_t GRACE_REARM_MAX_US = 20000000;  // §Q-GRACE-CAP：20 s
       const bool graceLocked = _pathSwitchGraceCycles > 0 && _graceActiveSinceUs != 0 &&
@@ -1620,7 +1812,8 @@ namespace quic_server {
         // 不記全斷起點。
         auto *survivor = (_cnx->nb_paths == 1) ? _cnx->path[0] : nullptr;
         if (survivor != nullptr && !survivor->path_is_demoted) {
-          if (survivor->unique_path_id != _lastVideoPathId) {
+          // §Q-DUP：倖存路徑若一直是複本載體（dupStillCarrying），影像沒中斷，不發 light IDR
+          if (survivor->unique_path_id != _lastVideoPathId && !dupStillCarrying) {
             _pathSwitchIdrKind.store(2, std::memory_order_release);
             BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-SINGLE-SURVIVOR: video path id=" << _lastVideoPathId
                             << " gone, continuing on path id=" << survivor->unique_path_id
@@ -1660,10 +1853,26 @@ namespace quic_server {
     // O(1) 計算，不做昂貴的 datagram queue 遍歷（§K.11-PERF 教訓）。
     int64_t videoPathHeadroom = INT64_MAX; // 預設未知 → 視為有空間（不丟）
     {
-      int hp = (bestVideoPath >= 0) ? bestVideoPath : 0;
-      if (hp < _cnx->nb_paths && _cnx->path[hp] != nullptr) {
-        videoPathHeadroom = (int64_t)_cnx->path[hp]->cwin
-                          - (int64_t)_cnx->path[hp]->bytes_in_transit;
+      if (dupMode && !dupEligibleIdx.empty()) {
+        // §Q-DUP：改看最通暢的那條——任一合格路徑還有 headroom 就不算 backpressured，
+        // 不能因為慢路徑塞滿就把整份影像判過時丟掉（逐路徑上限在下面排複本時各自判）。
+        videoPathHeadroom = INT64_MIN;
+        for (int idx : dupEligibleIdx) {
+          if (idx >= 0 && idx < _cnx->nb_paths && _cnx->path[idx] != nullptr) {
+            const int64_t hr = (int64_t) _cnx->path[idx]->cwin
+                             - (int64_t) _cnx->path[idx]->bytes_in_transit;
+            videoPathHeadroom = std::max(videoPathHeadroom, hr);
+          }
+        }
+        if (videoPathHeadroom == INT64_MIN) {
+          videoPathHeadroom = INT64_MAX;
+        }
+      } else {
+        int hp = (bestVideoPath >= 0) ? bestVideoPath : 0;
+        if (hp < _cnx->nb_paths && _cnx->path[hp] != nullptr) {
+          videoPathHeadroom = (int64_t)_cnx->path[hp]->cwin
+                            - (int64_t)_cnx->path[hp]->bytes_in_transit;
+        }
       }
     }
     bool quicBackpressured = (videoPathHeadroom <= 0);
@@ -1798,6 +2007,11 @@ namespace quic_server {
 
       uint8_t ft = dg.flowType < 4 ? dg.flowType : 0;
 
+      // §Q-DUP：這一筆由逐路徑複本分支處理（dup 場次入列的影像／聲音、且這一輪至少有一條合格路徑）。
+      // 合格路徑為空時恆假，整筆走下面原本的路徑（備援切換、cnx-level 佇列、§Q-STALE 全局判斷）。
+      const bool dupHandled = dupMode && dg.dup && !dupEligibleIdx.empty() &&
+                              (ft == FLOW_VIDEO || ft == FLOW_AUDIO);
+
       // §Q-STALE-SAFETY-VALVE v1.5.181：如果 video 連續 3 秒處於
       // approxVQ > MAX 且 grace=0 的狀態（表示 §Q-STALE 持續丟棄所有
       // video），重設 approxVideoQueueDepth + 恢復短暫 grace。
@@ -1824,7 +2038,8 @@ namespace quic_server {
       if (dg.keyFrameStart) {
         _videoBroken.on_key_frame();
         const uint64_t nowKey = picoquic_current_time();
-        if (_approxVideoQueueDepth > staleBlockedDepth || nowKey - _lastStaleDropUs.load(std::memory_order_relaxed) < 1000000) {
+        // §Q-DUP：dupHandled 時不清佇列裡其他路徑的複本（trimQueuedVideo 會跨路徑刪），逐路徑上限／過期各自處理
+        if (!dupHandled && (_approxVideoQueueDepth > staleBlockedDepth || nowKey - _lastStaleDropUs.load(std::memory_order_relaxed) < 1000000)) {
           const int64_t evicted = trimQueuedVideo(0);
           if (evicted > 0 && nowKey - _keyFrameLogUs > 2000000) {
             _keyFrameLogUs = nowKey;
@@ -1835,7 +2050,9 @@ namespace quic_server {
       }
       // §Q-GRACE-BOUND：換路寬限期間（含開場）門檻放寬到 0.3 秒，但還是有上限；以前完全不限，窄線路上堆到十幾秒
       const bool inGrace = _pathSwitchGraceCycles > 0;
-      bool staleDrop = ft == FLOW_VIDEO && !dg.keyFrame &&
+      // §Q-DUP：dupHandled 的影像不由全域 §Q-STALE 判（慢路徑塞住不可整份丟），逐路徑上限在排複本時各自判；
+      // 只有所有合格路徑都丟了同一段才在那裡算真的丟（進 _staleDropsForAbr 與 _videoBroken）。
+      bool staleDrop = ft == FLOW_VIDEO && !dg.keyFrame && !dupHandled &&
           (inGrace ? _approxVideoQueueDepth > graceCap :
                      (quicBackpressured && _approxVideoQueueDepth > staleBlockedDepth) ||
                        _approxVideoQueueDepth > staleStarvedDepth);
@@ -1907,7 +2124,98 @@ namespace quic_server {
       // bestVideoPath 是 Pass 1/2/3 剛剛選出的健康 path，picoquic 確認可用。
       // 3 份 redundancy 對應 IDR 可能在 path-switch 縫隙部分丟失。client
       // 用 sequence number 去重（jitter buffer 既有機制）。
-      if (dg.reinject) {
+      if (dupHandled) {
+        // §Q-DUP：同一個 datagram（同一個外層 seq、同樣的 bytes）在每條合格路徑各排一份。
+        // 每條路有自己的深度上限（約 150ms 份）與過期：超過只跳過這一條的複本，計數也不進
+        // _staleDropsForAbr、不設 _videoBroken；只有所有合格路徑都丟了同一段才算真的丟。
+        // 一份排進去就算成功，不可因為另一條排不進去就重排整份（§Q-DGRAM-RETRY，會重複送）；
+        // 一份都沒排進且是 picoquic 拒收時才落到下面既有的重排（此時佇列裡沒有任何複本，重排不會重複）。
+        const bool isVid = ft == FLOW_VIDEO;
+        const int64_t dupCap = isVid ? quic_dup_policy::cap_for_rate(_videoBacklog.per_second())
+                                     : quic_dup_policy::AUDIO_CAP;
+        const uint64_t nowDup = picoquic_current_time();
+        int queuedOk = 0;
+        int queueErr = 0;
+        qret = -1;
+        for (int pidx : dupEligibleIdx) {
+          if (pidx < 0 || pidx >= _cnx->nb_paths || _cnx->path[pidx] == nullptr) {
+            continue;
+          }
+          auto *pp = _cnx->path[pidx];
+          auto &st = _dupPaths[pp->unique_path_id];
+          st.id = pp->unique_path_id;
+          int64_t &depth = isVid ? st.depthVideo : st.depthAudio;
+          if (quic_dup_policy::expired(nowDup, dg.enqueuedUs, dg.keyFrame)) {
+            st.expiredDrops++;
+            continue;
+          }
+          if (!quic_dup_policy::accept_at_depth(depth, dupCap)) {
+            st.capDrops++;
+            continue;
+          }
+          const int r = picoquic_queue_datagram_frame_on_path(
+              _cnx, pidx, dg.data.size(), dg.data.data());
+          if (r == 0) {
+            queuedOk++;
+            depth++;
+            st.copies++;
+            if (!isVid) {
+              // §Q-AUDIO-FIRST 在 per-path 佇列也要成立：聲音不可排在還沒送出的影像後面
+              quic_video_backlog::move_last_before_first_video(pp->first_datagram, pp->last_datagram, [](const auto *f) {
+                return picoquic_queued_datagram_flow(f) == FLOW_VIDEO;
+              });
+            }
+            if (qret == -1) {
+              qret = 0;
+            }
+          } else {
+            if (queueErr == 0) {
+              qret = r;
+            }
+            queueErr++;
+          }
+        }
+        if (queuedOk > 0) {
+          acctMark(dg.data.data(), dg.data.size(), 1);  // §Q-ACCT
+          _dgramQueued++;
+          _dgramQueuedByFlow[ft]++;
+          _bytesByFlow[ft] += dg.data.size();
+          if (isVid) {
+            _approxVideoQueueDepth++;
+            const uint32_t wire = (uint32_t) std::clamp<size_t>(dg.data.size() + 32, 200, 1500);
+            if (wire != _videoDgramWireLen) {
+              _videoDgramWireLen = wire;
+            }
+          }
+          if (ft == FLOW_AUDIO) audioQueuedThisBatch = true;
+          if (_dgramQueued == 1) {
+            size_t curMtu = (_cnx->nb_paths > 0 && _cnx->path[0])
+                              ? _cnx->path[0]->send_mtu : 0;
+            BOOST_LOG(info) << "[VIPLE-MPQUIC] §K.8 FIRST datagram queued OK!"
+                            << " len=" << dg.data.size()
+                            << " mtu=" << curMtu
+                            << " flow=" << (int)dg.flowType;
+          }
+          continue;
+        }
+        if (queueErr == 0 && quic_dup_policy::all_dropped((int) dupEligibleIdx.size(), queuedOk)) {
+          // 所有合格路徑都丟了同一段（上限／過期）→ 真的丟：只在這一刻才算進 ABR 的 stale 與自我 IDR 判斷
+          _dupAllDropped++;
+          _dgramDroppedByFlow[ft].fetch_add(1, std::memory_order_relaxed);
+          if (isVid) {
+            _dgramDroppedStale++;
+            _staleDropsForAbr++;
+            const uint64_t nowDrop = picoquic_current_time();
+            _lastStaleDropUs.store(nowDrop, std::memory_order_release);
+            if (_videoBroken.on_drop(nowDrop)) {
+              _videoBrokenFlag.store(true, std::memory_order_release);
+            }
+          }
+          continue;
+        }
+        // 一份都沒排進且是 picoquic 拒收：qret 已是第一個錯誤碼，不進上面的 continue，
+        // 由下面共用的 §Q-DGRAM-RETRY 尾段決定重排或放棄（沒有任何複本入列，重排不會重複送）。
+      } else if (dg.reinject) {
         qret = -1;
         int sentCount = 0;
         int targetPath = (bestVideoPath >= 0) ? bestVideoPath : -1;
@@ -2073,6 +2381,13 @@ namespace quic_server {
         for (picoquic_misc_frame_header_t *q = _cnx->first_datagram; q != NULL; q = q->next_misc_frame) {
           if (picoquic_queued_datagram_flow(q) == FLOW_AUDIO) {
             audioInQueue++;
+          }
+        }
+        if (dupMode) {
+          // §Q-DUP：聲音複本在 per-path 佇列，只數連線層佇列會誤判飢餓（一直在送卻以為沒離開）
+          for (int idx : dupEligibleIdx) {
+            if (idx < 0 || idx >= _cnx->nb_paths || _cnx->path[idx] == nullptr) continue;
+            audioInQueue += (uint64_t) countQueuedDupFlow(_cnx->path[idx], FLOW_AUDIO);
           }
         }
         const auto v = _audioStarve.sample(nowStarve, _dgramQueuedByFlow[FLOW_AUDIO].load(), _dgramTrimmedStaleAudio.load(), audioInQueue);
