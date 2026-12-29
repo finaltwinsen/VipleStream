@@ -182,7 +182,9 @@ namespace quic_dup_policy {
    * 沒有協商 dup 的場次不會用到這裡，行為跟以前逐項相同。
    *
    * 進入 LIGHT 看「每條路都塞」：每條合格路徑的排隊時間都超過自己那條的門檻（見 queueing_threshold_us）
-   * 持續約 1 秒，或短時間內 allDropped 反覆增加。只有一條塞住時不會觸發。開場 OPENING_US 內不判斷。
+   * 持續約 1 秒，或短時間內 allDropped 反覆增加。開場 OPENING_US 內不判斷。
+   * 另一種是只有一條跟得上、其他都持續落後 LIGHT_LAGGING_US：落後那條的複本晚幾百毫秒才到，補不了快的那條，
+   * 還讓跟在後面的聲音一起遲到。也改成只送關鍵幀與聲音，那條排空後，快的一斷才接得上。
    * 回 FULL 靠試：LIGHT 時通暢只代表一份放得下，不代表兩份放得下，所以通暢一段時間後定時試回 FULL；
    * 試回去後很快又塞，下次等待加倍（10 秒起、上限 2 分鐘），避免來回跳。
    * rtt_min 偏低或路徑本來就抖時，排隊可能永遠超過門檻、通暢永遠不成立，那就永遠回不去 FULL；
@@ -209,6 +211,9 @@ namespace quic_dup_policy {
   }
   /// 持續超過門檻多久才進 LIGHT（約 1 秒；短暫尖峰不算）
   constexpr std::uint64_t LIGHT_SUSTAINED_US = 1000000;
+  /// 只剩一條跟得上時，其他路徑持續落後多久才進 LIGHT；試回 FULL 期間縮短
+  constexpr std::uint64_t LIGHT_LAGGING_US = 3000000;
+  constexpr std::uint64_t LIGHT_LAGGING_PROBE_US = 500000;
   /// allDropped 加速條件的視窗與下限：2 秒內累計增加這麼多段「所有路徑都沒送出」才進 LIGHT。
   /// least_queueing_us 看的是 smoothed 與 rtt_min 的差；塞久了 rtt_min 跟著爬升會把排隊量低估，
   /// 這時 allDropped 比較不會騙人（而且只有每條有嘗試的路徑都失敗才會增加，單一條塞住不會觸發）。
@@ -287,6 +292,7 @@ namespace quic_dup_policy {
     probe_forced,    ///< LIGHT→FULL：待太久且最後一段 allDropped 沒增加，就算不通暢也試回去
     primary_gone,    ///< LIGHT→FULL：主載路徑移出複製集（救援）
     primary_stalled, ///< LIGHT→FULL：主載路徑明顯停住（救援）
+    copies_late,     ///< FULL→LIGHT：只有一條跟得上，其他路徑的複本持續落後
     rejoined,        ///< FULL→LIGHT：LIGHT 中只剩一條、另一條又回來，接著 LIGHT
     too_few_paths,   ///< LIGHT→FULL：合格路徑剩不到兩條（主載還在，沒有救援的必要）
   };
@@ -299,6 +305,7 @@ namespace quic_dup_policy {
       case reason_e::probe_forced: return "probe_forced";
       case reason_e::primary_gone: return "primary_gone";
       case reason_e::primary_stalled: return "primary_stalled";
+      case reason_e::copies_late: return "copies_late";
       case reason_e::rejoined: return "rejoined";
       case reason_e::too_few_paths: return "too_few_paths";
       case reason_e::none: return "none";
@@ -401,6 +408,7 @@ namespace quic_dup_policy {
       if (_last_us != 0 && now_us < _last_us) {
         // 時鐘倒退：所有以時刻差判定的邏輯都假設單調，倒退就全部重新起算，不猜方向。
         _queue_since_us = 0;
+        _lag_since_us = 0;
         _calm_since_us = 0;
         _drop_window_active = false;
         _full_since_us = now_us;
@@ -482,6 +490,7 @@ namespace quic_dup_policy {
         _light_since_us = 0;
         _calm_since_us = 0;
         _queue_since_us = 0;
+        _lag_since_us = 0;
         _drop_window_active = false;
         if (samples.size() == 1) {
           if (!_has_primary || _primary_id != samples[0].id) {
@@ -614,6 +623,7 @@ namespace quic_dup_policy {
       if (opening || now_us < _rescue_until_us) {
         // 開場（量測還不可信）與救援回 FULL 的這一小段都不判斷進 LIGHT；計時重新起算，不累積舊資料。
         _queue_since_us = 0;
+        _lag_since_us = 0;
         _calm_since_us = 0;
         _drop_window_active = false;
         return finish(false, _mode, reason_e::none);
@@ -656,6 +666,15 @@ namespace quic_dup_policy {
         } else {
           _queue_since_us = 0;
         }
+        bool lag_cond = false;
+        if (copies_lagging(samples)) {
+          if (_lag_since_us == 0) {
+            _lag_since_us = now_us;
+          }
+          lag_cond = now_us - _lag_since_us >= (probing ? LIGHT_LAGGING_PROBE_US : LIGHT_LAGGING_US);
+        } else {
+          _lag_since_us = 0;
+        }
         bool drop_cond = false;
         if (!_drop_window_active) {
           _drop_window_active = true;
@@ -670,7 +689,7 @@ namespace quic_dup_policy {
         } else {
           drop_cond = all_dropped_total - _drop_window_base >= (probing ? 1 : LIGHT_ALL_DROPPED_MIN);
         }
-        if (queue_cond || drop_cond) {
+        if (queue_cond || drop_cond || lag_cond) {
           // 試回去後很快又進 LIGHT：下一次等待加倍（本段 LIGHT 就用加倍後的等待）。
           if (_full_was_probe && _full_since_us != 0 && now_us >= _full_since_us &&
               now_us - _full_since_us < LIGHT_PROBE_FAST_FAIL_US) {
@@ -684,7 +703,16 @@ namespace quic_dup_policy {
           _forced_stable_since_us = now_us;
           _forced_stable_all_dropped = all_dropped_total;
           _queue_since_us = 0;
+          _lag_since_us = 0;
           _drop_window_active = false;
+          if (lag_cond && !queue_cond && !drop_cond) {
+            // 影像只剩主載在送，主載一定要是跟得上的那條（遲滯可能還留著落後的那條）
+            const sample_t *best = best_sample(samples, 0);
+            if (best != nullptr && best->id != _primary_id) {
+              select_primary(*best, now_us);
+            }
+            return finish(true, mode_e::light, reason_e::copies_late);
+          }
           return finish(true, mode_e::light, queue_cond ? reason_e::queueing : reason_e::all_dropped);
         }
         return finish(false, mode_e::full, reason_e::none);
@@ -706,8 +734,8 @@ namespace quic_dup_policy {
       } else {
         _calm_since_us = 0;
       }
-      if (_ramp_since_us != 0 && (_calm_since_us == 0 || _calm_since_us > _ramp_since_us)) {
-        // 加量途中主載開始排隊或丟段：放不下，停掉、重新等（等待加倍）
+      if (_ramp_since_us != 0 && (_calm_since_us == 0 || _calm_since_us > _ramp_since_us || copies_lagging(samples))) {
+        // 加量途中主載開始排隊或丟段，或加量的那條自己開始落後：放不下，停掉、重新等（等待加倍）
         tr.ramp_stopped_at = ramp_quarters();
         _ramp_since_us = 0;
         _light_since_us = now_us;
@@ -741,6 +769,19 @@ namespace quic_dup_policy {
     }
 
   private:
+    /// 只有一條跟得上、其他都超過自己的排隊門檻。standby 與不知道排隊時間的路徑不看；還有兩條以上跟得上時互相補得了，不算
+    static bool copies_lagging(std::span<const sample_t> samples) {
+      std::size_t on_time = 0;
+      std::size_t late = 0;
+      for (const auto &s : samples) {
+        if (s.standby || s.queueing_us < 0) {
+          continue;
+        }
+        ++(s.queueing_us > queueing_threshold_us(s.rtt_min_us) ? late : on_time);
+      }
+      return on_time == 1 && late >= 1;
+    }
+
     void back_off_probe() {
       _probe_wait_us = std::min(LIGHT_PROBE_MAX_US,
                                 _probe_wait_us > LIGHT_PROBE_MAX_US / 2 ? LIGHT_PROBE_MAX_US : _probe_wait_us * 2);
@@ -840,6 +881,7 @@ namespace quic_dup_policy {
     std::unordered_map<std::uint64_t, std::uint64_t> _progress_changed_us;    // 逐路徑送達量上次改變的時刻
     std::uint64_t _opened_us = 0;
     std::uint64_t _queue_since_us = 0;       // 逐路徑門檻全數超過的起點（0＝沒在累積）
+    std::uint64_t _lag_since_us = 0;         // 只剩一條跟得上的起點（0＝沒在累積）
     std::uint64_t _drop_window_start_us = 0; // allDropped 視窗起點與基準
     std::uint64_t _drop_window_base = 0;
     bool _drop_window_active = false;

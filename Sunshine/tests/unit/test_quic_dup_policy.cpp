@@ -186,15 +186,73 @@ TEST(QuicDupLightTest, BothCongestedEntersLightAfterOneSecond) {
   EXPECT_TRUE(rig.machine.in_light());
 }
 
-// 只有一條塞住、另一條通暢 → 不進 LIGHT（慢的那條自己被上限擋下就好，不需要犧牲複製）
-TEST(QuicDupLightTest, OnlyOneCongestedStaysFull) {
+// 只有一條跟得上、另一條持續落後 → 3 秒後進 LIGHT，主載是跟得上的那條；落後不到 3 秒不算
+TEST(QuicDupLightTest, LaggingCopiesEnterLight) {
   using namespace quic_dup_policy;
   dup_rig_t rig;
-  const auto changed = rig.run(5, [](std::uint64_t at) {
-    return std::vector<sample_t>{dup_sample(100, 90000, 20000, at), dup_sample(101, 0, 20000, at)};
+  const auto late = [](std::uint64_t at) {
+    return std::vector<sample_t> {dup_sample(100, 70000, 127000, at, 57000), dup_sample(101, 2000, 7000, at, 5000)};
+  };
+  const auto fine = [](std::uint64_t at) {
+    return std::vector<sample_t> {dup_sample(100, 5000, 62000, at, 57000), dup_sample(101, 2000, 7000, at, 5000)};
+  };
+  EXPECT_TRUE(rig.run(2, late).empty());
+  EXPECT_TRUE(rig.run(1, fine).empty());
+  const std::uint64_t start = rig.now;
+  const auto changed = rig.run(5, late);
+  ASSERT_EQ(changed.size(), 1u);
+  EXPECT_EQ(changed[0].first, start + LIGHT_LAGGING_US);
+  EXPECT_EQ(changed[0].second.reason, reason_e::copies_late);
+  EXPECT_EQ(changed[0].second.primary_id, 101u);
+}
+
+// 還有兩條跟得上：互相補得了，落後的第三條不影響
+TEST(QuicDupLightTest, TwoOnTimePathsStayFull) {
+  using namespace quic_dup_policy;
+  dup_rig_t rig;
+  const auto changed = rig.run(8, [](std::uint64_t at) {
+    return std::vector<sample_t> {dup_sample(100, 90000, 120000, at), dup_sample(101, 0, 20000, at), dup_sample(102, 0, 20000, at)};
   });
   EXPECT_TRUE(changed.empty());
-  EXPECT_EQ(rig.machine.mode(), mode_e::full);
+}
+
+// 進 LIGHT 後快的那條停住：照舊立刻換到另一條並回 FULL
+TEST(QuicDupLightTest, LaggingLightStillRescues) {
+  using namespace quic_dup_policy;
+  dup_rig_t rig;
+  ASSERT_EQ(rig.run(4, [](std::uint64_t at) {
+    return std::vector<sample_t> {dup_sample(100, 70000, 127000, at, 57000), dup_sample(101, 2000, 7000, at, 5000)};
+  }).size(), 1u);
+  const std::uint64_t frozen = rig.now;
+  const auto changed = rig.run(1, [&](std::uint64_t at) {
+    return std::vector<sample_t> {dup_sample(100, 3000, 60000, at, 57000), dup_sample(101, 2000, 7000, frozen, 5000, 50000)};
+  });
+  ASSERT_EQ(changed.size(), 1u);
+  EXPECT_EQ(changed[0].second.reason, reason_e::primary_stalled);
+  EXPECT_EQ(changed[0].second.primary_id, 100u);
+  EXPECT_LE(changed[0].first - frozen, PRIMARY_STALL_MIN_US + 200000);
+}
+
+// 試探加量時主載通暢、但加量的那條又落後：停掉並加倍等待，不回 FULL
+TEST(QuicDupLightTest, RampStopsWhenCopiesLagAgain) {
+  using namespace quic_dup_policy;
+  dup_rig_t rig;
+  const auto late = [](std::uint64_t at) {
+    return std::vector<sample_t> {dup_sample(100, 70000, 127000, at, 57000), dup_sample(101, 2000, 7000, at, 5000)};
+  };
+  const auto drained = [](std::uint64_t at) {
+    return std::vector<sample_t> {dup_sample(100, 3000, 60000, at, 57000), dup_sample(101, 2000, 7000, at, 5000)};
+  };
+  ASSERT_EQ(rig.run(4, late).size(), 1u);
+  for (int i = 0; i < 200 && rig.machine.ramp_quarters() < 2; ++i) {
+    rig.step(drained(rig.now));
+  }
+  ASSERT_EQ(rig.machine.ramp_quarters(), 2u);
+  const auto tr = rig.step(late(rig.now));
+  EXPECT_FALSE(tr.changed);
+  EXPECT_EQ(tr.ramp_stopped_at, 2u);
+  EXPECT_TRUE(rig.machine.in_light());
+  EXPECT_EQ(rig.machine.probe_wait_us(), LIGHT_PROBE_MIN_US * 2);
 }
 
 // 開場 OPENING_US 內不判斷：即使兩條一起塞，也要等開場結束後重新累積滿 1 秒才進 LIGHT
