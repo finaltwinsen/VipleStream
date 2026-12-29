@@ -164,6 +164,8 @@ namespace quic_dup_policy {
    * 持續約 1 秒，或短時間內 allDropped 反覆增加。只有一條塞住時不會觸發。開場 OPENING_US 內不判斷。
    * 回 FULL 靠試：LIGHT 時通暢只代表一份放得下，不代表兩份放得下，所以通暢一段時間後定時試回 FULL；
    * 試回去後很快又塞，下次等待加倍（10 秒起、上限 2 分鐘），避免來回跳。
+   * rtt_min 偏低或路徑本來就抖時，排隊可能永遠超過門檻、通暢永遠不成立，那就永遠回不去 FULL；
+   * 所以 LIGHT 超過 max(60 秒, 2 倍 probe_wait) 且最後 10 秒 allDropped 沒增加時，就算不通暢也試回一次（probe_forced）。
    */
   enum class mode_e {
     full,  ///< 現況：影像與聲音在每條合格路徑各送一份
@@ -199,6 +201,18 @@ namespace quic_dup_policy {
   constexpr std::uint64_t LIGHT_PROBE_OK_US = 30000000;
   /// LIGHT→FULL 試探前，主載路徑要先通暢這麼久（排隊不超過門檻、且 allDropped 沒有再增加）。
   constexpr std::uint64_t LIGHT_CALM_US = 2000000;
+  /// LIGHT 待太久的強制試回下限（µs）：通暢永遠不成立時，待超過 max(這個值, 2 倍 probe_wait) 就算不通暢也試回一次。
+  constexpr std::uint64_t LIGHT_FORCED_MIN_US = 60000000;
+  /// 強制試回前 allDropped 的穩定時間（µs）：最後這段時間都沒有「所有路徑都沒送出」增加，才試回。
+  constexpr std::uint64_t LIGHT_FORCED_STABLE_US = 10000000;
+
+  /// LIGHT 要待超過多久才強制試回 FULL（µs）：max(60 秒, 2 倍這次的 probe_wait)。
+  [[nodiscard]] inline std::uint64_t forced_probe_after_us(std::uint64_t probe_wait_us) {
+    const std::uint64_t doubled = probe_wait_us > std::numeric_limits<std::uint64_t>::max() / 2
+                                      ? std::numeric_limits<std::uint64_t>::max()
+                                      : probe_wait_us * 2;
+    return std::max(LIGHT_FORCED_MIN_US, doubled);
+  }
   /// 主載路徑消失／停住時的救援：立刻回 FULL 一小段，這段時間內不因塞車再進 LIGHT（斷線救援是 LIGHT 的本意）。
   constexpr std::uint64_t LIGHT_RESCUE_FULL_US = 5000000;
   /// 主載路徑停住判定的時間下限與上限（µs，見 primary_stall_us）。
@@ -238,6 +252,7 @@ namespace quic_dup_policy {
     queueing,        ///< FULL→LIGHT：最小排隊時間持續超過門檻
     all_dropped,     ///< FULL→LIGHT：短時間內 allDropped 反覆增加
     probe_calm,      ///< LIGHT→FULL：通暢一段時間後試回去
+    probe_forced,    ///< LIGHT→FULL：待太久且最後一段 allDropped 沒增加，就算不通暢也試回去
     primary_gone,    ///< LIGHT→FULL：主載路徑移出複製集（救援）
     primary_stalled, ///< LIGHT→FULL：主載路徑明顯停住（救援）
     too_few_paths,   ///< LIGHT→FULL：合格路徑剩不到兩條（主載還在，沒有救援的必要）
@@ -248,6 +263,7 @@ namespace quic_dup_policy {
       case reason_e::queueing: return "queueing";
       case reason_e::all_dropped: return "all_dropped";
       case reason_e::probe_calm: return "probe_calm";
+      case reason_e::probe_forced: return "probe_forced";
       case reason_e::primary_gone: return "primary_gone";
       case reason_e::primary_stalled: return "primary_stalled";
       case reason_e::too_few_paths: return "too_few_paths";
@@ -321,6 +337,7 @@ namespace quic_dup_policy {
         _primary_progress_us = now_us;
         _last_progress_by_path.clear();
         _progress_changed_us.clear();
+        _forced_stable_since_us = 0;
         _rescue_until_us = 0;
         _opened_us = now_us;
       }
@@ -515,6 +532,8 @@ namespace quic_dup_policy {
           _full_was_probe = false;
           _light_since_us = now_us;
           _calm_since_us = 0;
+          _forced_stable_since_us = now_us;
+          _forced_stable_all_dropped = all_dropped_total;
           _queue_since_us = 0;
           _drop_window_active = false;
           return finish(true, mode_e::light, queue_cond ? reason_e::queueing : reason_e::all_dropped);
@@ -522,9 +541,14 @@ namespace quic_dup_policy {
         return finish(false, mode_e::full, reason_e::none);
       }
 
-      // LIGHT：主載通暢一段時間、且待滿這次的等待，才試回 FULL（通暢不代表放得下兩份，要靠試）。
+      // LIGHT：主載通暢一段時間、且待滿這次的等待，才試回 FULL（通暢不代表放得下兩份，要靠試）；
+      // 通暢永遠不成立時，待超過強制門檻且最後 10 秒 allDropped 沒增加也試回一次（失敗照樣走加倍等待）。
       const sample_t *prim = _has_primary ? find(samples, _primary_id) : nullptr;
       const std::int64_t prim_q = prim != nullptr ? prim->queueing_us : -1;
+      if (_forced_stable_since_us == 0 || all_dropped_total != _forced_stable_all_dropped) {
+        _forced_stable_since_us = now_us;
+        _forced_stable_all_dropped = all_dropped_total;
+      }
       if (prim != nullptr && prim_q >= 0 && prim_q <= queueing_threshold_us(prim->rtt_min_us)) {
         if (_calm_since_us == 0 || all_dropped_total != _calm_all_dropped) {
           _calm_since_us = now_us;
@@ -533,8 +557,14 @@ namespace quic_dup_policy {
       } else {
         _calm_since_us = 0;
       }
-      if (_light_since_us != 0 && now_us >= _light_since_us && now_us - _light_since_us >= _probe_wait_us &&
-          _calm_since_us != 0 && now_us >= _calm_since_us && now_us - _calm_since_us >= LIGHT_CALM_US) {
+      const bool calm_ready = _light_since_us != 0 && now_us >= _light_since_us &&
+                              now_us - _light_since_us >= _probe_wait_us && _calm_since_us != 0 &&
+                              now_us >= _calm_since_us && now_us - _calm_since_us >= LIGHT_CALM_US;
+      const bool forced_ready = _light_since_us != 0 && now_us >= _light_since_us &&
+                                now_us - _light_since_us >= forced_probe_after_us(_probe_wait_us) &&
+                                _forced_stable_since_us != 0 && now_us >= _forced_stable_since_us &&
+                                now_us - _forced_stable_since_us >= LIGHT_FORCED_STABLE_US;
+      if (calm_ready || forced_ready) {
         _mode = mode_e::full;
         _full_was_probe = true;
         _full_since_us = now_us;
@@ -542,7 +572,7 @@ namespace quic_dup_policy {
         _calm_since_us = 0;
         _queue_since_us = 0;
         _drop_window_active = false;
-        return finish(true, mode_e::full, reason_e::probe_calm);
+        return finish(true, mode_e::full, calm_ready ? reason_e::probe_calm : reason_e::probe_forced);
       }
       return finish(false, mode_e::light, reason_e::none);
     }
@@ -636,6 +666,8 @@ namespace quic_dup_policy {
     std::uint64_t _light_since_us = 0;  // 進 LIGHT 的時刻
     std::uint64_t _calm_since_us = 0;   // 主載通暢的起點（0＝沒在累積）
     std::uint64_t _calm_all_dropped = 0;
+    std::uint64_t _forced_stable_since_us = 0;       // allDropped 上次增加的時刻（強制試回的穩定計時）
+    std::uint64_t _forced_stable_all_dropped = 0;
     std::uint64_t _full_since_us = 0;   // 回 FULL 的時刻（試探成功/失敗的計時起點）
     bool _full_was_probe = false;       // 現在的 FULL 是「通暢後試回去」的，不是開場/救援
     std::uint64_t _rescue_until_us = 0; // 救援回 FULL 的這一小段結束時刻（0＝沒有）

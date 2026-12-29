@@ -631,6 +631,70 @@ TEST(QuicDupLightTest, PrimaryStallRescueOnlyInLight) {
   EXPECT_EQ(rig.machine.mode(), mode_e::full);
 }
 
+// 強制試回門檻：max(60 秒, 2 倍 probe_wait)
+TEST(QuicDupLightTest, ForcedProbeAfterScalesWithProbeWait) {
+  using namespace quic_dup_policy;
+  EXPECT_EQ(forced_probe_after_us(LIGHT_PROBE_MIN_US), 60000000);   // max(60s, 20s)
+  EXPECT_EQ(forced_probe_after_us(40000000), 80000000);             // max(60s, 80s)
+  EXPECT_EQ(forced_probe_after_us(LIGHT_PROBE_MAX_US), 240000000);  // max(60s, 240s)
+}
+
+// 通暢永遠不成立（排隊一直超過門檻）時，LIGHT 待滿 60 秒強制試回一次（probe_forced）；
+// 試回去後很快又塞照樣加倍等待，下一段 LIGHT 再待滿 60 秒又強制試回
+TEST(QuicDupLightTest, ForcedProbeAfterLongUncalmLight) {
+  using namespace quic_dup_policy;
+  dup_rig_t rig;
+  const auto congested = [](std::uint64_t at) {
+    return std::vector<sample_t>{dup_sample(100, 40000, 20000, at, 0, 4096),
+                                 dup_sample(101, 40000, 20000, at, 0, 4096)};
+  };
+  const auto entered = rig.run(2, congested);
+  ASSERT_EQ(entered.size(), 1u);
+  const std::uint64_t light_at = entered[0].first;
+  EXPECT_EQ(entered[0].second.probe_wait_us, LIGHT_PROBE_MIN_US);
+
+  const auto forced = rig.run(61, congested);  // 期間通暢從未成立，也不提前回去
+  ASSERT_EQ(forced.size(), 2u);                 // 強制試回 + 試回去後很快又塞（持續約 1 秒）又進 LIGHT
+  EXPECT_EQ(forced[0].first, light_at + LIGHT_FORCED_MIN_US);
+  EXPECT_EQ(forced[0].second.to, mode_e::full);
+  EXPECT_EQ(forced[0].second.reason, reason_e::probe_forced);
+  EXPECT_EQ(forced[1].second.to, mode_e::light);
+  EXPECT_EQ(forced[1].second.reason, reason_e::queueing);
+  EXPECT_EQ(forced[1].second.probe_wait_us, LIGHT_PROBE_MIN_US * 2);  // 失敗照樣加倍
+  const std::uint64_t reentered_at = forced[1].first;
+
+  const auto forced2 = rig.run(61, congested);
+  ASSERT_EQ(forced2.size(), 2u);
+  EXPECT_EQ(forced2[0].first, reentered_at + LIGHT_FORCED_MIN_US);  // max(60s, 2×20s)
+  EXPECT_EQ(forced2[0].second.reason, reason_e::probe_forced);
+}
+
+// 強制試回還要最後 10 秒 allDropped 沒增加：60 秒到點時若剛增加過，延到穩定滿 10 秒才試回
+TEST(QuicDupLightTest, ForcedProbeWaitsForStableAllDropped) {
+  using namespace quic_dup_policy;
+  light_mode_t m;
+  const auto samples_at = [](std::uint64_t at) {
+    return std::vector<sample_t>{dup_sample(100, 40000, 20000, at, 0, 0),
+                                 dup_sample(101, 40000, 20000, at, 0, 0)};
+  };
+  EXPECT_FALSE(m.update(100000000, samples_at(100000000), 0, 90000000).changed);
+  const auto entered = m.update(101000000, samples_at(101000000), 0, 90000000);
+  ASSERT_TRUE(entered.changed);
+  ASSERT_EQ(entered.to, mode_e::light);
+
+  for (std::uint64_t at = 102000000; at <= 166000000; at += 1000000) {
+    const std::uint64_t dropped = at >= 156000000 ? 1 : 0;  // 156 秒時 allDropped 增加一次
+    const auto tr = m.update(at, samples_at(at), dropped, 90000000);
+    if (at < 166000000) {
+      EXPECT_FALSE(tr.changed) << "at=" << at;  // 161 秒到點但只穩定 5 秒，不試回
+    } else {
+      ASSERT_TRUE(tr.changed);
+      EXPECT_EQ(tr.to, mode_e::full);
+      EXPECT_EQ(tr.reason, reason_e::probe_forced);
+    }
+  }
+}
+
 // 路徑選擇：FULL 全送；LIGHT 非關鍵幀只有主載；關鍵幀與含關鍵幀群組的 parity 每條都送
 TEST(QuicDupLightTest, VideoOnPathRouting) {
   using namespace quic_dup_policy;
