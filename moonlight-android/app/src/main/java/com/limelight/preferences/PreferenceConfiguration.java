@@ -233,7 +233,7 @@ public class PreferenceConfiguration {
     public boolean frucServerTriple;  // §FRUC-SRV-3X：三倍（只有 enableFruc 時才有意義）
     public boolean enableMpQuic;
     public int mpQuicScheduler;  // §Q-DUP：0=一次走一條（預設）、3=每條路同時送；舊的 1/2/4 讀取時歸 0
-    public int meteredCapMb;  // §CELL-CAP：200／500（預設）／1024／0（不限）  // §I.C.7 — false = GLES (default), true = Vulkan (experimental)
+    public int meteredCapMb;  // §CELL-CAP：200／500（預設）／1024／0（不限）
     public boolean designBold; // false = Safe, true = Bold editorial
     public boolean enablePip;
     public boolean enablePerfOverlay;
