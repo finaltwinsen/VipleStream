@@ -70,6 +70,8 @@
 #include "viple_layer_wait_stats.h"  // 每一幀第二張卡錄製佇列的等待統計
 #include "viple_layer_wcread.h"  // §WC-READ：讀顯示卡記憶體的映射
 #include "viple_layer_upload_par.h"  // §UPLOAD-PAR：第二張卡 CPU 上傳的輔助執行緒與範圍切割
+#include "viple_layer_rb_gpu.h"  // §DUAL-READBACK：GPU 抄回暫存環、順序與範圍合併（純邏輯）
+#include "viple_layer_cmp_out.h"  // §DUAL-READBACK 工作 2：鎖外比對的 4 KB 塊清單（純邏輯）
 #include "viple_layer_quad_spv.h"  // §DUAL-QUAD
 #include "../common/viple_xr_quads.h"
 #include "../common/viple_vr_capture_status.h"  // §VR-CAP-WAIT：一卡一眼完成狀態（和 runtime 共用）
@@ -485,6 +487,9 @@ namespace {
     uint32_t type_b = UINT32_MAX;  // B 那塊的記憶體型別（綁定前核對用，viple_layer_nvk.inc）
     bool b_small_bar = false;      // §DUAL-REBAR：這塊計入 B 的小 BAR heap 用量（釋放時要減回去）
     bool local_a = false, local_b = false;  // §UPLOAD-STAT：A／B 目標記憶體是不是 device-local
+    bool dedicated = false;        // §DUAL-READBACK：dedicated allocation，不能建立別名 buffer 綁上去
+    uint32_t type_a = UINT32_MAX;  // §DUAL-READBACK：A 的 memoryTypeIndex（建立別名 buffer 前核對 memoryTypeBits）
+    VkBuffer alias_a = VK_NULL_HANDLE, alias_b = VK_NULL_HANDLE;  // §DUAL-READBACK：找不到應用程式 buffer 時整塊記憶體的別名來源
   };
   // DXVK 一幀會對同一條 CB begin 好幾次；3 槽在影子沒被送出時會用完。
   constexpr int kShadowRing = 8;
@@ -1225,7 +1230,7 @@ namespace {
   void s1b_wait_seen();
   void s1b_forget_mem(VkDeviceMemory h);
   void s1b_note_bind(VkBuffer b, VkDeviceMemory m, VkDeviceSize off);
-  void s1b_note_buf(VkBuffer b, VkDeviceSize sz);
+  void s1b_note_buf(VkBuffer b, VkDeviceSize sz, VkBufferUsageFlags use);
   void s1b_forget_buf(VkBuffer b);
   void s1b_forget_cbs(uint32_t n, const VkCommandBuffer *cbs);
   void s1b_free_slot(Cb *c, VkCommandBuffer app);
@@ -2966,10 +2971,12 @@ namespace {
   // Windows 的 GetWriteWatch 與 Linux 的 PAGEMAP_SCAN 共用下面同一套條件與 wp_scan_par。
   struct WpPre {
     Mem *m = nullptr;
-    void *shadow = nullptr;
+    void *shadow = nullptr, *last = nullptr;
     uint64_t lo = 0, hi = 0;
     bool ok = false;
+    bool diff_ok = false;  // §DUAL-READBACK 工作 2：blocks 是鎖外比對出來的有效清單
     std::vector<std::pair<uint64_t, uint64_t>> rgs;
+    std::vector<uint64_t> blocks;
   };
   struct WpPreSet {
     State *st = nullptr;  // 有釘住東西、加過 busy 才設
@@ -3000,6 +3007,7 @@ namespace {
       WpPre p;
       p.m = &m;
       p.shadow = m.shadow;
+      p.last = m.last;
       p.lo = m.map_off;
       p.hi = std::min<uint64_t>(m.map_off + m.map_size, m.size_a);
       m.pin++;
@@ -3030,6 +3038,11 @@ namespace {
         w.tag = i;
         w.ok = false;
         w.rgs.clear();
+        w.last = p.last;
+        w.snap_mu = &g.rb_snap_mu;
+        w.compare = g.cmp_out_on;
+        w.blocks.clear();
+        w.cmp_bytes = 0;
         any = true;
       }
       if (!any) break;
@@ -3039,13 +3052,26 @@ namespace {
     wp_scan_par(jobs.data(), nj);
     g.mu.lock_outer();
     // 合併：同一塊的段在陣列裡照位移遞增出現；任何一段失敗，整塊就當沒掃到（抄的時候整段比對，是超集）
-    for (auto &p : ps.v) p.ok = true;
+    for (auto &p : ps.v) p.ok = true, p.diff_ok = g.cmp_out_on, p.blocks.clear();
+    uint64_t cmp_bytes = 0;
     for (size_t j = 0; j < nj; j++) {
       WpPre &p = ps.v[jobs[j].tag];
       if (!jobs[j].ok) p.ok = false;
       for (auto &rg : jobs[j].rgs) {
         if (!p.rgs.empty() && p.rgs.back().second == rg.first) p.rgs.back().second = rg.second;
         else p.rgs.push_back(rg);
+      }
+      if (jobs[j].ok && g.cmp_out_on) {
+        cmp_bytes += jobs[j].cmp_bytes;
+        p.blocks.insert(p.blocks.end(), jobs[j].blocks.begin(), jobs[j].blocks.end());
+      }
+    }
+    g.up.cmp_bytes += cmp_bytes;  // 鎖外比對的位元組也算進 UPLOAD-STAT 的 compare_MB
+    for (auto &p : ps.v) {
+      if (!p.ok) p.diff_ok = false;
+      if (p.diff_ok) {
+        std::sort(p.blocks.begin(), p.blocks.end());
+        p.blocks.erase(std::unique(p.blocks.begin(), p.blocks.end()), p.blocks.end());
       }
     }
     g.prescan_n++;
@@ -4191,11 +4217,18 @@ namespace {
     ensure_b();
     if (!g.A.create_buffer) return VK_ERROR_INITIALIZATION_FAILED;
     VkBufferCreateInfo c2 = *ci;
+    // §DUAL-READBACK：layer 要把 GPU 寫過的主機可見記憶體用 vkCmdCopyBuffer 抄到暫存，應用程式 buffer 需要 TRANSFER_SRC。
+    // 兩張卡用同一份 c2（usage 一樣），記憶體需求各自照建立後的 buffer 查；layer 自己的內部 buffer 走 Disp 不經過這裡。
+    // 可匯出／匯入的 buffer 兩邊的 usage 要一致，不改；pNext 帶 64 位元 usage 時 usage 欄位不算數，也不當成有。
+    bool rb_src = true;
+    for (auto *p = (const VkBaseInStructure *) ci->pNext; p; p = p->pNext)
+      if (p->sType == VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO || p->sType == (VkStructureType) 1000470006 /* BUFFER_USAGE_FLAGS_2 */) rb_src = false;
+    if (rb_src) c2.usage |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
     const bool addr = g.bda && (c2.usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) && g.dev_b;
     if (addr) c2.flags |= VK_BUFFER_CREATE_DEVICE_ADDRESS_CAPTURE_REPLAY_BIT;
     VkResult r = g.A.create_buffer(dev, &c2, ac, out);
     if (r == VK_SUCCESS) {
-      s1b_note_buf(*out, ci->size);
+      s1b_note_buf(*out, ci->size, rb_src ? c2.usage : 0);
       obj_new(0, K(*out));
       if (ci->usage & VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT) g.buf_ind.insert(K(*out));
       else g.buf_ind.erase(K(*out));
@@ -4915,6 +4948,7 @@ namespace {
       }
     Mem m;
     m.size = m.size_a = ca->allocationSize;
+    m.type_a = ci->memoryTypeIndex;
     VkMemoryPropertyFlags fl = type_flags(g.mem_a, ci->memoryTypeIndex);
     m.host = (fl & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0;
     m.coherent = (fl & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
@@ -4922,6 +4956,7 @@ namespace {
     m.local_a = (fl & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0;
     m.key = K(*out);
     AllocExtra ex = parse_alloc(ci->pNext);
+    m.dedicated = ex.has_ded;  // 原始配置是不是 dedicated（下面 B 的鏡像可能改 ex，但 A 這一塊不能別名）
     if (ex.import) {
       // 匯入的記憶體（2026-12-08 Pixel Dungeon VR：同一個行程裡另一個 VkDevice 匯出、繪圖裝置匯入的 1920x1080 fmt=44 影像，
       // 每塊 8847360 位元組；那個裝置做什麼用的沒有查證）：
@@ -5192,6 +5227,8 @@ namespace {
       void *sh = nullptr, *last = nullptr;
       bool a_mapped = false;
       size_t shsz = 0;
+      VkBuffer al_a = VK_NULL_HANDLE, al_b = VK_NULL_HANDLE;
+      PFN_vkDestroyBuffer dba = nullptr, dbb = nullptr;
       auto it = g.mems.find(K(h));
       if (it != g.mems.end()) {
         Mem &m = it->second;
@@ -5199,6 +5236,11 @@ namespace {
         fsz = m.size;
         const bool bar = m.b_small_bar;
         const VkDeviceSize bsz = m.size;
+        al_a = m.alias_a;
+        al_b = m.alias_b;
+        dba = g.A.destroy_buffer;
+        dbb = g.B.destroy_buffer;
+        m.alias_a = m.alias_b = VK_NULL_HANDLE;
         s1b_forget_mem(h);
         if (async) {
           // 影子留給背景執行緒 munmap；第二張卡的映射隨它的 vkFreeMemory 一起解除，不另外叫 unmap
@@ -5211,8 +5253,8 @@ namespace {
           m.ptr_b = nullptr;
           g.own.erase(K(h));
           // 第二張卡可能還在用：照原本的順序排進延後佇列（比它早進佇列的 buffer／image 輪到時當場銷毀），輪到時只轉交給背景執行緒
-          if (m.b && g.B.free_mem) s1b_defer([fn = g.B.free_mem, un = g.B.unmap_mem, d = g.dev_b, b = m.b, b_mapped, tm, bar, bsz, st = t_dev] {
-            slow_free_post([fn, un, d, b, b_mapped, tm, bar, bsz, st] {
+          if (m.b && g.B.free_mem) s1b_defer([fn = g.B.free_mem, un = g.B.unmap_mem, d = g.dev_b, b = m.b, b_mapped, tm, bar, bsz, st = t_dev, al_b, dbb] {
+            slow_free_post([fn, un, d, b, b_mapped, tm, bar, bsz, st, al_b, dbb] {
               // §DUAL-BFAIL：這裡拿的是切斷之前的函式。B 卡住之後再叫可能就不回來，而這條執行緒全行程共用，第一張卡的釋放也會跟著排不到
               if (st_b_dead(st)) return;
               // 先解除映射、隔兩幀再釋放：驅動做這兩件事各自會讓別的呼叫等，分開就不會疊成超過一幀
@@ -5223,6 +5265,7 @@ namespace {
                 if (st_b_dead(st)) return;
               }
               const uint64_t a1 = tm ? now_ns() : 0;
+              if (al_b && dbb) dbb(d, al_b, nullptr);  // §DUAL-READBACK：別名 buffer 先於記憶體釋放
               fn(d, b, nullptr);
               if (bar) b_bar_sub(st, bsz);
               if (tm) logfmt("FREEBG B 解除映射=%.1f（含等 30）釋放=%.1f ms 結束於 %s", (double) (a1 - a0) / 1e6, (double) (now_ns() - a1) / 1e6, wall_hms().c_str());
@@ -5230,19 +5273,25 @@ namespace {
           });
         } else {
           s1b_free_mem(h, m);
+          if (al_a && dba) dba(dev, al_a, nullptr);  // §DUAL-READBACK：A 的別名 buffer 先於記憶體釋放
           if (m.mapped && m.ptr_b && g.B.unmap_mem) g.B.unmap_mem(g.dev_b, m.b);
-          if (m.b && g.B.free_mem) s1b_defer([b = m.b, bar, bsz, st = t_dev] {
-            g.B.free_mem(g.dev_b, b, nullptr);
-            if (bar) b_bar_sub(st, bsz);
-          });  // B 可能還在用
+          if (m.b && g.B.free_mem) {
+            const VkDevice db = g.dev_b;
+            s1b_defer([b = m.b, bar, bsz, st = t_dev, fn = g.B.free_mem, al_b, dbb, db] {
+              if (al_b && dbb) dbb(db, al_b, nullptr);
+              fn(db, b, nullptr);
+              if (bar) b_bar_sub(st, bsz);
+            });
+          }  // B 可能還在用
         }
         g.mems.erase(it);
       }
       if (async) {
-        slow_free_post([fn = g.A.free_mem, un = g.A.unmap_mem, dev, h, sh, last, shsz, a_mapped, tm] {
+        slow_free_post([fn = g.A.free_mem, un = g.A.unmap_mem, dev, h, sh, last, shsz, a_mapped, tm, al_a, dba] {
           const uint64_t a0 = tm ? now_ns() : 0;
           slow_munmap(sh, shsz);
           slow_munmap(last, shsz);
+          if (al_a && dba) dba(dev, al_a, nullptr);  // §DUAL-READBACK：A 的別名 buffer 先於記憶體釋放
           const uint64_t a1 = tm ? now_ns() : 0;
           if (a_mapped && un) {
             un(dev, h);

@@ -10,7 +10,47 @@ struct WpJob {
   size_t tag = 0;  // 呼叫端用：屬於哪一塊
   bool ok = false;
   std::vector<std::pair<uint64_t, uint64_t>> rgs;
+  // §DUAL-READBACK 工作 2：掃到髒頁後順便在鎖外比對影子與 last，記下真的不同的 4 KB 塊
+  void *last = nullptr;
+  std::mutex *snap_mu = nullptr;
+  bool compare = false;
+  std::vector<uint64_t> blocks;
+  uint64_t cmp_bytes = 0;
 };
+
+static void wp_compare_job(WpJob &w) {
+  w.blocks.clear();
+  w.cmp_bytes = 0;
+  if (!w.compare || !w.ok || !w.last || !w.snap_mu) return;
+  const uint64_t B = viple_dual_cmp::kBlock;
+  std::vector<uint64_t> ids;
+  for (auto &r : w.rgs) {
+    const uint64_t a = std::max(w.lo, r.first), b = std::min(w.hi, r.second);
+    if (b <= a) continue;
+    const uint64_t f = a / B, l = (b - 1) / B;
+    for (uint64_t id = f; id <= l; id++) {
+      ids.push_back(id);
+      if (id == UINT64_MAX / B) break;
+    }
+  }
+  if (ids.empty()) return;
+  std::sort(ids.begin(), ids.end());
+  ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+  const auto *sh = static_cast<const uint8_t *>(w.base);
+  const auto *ls = static_cast<const uint8_t *>(w.last);
+  for (uint64_t id : ids) {
+    uint64_t a = 0, b = 0;
+    if (!viple_dual_cmp::block_bounds(id, w.lo, w.hi, a, b, B)) continue;
+    bool diff = false;
+    {
+      // 鎖外比對只讀影子與 last；layer 在 prescan_busy > 0 時改這兩個緩衝也拿同一把鎖（不拿 g.mu）
+      std::lock_guard<std::mutex> lk(*w.snap_mu);
+      diff = viple_dual_cmp::any_difference(sh + a, ls + a, b - a);
+    }
+    w.cmp_bytes += b - a;
+    if (diff) w.blocks.push_back(id);
+  }
+}
 struct WpBatch {
   WpJob *jobs = nullptr;
   size_t n = 0;
@@ -47,7 +87,8 @@ static void wp_batch_run(WpBatch *b, bool helper) {
     }
     WpJob &w = b->jobs[j];
     w.ok = wp_scan(w.base, w.lo, w.hi, w.rgs);
-    if (b->done.fetch_add(1, std::memory_order_release) + 1 == (int) b->n) vos::futex_wake_all((int *) &b->done);  // 結果（ok、rgs）在這之前寫好
+    if (w.ok) wp_compare_job(w);
+    if (b->done.fetch_add(1, std::memory_order_release) + 1 == (int) b->n) vos::futex_wake_all((int *) &b->done);  // 結果（ok、rgs、blocks）在這之前寫好
   }
 }
 
@@ -126,7 +167,10 @@ void wp_pool_prewarm() {
 // 掃 n 個工作（各自寫自己的 ok／rgs）。回來時每一個都做完了
 void wp_scan_par(WpJob *jobs, size_t n) {
   auto serial = [&] {
-    for (size_t i = 0; i < n; i++) jobs[i].ok = wp_scan(jobs[i].base, jobs[i].lo, jobs[i].hi, jobs[i].rgs);
+    for (size_t i = 0; i < n; i++) {
+      jobs[i].ok = wp_scan(jobs[i].base, jobs[i].lo, jobs[i].hi, jobs[i].rgs);
+      if (jobs[i].ok) wp_compare_job(jobs[i]);
+    }
   };
   if (n < 2 || !wp_pool_start()) return serial();
   std::unique_lock<std::mutex> ul(g_wpp.use, std::try_to_lock);

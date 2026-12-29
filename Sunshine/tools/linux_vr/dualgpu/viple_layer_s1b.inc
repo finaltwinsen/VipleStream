@@ -45,6 +45,14 @@ bool s1b_bsync() {
 void s1b_env() {
   if (g.s1b_env_done) return;
   g.s1b_env_done = true;
+  {
+    const char *rbe = vcfg("VIPLE_MIRROR_RB_GPU");
+    g.rb_gpu_on = !(rbe && rbe[0] == '0');
+    const char *cme = vcfg("VIPLE_MIRROR_CMP_OUT");
+    g.cmp_out_on = !(cme && cme[0] == '0');
+    logfmt("§DUAL-READBACK：GPU 抄回=%s（VIPLE_MIRROR_RB_GPU=%s）、鎖外比對=%s（VIPLE_MIRROR_CMP_OUT=%s）", g.rb_gpu_on ? "開" : "關", rbe ? rbe : "",
+      g.cmp_out_on ? "開" : "關", cme ? cme : "");
+  }
   if (mp_mode() == 2 && !g.split_off) {
     g.split_off = true;
     g.split_off_why = "VIPLE_MIRROR_MP=probe";
@@ -80,11 +88,15 @@ void s1b_env() {
 
 // ---------------------------------------------------------------- 錄製：GPU 對 buffer 的寫入
 
-void s1b_note_buf(VkBuffer b, VkDeviceSize sz) { g.s1b_bufsz[K(b)] = sz; }
+void s1b_note_buf(VkBuffer b, VkDeviceSize sz, VkBufferUsageFlags use) {
+  g.s1b_bufsz[K(b)] = sz;
+  g.s1b_bufuse[K(b)] = use;
+}
 void s1b_note_bind(VkBuffer b, VkDeviceMemory m, VkDeviceSize off) { g.s1b_bind[K(b)] = {K(m), off}; }
 void s1b_forget_buf(VkBuffer b) {
   g.s1b_bind.erase(K(b));
   g.s1b_bufsz.erase(K(b));
+  g.s1b_bufuse.erase(K(b));
 }
 void s1b_forget_cbs(uint32_t n, const VkCommandBuffer *cbs) {
   for (uint32_t i = 0; cbs && i < n; i++) g.s1b_cbw.erase(K(cbs[i]));
@@ -103,7 +115,7 @@ void s1b_add(VkCommandBuffer cb, VkBuffer dst, VkDeviceSize off, VkDeviceSize sz
     sz = (si != g.s1b_bufsz.end() && si->second > off) ? si->second - off : 0;
     if (!sz) return;
   }
-  g.s1b_cbw[K(cb)].push_back({false, owner, bi->second.mem, bi->second.off + off, sz, 0, 0});
+  g.s1b_cbw[K(cb)].push_back({false, owner, bi->second.mem, bi->second.off + off, sz, 0, 0, K(dst)});
 }
 void s1b_add_copy(VkCommandBuffer cb, VkBuffer src, VkDeviceSize soff, VkBuffer dst, VkDeviceSize doff, VkDeviceSize sz) {
   if (!g.out_local || !dst || sz == 0) return;
@@ -111,10 +123,10 @@ void s1b_add_copy(VkCommandBuffer cb, VkBuffer src, VkDeviceSize soff, VkBuffer 
   if (di == g.s1b_bind.end()) return;
   auto si = g.s1b_bind.find(K(src));
   if (si == g.s1b_bind.end()) {
-    g.s1b_cbw[K(cb)].push_back({false, OWN_BOTH, di->second.mem, di->second.off + doff, sz, 0, 0});
+    g.s1b_cbw[K(cb)].push_back({false, OWN_BOTH, di->second.mem, di->second.off + doff, sz, 0, 0, K(dst)});
     return;
   }
-  g.s1b_cbw[K(cb)].push_back({true, OWN_BOTH, di->second.mem, di->second.off + doff, sz, si->second.mem, si->second.off + soff});
+  g.s1b_cbw[K(cb)].push_back({true, OWN_BOTH, di->second.mem, di->second.off + doff, sz, si->second.mem, si->second.off + soff, K(dst)});
 }
 
 void s1b_note_copy_buf(VkCommandBuffer cb, VkBuffer src, VkBuffer dst, uint32_t n, const VkBufferCopy *r) {
@@ -162,8 +174,9 @@ void s1b_apply(S1bSub &sub, const std::vector<S1bOp> &ops) {
       }
     }
     if (host) {
-      if (!sub.ranges.empty() && sub.ranges.back().mem == op.mem && sub.ranges.back().off + sub.ranges.back().size == op.off) sub.ranges.back().size += op.size;
-      else sub.ranges.push_back({op.mem, op.off, op.size});
+      if (!sub.ranges.empty() && sub.ranges.back().mem == op.mem && sub.ranges.back().buf == op.buf &&
+          sub.ranges.back().off + sub.ranges.back().size == op.off) sub.ranges.back().size += op.size;
+      else sub.ranges.push_back({op.mem, op.off, op.size, op.buf});
     }
   }
 }
@@ -205,35 +218,30 @@ void s1b_inval(const Mem &m, bool on_b) {
   if (!on_b && g.s1b_inval_a) g.s1b_inval_a(devA(), 1, &mr);
 }
 
-// 從一張卡的映射抄一段進影子。應用程式已經改過、還沒上傳的位元組不蓋掉。
-void s1b_pull(Mem &m, uint64_t lo, uint64_t hi, bool on_b) {
+// 從一張卡的映射（或 §DUAL-READBACK 的 GPU 抄回暫存）抄一段進影子。應用程式已經改過、還沒上傳的位元組不蓋掉。
+// base／base_off：base 指向記憶體位移 base_off 的位元組（CPU 讀映射時省略，用 ptr_a／ptr_b）；from_stage＝來源是 HOST_CACHED 的暫存。
+void s1b_pull(Mem &m, uint64_t lo, uint64_t hi, bool on_b, const uint8_t *base = nullptr, uint64_t base_off = 0, bool from_stage = false) {
   upload_wait_range(m.last, lo, hi);  // §UPLOAD-PAR：讀回要改到 last 的這段，先等第二張卡的拷貝做完
-  const uint8_t *src = (const uint8_t *) (on_b ? m.ptr_b : m.ptr_a);
+  // §DUAL-READBACK 工作 2：鎖外比對正在讀影子／last 時，寫入要跟它互斥（只有 prescan_busy > 0 才拿，平常零成本）
+  std::unique_lock<std::mutex> snap_lk(g.rb_snap_mu, std::defer_lock);
+  if (g.prescan_busy.load(std::memory_order_acquire) > 0) snap_lk.lock();
+  const uint8_t *src = base ? base : (const uint8_t *) (on_b ? m.ptr_b : m.ptr_a);
+  const uint64_t soff = base ? base_off : 0;
   auto *sh = (uint8_t *) m.shadow, *ls = (uint8_t *) m.last;
   const uint64_t t0 = now_ns();
   struct PullTime {
     uint64_t t0;
     ~PullTime() { g.up.pull_ns += now_ns() - t0; }
   } pull_time {t0};
-  (m.cached ? g.up.pull_cached : g.up.pull_wc) += hi > lo ? hi - lo : 0;
-  if (!m.cached && wc_read_on()) {
+  if (!from_stage) (m.cached ? g.up.pull_cached : g.up.pull_wc) += hi > lo ? hi - lo : 0;
+  if (!from_stage && !m.cached && wc_read_on()) {
     // §WC-READ：這種記憶體 CPU 直接讀很慢。每個位元組只讀一次：先用串流讀進暫存，再跟 last 比、寫進影子
     alignas(64) uint8_t tmp[16384];
     for (uint64_t a = lo; a < hi;) {
       const uint64_t b = std::min(hi, (a / sizeof tmp + 1) * sizeof tmp);
       const size_t n = (size_t) (b - a);
       viple_dual_wc::read(tmp, src + a, n);
-      if (memcmp(sh + a, ls + a, n) == 0) {
-        if (n < 4096 || memcmp(ls + a, tmp, n) != 0) {
-          memcpy(ls + a, tmp, n);
-          memcpy(sh + a, tmp, n);
-        }
-      } else {
-        for (size_t i = 0; i < n; i++) {
-          if (sh[a + i] == ls[a + i]) sh[a + i] = ls[a + i] = tmp[i];
-          else g.s1b_kept++;
-        }
-      }
+      viple_dual_rb::fuse_block(sh + a, ls + a, tmp, n, &g.s1b_kept);
       a = b;
     }
     return;
@@ -241,37 +249,115 @@ void s1b_pull(Mem &m, uint64_t lo, uint64_t hi, bool on_b) {
   for (uint64_t a = lo; a < hi;) {
     uint64_t b = std::min(hi, (a / 65536 + 1) * 65536);
     size_t n = (size_t) (b - a);
-    if (memcmp(sh + a, ls + a, n) == 0) {
-      // 內容一樣就不寫：大塊映射第一次 Map 時，沒用過的頁不會被撐成實體記憶體
-      if (n < 4096 || memcmp(ls + a, src + a, n) != 0) {
-        memcpy(ls + a, src + a, n);
-        memcpy(sh + a, ls + a, n);
-      }
-    } else {
-      for (uint64_t i = a; i < b; i++) {
-        if (sh[i] == ls[i]) sh[i] = ls[i] = src[i];
-        else g.s1b_kept++;
-      }
-    }
+    viple_dual_rb::fuse_block(sh + a, ls + a, src + (a - soff), n, &g.s1b_kept);
     a = b;
   }
 }
 
-void s1b_sync_range(const S1bRange &r, bool on_b) {
+void s1b_rb_fb(viple_dual_rb::Fallback f, uint64_t n = 1) {
+  const size_t i = static_cast<size_t>(f);
+  if (i < static_cast<size_t>(viple_dual_rb::Fallback::Count)) g.up.rb_fb_n[i] += n;
+}
+void s1b_rb_release_gpu(S1bSub &s, bool on_b) {
+  if (s.rb_res[on_b]) {
+    g.rb_stage[on_b].ring.release(s.seq);
+    s.rb_res[on_b] = false;
+  }
+  s.stage[on_b].clear();
+}
+// 這塊記憶體有沒有還沒讀回的暫存
+bool s1b_rb_pending(uint64_t mem) {
+  for (auto &s : g.s1b_subs)
+    for (auto &v : s.stage)
+      for (auto &p : v)
+        if (p.mem == mem) return true;
+  return false;
+}
+// [lo,hi) 剛被 CPU 改寫進兩張卡：還沒讀回的暫存對這段都過期了
+void s1b_rb_stale(uint64_t mem, uint64_t lo, uint64_t hi) {
+  for (auto &s : g.s1b_subs)
+    for (auto &v : s.stage) viple_dual_rb::cut_pieces(v, mem, lo, hi);
+}
+void s1b_rb_abort_gpu(bool on_b) {
+  for (auto &s : g.s1b_subs) {
+    s.rb_res[on_b] = false;
+    s.stage[on_b].clear();
+    s.rb_cb[on_b] = VK_NULL_HANDLE;
+  }
+  g.rb_stage[on_b].ring.reset();
+}
+void s1b_rb_stage_inval(bool on_b, int slot) {
+  if (slot < 0 || slot >= (int) viple_dual_rb::kSlotCount) return;
+  RbStageSlot &sl = g.rb_stage[on_b].slot[slot];
+  if (!sl.ptr || sl.coherent || !sl.mem) return;
+  VkMappedMemoryRange mr {VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
+  mr.memory = sl.mem;
+  mr.offset = 0;
+  mr.size = VK_WHOLE_SIZE;
+  if (on_b) {
+    if (g.B.inval_mem) g.B.inval_mem(g.dev_b, 1, &mr);
+  } else {
+    if (!g.s1b_inval_a && g.next_gdpa && devA()) g.s1b_inval_a = (PFN_vkInvalidateMappedMemoryRanges) g.next_gdpa(devA(), "vkInvalidateMappedMemoryRanges");
+    if (g.s1b_inval_a) g.s1b_inval_a(devA(), 1, &mr);
+  }
+}
+
+void s1b_sync_range(const S1bSub &s, const S1bRange &r, bool on_b) {
   auto it = g.mems.find(r.mem);
   if (it == g.mems.end()) return;
   Mem &m = it->second;
   if (!m.shadow || !m.last || !m.ptr_a || !m.ptr_b) return;  // 從來沒 Map 過：第一次 Map 時依屬主表初始化
   uint64_t lo = r.off, hi = std::min<uint64_t>(r.off + r.size, m.size_a);
+  if (lo >= hi) return;
   bool inv = false;
   own_each(own_find(r.mem), lo, hi, [&](uint64_t a, uint64_t b, uint8_t o) {
     // 屬主以「現在」為準：後面的提交已經把這段改成另一張卡的，就由那一筆來讀
     if ((o == OWN_B) != on_b) return;
     if (!inv) inv = true, s1b_inval(m, on_b);
-    s1b_pull(m, a, b, on_b);
-    if (on_b) g.s1b_rb_b += b - a, g.s1b_rb_b_ranges++;
-    else g.s1b_rb_a += b - a;
-    g.s1b_rb_ranges++;
+    {
+      const uint64_t x = a, y = b;
+      uint64_t cur = x;
+      for (const auto &pc : s.stage[on_b]) {
+        if (pc.mem != r.mem || pc.slot < 0) continue;
+        const uint64_t ps = pc.off, pe = pc.off + pc.size;
+        if (pe <= cur) continue;
+        if (ps >= y) break;
+        if (ps > cur) {
+          const uint64_t ge = std::min(y, ps);
+          s1b_pull(m, cur, ge, on_b);
+          if (!m.cached) g.up.rb_cpu_bytes += ge - cur;
+          cur = ge;
+          if (cur >= y) break;
+        }
+        if (ps <= cur && pe > cur) {
+          const uint64_t end = std::min(y, pe);
+          RbStageSlot &sl = g.rb_stage[on_b].slot[pc.slot];
+          if (sl.ptr) {
+            s1b_rb_stage_inval(on_b, pc.slot);
+            const uint8_t *base = (const uint8_t *) sl.ptr + pc.slot_off + (cur - pc.off);
+            s1b_pull(m, cur, end, on_b, base, cur, true);
+            g.up.rb_gpu_bytes += end - cur;
+          } else {
+            s1b_pull(m, cur, end, on_b);  // 不該發生；不可漏讀
+            if (!m.cached) g.up.rb_cpu_bytes += end - cur;
+          }
+          cur = end;
+          if (cur >= y) break;
+        }
+      }
+      if (cur < y) {
+        s1b_pull(m, cur, y, on_b);
+        if (!m.cached) g.up.rb_cpu_bytes += y - cur;
+      }
+      // 比較早的送出如果還沒讀回，它的暫存對這段已經是舊內容：切掉，輪到它時改讀映射的現值
+      for (auto &o2 : g.s1b_subs) {
+        if (o2.seq >= s.seq) break;
+        viple_dual_rb::cut_pieces(o2.stage[on_b], r.mem, x, y);
+      }
+      if (on_b) g.s1b_rb_b += y - x, g.s1b_rb_b_ranges++;
+      else g.s1b_rb_a += y - x;
+      g.s1b_rb_ranges++;
+    }
   });
 }
 
@@ -327,13 +413,15 @@ void s1b_poll() {
     }
     if (s.b_done && !s.rp_b.empty()) rptime_enqueue_done(1, s.frame, s.rp_b);
     if (s.a_done && !s.a_synced) {
-      for (auto &r : s.ranges) s1b_sync_range(r, false);
+      for (auto &r : s.ranges) s1b_sync_range(s, r, false);
       s.a_synced = true;
+      s1b_rb_release_gpu(s, false);  // §DUAL-READBACK：送出做完、讀完才回收 A 的暫存槽
     }
     if (s.b_done && !s.b_synced) {
       if (s.has_b_ranges)
-        for (auto &r : s.ranges) s1b_sync_range(r, true);
+        for (auto &r : s.ranges) s1b_sync_range(s, r, true);
       s.b_synced = true;
+      s1b_rb_release_gpu(s, true);
     }
     if (s.a_synced && s.b_synced && !s.qcopies.empty()) s2b_finish_copies(s);
   }
@@ -341,6 +429,8 @@ void s1b_poll() {
   while (!g.s1b_subs.empty()) {
     S1bSub &f = g.s1b_subs.front();
     if (f.pin || !(f.a_done && f.b_done && f.a_synced && f.b_synced)) break;
+    s1b_rb_release_gpu(f, false);
+    s1b_rb_release_gpu(f, true);
     s1b_fence_put(false, f.fa);
     s1b_fence_put(true, f.fb);
     g.s1b_subs.pop_front();
@@ -602,9 +692,19 @@ void s1b_copy_mem(Mem &m, WpPre *pre, bool own) {
   std::vector<std::pair<uint64_t, uint64_t>> rgs;  // 要比對的範圍：有髒頁追蹤就只看寫過的頁
   uint64_t fb_t0 = 0;  // §LOCK-PRESCAN：因為別的送出正在鎖外掃描而整段比對（計時）
   if (pre) {
-    // 鎖外掃過（那些頁的寫入狀態已清掉）：影子或映射範圍在放鎖期間變了就整段比對，不能再掃一次
-    if (pre->ok && pre->shadow == m.shadow && pre->lo == lo && pre->hi == hi) rgs.swap(pre->rgs);
-    else rgs.assign(1, {lo, hi});
+    // 鎖外掃過（那些頁的寫入狀態已清掉）：影子或映射範圍在放鎖期間變了就整段比對，不能再掃一次。
+    // §DUAL-READBACK 工作 2：鎖外也比對好了「真的不同的 4 KB 塊」，拿回鎖之後只對這些塊重新比對／判斷／寫。
+    if (pre->ok && pre->shadow == m.shadow && pre->last == m.last && pre->lo == lo && pre->hi == hi) {
+      if (pre->diff_ok) {
+        std::vector<std::pair<uint64_t, uint64_t>> br;
+        viple_dual_cmp::blocks_to_ranges(pre->blocks, lo, hi, br);
+        rgs.swap(br);
+      } else {
+        rgs.swap(pre->rgs);
+      }
+    } else {
+      rgs.assign(1, {lo, hi});
+    }
   } else if (m.wp && !own && g.prescan_busy.load(std::memory_order_acquire) > 0) {
     fb_t0 = now_ns();
     rgs.assign(1, {lo, hi});
@@ -647,10 +747,16 @@ void s1b_copy_mem(Mem &m, WpPre *pre, bool own) {
     }
     pend = 0;
   };
+  bool staged = s1b_rb_pending(m.key);
   auto put = [&](uint64_t p, uint64_t q) {  // 影子可能同時被別的執行緒改：兩張卡都從定格的 last 寫
     const uint64_t t0 = now_ns(), n = q - p;
-    memcpy(ls + p, sh + p, (size_t) n);
-    memcpy(pa + p, ls + p, (size_t) n);
+    {
+      std::unique_lock<std::mutex> snap_lk(g.rb_snap_mu, std::defer_lock);
+      if (g.prescan_busy.load(std::memory_order_acquire) > 0) snap_lk.lock();
+      memcpy(ls + p, sh + p, (size_t) n);
+      memcpy(pa + p, ls + p, (size_t) n);
+    }
+    if (staged) s1b_rb_stale(m.key, p, q);
     const uint64_t dt = now_ns() - t0;
     g.up.wa_ns += dt, wns += dt;
     g.up.wa_bytes += n;
@@ -671,6 +777,7 @@ void s1b_copy_mem(Mem &m, WpPre *pre, bool own) {
       const uint64_t t0 = now_ns();
       g.mu.yield_outer();
       upload_worker().wait_key_except(m.last, tag);  // 讓出期間別的路徑可能也抄了這塊
+      staged = s1b_rb_pending(m.key);                // 別的執行緒可能送出了新的一筆
       wns += now_ns() - t0;
     }
     uint64_t b1 = std::min(rg.second, (b0 / BLK + 1) * BLK);
@@ -691,6 +798,7 @@ void s1b_copy_mem(Mem &m, WpPre *pre, bool own) {
         const uint64_t t0 = now_ns();
         s1b_wait_b(WB_SEEN, &g.s1b_up_ms);
         upload_worker().wait_key_except(m.last, tag);
+        staged = s1b_rb_pending(m.key);
         const uint64_t dt = now_ns() - t0;
         g.up.wait_b_ns += dt, wns += dt;
         continue;
@@ -849,8 +957,11 @@ void s1b_wait_seen() {
 }
 // 記憶體釋放：還沒讀回的範圍作廢（handle 之後可能被重用）
 void s1b_forget_mem(VkDeviceMemory h) {
-  for (auto &s : g.s1b_subs)
+  for (auto &s : g.s1b_subs) {
     std::erase_if(s.ranges, [&](const S1bRange &r) { return r.mem == K(h); });
+    std::erase_if(s.stage[0], [&](const S1bStagePiece &p) { return p.mem == K(h); });
+    std::erase_if(s.stage[1], [&](const S1bStagePiece &p) { return p.mem == K(h); });
+  }
 }
 
 // 影子槽用完時等 B 回收
@@ -1293,6 +1404,292 @@ VkQueue s1b_map_queue(VkQueue queue) {
   return qb;
 }
 
+// ---------------------------------------------------------------- §DUAL-READBACK：GPU 抄回暫存
+
+bool s1b_rb_queue_can(bool on_b, uint32_t fam, VkQueue q) {
+  if (!q) return false;
+  Disp &d = own_disp(on_b);
+  if (!d.cmd_copy_buf || !d.cmd_barrier) return false;
+  const auto &qp = on_b ? g.qprops_b : g.qprops_a;
+  if (fam >= qp.size()) return false;
+  const VkQueueFlags f = qp[fam].queueFlags;
+  // Vulkan 的 queue 有 GRAPHICS 或 COMPUTE 也支援 transfer 命令；沒有的話退回 CPU 讀
+  return (f & (VK_QUEUE_TRANSFER_BIT | VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)) != 0;
+}
+
+bool s1b_rb_stage_ensure(bool on_b, int slot) {
+  if (slot < 0 || slot >= (int) viple_dual_rb::kSlotCount) return false;
+  RbStageSlot &s = g.rb_stage[on_b].slot[slot];
+  if (s.buf && s.mem && s.ptr) return true;
+  Disp &d = own_disp(on_b);
+  VkDevice dev = on_b ? g.dev_b : devA();
+  const VkPhysicalDeviceMemoryProperties &mp = on_b ? g.mem_b : g.mem_a;
+  if (!dev || !d.create_buffer || !d.buf_req || !d.alloc_mem || !d.bind_buf || !d.map_mem || !d.destroy_buffer || !d.free_mem) return false;
+  VkBuffer b = VK_NULL_HANDLE;
+  VkBufferCreateInfo ci {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+  ci.size = viple_dual_rb::kSlotBytes;
+  ci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+  if (d.create_buffer(dev, &ci, nullptr, &b) != VK_SUCCESS) return false;
+  VkMemoryRequirements req {};
+  d.buf_req(dev, b, &req);
+  const VkMemoryPropertyFlags need = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+  const uint32_t ty = pick_type(mp, req.memoryTypeBits, need);
+  if (ty == UINT32_MAX) {
+    d.destroy_buffer(dev, b, nullptr);
+    return false;
+  }
+  VkMemoryAllocateInfo ai {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+  ai.allocationSize = req.size;
+  ai.memoryTypeIndex = ty;
+  VkDeviceMemory m = VK_NULL_HANDLE;
+  if (d.alloc_mem(dev, &ai, nullptr, &m) != VK_SUCCESS) {
+    d.destroy_buffer(dev, b, nullptr);
+    return false;
+  }
+  if (d.bind_buf(dev, b, m, 0) != VK_SUCCESS) {
+    d.free_mem(dev, m, nullptr);
+    d.destroy_buffer(dev, b, nullptr);
+    return false;
+  }
+  void *ptr = nullptr;
+  if (d.map_mem(dev, m, 0, req.size, 0, &ptr) != VK_SUCCESS || !ptr) {
+    if (ptr && d.unmap_mem) d.unmap_mem(dev, m);
+    d.free_mem(dev, m, nullptr);
+    d.destroy_buffer(dev, b, nullptr);
+    return false;
+  }
+  s.buf = b;
+  s.mem = m;
+  s.ptr = ptr;
+  s.size = req.size;
+  s.coherent = (type_flags(mp, ty) & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
+  return true;
+}
+
+VkBuffer s1b_rb_alias(Mem &m, bool on_b) {
+  VkBuffer &slot = on_b ? m.alias_b : m.alias_a;
+  if (slot) return slot;
+  if (m.dedicated || m.ext) return VK_NULL_HANDLE;  // dedicated allocation 不能綁別名 buffer
+  Disp &d = own_disp(on_b);
+  VkDevice dev = on_b ? g.dev_b : devA();
+  VkDeviceMemory mem = on_b ? m.b : as_h<VkDeviceMemory>(m.key);
+  const uint32_t ty = on_b ? m.type_b : m.type_a;
+  if (!dev || !mem || ty == UINT32_MAX || ty >= 32) return VK_NULL_HANDLE;
+  if (!d.create_buffer || !d.buf_req || !d.bind_buf || !d.destroy_buffer) return VK_NULL_HANDLE;
+  VkBuffer b = VK_NULL_HANDLE;
+  VkBufferCreateInfo ci {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+  ci.size = m.size_a;
+  ci.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+  if (d.create_buffer(dev, &ci, nullptr, &b) != VK_SUCCESS) return VK_NULL_HANDLE;
+  VkMemoryRequirements req {};
+  d.buf_req(dev, b, &req);
+  const VkDeviceSize cap = on_b ? m.size : m.size_a;
+  const bool fits = (req.memoryTypeBits & (1u << ty)) && req.size <= cap;
+  if (!fits || d.bind_buf(dev, b, mem, 0) != VK_SUCCESS) {
+    d.destroy_buffer(dev, b, nullptr);
+    return VK_NULL_HANDLE;
+  }
+  slot = b;
+  return b;
+}
+
+// 應用程式有綁在這段記憶體的 buffer、而且有 TRANSFER_SRC：優先用它（A 用原 handle、B 用鏡像 handle）。
+bool s1b_rb_app_source(uint64_t memKey, uint64_t preferBuf, uint64_t lo, uint64_t hi, bool on_b, uint64_t &srcKey, uint64_t &base) {
+  auto ok = [&](uint64_t bk) -> bool {
+    auto bi = g.s1b_bind.find(bk);
+    if (bi == g.s1b_bind.end() || bi->second.mem != memKey) return false;
+    auto ui = g.s1b_bufuse.find(bk);
+    if (ui == g.s1b_bufuse.end() || !(ui->second & VK_BUFFER_USAGE_TRANSFER_SRC_BIT)) return false;
+    auto si = g.s1b_bufsz.find(bk);
+    if (si == g.s1b_bufsz.end()) return false;
+    const uint64_t bo = bi->second.off;
+    if (lo < bo || hi < lo || hi - bo > si->second) return false;
+    uint64_t out = bk;
+    if (on_b) {
+      auto bit = g.buffers.find(bk);
+      if (bit == g.buffers.end() || !bit->second) return false;
+      out = bit->second;
+    }
+    srcKey = out;
+    base = bo;
+    return true;
+  };
+  if (preferBuf && ok(preferBuf)) return true;
+  // 不拿同一塊記憶體上別的 buffer：這一筆沒有用到它，應用程式隨時可以銷毀，抄的途中就會懸空。改用自己的別名 buffer
+  return false;
+}
+
+RbPool *s1b_rb_pool(bool on_b, uint32_t fam) {
+  auto &mp = g.rb_pools[on_b];
+  auto it = mp.find(fam);
+  if (it != mp.end() && it->second.pool) return &it->second;
+  Disp &d = own_disp(on_b);
+  VkDevice dev = on_b ? g.dev_b : devA();
+  if (!dev || !d.create_cpool || !d.alloc_cb || !d.destroy_cpool) return nullptr;
+  RbPool p;
+  p.fam = fam;
+  VkCommandPoolCreateInfo pi {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+  pi.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+  pi.queueFamilyIndex = fam;
+  if (d.create_cpool(dev, &pi, nullptr, &p.pool) != VK_SUCCESS) return nullptr;
+  VkCommandBufferAllocateInfo ai {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+  ai.commandPool = p.pool;
+  ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+  ai.commandBufferCount = viple_dual_rb::kSlotCount;
+  if (d.alloc_cb(dev, &ai, p.cb) != VK_SUCCESS) {
+    d.destroy_cpool(dev, p.pool, nullptr);
+    return nullptr;
+  }
+  auto r = mp.emplace(fam, p);
+  return &r.first->second;
+}
+
+// 決定某張卡這一筆送出要抄哪些範圍、預留暫存槽、錄 layer 自己的抄寫 command buffer。
+void s1b_rb_plan_gpu(S1bSub &sub, bool on_b, VkQueue q, uint32_t fam, bool will_submit) {
+  auto &out = sub.stage[on_b];
+  out.clear();
+  sub.rb_cb[on_b] = VK_NULL_HANDLE;
+  if (!will_submit) return;
+  if (!g.rb_gpu_on) {
+    for (auto &r : sub.ranges)
+      if (g.mems.find(r.mem) != g.mems.end()) s1b_rb_fb(viple_dual_rb::Fallback::Disabled);
+    return;
+  }
+  if (!s1b_rb_queue_can(on_b, fam, q)) {
+    for (auto &r : sub.ranges) {
+      auto it = g.mems.find(r.mem);
+      if (it != g.mems.end() && it->second.host && it->second.shadow && it->second.last && it->second.ptr_a && it->second.ptr_b)
+        s1b_rb_fb(viple_dual_rb::Fallback::NoTransfer);
+    }
+    return;
+  }
+  struct Cand {
+    const S1bRange *r;
+    Mem *m;
+  };
+  std::vector<Cand> cands;
+  uint64_t total = 0;
+  for (auto &r : sub.ranges) {
+    auto it = g.mems.find(r.mem);
+    if (it == g.mems.end()) continue;
+    Mem &m = it->second;
+    if (!m.host || !m.shadow || !m.last || !m.ptr_a || !m.ptr_b || r.size == 0) continue;
+    if (m.cached) {
+      s1b_rb_fb(viple_dual_rb::Fallback::Cached);
+      continue;
+    }
+    bool mine = false;  // 屬主已經是這一筆之後的樣子；整段都由另一張卡讀回就不用抄
+    own_each(own_find(r.mem), r.off, std::min<uint64_t>(r.off + r.size, m.size_a), [&](uint64_t, uint64_t, uint8_t o) {
+      if ((o == OWN_B) == on_b) mine = true;
+    });
+    if (!mine) continue;
+    cands.push_back({&r, &m});
+    total += r.size;
+  }
+  if (cands.empty()) return;
+  if (total < viple_dual_rb::kMinStageBytes) {  // 整筆送出要讀的量很小：直接 CPU 讀，不值得多錄
+    for (size_t i = 0; i < cands.size(); i++) s1b_rb_fb(viple_dual_rb::Fallback::Small);
+    return;
+  }
+  std::vector<viple_dual_rb::CopyRange> cr;
+  cr.reserve(cands.size());
+  for (auto &cd : cands) {
+    const S1bRange &r = *cd.r;
+    Mem &m = *cd.m;
+    uint64_t lo = 0, hi = 0;
+    if (r.off > m.size_a || r.size > m.size_a - r.off || !viple_dual_rb::align_range(r.off, r.size, m.size_a, lo, hi)) {
+      s1b_rb_fb(viple_dual_rb::Fallback::Unaligned);
+      continue;
+    }
+    uint64_t srcKey = 0, base = 0;
+    if (!s1b_rb_app_source(r.mem, r.buf, lo, hi, on_b, srcKey, base)) {
+      if (m.dedicated || m.ext) {
+        s1b_rb_fb(viple_dual_rb::Fallback::Dedicated);
+        continue;
+      }
+      VkBuffer ab = s1b_rb_alias(m, on_b);
+      if (!ab) {
+        s1b_rb_fb(viple_dual_rb::Fallback::NoBuffer);
+        continue;
+      }
+      if (hi > m.size_a) {
+        s1b_rb_fb(viple_dual_rb::Fallback::Unaligned);
+        continue;
+      }
+      srcKey = K(ab);
+      base = 0;
+    }
+    cr.push_back({r.mem, lo, hi - lo, srcKey, base});
+  }
+  if (cr.empty()) return;
+  auto plan = viple_dual_rb::plan_copies(std::move(cr), viple_dual_rb::kSlotBytes, viple_dual_rb::kSlotCount);
+  if (!plan.ok || plan.slots_used == 0) {
+    s1b_rb_fb(plan.why == viple_dual_rb::Fallback::None ? viple_dual_rb::Fallback::RingFull : plan.why);
+    return;
+  }
+  std::vector<uint32_t> phys;
+  if (!g.rb_stage[on_b].ring.reserve(sub.seq, plan.slots_used, phys)) {
+    s1b_rb_fb(viple_dual_rb::Fallback::RingFull);
+    return;
+  }
+  bool ensured = true;
+  for (uint32_t s : phys)
+    if (!s1b_rb_stage_ensure(on_b, (int) s)) {
+      ensured = false;
+      break;
+    }
+  if (!ensured) {
+    g.rb_stage[on_b].ring.release(sub.seq);
+    s1b_rb_fb(viple_dual_rb::Fallback::AllocFail);
+    return;
+  }
+  RbPool *pool = s1b_rb_pool(on_b, fam);
+  Disp &d = own_disp(on_b);
+  const int cb_slot = (int) phys[0];
+  VkCommandBuffer cb = pool ? pool->cb[cb_slot] : VK_NULL_HANDLE;
+  bool ok = cb && d.reset_cb && d.begin_cb && d.end_cb && d.cmd_barrier && d.cmd_copy_buf;
+  if (ok && d.reset_cb(cb, 0) != VK_SUCCESS) ok = false;
+  VkCommandBufferBeginInfo bi {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+  bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+  if (ok && d.begin_cb(cb, &bi) != VK_SUCCESS) ok = false;
+  if (ok) {
+    VkMemoryBarrier mb {VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    mb.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+    mb.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    d.cmd_barrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+    for (const auto &p : plan.pieces) {
+      const uint32_t ps = phys[p.local_slot];
+      RbStageSlot &sl = g.rb_stage[on_b].slot[ps];
+      VkBufferCopy bc {};
+      bc.srcOffset = p.off - p.src_base;
+      bc.dstOffset = p.slot_off;
+      bc.size = p.size;
+      d.cmd_copy_buf(cb, as_h<VkBuffer>(p.src), sl.buf, 1, &bc);
+    }
+    mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    mb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+    d.cmd_barrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+    if (d.end_cb(cb) != VK_SUCCESS) ok = false;
+  }
+  if (!ok) {
+    g.rb_stage[on_b].ring.release(sub.seq);
+    s1b_rb_fb(viple_dual_rb::Fallback::RecordFail);
+    return;
+  }
+  out.reserve(plan.pieces.size());
+  for (const auto &p : plan.pieces) {
+    S1bStagePiece sp;
+    sp.mem = p.mem;
+    sp.off = p.off;
+    sp.size = p.size;
+    sp.slot = (int) phys[p.local_slot];
+    sp.slot_off = p.slot_off;
+    out.push_back(sp);
+  }
+  sub.rb_cb[on_b] = cb;
+  sub.rb_res[on_b] = true;
+}
+
 VkResult s1b_submit2(std::unique_lock<DevMu> &lk, VkQueue queue, uint32_t n, const VkSubmitInfo2 *si, VkFence fence) {
   resolve_b_entrypoints();
   prof_thread();
@@ -1424,6 +1821,14 @@ VkResult s1b_submit2(std::unique_lock<DevMu> &lk, VkQueue queue, uint32_t n, con
       if (o == OWN_B) sub.has_b_ranges = true;
     });
   }
+  // §DUAL-READBACK：在兩張卡的送出最後各加錄一段 vkCmdCopyBuffer，把非 HOST_CACHED 的讀回範圍抄進暫存環。
+  // 條件不成立的範圍退回原本的 CPU 讀法（見 s1b_rb_plan_gpu 的每個 s1b_rb_fb）。
+  const VkQueue qb = s1b_map_queue(queue);
+  const uint32_t fam_a_queue = fam_of_queue(queue, g.qfam_a);
+  const uint32_t fam_b_queue = map_fam_b(fam_a_queue);
+  const bool b_will = !binfs.empty() && qb && !g.b_failed && !g.split_off && g.B.queue_submit2 && b_fault_now() == BFault::None;
+  s1b_rb_plan_gpu(sub, false, queue, fam_a_queue, true);
+  if (b_will && sub.has_b_ranges) s1b_rb_plan_gpu(sub, true, qb, fam_b_queue, true);
   g.s1b_subs.push_back(std::move(sub));
   S1bSub *me = &g.s1b_subs.back();  // 一直持有 g.mu；s1b_poll 只刪做完的開頭，這筆還沒送出，指標有效
   // A
@@ -1438,12 +1843,28 @@ VkResult s1b_submit2(std::unique_lock<DevMu> &lk, VkQueue queue, uint32_t n, con
     }
   }
   for (uint32_t i = 0; i < shr_moved; i++) asub[i].waitSemaphoreInfoCount = 0, asub[i].pWaitSemaphoreInfos = nullptr;  // §DUAL-SHARED 的讀出帶走了
+  // §DUAL-READBACK：A 的抄寫 CB 附加在最後一個 VkSubmitInfo2 的 command buffer 清單尾端（在它 signal semaphore 之前），
+  // 用 layer 自己的 pool／CB，不碰應用程式的 command pool。
+  std::vector<VkCommandBufferSubmitInfo> acbs;
+  if (n && me->rb_cb[0]) {
+    const uint32_t li = n - 1;
+    const uint32_t oldc = asub[li].commandBufferInfoCount;
+    acbs.reserve(oldc + 1);
+    for (uint32_t i = 0; i < oldc; i++) acbs.push_back(asub[li].pCommandBufferInfos[i]);
+    VkCommandBufferSubmitInfo ec {VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
+    ec.commandBuffer = me->rb_cb[0];
+    acbs.push_back(ec);
+    asub[li].commandBufferInfoCount = oldc + 1;
+    asub[li].pCommandBufferInfos = acbs.data();
+  }
   uint64_t ts_a0 = now_ns();
   VkResult ra = g.A.queue_submit2(queue, n, asub.data(), fa);
   uint64_t ts_a1 = now_ns(), ts_b0 = ts_a1, ts_b1 = ts_a1;
   if (ra != VK_SUCCESS) {
     logfmt("第 1b 階段：GPU A vkQueueSubmit2 失敗 %d", (int) ra);
     s1b_fence_put(false, fa);
+    s1b_rb_release_gpu(*me, false);
+    s1b_rb_release_gpu(*me, true);
     s1b_retire_slots(*me);
     me->rp_a.clear();
     me->rp_b.clear();
@@ -1455,8 +1876,12 @@ VkResult s1b_submit2(std::unique_lock<DevMu> &lk, VkQueue queue, uint32_t n, con
   me->fa = fa;
   g.submits_a++;
   // B
-  const VkQueue qb = s1b_map_queue(queue);
   if (!binfs.empty() && qb && !g.b_failed && !g.split_off && g.B.queue_submit2 && b_fault_now() == BFault::None) {
+    if (me->rb_cb[1]) {  // §DUAL-READBACK：B 的抄寫 CB 接在 binfs 最後，同一筆送出、同一個 queue family
+      VkCommandBufferSubmitInfo ec {VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
+      ec.commandBuffer = me->rb_cb[1];
+      binfs.push_back(ec);
+    }
     VkFence fb = s1b_fence_get(true);
     VkSubmitInfo2 bsi {VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
     bsi.commandBufferInfoCount = (uint32_t) binfs.size();
@@ -1482,6 +1907,7 @@ VkResult s1b_submit2(std::unique_lock<DevMu> &lk, VkQueue queue, uint32_t n, con
   }
   if (!me->fb) {
     if (shr) shr_orphan();
+    s1b_rb_release_gpu(*me, true);  // 這一筆沒送到 B：退回（不讀暫存）
     me->b_done = true;
     ei_cut_lost(me->seq, true);
     if (b_fault_now() != BFault::None) me->b_synced = true;  // §DUAL-BFAIL：B 沒做這一筆，它那邊是舊內容，不讀回
@@ -1666,6 +2092,39 @@ void s1b_stop_workers() {
   g.s1b_cthr = false;
 }
 
+// §DUAL-READBACK：釋放某一張卡的暫存環、映射與 layer 自己的 command pool。
+// call_driver=false：裝置已遺失／切斷，只丟紀錄，物件像其他 B 物件一樣留到行程結束（不可以呼叫已經換成空函式的驅動）。
+void s1b_rb_destroy_gpu_resources(bool on_b, VkDevice dev, bool call_driver) {
+  Disp &d = own_disp(on_b);
+  for (auto &sl : g.rb_stage[on_b].slot) {
+    if (call_driver && dev) {
+      if (sl.ptr && sl.mem && d.unmap_mem) d.unmap_mem(dev, sl.mem);
+      if (sl.mem && d.free_mem) d.free_mem(dev, sl.mem, nullptr);
+      if (sl.buf && d.destroy_buffer) d.destroy_buffer(dev, sl.buf, nullptr);
+    }
+    sl = {};
+  }
+  for (auto &kv : g.rb_pools[on_b]) {
+    if (call_driver && dev && kv.second.pool && d.destroy_cpool) d.destroy_cpool(dev, kv.second.pool, nullptr);
+    kv.second = {};
+  }
+  g.rb_pools[on_b].clear();
+  g.rb_stage[on_b].ring.reset();
+}
+
+// 停用第二張卡之後（已 drain B）：B 的暫存與別名 buffer 不再需要，B 還活著就現在還給驅動，壞掉的就丟紀錄
+void s1b_rb_drop_b_after_split() {
+  s1b_rb_abort_gpu(true);
+  const bool can = !g.b_gone && g.dev_b && g.B.destroy_buffer;
+  s1b_rb_destroy_gpu_resources(true, g.dev_b, can);
+  for (auto &kv : g.mems) {
+    if (kv.second.alias_b) {
+      if (can) g.B.destroy_buffer(g.dev_b, kv.second.alias_b, nullptr);
+      kv.second.alias_b = VK_NULL_HANDLE;
+    }
+  }
+}
+
 // 應用程式關掉被鏡像的裝置：A 的 handle 全部作廢（呼叫端已持有 g.mu，vkDestroyDevice 前）
 void s1b_reset_dev() {
   if (!g.out_local) return;
@@ -1684,6 +2143,8 @@ void s1b_reset_dev() {
     rptime_poll(true);
   }
   s1b_run_dead();
+  s1b_rb_abort_gpu(false);
+  s1b_rb_abort_gpu(true);
   for (auto &s : g.s1b_subs) {
     if (s.fa && g.A.destroy_fence) g.A.destroy_fence(devA(), s.fa, nullptr);
     if (s.fb) g.s1b_fpool[1].push_back(s.fb);
@@ -1692,11 +2153,19 @@ void s1b_reset_dev() {
   for (VkFence f : g.s1b_fpool[0])
     if (g.A.destroy_fence) g.A.destroy_fence(devA(), f, nullptr);
   g.s1b_fpool[0].clear();
-  for (auto &kv : g.mems) s1b_free_shadow(kv.second);
+  // §DUAL-READBACK：A 的暫存與別名 buffer 在 A 的裝置還活著時釋放；B 的由 destroy_b_objects 放（B 已切斷就只丟紀錄）
+  s1b_rb_destroy_gpu_resources(false, devA(), true);
+  if (g.b_gone || !g.dev_b) s1b_rb_destroy_gpu_resources(true, g.dev_b, false);
+  for (auto &kv : g.mems) {
+    if (kv.second.alias_a && g.A.destroy_buffer) g.A.destroy_buffer(devA(), kv.second.alias_a, nullptr);
+    kv.second.alias_a = VK_NULL_HANDLE;
+    s1b_free_shadow(kv.second);
+  }
   g.own.clear();
   g.s1b_cbw.clear();
   g.s1b_bind.clear();
   g.s1b_bufsz.clear();
+  g.s1b_bufuse.clear();
   g.s1b_fence.clear();
   g.s1b_qlast.clear();
   g.s1b_sem.clear();
@@ -1777,6 +2246,8 @@ void destroy_b_objects(VkDevice db) {
   pv_drop(true, db);  // §DUAL-VERIFY
   qd_drop(true, db);  // §DUAL-QUAD
   Disp &d = g.B;
+  s1b_rb_abort_gpu(true);
+  s1b_rb_destroy_gpu_resources(true, db, true);
   auto each = [&](auto &m, auto fn, auto tag) {
     using T = decltype(tag);
     if (fn)
@@ -1851,8 +2322,11 @@ void destroy_b_objects(VkDevice db) {
   g.images.clear();
   each(g.buffers, d.destroy_buffer, VkBuffer {});
   if (g.split_buf_b && d.destroy_buffer) d.destroy_buffer(db, g.split_buf_b, nullptr);
-  for (auto &kv : g.mems)
+  for (auto &kv : g.mems) {
+    if (kv.second.alias_b && d.destroy_buffer) d.destroy_buffer(db, kv.second.alias_b, nullptr);
+    kv.second.alias_b = VK_NULL_HANDLE;
     if (kv.second.b && d.free_mem) d.free_mem(db, kv.second.b, nullptr);
+  }
   g.mems.clear();
   g.b_bar_used.store(0, std::memory_order_relaxed);
   own_hold_release("device destroy", db);
