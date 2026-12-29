@@ -842,6 +842,8 @@ namespace quic_server {
         s.id = p->unique_path_id;
         s.queueing_us = p->smoothed_rtt > p->rtt_min ? (std::int64_t) (p->smoothed_rtt - p->rtt_min) : 0;
         s.smoothed_rtt_us = p->smoothed_rtt;
+        s.rtt_min_us = p->rtt_min;  // §Q-DUP LIGHT：逐路徑門檻用（抖動不當塞車）
+        s.bytes_in_transit = p->bytes_in_transit;  // §Q-DUP LIGHT：停住判定用（>0 才算有資料在途中）
         s.progress_bytes = p->delivered;
         dupSamples.push_back(s);
       }

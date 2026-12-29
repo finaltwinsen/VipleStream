@@ -160,8 +160,8 @@ namespace quic_dup_policy {
    * LIGHT 時影像只在主載路徑送完整的一份，其他合格路徑只送關鍵幀（keyFrame／重送的 IDR），聲音照舊每條都送；
    * 沒有協商 dup 的場次不會用到這裡，行為跟以前逐項相同。
    *
-   * 進入 LIGHT 看「每條路都塞」：各合格路徑排隊時間的最小值（least_queueing_us）持續超過門檻約 1 秒，
-   * 或短時間內 allDropped 反覆增加。只有一條塞住時最小值仍低、不會觸發。開場 OPENING_US 內不判斷。
+   * 進入 LIGHT 看「每條路都塞」：每條合格路徑的排隊時間都超過自己那條的門檻（見 queueing_threshold_us）
+   * 持續約 1 秒，或短時間內 allDropped 反覆增加。只有一條塞住時不會觸發。開場 OPENING_US 內不判斷。
    * 回 FULL 靠試：LIGHT 時通暢只代表一份放得下，不代表兩份放得下，所以通暢一段時間後定時試回 FULL；
    * 試回去後很快又塞，下次等待加倍（10 秒起、上限 2 分鐘），避免來回跳。
    */
@@ -170,10 +170,20 @@ namespace quic_dup_policy {
     light, ///< 非關鍵幀只走主載路徑，其他合格路徑只送關鍵幀；聲音照舊每條都送
   };
 
-  /// LIGHT 進入門檻（µs）：least_queueing_us 超過這個值才算「每條路都排隊」。
+  /// LIGHT 進入門檻下限（µs）：每條路徑的門檻至少這麼高。
   /// 比自動碼率的嚴重膨脹門檻（多 200ms）早，又比一般抖動（幾 ms）大很多：
   /// 先減掉一份複本是可逆的輕手段，連一份都塞不下時，再由自動碼率看主載那條的排隊時間降碼率。
   constexpr std::int64_t LIGHT_QUEUEING_US = 25000;
+  /// 門檻上限（µs）：RTT 很長的遠端線路抖動也跟著大，固定下限會把抖動誤判成塞車；
+  /// 但門檻也不能無上限，否則真的塞住時反應太慢。逐路徑門檻見 queueing_threshold_us。
+  constexpr std::int64_t LIGHT_QUEUEING_MAX_US = 60000;
+
+  /// 一條路徑的 LIGHT 門檻（µs）：下限與 rtt_min 的四分之一取大、上限 60ms。
+  /// 逐路徑比較：每條路都超過自己的門檻才算「一起塞」（只有一條超過不進 LIGHT）。
+  [[nodiscard]] inline std::int64_t queueing_threshold_us(std::uint64_t rtt_min_us) {
+    return std::max(LIGHT_QUEUEING_US,
+                    (std::int64_t) std::min<std::uint64_t>(rtt_min_us / 4, (std::uint64_t) LIGHT_QUEUEING_MAX_US));
+  }
   /// 持續超過門檻多久才進 LIGHT（約 1 秒；短暫尖峰不算）
   constexpr std::uint64_t LIGHT_SUSTAINED_US = 1000000;
   /// allDropped 加速條件的視窗與下限：2 秒內累計增加這麼多段「所有路徑都沒送出」才進 LIGHT。
@@ -191,22 +201,34 @@ namespace quic_dup_policy {
   constexpr std::uint64_t LIGHT_CALM_US = 2000000;
   /// 主載路徑消失／停住時的救援：立刻回 FULL 一小段，這段時間內不因塞車再進 LIGHT（斷線救援是 LIGHT 的本意）。
   constexpr std::uint64_t LIGHT_RESCUE_FULL_US = 5000000;
-  /// 主載路徑停住的判定：已送達位元組這麼久沒有增加（且還有別條合格路徑時）才換。
-  constexpr std::uint64_t PRIMARY_STALL_US = 2000000;
+  /// 主載路徑停住判定的時間下限與上限（µs，見 primary_stall_us）。
+  /// 舊的固定 2 秒在主載真的斷掉時畫面要停 2 秒以上才救援；新判定跟主載 smoothed_rtt 連動，
+  /// 有資料在途中卻等不到送達進步時，超過這個時間就換人（且還要別條合格路徑在這段時間有進步、或沒有資料在途中）。
+  constexpr std::uint64_t PRIMARY_STALL_MIN_US = 300000;
+  constexpr std::uint64_t PRIMARY_STALL_MAX_US = 700000;
+
+  /// 主載停住要等多久（µs）：max(300ms, smoothed_rtt 的 2 倍)，上限 700ms。
+  [[nodiscard]] inline std::uint64_t primary_stall_us(std::uint64_t smoothed_rtt_us) {
+    if (smoothed_rtt_us > PRIMARY_STALL_MAX_US / 2) {
+      return PRIMARY_STALL_MAX_US;
+    }
+    return std::max(PRIMARY_STALL_MIN_US, smoothed_rtt_us * 2);
+  }
   /// 主載路徑遲滯：換人至少隔這麼久（避免每張換），而且候選要比現主載好超過下一項才算更好。
   constexpr std::uint64_t PRIMARY_MIN_DWELL_US = 5000000;
   constexpr std::int64_t PRIMARY_HYST_US = 10000;
   constexpr std::int64_t PRIMARY_HYST_RTT_US = 5000;
-  /// LIGHT 時非強制換主載的附加條件：現主載的排隊時間要超過進 LIGHT 的門檻。
+  /// LIGHT 時非強制換主載的附加條件：現主載的排隊時間要超過自己那條的門檻（queueing_threshold_us）。
   /// LIGHT 後主載載著完整影像、其他路徑只載關鍵幀，排隊時間本來就比較高；
   /// 只看相對差會在「主載載重、別條閒置」之間來回換，沒有附加條件擋不住。
-  constexpr std::int64_t PRIMARY_SWITCH_QUEUEING_US = LIGHT_QUEUEING_US;
 
   /// 一條合格路徑在狀態機評估當下需要的欄位（由 quic_server.cpp 從 picoquic_path_t 抄過來）
   struct sample_t {
     std::uint64_t id = 0;              ///< unique_path_id
     std::int64_t queueing_us = -1;     ///< smoothed_rtt − rtt_min（負的＝不知道）；由呼叫端先夾成 ≥ 0 再傳入也可以
     std::uint64_t smoothed_rtt_us = 0;
+    std::uint64_t rtt_min_us = 0;        ///< rtt_min（逐路徑門檻用）
+    std::uint64_t bytes_in_transit = 0;  ///< bytes_in_transit（停住判定用：0＝沒有資料在途中）
     std::uint64_t progress_bytes = 0;  ///< 累計已送達位元組（path->delivered），停住判定用
   };
 
@@ -297,6 +319,8 @@ namespace quic_dup_policy {
         _light_since_us = _mode == mode_e::light ? now_us : 0;
         _primary_since_us = now_us;
         _primary_progress_us = now_us;
+        _last_progress_by_path.clear();
+        _progress_changed_us.clear();
         _rescue_until_us = 0;
         _opened_us = now_us;
       }
@@ -356,7 +380,30 @@ namespace quic_dup_policy {
         return finish(was_light, mode_e::full, reason_e::too_few_paths);
       }
 
+      // 逐路徑進步時刻：停住判定要知道「別的路徑在主載停住這段時間有沒有進步」。
+      // 第一次看到的路徑先記當下（基準在那一刻，之後再改變才算這段時間有進步）；離開樣本的路徑不保留。
+      {
+        std::unordered_map<std::uint64_t, std::uint64_t> seen;
+        std::unordered_map<std::uint64_t, std::uint64_t> changed;
+        seen.reserve(samples.size() * 2);
+        changed.reserve(samples.size() * 2);
+        for (const auto &s : samples) {
+          const auto prev = _last_progress_by_path.find(s.id);
+          const auto prev_changed = _progress_changed_us.find(s.id);
+          const std::uint64_t changed_at =
+              (prev != _last_progress_by_path.end() && prev->second == s.progress_bytes &&
+               prev_changed != _progress_changed_us.end())
+                  ? prev_changed->second
+                  : now_us;
+          seen[s.id] = s.progress_bytes;
+          changed[s.id] = changed_at;
+        }
+        _last_progress_by_path = std::move(seen);
+        _progress_changed_us = std::move(changed);
+      }
+
       // 主載選路：排隊最少、其次 RTT 最低；已有主載時要遲滯（駐留時間＋明顯比較好才換），消失才馬上換。
+      // LIGHT 時非強制換主載還要現主載排隊超過自己那條的門檻（載重／閒置不對稱，見 queueing_threshold_us）。
       if (primary_before == nullptr) {
         if (const sample_t *best = best_sample(samples, 0)) {
           select_primary(*best, now_us);
@@ -365,19 +412,27 @@ namespace quic_dup_policy {
         if (primary_before->progress_bytes != _primary_progress) {
           _primary_progress = primary_before->progress_bytes;
           _primary_progress_us = now_us;
+        } else if (primary_before->bytes_in_transit == 0) {
+          // 沒有資料在途中（靜止畫面、沒聲音時本來就不會進步）：停住計時重來，不可誤判停住。
+          _primary_progress_us = now_us;
         }
         const sample_t *cand = best_sample(samples, 0);
         if (cand != nullptr && cand->id != _primary_id && now_us >= _primary_since_us &&
             now_us - _primary_since_us >= PRIMARY_MIN_DWELL_US && better(*cand, *primary_before) &&
-            (_mode == mode_e::full || primary_before->queueing_us > PRIMARY_SWITCH_QUEUEING_US)) {
+            (_mode == mode_e::full || primary_before->queueing_us > queueing_threshold_us(primary_before->rtt_min_us))) {
           select_primary(*cand, now_us);
         }
       }
 
-      // 救援：LIGHT 時主載移出複製集，或主載明顯停住（送達量長時間不動）→ 馬上換到別條並且立刻回 FULL 一小段。
+      // 救援：LIGHT 時主載移出複製集，或主載明顯停住 → 馬上換到別條並且立刻回 FULL 一小段。
+      // 停住的定義：主載有資料在途中（bytes_in_transit>0）而送達量連續 primary_stall_us(smoothed_rtt) 沒增加
+      // （沒資料在途中時上面的計時會重來，靜止畫面沒聲音時不會誤判），且至少有一條別的合格路徑在這段時間
+      // 有進步或沒有資料在途中。救援後的 IDR 走 FULL 全合格路徑（見 quic_server.cpp），不會只排在死路。
       // 這是斷線救援：存活路徑在 LIGHT 時只收過關鍵幀，繼續 LIGHT 只會讓缺口越拖越久。
       const bool stalled = was_light && primary_before != nullptr && primary_before->id == _primary_id &&
-                           now_us >= _primary_progress_us && now_us - _primary_progress_us >= PRIMARY_STALL_US;
+                           primary_before->bytes_in_transit > 0 && now_us >= _primary_progress_us &&
+                           now_us - _primary_progress_us >= primary_stall_us(primary_before->smoothed_rtt_us) &&
+                           other_path_active_or_idle(samples, _primary_id, _primary_progress_us);
       if (was_light && (primary_missing || stalled)) {
         if (stalled) {
           if (const sample_t *best = best_sample(samples, _primary_id)) {
@@ -411,7 +466,23 @@ namespace quic_dup_policy {
           _full_was_probe = false;
         }
         bool queue_cond = false;
-        if (least > LIGHT_QUEUEING_US) {
+        // 逐路徑比較：每條合格路徑的排隊時間都超過自己的門檻才算「一起塞」；不知道排隊時間的路徑不算。
+        bool all_congested = false;
+        {
+          bool any_known = false;
+          all_congested = true;
+          for (const auto &s : samples) {
+            if (s.queueing_us < 0) {
+              continue;
+            }
+            any_known = true;
+            if (s.queueing_us <= queueing_threshold_us(s.rtt_min_us)) {
+              all_congested = false;
+            }
+          }
+          all_congested = all_congested && any_known;
+        }
+        if (all_congested) {
           if (_queue_since_us == 0) {
             _queue_since_us = now_us;
           }
@@ -454,7 +525,7 @@ namespace quic_dup_policy {
       // LIGHT：主載通暢一段時間、且待滿這次的等待，才試回 FULL（通暢不代表放得下兩份，要靠試）。
       const sample_t *prim = _has_primary ? find(samples, _primary_id) : nullptr;
       const std::int64_t prim_q = prim != nullptr ? prim->queueing_us : -1;
-      if (prim_q >= 0 && prim_q <= LIGHT_QUEUEING_US) {
+      if (prim != nullptr && prim_q >= 0 && prim_q <= queueing_threshold_us(prim->rtt_min_us)) {
         if (_calm_since_us == 0 || all_dropped_total != _calm_all_dropped) {
           _calm_since_us = now_us;
           _calm_all_dropped = all_dropped_total;
@@ -484,6 +555,25 @@ namespace quic_dup_policy {
         }
       }
       return nullptr;
+    }
+
+    /// 別的合格路徑是否「活著」：在 since_us 之後有送達進步，或現在沒有資料在途中（閒置但沒證據說它死了）。
+    /// 全部別的路徑都有資料在途中又都沒進步時不算停住（整條連線可能都停了，換主載也救不了，先不誤判）。
+    bool other_path_active_or_idle(std::span<const sample_t> samples, std::uint64_t primary_id,
+                                   std::uint64_t since_us) const {
+      for (const auto &s : samples) {
+        if (s.id == primary_id) {
+          continue;
+        }
+        if (s.bytes_in_transit == 0) {
+          return true;
+        }
+        const auto it = _progress_changed_us.find(s.id);
+        if (it != _progress_changed_us.end() && it->second > since_us) {
+          return true;
+        }
+      }
+      return false;
     }
 
     static std::int64_t queueing_or_huge(std::int64_t queueing_us) {
@@ -536,8 +626,10 @@ namespace quic_dup_policy {
     std::uint64_t _primary_since_us = 0;
     std::uint64_t _primary_progress = 0;
     std::uint64_t _primary_progress_us = 0;
+    std::unordered_map<std::uint64_t, std::uint64_t> _last_progress_by_path;  // 逐路徑上次看到的送達量
+    std::unordered_map<std::uint64_t, std::uint64_t> _progress_changed_us;    // 逐路徑送達量上次改變的時刻
     std::uint64_t _opened_us = 0;
-    std::uint64_t _queue_since_us = 0;       // least 持續超過門檻的起點（0＝沒在累積）
+    std::uint64_t _queue_since_us = 0;       // 逐路徑門檻全數超過的起點（0＝沒在累積）
     std::uint64_t _drop_window_start_us = 0; // allDropped 視窗起點與基準
     std::uint64_t _drop_window_base = 0;
     bool _drop_window_active = false;

@@ -123,11 +123,14 @@ TEST(QuicDupPolicyTest, OpeningCapAndLeastQueueing) {
 
 namespace {
   quic_dup_policy::sample_t dup_sample(std::uint64_t id, std::int64_t queueing_us,
-                                       std::uint64_t smoothed_rtt_us = 20000, std::uint64_t progress = 0) {
+                                       std::uint64_t smoothed_rtt_us = 20000, std::uint64_t progress = 0,
+                                       std::uint64_t rtt_min_us = 0, std::uint64_t bytes_in_transit = 0) {
     quic_dup_policy::sample_t s;
     s.id = id;
     s.queueing_us = queueing_us;
     s.smoothed_rtt_us = smoothed_rtt_us;
+    s.rtt_min_us = rtt_min_us;
+    s.bytes_in_transit = bytes_in_transit;
     s.progress_bytes = progress;
     return s;
   }
@@ -355,12 +358,13 @@ TEST(QuicDupLightTest, OnlyPrimaryLeftReturnsToFullWithoutRescue) {
   EXPECT_EQ(reentered[0].second.reason, reason_e::queueing);
 }
 
-// 主載明顯停住（送達量凍結、別條持續進步）→ 回 FULL 並換主載
+// 主載明顯停住（有資料在途中、送達量凍結、別條持續進步）→ 回 FULL 並換主載。
+// smoothed_rtt 20ms 時停住門檻取下限 300ms（max(300ms, 2×RTT)）：凍結後第 3 步（停滿 300ms）救援。
 TEST(QuicDupLightTest, PrimaryStalledRescuesToFull) {
   using namespace quic_dup_policy;
   dup_rig_t rig;
   const auto live = [](std::uint64_t at) {
-    return std::vector<sample_t>{dup_sample(7, 30000, 20000, at), dup_sample(9, 40000, 20000, at)};
+    return std::vector<sample_t>{dup_sample(7, 30000, 20000, at, 0, 4096), dup_sample(9, 40000, 20000, at, 0, 4096)};
   };
   ASSERT_EQ(rig.run(2, live).size(), 1u);
   ASSERT_EQ(rig.machine.primary_id(), 7u);
@@ -369,7 +373,8 @@ TEST(QuicDupLightTest, PrimaryStalledRescuesToFull) {
   std::uint64_t changed_at = 0;
   int steps = 0;
   for (; steps < 40; ++steps) {
-    const std::vector<sample_t> samples {dup_sample(7, 1000, 20000, frozen), dup_sample(9, 2000, 20000, rig.now)};
+    const std::vector<sample_t> samples {dup_sample(7, 1000, 20000, frozen, 0, 4096),
+                                         dup_sample(9, 2000, 20000, rig.now, 0, 4096)};
     auto tr = rig.step(samples, &changed_at);
     if (tr.changed) {
       EXPECT_EQ(tr.reason, reason_e::primary_stalled);
@@ -377,7 +382,7 @@ TEST(QuicDupLightTest, PrimaryStalledRescuesToFull) {
       break;
     }
   }
-  EXPECT_EQ(steps, 19);  // 前 19 步（1.9 秒）還不換，第 20 步（停滿 2 秒）救援
+  EXPECT_EQ(steps, 2);  // 前 2 步（100/200ms）還不換，第 3 步（停滿 300ms）救援
   EXPECT_EQ(rig.machine.mode(), mode_e::full);
 }
 
@@ -407,6 +412,223 @@ TEST(QuicDupLightTest, PrimaryHysteresis) {
   };
   EXPECT_TRUE(rig.run(6, marginal).empty());
   EXPECT_EQ(rig.machine.primary_id(), 9u);
+}
+
+// 逐路徑門檻：max(25ms, rtt_min 的 25%)、上限 60ms（RTT 190ms 的遠端線路抖動不當塞車）
+TEST(QuicDupLightTest, QueueingThresholdScalesWithRttMin) {
+  using namespace quic_dup_policy;
+  EXPECT_EQ(queueing_threshold_us(0), LIGHT_QUEUEING_US);
+  EXPECT_EQ(queueing_threshold_us(80000), 25000);    // 四分之一 20ms，未達下限
+  EXPECT_EQ(queueing_threshold_us(100000), 25000);   // 四分之一剛好 25ms
+  EXPECT_EQ(queueing_threshold_us(190000), 47500);   // 遠端線路：47.5ms
+  EXPECT_EQ(queueing_threshold_us(200000), 50000);
+  EXPECT_EQ(queueing_threshold_us(240000), 60000);   // 剛好上限
+  EXPECT_EQ(queueing_threshold_us(400000), 60000);   // 上限封頂
+  EXPECT_EQ(queueing_threshold_us(10000000), 60000);
+}
+
+// 兩條排隊都 40ms、但 rtt_min 190ms（自己門檻 47.5ms）→ 只是抖動，不進 LIGHT
+TEST(QuicDupLightTest, HighRttJitterDoesNotEnterLight) {
+  using namespace quic_dup_policy;
+  dup_rig_t rig;
+  const auto jitter = [](std::uint64_t at) {
+    return std::vector<sample_t>{dup_sample(100, 40000, 230000, at, 190000, 4096),
+                                 dup_sample(101, 40000, 230000, at, 190000, 4096)};
+  };
+  EXPECT_TRUE(rig.run(3, jitter).empty());
+  EXPECT_EQ(rig.machine.mode(), mode_e::full);
+}
+
+// 逐路徑比較：每條都超過自己的門檻才算一起塞；有一條沒超過（40ms 對 47.5ms 門檻）就不進
+TEST(QuicDupLightTest, PerPathThresholdsMustAllExceed) {
+  using namespace quic_dup_policy;
+  {
+    dup_rig_t rig;
+    const auto both_over = [](std::uint64_t at) {
+      return std::vector<sample_t>{dup_sample(100, 30000, 20000, at, 0, 4096),
+                                   dup_sample(101, 50000, 230000, at, 190000, 4096)};
+    };
+    const auto changed = rig.run(2, both_over);
+    ASSERT_EQ(changed.size(), 1u);
+    EXPECT_EQ(changed[0].first, 100000000 + LIGHT_SUSTAINED_US);
+    EXPECT_EQ(changed[0].second.reason, reason_e::queueing);
+    EXPECT_EQ(changed[0].second.least_queueing_us, 30000);  // log 仍印實際最小排隊時間
+    EXPECT_EQ(changed[0].second.primary_id, 100u);
+  }
+  {
+    dup_rig_t rig;
+    const auto one_under = [](std::uint64_t at) {
+      return std::vector<sample_t>{dup_sample(100, 30000, 20000, at, 0, 4096),
+                                   dup_sample(101, 40000, 230000, at, 190000, 4096)};
+    };
+    EXPECT_TRUE(rig.run(3, one_under).empty());
+    EXPECT_EQ(rig.machine.mode(), mode_e::full);
+  }
+}
+
+// 通暢判定也用主載自己的門檻：主載排隊 40ms（>25ms 但 <47.5ms）在 rtt_min 190ms 時算通暢，照常試回 FULL
+TEST(QuicDupLightTest, CalmUsesPrimaryOwnThreshold) {
+  using namespace quic_dup_policy;
+  dup_rig_t rig;
+  const auto congested = [](std::uint64_t at) {
+    return std::vector<sample_t>{dup_sample(100, 90000, 230000, at, 190000, 4096),
+                                 dup_sample(101, 90000, 230000, at, 190000, 4096)};
+  };
+  const auto entered = rig.run(2, congested);
+  ASSERT_EQ(entered.size(), 1u);
+  const std::uint64_t light_at = entered[0].first;
+  const auto jittery_calm = [](std::uint64_t at) {
+    return std::vector<sample_t>{dup_sample(100, 40000, 230000, at, 190000, 4096),
+                                 dup_sample(101, 40000, 230000, at, 190000, 4096)};
+  };
+  const auto probed = rig.run(12, jittery_calm);
+  ASSERT_EQ(probed.size(), 1u);
+  EXPECT_EQ(probed[0].first, light_at + LIGHT_PROBE_MIN_US);
+  EXPECT_EQ(probed[0].second.reason, reason_e::probe_calm);
+}
+
+// 停住門檻跟 smoothed_rtt 連動：max(300ms, RTT×2)、上限 700ms
+TEST(QuicDupLightTest, PrimaryStallLimitScalesWithRtt) {
+  using namespace quic_dup_policy;
+  EXPECT_EQ(primary_stall_us(0), PRIMARY_STALL_MIN_US);
+  EXPECT_EQ(primary_stall_us(20000), 300000);    // 2×20ms 未達下限
+  EXPECT_EQ(primary_stall_us(150000), 300000);   // 剛好下限
+  EXPECT_EQ(primary_stall_us(190000), 380000);   // 遠端線路 380ms
+  EXPECT_EQ(primary_stall_us(350000), PRIMARY_STALL_MAX_US);
+  EXPECT_EQ(primary_stall_us(5000000), PRIMARY_STALL_MAX_US);
+}
+
+// 沒有資料在途中時停住計時要重來：先凍結 200ms、再閒置 2 秒、再凍結——救援要等閒置結束後重新滿 300ms，
+// 不是把閒置前的 200ms 累積進去（靜止畫面沒聲音時不可誤判）。
+TEST(QuicDupLightTest, PrimaryStallTimerRestartsWhenIdle) {
+  using namespace quic_dup_policy;
+  dup_rig_t rig;
+  const auto live = [](std::uint64_t at) {
+    return std::vector<sample_t>{dup_sample(7, 30000, 20000, at, 0, 4096), dup_sample(9, 40000, 20000, at, 0, 4096)};
+  };
+  ASSERT_EQ(rig.run(2, live).size(), 1u);
+  ASSERT_EQ(rig.machine.primary_id(), 7u);
+  const std::uint64_t frozen = rig.now - 100000;
+
+  const auto frozen_in_transit = [frozen](std::uint64_t at) {
+    return std::vector<sample_t>{dup_sample(7, 1000, 20000, frozen, 0, 4096),
+                                 dup_sample(9, 2000, 20000, at, 0, 4096)};
+  };
+  for (int i = 0; i < 2; ++i) {                        // 凍結 200ms（未滿 300ms）
+    EXPECT_FALSE(rig.step(frozen_in_transit(rig.now)).changed);
+  }
+  const auto idle = [frozen](std::uint64_t at) {
+    return std::vector<sample_t>{dup_sample(7, 1000, 20000, frozen, 0, 0),
+                                 dup_sample(9, 2000, 20000, at, 0, 4096)};
+  };
+  EXPECT_TRUE(rig.run(2, idle).empty());  // 閒置 2 秒：計時一直重來，不救援
+  EXPECT_TRUE(rig.machine.in_light());
+
+  int steps = 0;
+  for (; steps < 40; ++steps) {
+    const auto tr = rig.step(frozen_in_transit(rig.now));
+    if (tr.changed) {
+      EXPECT_EQ(tr.reason, reason_e::primary_stalled);
+      EXPECT_EQ(tr.primary_id, 9u);
+      break;
+    }
+  }
+  EXPECT_EQ(steps, 2);  // 閒置結束後重新累積：第 3 步（300ms）才救援，不算閒置前的 200ms
+}
+
+// 別的路徑也凍結（有資料在途中又沒進步）時不算停住；等它一進步，同一拍就救援
+TEST(QuicDupLightTest, PrimaryStallWaitsForOtherPathProgress) {
+  using namespace quic_dup_policy;
+  dup_rig_t rig;
+  const auto live = [](std::uint64_t at) {
+    return std::vector<sample_t>{dup_sample(7, 30000, 20000, at, 0, 4096), dup_sample(9, 40000, 20000, at, 0, 4096)};
+  };
+  ASSERT_EQ(rig.run(2, live).size(), 1u);
+  ASSERT_EQ(rig.machine.primary_id(), 7u);
+  const std::uint64_t frozen = rig.now - 100000;
+
+  const auto both_frozen = [frozen](std::uint64_t) {
+    return std::vector<sample_t>{dup_sample(7, 1000, 20000, frozen, 0, 4096),
+                                 dup_sample(9, 2000, 20000, frozen, 0, 4096)};
+  };
+  EXPECT_TRUE(rig.run(1, both_frozen).empty());  // 停住超過 300ms，但別條也沒進步：不救援
+  EXPECT_TRUE(rig.machine.in_light());
+
+  const std::vector<sample_t> rescued {dup_sample(7, 1000, 20000, frozen, 0, 4096),
+                                       dup_sample(9, 2000, 20000, frozen + 12345, 0, 4096)};
+  const auto tr = rig.step(rescued);
+  ASSERT_TRUE(tr.changed);
+  EXPECT_EQ(tr.reason, reason_e::primary_stalled);
+  EXPECT_EQ(tr.primary_id, 9u);
+}
+
+// 別的路徑凍結但沒有資料在途中（閒置）也算活著：主載停滿門檻就救援，不用等它進步
+TEST(QuicDupLightTest, PrimaryStallRescuesWhenOtherIsIdle) {
+  using namespace quic_dup_policy;
+  dup_rig_t rig;
+  const auto live = [](std::uint64_t at) {
+    return std::vector<sample_t>{dup_sample(7, 30000, 20000, at, 0, 4096), dup_sample(9, 40000, 20000, at, 0, 4096)};
+  };
+  ASSERT_EQ(rig.run(2, live).size(), 1u);
+  ASSERT_EQ(rig.machine.primary_id(), 7u);
+  const std::uint64_t frozen = rig.now - 100000;
+
+  int steps = 0;
+  for (; steps < 40; ++steps) {
+    const std::vector<sample_t> samples {dup_sample(7, 1000, 20000, frozen, 0, 4096),
+                                         dup_sample(9, 2000, 20000, frozen, 0, 0)};
+    const auto tr = rig.step(samples);
+    if (tr.changed) {
+      EXPECT_EQ(tr.reason, reason_e::primary_stalled);
+      EXPECT_EQ(tr.primary_id, 9u);
+      break;
+    }
+  }
+  EXPECT_EQ(steps, 2);
+}
+
+// 高 RTT 主載停住等更久：smoothed 190ms → 門檻 380ms，凍結後第 4 步（400ms）救援
+TEST(QuicDupLightTest, HighRttPrimaryStallWaitsLonger) {
+  using namespace quic_dup_policy;
+  dup_rig_t rig;
+  const auto live = [](std::uint64_t at) {
+    return std::vector<sample_t>{dup_sample(7, 90000, 190000, at, 190000, 4096),
+                                 dup_sample(9, 100000, 190000, at, 190000, 4096)};
+  };
+  ASSERT_EQ(rig.run(2, live).size(), 1u);
+  ASSERT_EQ(rig.machine.primary_id(), 7u);
+  const std::uint64_t frozen = rig.now - 100000;
+
+  int steps = 0;
+  for (; steps < 40; ++steps) {
+    const std::vector<sample_t> samples {dup_sample(7, 1000, 190000, frozen, 190000, 4096),
+                                         dup_sample(9, 2000, 190000, rig.now, 190000, 4096)};
+    const auto tr = rig.step(samples);
+    if (tr.changed) {
+      EXPECT_EQ(tr.reason, reason_e::primary_stalled);
+      EXPECT_EQ(tr.primary_id, 9u);
+      break;
+    }
+  }
+  EXPECT_EQ(steps, 3);  // 100/200/300ms 未滿 380ms，第 4 步（400ms）救援
+}
+
+// 停住救援只在 LIGHT：FULL 時主載凍結再久也只是留在 FULL（沒有缺口要補，不要求 IDR）
+TEST(QuicDupLightTest, PrimaryStallRescueOnlyInLight) {
+  using namespace quic_dup_policy;
+  dup_rig_t rig;
+  const auto live = [](std::uint64_t at) {
+    return std::vector<sample_t>{dup_sample(7, 0, 20000, at, 0, 4096), dup_sample(9, 0, 20000, at, 0, 4096)};
+  };
+  EXPECT_TRUE(rig.run(1, live).empty());
+  ASSERT_EQ(rig.machine.primary_id(), 7u);
+  const std::uint64_t frozen = rig.now - 100000;
+  const auto frozen_primary = [frozen](std::uint64_t at) {
+    return std::vector<sample_t>{dup_sample(7, 0, 20000, frozen, 0, 4096),
+                                 dup_sample(9, 0, 20000, at, 0, 4096)};
+  };
+  EXPECT_TRUE(rig.run(2, frozen_primary).empty());
+  EXPECT_EQ(rig.machine.mode(), mode_e::full);
 }
 
 // 路徑選擇：FULL 全送；LIGHT 非關鍵幀只有主載；關鍵幀與含關鍵幀群組的 parity 每條都送
