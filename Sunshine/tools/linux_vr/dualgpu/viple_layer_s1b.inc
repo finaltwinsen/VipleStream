@@ -810,9 +810,8 @@ void s1b_copy_mem(Mem &m, WpPre *pre, bool own) {
     });
     if (!gpu) {
       // 整塊都是 CPU 的資料：送「第一個不同到最後一個不同」
-      uint64_t p = b0, q = b1;
-      while (p < q && sh[p] == ls[p]) p++;
-      while (q > p && sh[q - 1] == ls[q - 1]) q--;
+      const uint64_t p = viple_dual_cmp::first_diff(sh, ls, b0, b1);
+      const uint64_t q = viple_dual_cmp::last_diff_end(sh, ls, p, b1);
       if (q > p) put(p, q);
     } else {
       // 這一塊有 GPU 寫過的資料：只送真的改過的段。中間相同不到 32 位元組的小洞當成同一段（CPU 寫進去剛好一樣的值），
@@ -820,8 +819,7 @@ void s1b_copy_mem(Mem &m, WpPre *pre, bool own) {
       g.s1b_exact_blk++;
       uint64_t p = b0;
       while (p < b1) {
-        while (p + 8 <= b1 && memcmp(sh + p, ls + p, 8) == 0) p += 8;
-        while (p < b1 && sh[p] == ls[p]) p++;
+        p = viple_dual_cmp::first_diff(sh, ls, p, b1);
         if (p >= b1) break;
         uint64_t e = p + 1;
         for (uint64_t q = p + 1; q < b1 && q - e < 32; q++)

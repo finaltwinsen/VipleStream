@@ -10,7 +10,35 @@
 #include <utility>
 #include <vector>
 
+#if defined(__x86_64__) || defined(_M_X64)
+  #include <emmintrin.h>
+#endif
+
 namespace viple_dual_cmp {
+
+  /// [p,q) 裡第一個不同的位移；都一樣回 q。一塊常常只改了幾個位元組，逐位元組找一塊要 1～2 us。
+  inline uint64_t first_diff(const uint8_t *a, const uint8_t *b, uint64_t p, uint64_t q) {
+#if defined(__x86_64__)
+    for (; q - p >= 16; p += 16) {
+      const int eq = _mm_movemask_epi8(_mm_cmpeq_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i *>(a + p)), _mm_loadu_si128(reinterpret_cast<const __m128i *>(b + p))));
+      if (eq != 0xFFFF) return p + static_cast<uint64_t>(__builtin_ctz(static_cast<unsigned>(~eq) & 0xFFFFu));
+    }
+#endif
+    while (p < q && a[p] == b[p]) p++;
+    return p;
+  }
+
+  /// [p,q) 裡最後一個不同的位移＋1；都一樣回 p。
+  inline uint64_t last_diff_end(const uint8_t *a, const uint8_t *b, uint64_t p, uint64_t q) {
+#if defined(__x86_64__)
+    for (; q - p >= 16; q -= 16) {
+      const int eq = _mm_movemask_epi8(_mm_cmpeq_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i *>(a + q - 16)), _mm_loadu_si128(reinterpret_cast<const __m128i *>(b + q - 16))));
+      if (eq != 0xFFFF) return q - 16 + static_cast<uint64_t>(32 - __builtin_clz(static_cast<unsigned>(~eq) & 0xFFFFu));
+    }
+#endif
+    while (q > p && a[q - 1] == b[q - 1]) q--;
+    return q;
+  }
 
   inline constexpr uint64_t kBlock = 4096;
 

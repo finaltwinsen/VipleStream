@@ -101,3 +101,18 @@ TEST(DualGpuCmpOut, RandomCompareMatchesBruteForce) {
     expect_blocks_match_ranges(a, b, ranges);
   }
 }
+
+TEST(DualGpuCmpOut, FirstAndLastDiffMatchByteScan) {
+  std::mt19937 rng(7);
+  for (int it = 0; it < 20000; it++) {
+    std::uint8_t a[160], b[160];
+    for (int i = 0; i < 160; i++) a[i] = b[i] = static_cast<std::uint8_t>(rng());
+    for (int k = static_cast<int>(rng() % 4); k > 0; k--) b[rng() % 160] ^= static_cast<std::uint8_t>(1 + rng() % 255);
+    const std::uint64_t lo = rng() % 80, hi = lo + rng() % (160 - lo + 1);
+    std::uint64_t p = lo, q = hi;
+    while (p < q && a[p] == b[p]) p++;
+    ASSERT_EQ(viple_dual_cmp::first_diff(a, b, lo, hi), p);
+    while (q > lo && a[q - 1] == b[q - 1]) q--;
+    ASSERT_EQ(viple_dual_cmp::last_diff_end(a, b, lo, hi), q);
+  }
+}
