@@ -577,6 +577,7 @@ namespace quic_server {
       uint64_t copies = 0;      // 成功排進這條路徑的複本累計
       uint64_t capDrops = 0;    // 這條路徑深度到上限、跳過的複本累計
       uint64_t expiredDrops = 0;  // 這條路徑因過期跳過的複本累計
+      uint64_t lightSkips = 0;    // §Q-DUP LIGHT：非關鍵幀在這條（非主載）故意不送的累計（不是丟，log 用）
     };
     std::unordered_map<uint64_t, DupPathState> _dupPaths;
     std::vector<uint64_t> _dupPrevEligibleIds;  // 上一輪 drain 的複製集（判「還有另一條在送」與集合變動）
@@ -585,6 +586,18 @@ namespace quic_server {
     uint64_t _dupCountUs = 0;                    // 上次實數逐路徑佇列的時刻
     std::vector<uint64_t> _dupPromotedIds;       // 已經從備援改成可用的路徑：每條只改一次，之後對方標備援就照對方的
     quic_dup_policy::delivered_total_t _dupDelivered;
+    quic_dup_policy::light_mode_t _dupLight;  // §Q-DUP LIGHT 狀態機（只有 IO 執行緒會碰；dup 關著時在 drain 裡 reset）
+    // §Q-DUP LIGHT：FEC 群組開始時的決定快照（LIGHT 與否、主載是誰、群組裡是否出現過關鍵幀）。
+    // 同一群組的資料與 parity 用同一份，中途切換狀態或主載時不會一半在這條一半在那條解不回來。
+    struct DupGroupSnap {
+      bool valid = false;
+      uint16_t baseSeq = 0;
+      bool light = false;
+      uint64_t primaryId = 0;
+      bool hasPrimary = false;
+      bool anyKey = false;
+    };
+    DupGroupSnap _dupGroupSnap;
 
     // §5b FEC: video datagram RS encoding (4 data + 2 parity)
     struct FecGroupState {

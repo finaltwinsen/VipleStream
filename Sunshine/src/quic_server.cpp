@@ -791,6 +791,13 @@ namespace quic_server {
     std::vector<int> dupEligibleIdx;
     std::vector<uint64_t> dupEligibleIds;
     bool dupStillCarrying = false;  // 上一輪與這一輪的複製集有交集＝同一份資料一直有路徑在送
+    bool dupLightNow = false;       // §Q-DUP LIGHT：這一輪的狀態（狀態機在下面 dup 區塊裡更新）
+    uint64_t dupPrimaryId = 0;      // §Q-DUP LIGHT：主載路徑 id（dupHasPrimary 為假時無意義）
+    bool dupHasPrimary = false;
+    if (!dupMode) {
+      _dupLight.reset();       // §Q-DUP LIGHT：dup 關掉就回 FULL，下次協商不帶舊狀態
+      _dupGroupSnap = {};
+    }
     if (!dupMode && !_dupPrevEligibleIds.empty()) {
       _dupPrevEligibleIds.clear();
       _dupPromotedIds.clear();
@@ -823,14 +830,48 @@ namespace quic_server {
       for (int idx : dupEligibleIdx) {
         dupEligibleIds.push_back(_cnx->path[idx]->unique_path_id);
       }
-      std::vector<std::pair<uint64_t, uint64_t>> dupRtts;
-      dupRtts.reserve(dupEligibleIdx.size());
-      for (int idx : dupEligibleIdx) {
-        dupRtts.emplace_back(_cnx->path[idx]->smoothed_rtt, _cnx->path[idx]->rtt_min);
-      }
-      _dupQueueingUs.store(quic_dup_policy::least_queueing_us(dupRtts), std::memory_order_relaxed);
+      const uint64_t dupNowUs = picoquic_current_time();
       if (_dupOpenedUs == 0 && !dupEligibleIds.empty()) {
-        _dupOpenedUs = picoquic_current_time();
+        _dupOpenedUs = dupNowUs;
+      }
+      std::vector<quic_dup_policy::sample_t> dupSamples;
+      dupSamples.reserve(dupEligibleIdx.size());
+      for (int idx : dupEligibleIdx) {
+        auto *p = _cnx->path[idx];
+        quic_dup_policy::sample_t s;
+        s.id = p->unique_path_id;
+        s.queueing_us = p->smoothed_rtt > p->rtt_min ? (std::int64_t) (p->smoothed_rtt - p->rtt_min) : 0;
+        s.smoothed_rtt_us = p->smoothed_rtt;
+        s.progress_bytes = p->delivered;
+        dupSamples.push_back(s);
+      }
+      // §Q-DUP LIGHT：狀態機只吃上面抄來的樣本與 allDropped 累計；改變時印一行，救援回 FULL 時額外要一張 IDR（見下）。
+      const auto dupTransition = _dupLight.update(dupNowUs, dupSamples, _dupAllDropped, _dupOpenedUs);
+      dupLightNow = _dupLight.in_light();
+      dupHasPrimary = _dupLight.has_primary();
+      dupPrimaryId = _dupLight.primary_id();
+      // 給自動碼率的排隊時間：FULL 看最通暢那條（既有行為不變）；LIGHT 改看主載那條——LIGHT 後別條只載
+      // 關鍵幀與聲音，排隊時間本來就低，看最小值會以為線路沒塞、碼率不會降。主載那條才是「一份放不放得下」
+      // 的真相：先進 LIGHT 減掉一份複本，連一份都塞不下時再由自動碼率動作。
+      _dupQueueingUs.store(dupLightNow && dupTransition.primary_queueing_us >= 0
+                               ? dupTransition.primary_queueing_us
+                               : dupTransition.least_queueing_us,
+                           std::memory_order_relaxed);
+      if (dupTransition.changed) {
+        BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-DUP: " << (dupLightNow ? "light" : "full")
+                        << " (reason=" << quic_dup_policy::reason_name(dupTransition.reason)
+                        << " leastQueueingUs=" << dupTransition.least_queueing_us
+                        << " primaryQueueingUs=" << dupTransition.primary_queueing_us
+                        << " primary=" << (dupTransition.has_primary ? std::to_string(dupTransition.primary_id) : std::string("-"))
+                        << " allDropped=" << dupTransition.all_dropped
+                        << " probeWaitUs=" << dupTransition.probe_wait_us << ")";
+        if (!dupLightNow &&
+            (dupTransition.reason == quic_dup_policy::reason_e::primary_gone ||
+             dupTransition.reason == quic_dup_policy::reason_e::primary_stalled)) {
+          // 救援：存活路徑在 LIGHT 時只收過關鍵幀，缺的非關鍵幀補不回來，要一張新的完整畫面才解得開，
+          // 這是唯一的額外副作用——不進 failover cnx queue、不開 reinject 視窗、不清其他路徑的佇列。
+          _pathSwitchIdrKind.store(2, std::memory_order_release);
+        }
       }
       for (uint64_t prevId : _dupPrevEligibleIds) {
         if (std::find(dupEligibleIds.begin(), dupEligibleIds.end(), prevId) != dupEligibleIds.end()) {
@@ -923,7 +964,10 @@ namespace quic_server {
                           << " rtt=" << rttMs << "ms"
                           << " depth=" << st.depthVideo
                           << " eligible=" << (elig ? 1 : 0)
-                          << " allDropped=" << _dupAllDropped;
+                          << " allDropped=" << _dupAllDropped
+                          << " lightSkip=" << st.lightSkips
+                          << " state=" << (dupLightNow ? "light" : "full")
+                          << " primary=" << (dupHasPrimary ? std::to_string(dupPrimaryId) : "-");
         }
       }
     }
@@ -981,6 +1025,13 @@ namespace quic_server {
             }
           }
           _approxVideoQueueDepth = quic_dup_policy::min_depth(depths, depthCount);
+          if (dupLightNow && dupHasPrimary) {
+            // §Q-DUP LIGHT：別條只載關鍵幀，深度本來就低；看最小值會以為佇列空。整場影像的深度看主載那條。
+            const auto primaryIt = _dupPaths.find(dupPrimaryId);
+            if (primaryIt != _dupPaths.end()) {
+              _approxVideoQueueDepth = primaryIt->second.depthVideo;
+            }
+          }
         }
         // 用 _lastVideoPath（上一次 drain cycle 的結果），因為此處
         // 新一輪的 bestVideoPath 還沒計算（Pass 1/2/3 在 §K.11 之後）。
@@ -1889,6 +1940,17 @@ namespace quic_server {
         if (videoPathHeadroom == INT64_MIN) {
           videoPathHeadroom = INT64_MAX;
         }
+        if (dupLightNow && dupHasPrimary) {
+          // §Q-DUP LIGHT：backpressure 只看主載那條；別條閒置時 headroom 大，看最大值會以為沒塞住，
+          // 自動碼率的回升閘門（§ABR-RAMP-GATE）就看不到主載的擁塞。
+          for (int idx : dupEligibleIdx) {
+            if (idx >= 0 && idx < _cnx->nb_paths && _cnx->path[idx] != nullptr &&
+                _cnx->path[idx]->unique_path_id == dupPrimaryId) {
+              videoPathHeadroom = (int64_t) _cnx->path[idx]->cwin - (int64_t) _cnx->path[idx]->bytes_in_transit;
+              break;
+            }
+          }
+        }
       } else {
         int hp = (bestVideoPath >= 0) ? bestVideoPath : 0;
         if (hp < _cnx->nb_paths && _cnx->path[hp] != nullptr) {
@@ -2149,9 +2211,11 @@ namespace quic_server {
       if (dupHandled) {
         // §Q-DUP：同一個 datagram（同一個外層 seq、同樣的 bytes）在每條合格路徑各排一份。
         // 每條路有自己的深度上限（約 150ms 份）與過期：超過只跳過這一條的複本，計數也不進
-        // _staleDropsForAbr、不設 _videoBroken；只有所有合格路徑都丟了同一段才算真的丟。
+        // _staleDropsForAbr、不設 _videoBroken；只有所有有嘗試的路徑都丟了同一段才算真的丟。
         // 一份排進去就算成功，不可因為另一條排不進去就重排整份（§Q-DGRAM-RETRY，會重複送）；
         // 一份都沒排進且是 picoquic 拒收時才落到下面既有的重排（此時佇列裡沒有任何複本，重排不會重複）。
+        // §Q-DUP LIGHT：非關鍵幀只排主載一條（見下方 routeIdx），其他路徑故意不送不算丟、也不進 capDrop；
+        // 聲音與關鍵幀照舊每條都送；同一個 FEC 群組用群組開始時的決定（_dupGroupSnap，見下）。
         const bool isVid = ft == FLOW_VIDEO;
         const int64_t copyCap = isVid ? quic_dup_policy::cap_for_rate(_videoBacklog.per_second())
                                       : quic_dup_policy::AUDIO_CAP;
@@ -2161,10 +2225,70 @@ namespace quic_server {
           clearestDepth = std::min(clearestDepth, isVid ? ps.depthVideo : ps.depthAudio);
         }
         const uint64_t nowDup = picoquic_current_time();
+        // §Q-DUP LIGHT 路由：這一筆實際要排的路徑。FULL、聲音、關鍵幀與「含關鍵幀的 FEC 群組」每條都送；
+        // 其餘 LIGHT 非關鍵幀只排主載。FEC 群組用開始時快照（第一片 shard 才重記）：中途切換狀態或主載時，
+        // 同一群組的資料與 parity 不會一半在這條、一半在那條而解不回來；parity 在快照之後若群組出現過
+        // 關鍵幀也每條都送（資料已在別條收齊、parity 只在主載時會湊不齊）。
+        bool effLight = dupLightNow;
+        bool effHasPrimary = dupHasPrimary;
+        std::uint64_t effPrimaryId = dupPrimaryId;
+        bool groupAnyKey = false;
+        if (isVid && dg.data.size() >= DGRAM_HDR_SIZE) {
+          const auto *hdr = reinterpret_cast<const QuicDgramHeader *>(dg.data.data());
+          const bool fecParity = (hdr->reserved & FEC_PARITY_FLAG) != 0;
+          const int fecShard = hdr->reserved & 0x7f;  // 資料 1..4、parity 1..2、非 FEC 群組 0
+          if (fecShard >= 1 && fecShard <= FEC_TOTAL_SHARDS) {
+            const uint16_t fecSeq = ntohs(hdr->seq);
+            const uint16_t groupBase = fecParity ? fecSeq : (uint16_t) (fecSeq - (fecShard - 1));
+            if ((!fecParity && fecShard == 1) || !_dupGroupSnap.valid || _dupGroupSnap.baseSeq != groupBase) {
+              _dupGroupSnap = {true, groupBase, dupLightNow, dupPrimaryId, dupHasPrimary, dg.keyFrame};
+            } else if (!fecParity && dg.keyFrame) {
+              _dupGroupSnap.anyKey = true;
+            }
+            effLight = _dupGroupSnap.light;
+            effHasPrimary = _dupGroupSnap.hasPrimary;
+            effPrimaryId = _dupGroupSnap.primaryId;
+            groupAnyKey = _dupGroupSnap.anyKey;
+          }
+        }
+        const bool sendAllCopies = !isVid || !effLight || dg.keyFrame || groupAnyKey;
+        std::vector<int> routeIdx;
+        std::uint64_t routePrimaryId = effPrimaryId;
+        if (sendAllCopies) {
+          routeIdx = dupEligibleIdx;
+        } else {
+          // 只排主載一條。快照的主載已不在複製集時（群組跨越主載消失的空窗）退回現在的主載，
+          // 都找不到才全送——寧可多送一份，也不可整段因為找不到主載而沒送。
+          const auto findRouteIdx = [&](std::uint64_t pid) {
+            for (int idx : dupEligibleIdx) {
+              if (idx >= 0 && idx < _cnx->nb_paths && _cnx->path[idx] != nullptr &&
+                  _cnx->path[idx]->unique_path_id == pid) {
+                return idx;
+              }
+            }
+            return -1;
+          };
+          int found = effHasPrimary ? findRouteIdx(effPrimaryId) : -1;
+          if (found < 0 && dupHasPrimary) {
+            found = findRouteIdx(dupPrimaryId);
+          }
+          if (found >= 0) {
+            routeIdx = {found};
+            routePrimaryId = _cnx->path[found]->unique_path_id;
+            for (int idx : dupEligibleIdx) {
+              if (idx != found && idx >= 0 && idx < _cnx->nb_paths && _cnx->path[idx] != nullptr) {
+                _dupPaths[_cnx->path[idx]->unique_path_id].lightSkips++;
+              }
+            }
+          } else {
+            routeIdx = dupEligibleIdx;
+          }
+        }
+        const bool soleCarrier = isVid && !sendAllCopies && routeIdx.size() == 1;
         int queuedOk = 0;
         int queueErr = 0;
         qret = -1;
-        for (int pidx : dupEligibleIdx) {
+        for (int pidx : routeIdx) {
           if (pidx < 0 || pidx >= _cnx->nb_paths || _cnx->path[pidx] == nullptr) {
             continue;
           }
@@ -2177,7 +2301,11 @@ namespace quic_server {
             purgeFlowFromPath(pp, FLOW_VIDEO);
             depth = 0;
           }
-          const int64_t dupCap = isVid ? quic_dup_policy::path_cap(copyCap, staleStarvedDepth, depth <= clearestDepth, dg.keyFrame,
+          // §Q-DUP LIGHT：只排主載一條時主載就是唯一載體（比照單一路徑套 starved 上限），不可因為別條閒置
+          // 深度比較低就把主載當成「不是最通暢那條」用較緊的複本上限截斷。
+          const int64_t dupCap = isVid ? quic_dup_policy::path_cap(copyCap, staleStarvedDepth,
+                                                                    depth <= clearestDepth || (soleCarrier && pp->unique_path_id == routePrimaryId),
+                                                                    dg.keyFrame,
                                                                     nowDup < _dupOpenedUs + quic_dup_policy::OPENING_US)
                                        : copyCap;
           if (quic_dup_policy::expired(nowDup, dg.enqueuedUs, dg.keyFrame)) {
@@ -2233,8 +2361,9 @@ namespace quic_server {
           }
           continue;
         }
-        if (queueErr == 0 && quic_dup_policy::all_dropped((int) dupEligibleIdx.size(), queuedOk)) {
-          // 所有合格路徑都丟了同一段（上限／過期）→ 真的丟：只在這一刻才算進 ABR 的 stale 與自我 IDR 判斷
+        if (queueErr == 0 && quic_dup_policy::all_dropped((int) routeIdx.size(), queuedOk)) {
+          // 所有有嘗試的路徑都丟了同一段（上限／過期）→ 真的丟：只在這一刻才算進 ABR 的 stale 與自我 IDR 判斷。
+          // LIGHT 只嘗試主載一條時，主載丟了就是真的丟（routeIdx 大小為 1）；故意不送的路徑不在 routeIdx 裡。
           _dupAllDropped++;
           _dgramDroppedByFlow[ft].fetch_add(1, std::memory_order_relaxed);
           if (isVid) {
