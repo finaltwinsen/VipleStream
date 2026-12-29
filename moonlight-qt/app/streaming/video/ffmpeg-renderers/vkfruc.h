@@ -637,9 +637,7 @@ private:
     VkImage          m_SwUploadImage      = VK_NULL_HANDLE;
     VkDeviceMemory   m_SwUploadImageMem   = VK_NULL_HANDLE;
     VkImageView      m_SwUploadView       = VK_NULL_HANDLE;
-    // §REVIEW-1215 R065：不修——解碼執行緒與繪製執行緒都讀寫這個旗標而沒有同步。只改成 atomic 補不了
-    // 「先發佈 timeline 值、後設旗標」的順序問題；要改的是 vkfruc.cpp 與 vkfruc-decode.cpp 兩邊的 layout 交接，
-    // 得在有原生解碼的顯卡上跑驗證層確認。
+    // 只在 renderFrameSw 裡讀寫（同一條軟體上傳路徑），不需要 atomic 也不用 timeline 同步。
     bool             m_SwImageLayoutInited = false;  // true after first transition
     // §J.3.e.2.i.8 Phase 2.5 — per-slot gpu-only NV12 buffer that mirrors
     // m_SwUploadImage for FRUC compute consumption when native VK decode is

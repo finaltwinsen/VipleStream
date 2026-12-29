@@ -6547,7 +6547,7 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
     }
 
     // §SF-PROBE（M2a）：`stream --dump-bitstream` 錄下 decoder 實際收到的完整 AU（已含
-    // SPS 修正），在 native decode 攔截與 avcodec_send_packet 之前。關閉時只多一次 relaxed
+    // SPS 修正），在送進 avcodec_send_packet 之前。關閉時只多一次 relaxed
     // atomic load（不變式 5）。submitDecodeUnit 只在串流 decoder 的 decoder 執行緒跑；
     // test decoder 的測試幀在 completeInitialization() 直接送 avcodec，不經過這裡，
     // !m_TestOnly 只是保險。
