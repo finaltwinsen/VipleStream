@@ -183,6 +183,18 @@ int quicAddSubflowEx(int interfaceIndex,
                      const struct sockaddr_storage* peerOverride,
                      SOCKADDR_LEN peerOverrideLen);
 
+// §CELL-BIND：同 quicAddSubflowEx，另外把 socket 綁到指定 Network（Android）並標記計量；
+// netHandle=0／metered=false 時與 quicAddSubflowEx 完全相同（桌面端走這條的 0／false）。
+int quicAddSubflowEx2(int interfaceIndex,
+                      const char* interfaceName,
+                      int interfaceType,
+                      const struct sockaddr_storage* localAddr,
+                      SOCKADDR_LEN localAddrLen,
+                      const struct sockaddr_storage* peerOverride,
+                      SOCKADDR_LEN peerOverrideLen,
+                      uint64_t netHandle,
+                      bool metered);
+
 // Remove a subflow by ID. Returns 0 on success, -1 if not found.
 int quicRemoveSubflow(int subflowId);
 

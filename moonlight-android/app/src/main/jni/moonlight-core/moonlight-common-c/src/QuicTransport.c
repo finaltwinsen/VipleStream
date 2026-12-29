@@ -40,6 +40,11 @@
 // iphlpapi.lib 已在 PlatformNetIf.c 連結
 #endif
 
+#ifdef __ANDROID__
+// §CELL-BIND：android_setsocknetwork 把 socket 綁到指定 Network（API 23 起，libandroid 已連結）
+#include <android/multinetwork.h>
+#endif
+
 // ── Internal constants ──────────────────────────────────────
 
 #define PROBE_TIMEOUT_THRESHOLD  2     // consecutive stall checks → inactive
@@ -183,6 +188,8 @@ typedef struct _QUIC_SUBFLOW {
     uint64_t pqSpuriousLosses;
     char name[LC_NETIF_MAX_NAME];
     int type;
+    uint64_t netHandle;  // §CELL-BIND：建立時給的 Android Network handle（0＝沒綁）
+    bool metered;        // §CELL-BIND：建立時給的計量旗標（桌面端恆 false）
 
     // Path health tracking
     int consecutiveTimeouts;
@@ -412,6 +419,8 @@ typedef struct _QUIC_TRANSPORT_CTX {
     uint64_t dupLogPrevDup;
     uint64_t dupLogPrevLateFill;
     uint64_t dupLogPrevTimedOut;
+    // §CELL-BIND：私有位址經行動網路的略過只記一行（復原執行緒每輪都會再試同一個組合）
+    bool cellPrivateSkipLogged;
 } QUIC_TRANSPORT_CTX;
 
 static QUIC_TRANSPORT_CTX g_ctx;
@@ -1346,6 +1355,34 @@ static int quicSelectPath(unsigned char flowType, int dataLen) {
 
 // ── Subflow management ──────────────────────────────────────
 
+// §CELL-BIND：Android 把 socket 綁到指定 Network。SO_BINDTODEVICE 在一般 app 沒有權限、
+// bind() 本機位址在 policy routing 下也不保證出口，Android 上只有 android_setsocknetwork
+//（multinetwork API 23）能保證這條 socket 從那個 Network 出去。netHandle=0 或非 Android
+// 直接放行（桌面行為不變）。失敗回 -1 並記 errno，呼叫端不可再用這條 socket（綁不到還硬送
+// 會從 Wi-Fi 出去，變成假的第二條路）。logSuccess 只給真的 subflow socket 用，
+// 每輪重試的探測 socket 成功不記（失敗照記，避免假陽性探測結果）。
+static int quicBindSocketToNetwork(SOCKET sock, uint64_t netHandle, const char* ifName, bool metered, bool logSuccess) {
+#ifdef __ANDROID__
+    if (netHandle == 0) {
+        return 0;
+    }
+    if (android_setsocknetwork(netHandle, (int)sock) != 0) {
+        int e = errno;
+        Limelog("[VIPLE-MPQUIC] §CELL-BIND: '%s' failed errno=%d\n", ifName != NULL ? ifName : "(probe)", e);
+        errno = e;
+        return -1;
+    }
+    if (logSuccess) {
+        Limelog("[VIPLE-MPQUIC] §CELL-BIND: '%s' bound to network metered=%d\n",
+                ifName != NULL ? ifName : "?", metered ? 1 : 0);
+    }
+    return 0;
+#else
+    (void)sock; (void)netHandle; (void)ifName; (void)metered; (void)logSuccess;
+    return 0;
+#endif
+}
+
 int quicAddSubflow(int interfaceIndex,
                    const char* interfaceName,
                    int interfaceType,
@@ -1372,7 +1409,9 @@ int quicAddSubflow(int interfaceIndex,
 static unsigned int quicIcmpProbeReachable(
     const struct sockaddr_storage* localAddr,
     const struct sockaddr_storage* peerAddr,
-    unsigned int timeoutMs) {
+    unsigned int timeoutMs,
+    uint64_t netHandle) {
+    (void)netHandle;  // 只有 Linux 分支用到；其餘分支 netHandle 恆 0（桌面）
 #ifdef LC_WINDOWS
     if (localAddr->ss_family != AF_INET || peerAddr->ss_family != AF_INET)
         return 1;  // 非 IPv4：不擋，回傳假 RTT=1ms
@@ -1458,6 +1497,10 @@ static unsigned int quicIcmpProbeReachable(
     }
     struct sockaddr_in src = *(const struct sockaddr_in*)localAddr;
     src.sin_port = 0;
+    if (quicBindSocketToNetwork(fd, netHandle, NULL, false, false) != 0) {
+        close(fd);
+        return 0;  // 綁不到指定網路，探測結果不可信（和建路徑失敗同一條路）
+    }
     if (bind(fd, (const struct sockaddr*)&src, sizeof(src)) != 0) {
         close(fd);
         return 1;
@@ -1525,7 +1568,8 @@ static unsigned int quicIcmpProbeReachable(
 static unsigned int quicTcpProbeReachable(
     const struct sockaddr_storage* localAddr,
     const struct sockaddr_storage* peerAddr,
-    unsigned int timeoutMs) {
+    unsigned int timeoutMs,
+    uint64_t netHandle) {
     if (localAddr->ss_family != peerAddr->ss_family ||
         (peerAddr->ss_family != AF_INET && peerAddr->ss_family != AF_INET6))
         return 0;
@@ -1546,6 +1590,10 @@ static unsigned int quicTcpProbeReachable(
     } else {
         ((struct sockaddr_in6*)&src)->sin6_port = 0;
         ((struct sockaddr_in6*)&dst)->sin6_port = htons(port);
+    }
+    if (quicBindSocketToNetwork(s, netHandle, NULL, false, false) != 0) {
+        closeSocket(s);
+        return 0;
     }
     if (bind(s, (struct sockaddr*)&src, len) != 0) {
         closeSocket(s);
@@ -1593,6 +1641,26 @@ static unsigned int quicTcpProbeReachable(
     return rtt == 0 ? 1 : rtt;  // 0 保留給失敗
 }
 
+// §CELL-BIND：RFC1918 與 IPv6 ULA 位址。家裡區網位址從行動網路（電信業者 NAT 後面）到不了，
+// 先判掉就不用探測／重試（§Q-MISSED-ALT 每 60 秒、§Q-DEAD-IF 退避的那一輪）。
+static bool quicIsPrivateAddr(const struct sockaddr_storage* a) {
+    if (a == NULL) {
+        return false;
+    }
+    if (a->ss_family == AF_INET) {
+        const uint8_t* b = (const uint8_t*)&((const struct sockaddr_in*)a)->sin_addr;
+        if (b[0] == 10) return true;
+        if (b[0] == 172 && (b[1] & 0xF0) == 16) return true;
+        if (b[0] == 192 && b[1] == 168) return true;
+        return false;
+    }
+    if (a->ss_family == AF_INET6) {
+        const uint8_t* b = (const uint8_t*)&((const struct sockaddr_in6*)a)->sin6_addr;
+        return (b[0] & 0xFE) == 0xFC;  // fc00::/7
+    }
+    return false;
+}
+
 // ICMP 優先（舊行為與 RTT 語意不變）；ICMP 判失敗時改用 TCP 再確認一次。
 // §Q-VPN-ONLY-PEER：Tailscale 配的位址（IPv4 的 CGNAT 段 100.64.0.0/10、IPv6 的 fd7a:115c:a1e0::/48，含 IPv4-mapped）
 static bool quicIsVpnOnlyAddr(const struct sockaddr_storage* a) {
@@ -1618,13 +1686,14 @@ static unsigned int quicProbeReachable(
     const struct sockaddr_storage* localAddr,
     const struct sockaddr_storage* peerAddr,
     unsigned int timeoutMs,
+    uint64_t netHandle,
     unsigned int* measuredMs) {
-    unsigned int rtt = quicIcmpProbeReachable(localAddr, peerAddr, timeoutMs);
+    unsigned int rtt = quicIcmpProbeReachable(localAddr, peerAddr, timeoutMs, netHandle);
     if (measuredMs != NULL)
         *measuredMs = rtt;
     if (rtt > 0)
         return rtt;
-    rtt = quicTcpProbeReachable(localAddr, peerAddr, timeoutMs);
+    rtt = quicTcpProbeReachable(localAddr, peerAddr, timeoutMs, netHandle);
     // §Q-RTT-PICK：TCP 交握時間只會比真的 RTT 大，當上限用（拿來證明「比較快」是安全的）
     if (measuredMs != NULL)
         *measuredMs = rtt;
@@ -1702,13 +1771,15 @@ static void quicNoteMissedAlt(int ifIndex, const struct sockaddr_storage* peer, 
     PltUnlockMutex(&g_ctx.picoquicMutex);
 }
 
-int quicAddSubflowEx(int interfaceIndex,
-                     const char* interfaceName,
-                     int interfaceType,
-                     const struct sockaddr_storage* localAddr,
-                     SOCKADDR_LEN addrLen,
-                     const struct sockaddr_storage* peerOverride,
-                     SOCKADDR_LEN peerOverrideLen) {
+static int quicAddSubflowImpl(int interfaceIndex,
+                              const char* interfaceName,
+                              int interfaceType,
+                              const struct sockaddr_storage* localAddr,
+                              SOCKADDR_LEN addrLen,
+                              const struct sockaddr_storage* peerOverride,
+                              SOCKADDR_LEN peerOverrideLen,
+                              uint64_t netHandle,
+                              bool metered) {
     QUIC_SUBFLOW* sf;
     SOCKET sock;
     unsigned int icmpRtt = 0;  // §Q-MP-STANDBY: 記錄 ICMP RTT 供 standby 判斷
@@ -1792,6 +1863,21 @@ int quicAddSubflowEx(int interfaceIndex,
     SOCKADDR_LEN effPeerLen =
         (peerOverride && peerOverrideLen > 0) ? peerOverrideLen : g_ctx.peerAddrLen;
 
+    // §CELL-BIND：目的地是私有位址（家用區網這類）時行動網路到不了——不用先建 socket
+    // 再探測失敗、之後被 §Q-MISSED-ALT／§Q-DEAD-IF 每隔一段重試，只記一次就略過。
+    // 只略過替代路徑（已經有第一條）：整場只有行動網路、目的地又是私有位址時不略過，
+    // 那是唯一能試的路（使用者關了 Wi-Fi 的情況），成敗交給探測。
+    if (g_ctx.subflowCount > 0 && effPeer != NULL && effPeerLen > 0 &&
+        (interfaceType == LC_NETIF_TYPE_CELLULAR || metered) && quicIsPrivateAddr(effPeer)) {
+        if (!g_ctx.cellPrivateSkipLogged) {
+            g_ctx.cellPrivateSkipLogged = true;
+            Limelog("[VIPLE-MPQUIC] §CELL-BIND: if %d '%s' is cellular/metered but the peer is a "
+                    "private address; skipping path (logged once)\n",
+                    interfaceIndex, interfaceName ? interfaceName : "");
+        }
+        return -1;
+    }
+
     // §Q-VPN-ONLY-PEER（12-18）：第一條路徑走 VPN、目的地又是 Tailscale 的位址（100.64.0.0/10、fd7a:115c:a1e0::/48）
     // 時，其他實體網卡到不了那個位址。Android 收不到 ICMP 回覆會當成可達，於是在行動網路上建了一條到 100.x 的
     // 路徑（12-18 Pixel 9 經 Tailscale）：那條路徑從沒收到任何封包、統計一直停滯，§Q-DEAD-IF 每 20 秒重建一次、
@@ -1841,6 +1927,13 @@ int quicAddSubflowEx(int interfaceIndex,
         int rcvBufSize = 2 * 1024 * 1024; // 2 MB
         setsockopt(sock, SOL_SOCKET, SO_RCVBUF,
                    (const char*)&rcvBufSize, sizeof(rcvBufSize));
+    }
+
+    // §CELL-BIND：Android 先把 socket 綁到指定 Network 再 bind 本機位址，失敗就放棄這條路
+    //（綁不到還硬送會從預設網路出去，變成假的第二條）。
+    if (quicBindSocketToNetwork(sock, netHandle, interfaceName, metered, true) != 0) {
+        closeSocket(sock);
+        return -1;
     }
 
     if (bind(sock, (const struct sockaddr*)localAddr, addrLen) != 0) {
@@ -1928,7 +2021,8 @@ int quicAddSubflowEx(int interfaceIndex,
         // path 0 不做此檢查（它是 handshake 用的初始路徑）。
         if (g_ctx.subflowCount > 0) {
             icmpRtt = quicProbeReachable(localAddr, effPeer,
-                                         g_ctx.probePatient ? MISSED_ALT_PROBE_MS : ICMP_PROBE_TIMEOUT_MS, NULL);
+                                         g_ctx.probePatient ? MISSED_ALT_PROBE_MS : ICMP_PROBE_TIMEOUT_MS,
+                                         netHandle, NULL);
             if (icmpRtt == 0) {
                 if (peerOverride != NULL && !g_ctx.subflowSetupDone)
                     quicNoteMissedAlt(interfaceIndex, peerOverride, peerOverrideLen);
@@ -1974,6 +2068,8 @@ int quicAddSubflowEx(int interfaceIndex,
     if (interfaceName)
         PltSafeStrcpy(sf->name, sizeof(sf->name), interfaceName);
     sf->type = interfaceType;
+    sf->netHandle = netHandle;  // §CELL-BIND
+    sf->metered = metered;      // §CELL-BIND
     sf->sock = sock;
     memcpy(&sf->localAddr, localAddr, addrLen);
     sf->addrLen = addrLen;
@@ -2074,6 +2170,30 @@ int quicAddSubflowEx(int interfaceIndex,
 
     PltUnlockMutex(&g_ctx.picoquicMutex);
     return sf->id;
+}
+
+int quicAddSubflowEx(int interfaceIndex,
+                     const char* interfaceName,
+                     int interfaceType,
+                     const struct sockaddr_storage* localAddr,
+                     SOCKADDR_LEN addrLen,
+                     const struct sockaddr_storage* peerOverride,
+                     SOCKADDR_LEN peerOverrideLen) {
+    return quicAddSubflowImpl(interfaceIndex, interfaceName, interfaceType, localAddr, addrLen,
+                             peerOverride, peerOverrideLen, 0, false);
+}
+
+int quicAddSubflowEx2(int interfaceIndex,
+                      const char* interfaceName,
+                      int interfaceType,
+                      const struct sockaddr_storage* localAddr,
+                      SOCKADDR_LEN addrLen,
+                      const struct sockaddr_storage* peerOverride,
+                      SOCKADDR_LEN peerOverrideLen,
+                      uint64_t netHandle,
+                      bool metered) {
+    return quicAddSubflowImpl(interfaceIndex, interfaceName, interfaceType, localAddr, addrLen,
+                             peerOverride, peerOverrideLen, netHandle, metered);
 }
 
 int quicRemoveSubflow(int subflowId) {
@@ -3863,8 +3983,9 @@ static void quicRetryMissedAlt(void) {
                 if (interfaces[i].index != ifIndex || !interfaces[i].up || interfaces[i].family != peer.ss_family)
                     continue;
                 g_ctx.probePatient = true;
-                ret = quicAddSubflowEx(interfaces[i].index, interfaces[i].name, interfaces[i].type,
-                                       &interfaces[i].addr, interfaces[i].addrLen, &peer, len);
+                ret = quicAddSubflowEx2(interfaces[i].index, interfaces[i].name, interfaces[i].type,
+                                        &interfaces[i].addr, interfaces[i].addrLen, &peer, len,
+                                        interfaces[i].netHandle, interfaces[i].metered);  // §CELL-BIND
                 g_ctx.probePatient = false;
                 Limelog("[VIPLE-MPQUIC] §Q-MISSED-ALT: retry if %d '%s' to an address that did not answer at start: %s\n",
                         interfaces[i].index, interfaces[i].name, ret >= 0 ? "joined" : "still no answer");
@@ -3998,7 +4119,7 @@ static void quicTryRecoverPaths(int* rejectedIfs, int* rejectedCount) {
         unsigned int rtt = 0;
         unsigned int measuredMs = 0;
         if (ifUp) {
-            rtt = quicProbeReachable(&sf->localAddr, &sf->peerUsed, 200, &measuredMs);
+            rtt = quicProbeReachable(&sf->localAddr, &sf->peerUsed, 200, sf->netHandle, &measuredMs);  // §CELL-BIND
         }
 
         uint64_t nowP = picoquic_current_time();
@@ -4178,9 +4299,10 @@ static void quicTryRecoverPaths(int* rejectedIfs, int* rejectedCount) {
                 altWait[altWaitCount++] = alt[k].ifIndex;
                 continue;
             }
-            int ret = quicAddSubflowEx(interfaces[ii].index, interfaces[ii].name,
-                                       interfaces[ii].type, &interfaces[ii].addr,
-                                       interfaces[ii].addrLen, &alt[k].peer, alt[k].len);
+            int ret = quicAddSubflowEx2(interfaces[ii].index, interfaces[ii].name,
+                                        interfaces[ii].type, &interfaces[ii].addr,
+                                        interfaces[ii].addrLen, &alt[k].peer, alt[k].len,
+                                        interfaces[ii].netHandle, interfaces[ii].metered);  // §CELL-BIND
             if (ret >= 0) {
                 recovered++;
                 Limelog("[VIPLE-MPQUIC] §Q.path-recovery: recovered alt-peer subflow %d "
@@ -4239,13 +4361,14 @@ static void quicTryRecoverPaths(int* rejectedIfs, int* rejectedCount) {
                 interfaces[i].index, interfaces[i].name,
                 lcNetIfTypeName(interfaces[i].type));
 
-        int ret = quicAddSubflowEx(
+        int ret = quicAddSubflowEx2(
             interfaces[i].index,
             interfaces[i].name,
             interfaces[i].type,
             &interfaces[i].addr,
             interfaces[i].addrLen,
-            ol, ol ? olLen : 0);
+            ol, ol ? olLen : 0,
+            interfaces[i].netHandle, interfaces[i].metered);  // §CELL-BIND
 
         if (ret >= 0) {
             recovered++;
