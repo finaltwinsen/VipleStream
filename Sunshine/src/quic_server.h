@@ -576,6 +576,9 @@ namespace quic_server {
     std::vector<uint64_t> _dupPrevEligibleIds;  // 上一輪 drain 的複製集（判「還有另一條在送」與集合變動）
     uint64_t _dupAllDropped = 0;                 // 所有合格路徑都丟了的同一段（真的丟）累計
     uint64_t _dupLogUs = 0;                      // §Q-DUP 10s 行的節流
+    uint64_t _dupCountUs = 0;                    // 上次實數逐路徑佇列的時刻
+    std::vector<uint64_t> _dupPromotedIds;       // 已經從備援改成可用的路徑：每條只改一次，之後對方標備援就照對方的
+    quic_dup_policy::delivered_total_t _dupDelivered;
 
     // §5b FEC: video datagram RS encoding (4 data + 2 parity)
     struct FecGroupState {

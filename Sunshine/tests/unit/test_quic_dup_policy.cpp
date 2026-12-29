@@ -75,18 +75,35 @@ TEST(QuicDupPolicyTest, OnlyAllPathsMissingCountsAsDropped) {
   EXPECT_FALSE(quic_dup_policy::all_dropped(0, 0));   // 沒有合格路徑時不由這裡判（走既有備援路）
 }
 
-TEST(QuicDupPolicyTest, DeliveredTakesTheBestPathNotTheSum) {
-  const std::uint64_t values[] = {1000, 2500, 900};
-  EXPECT_EQ(quic_dup_policy::best_delivered(values, 3), 2500u);
-  EXPECT_EQ(quic_dup_policy::best_delivered(values, 0), 0u);
-  const std::uint64_t one[] = {42};
-  EXPECT_EQ(quic_dup_policy::best_delivered(one, 1), 42u);
-}
-
 TEST(QuicDupPolicyTest, StaleJudgementLooksAtTheFreestPath) {
   const std::int64_t depths[] = {900, 12, 400};
   EXPECT_EQ(quic_dup_policy::min_depth(depths, 3), 12);
   EXPECT_EQ(quic_dup_policy::min_depth(depths, 0), 0);
   const std::int64_t one[] = {0};
   EXPECT_EQ(quic_dup_policy::min_depth(one, 1), 0);
+}
+
+// 送達量：兩條同時送時不加倍；主力那條斷掉之後，另一條的速率要馬上接上，不能等它的累計值追過去
+TEST(QuicDupPolicyTest, DeliveredFollowsTheBestPathPerStep) {
+  quic_dup_policy::delivered_total_t d;
+  std::uint64_t now = 1000000;
+  EXPECT_EQ(d.update({{0, 5000000}}, now), 0u);  // 第一次只記起點
+  now += 100000;
+  EXPECT_EQ(d.update({{0, 5010000}, {7, 300}}, now), 10000u);  // 新路徑這一段不算
+  now += 100000;
+  EXPECT_EQ(d.update({{0, 5020000}, {7, 9300}}, now), 20000u);  // 取大者，不相加
+  EXPECT_EQ(d.update({{0, 5025000}, {7, 14300}}, now + 50000), 20000u);  // 還不到一段
+  now += 100000;
+  EXPECT_EQ(d.update({{0, 5020000}, {7, 19300}}, now), 30000u);  // 0 號停了，7 號接上
+  now += 100000;
+  EXPECT_EQ(d.update({{7, 29300}}, now), 40000u);  // 0 號被刪
+}
+
+// 完整畫面不可以在每條路徑都被一般上限截斷；最通暢那條不比單一路徑緊
+TEST(QuicDupPolicyTest, PathCap) {
+  using quic_dup_policy::path_cap;
+  EXPECT_EQ(path_cap(240, 300, false, false), 240);
+  EXPECT_EQ(path_cap(240, 300, true, false), 300);
+  EXPECT_EQ(path_cap(400, 300, true, false), 400);
+  EXPECT_GE(path_cap(240, 240, false, true), 1500);
 }

@@ -725,22 +725,20 @@ namespace quic_server {
     {
       uint64_t currentBytesSent = 0;
       uint64_t delivered = 0;
-      uint64_t deliveredPerPath[32] = {};
-      int deliveredCount = 0;
+      std::vector<std::pair<uint64_t, uint64_t>> deliveredPerPath;
+      const bool dupDelivered = _dupMode.load(std::memory_order_relaxed);
       for (int i = 0; i < _cnx->nb_paths; i++) {
         if (_cnx->path[i]) {
           currentBytesSent += _cnx->path[i]->bytes_sent;
           delivered += _cnx->path[i]->delivered;
-          if (deliveredCount < 32) {
-            deliveredPerPath[deliveredCount++] = _cnx->path[i]->delivered;
+          if (dupDelivered) {
+            deliveredPerPath.emplace_back(_cnx->path[i]->unique_path_id, _cnx->path[i]->delivered);
           }
         }
       }
       // §Q-DUP：dup 時同一個 datagram 在每條路徑各送一份，delivered 相加會變兩倍、餵給 ABR 的值就高估一倍。
-      // 改取送達最好的那條（各路徑累計值只增不減，取大者一樣單調，速率的算法不用改）。
-      const uint64_t deliveredForRate = _dupMode.load(std::memory_order_relaxed)
-          ? quic_dup_policy::best_delivered(deliveredPerPath, (size_t) deliveredCount)
-          : delivered;
+      // 改成每一小段只算送達最多的那條（見 delivered_total_t）。
+      const uint64_t deliveredForRate = dupDelivered ? _dupDelivered.update(deliveredPerPath, picoquic_current_time()) : delivered;
       if (_deliveryRate.on_total(deliveredForRate, picoquic_current_time())) {
         _deliveredKbps.store(_deliveryRate.kbps(), std::memory_order_relaxed);
       }
@@ -793,20 +791,32 @@ namespace quic_server {
     std::vector<int> dupEligibleIdx;
     std::vector<uint64_t> dupEligibleIds;
     bool dupStillCarrying = false;  // 上一輪與這一輪的複製集有交集＝同一份資料一直有路徑在送
+    if (!dupMode && !_dupPrevEligibleIds.empty()) {
+      _dupPrevEligibleIds.clear();
+      _dupPromotedIds.clear();
+    }
     if (dupMode) {
       std::vector<quic_dup_policy::path_t> pinfos;
       pinfos.reserve((size_t) std::max(0, _cnx->nb_paths));
       for (int i = 0; i < _cnx->nb_paths; i++) {
         auto *p = _cnx->path[i];
         if (p == nullptr) continue;
-        quic_dup_policy::path_t info;
-        info.index = i;
-        info.id = p->unique_path_id;
-        info.verified = p->first_tuple != nullptr && p->first_tuple->challenge_verified;
-        info.demoted = p->path_is_demoted;
-        info.backup = p->path_is_backup;
-        info.cwin = p->cwin;
-        pinfos.push_back(info);
+        quic_dup_policy::path_t candidate;
+        candidate.index = i;
+        candidate.id = p->unique_path_id;
+        candidate.verified = p->first_tuple != nullptr && p->first_tuple->challenge_verified;
+        candidate.demoted = p->path_is_demoted;
+        // 新路徑一加入就會被設成備援（§MP-PRIMARY），而複製模式可能在那之後才開：第一次看到時改成可用，
+        // 不然第二條永遠進不了複製集。只改一次，之後對方自己標備援就照對方的
+        if (p->path_is_backup && (i == 0 || candidate.verified) && !p->path_is_demoted &&
+            std::find(_dupPromotedIds.begin(), _dupPromotedIds.end(), p->unique_path_id) == _dupPromotedIds.end()) {
+          _dupPromotedIds.push_back(p->unique_path_id);
+          picoquic_set_path_status(_cnx, p->unique_path_id, picoquic_path_status_available);
+          BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-DUP: path id=" << p->unique_path_id << " made available";
+        }
+        candidate.backup = p->path_is_backup;
+        candidate.cwin = p->cwin;
+        pinfos.push_back(candidate);
       }
       dupEligibleIdx = quic_dup_policy::eligible_indices(pinfos);
       dupEligibleIds.reserve(dupEligibleIdx.size());
@@ -864,7 +874,10 @@ namespace quic_server {
       const bool batchHasDup = std::any_of(batch.begin(), batch.end(), [](const PendingDgram &dg) {
         return dg.dup && !dg.isStream && (dg.flowType == FLOW_VIDEO || dg.flowType == FLOW_AUDIO);
       });
-      if (batchHasDup) {
+      // 塞住時佇列有幾百個，每一輪都走訪很貴：幾毫秒數一次，中間靠排入時遞增（只會高估）
+      const uint64_t nowCount = picoquic_current_time();
+      if (batchHasDup && nowCount - _dupCountUs >= 3000) {
+        _dupCountUs = nowCount;
         for (int idx : dupEligibleIdx) {
           auto *p = _cnx->path[idx];
           auto &st = _dupPaths[p->unique_path_id];
@@ -2131,8 +2144,13 @@ namespace quic_server {
         // 一份排進去就算成功，不可因為另一條排不進去就重排整份（§Q-DGRAM-RETRY，會重複送）；
         // 一份都沒排進且是 picoquic 拒收時才落到下面既有的重排（此時佇列裡沒有任何複本，重排不會重複）。
         const bool isVid = ft == FLOW_VIDEO;
-        const int64_t dupCap = isVid ? quic_dup_policy::cap_for_rate(_videoBacklog.per_second())
-                                     : quic_dup_policy::AUDIO_CAP;
+        const int64_t copyCap = isVid ? quic_dup_policy::cap_for_rate(_videoBacklog.per_second())
+                                      : quic_dup_policy::AUDIO_CAP;
+        int64_t clearestDepth = INT64_MAX;
+        for (uint64_t id : dupEligibleIds) {
+          const auto &ps = _dupPaths[id];
+          clearestDepth = std::min(clearestDepth, isVid ? ps.depthVideo : ps.depthAudio);
+        }
         const uint64_t nowDup = picoquic_current_time();
         int queuedOk = 0;
         int queueErr = 0;
@@ -2145,6 +2163,13 @@ namespace quic_server {
           auto &st = _dupPaths[pp->unique_path_id];
           st.id = pp->unique_path_id;
           int64_t &depth = isVid ? st.depthVideo : st.depthAudio;
+          // §Q-KEYFRAME-FIRST：這條已經塞到上限時，完整畫面前面排著的影像都用不到了，清掉讓它先走
+          if (isVid && dg.keyFrameStart && depth >= copyCap) {
+            purgeFlowFromPath(pp, FLOW_VIDEO);
+            depth = 0;
+          }
+          const int64_t dupCap = isVid ? quic_dup_policy::path_cap(copyCap, staleStarvedDepth, depth <= clearestDepth, dg.keyFrame)
+                                       : copyCap;
           if (quic_dup_policy::expired(nowDup, dg.enqueuedUs, dg.keyFrame)) {
             st.expiredDrops++;
             continue;
@@ -3961,9 +3986,11 @@ namespace quic_server {
           session->_activePaths.push_back(stream_id);
         }
       }
-      picoquic_set_path_status(cnx, stream_id, picoquic_path_status_backup);
+      // §Q-DUP：每條都要送的場次不設備援（drain 會把它收進複製集）
+      const bool dupPath = session && session->dupMode();
+      picoquic_set_path_status(cnx, stream_id, dupPath ? picoquic_path_status_available : picoquic_path_status_backup);
       BOOST_LOG(info) << "[VIPLE-MPQUIC] Path available: id=" << stream_id
-                      << " (set to backup, failover-ready)";
+                      << (dupPath ? " (sends its own copy)" : " (set to backup, failover-ready)");
 
       // §Q-SERVER-PATH-DIAG v1.5.196 Fix O：path event 快照
       if (cnx) {

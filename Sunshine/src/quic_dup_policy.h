@@ -13,6 +13,8 @@
 #include <cstdint>
 #include <limits>
 #include <span>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace quic_dup_policy {
@@ -63,6 +65,17 @@ namespace quic_dup_policy {
     return !exempt && enqueued_us != 0 && now_us >= enqueued_us && now_us - enqueued_us > EXPIRE_US;
   }
 
+  /// 完整畫面的上限放寬幾倍：一張大的完整畫面常常超過 150 ms 的量，照一般上限會在每條路徑同時被截斷，
+  /// 對方解不出來又要一張，永遠好不了
+  constexpr std::int64_t KEY_CAP_FACTOR = 8;
+
+  /// 這一份在這條路徑的上限。最通暢的那條用單一路徑的門檻（starved），其他的用較緊的複本上限：
+  /// 複本是多出來的保險，丟了沒關係；最通暢的那條丟了畫面就破
+  [[nodiscard]] inline std::int64_t path_cap(std::int64_t copy_cap, std::int64_t starved, bool clearest, bool key_frame) {
+    const std::int64_t base = clearest ? std::max(copy_cap, starved) : copy_cap;
+    return key_frame ? base * KEY_CAP_FACTOR : base;
+  }
+
   /// 這條路徑現在還收不收下一份複本（深度未達上限）
   [[nodiscard]] inline bool accept_at_depth(std::int64_t depth, std::int64_t cap) {
     return depth < cap;
@@ -73,14 +86,42 @@ namespace quic_dup_policy {
     return eligible_count > 0 && queued_ok == 0;
   }
 
-  /// dup 時的送達量口徑：兩條路徑的 delivered 相加會變兩倍，取送達最好的那條（各路徑累計值都只增不減，取大者仍單調）
-  [[nodiscard]] inline std::uint64_t best_delivered(const std::uint64_t *values, std::size_t count) {
-    std::uint64_t best = 0;
-    for (std::size_t i = 0; i < count; ++i) {
-      best = std::max(best, values[i]);
+  /**
+   * dup 時的送達量口徑：各路徑相加會變兩倍，所以每一段時間只算「這段送達最多」的那條，累加成一個只增不減的總數。
+   *
+   * 不可以直接取累計值最大的那條：載了半場的路徑斷掉之後它的累計值不再動，另一條要追很久才超過，
+   * 這段期間速率會算成 0，自動碼率就一路砍到底。
+   */
+  class delivered_total_t {
+  public:
+    /// 一段多長。太短時每次只有其中一條收到 ACK，逐次取大者加起來又會接近兩條的總和
+    static constexpr std::uint64_t STEP_US = 100000;
+
+    /// @param paths 各路徑的 (unique_path_id, 累計送達位元組)；新出現的路徑只記起點
+    std::uint64_t update(const std::vector<std::pair<std::uint64_t, std::uint64_t>> &paths, std::uint64_t now_us) {
+      if (_last_us != 0 && now_us >= _last_us && now_us - _last_us < STEP_US) {
+        return _total;
+      }
+      _last_us = now_us;
+      std::uint64_t best = 0;
+      std::unordered_map<std::uint64_t, std::uint64_t> next;
+      for (const auto &[id, bytes] : paths) {
+        const auto it = _seen.find(id);
+        if (it != _seen.end() && bytes > it->second) {
+          best = std::max(best, bytes - it->second);
+        }
+        next[id] = bytes;
+      }
+      _seen = std::move(next);
+      _total += best;
+      return _total;
     }
-    return best;
-  }
+
+  private:
+    std::unordered_map<std::uint64_t, std::uint64_t> _seen;
+    std::uint64_t _total = 0;
+    std::uint64_t _last_us = 0;
+  };
 
   /// §Q-STALE 在 dup 時改看最通暢的那條：用最小的逐路徑深度代表「最通暢的路徑還堆多少」；沒有路徑回 0
   [[nodiscard]] inline std::int64_t min_depth(const std::int64_t *depths, std::size_t count) {
