@@ -233,11 +233,16 @@ namespace vr::compat {
            failure_injected(f.reason) || shim_reason_legacy(f);
   }
 
-  /// 遊戲還沒接上 runtime 就結束／等不到：這個 build 在這一步成功過的話，多半是遊戲自己偶發的開場閃退（2026-12-20 GRIP 實機：
+  /// 只會在開場階段記下的失敗：遊戲閃退、等不到遊戲接上、轉換層放棄（跑起來之後就不再看轉換層的 log）
+  inline bool startup_flake_check(std::string_view check) {
+    return check == "game_exited" || check == "hello_timeout" || check == "shim";
+  }
+
+  /// 遊戲還沒接上 runtime 就結束／等不到，或轉換層自己放棄（2026-12-30 Premium Bowling：跑過很多場，一次 Abort 就從此改單卡）：這個 build 在這一步成功過的話，多半是遊戲自己偶發的開場閃退（2026-12-20 GRIP 實機：
   /// 成功過很多場，一次閃退就從此退下一階）。連續兩次才算；成功一次 note_ok() 會清掉這筆、次數重來。f 記在 s 這一步
   inline bool startup_flake(const game_record_t &r, step_e s, const step_result_t &f) {
     const bool ok_once = s == step_e::dual ? r.dual_ok_once : s == step_e::runtime && (r.runtime_ok_once || r.dual_ok_once);
-    return ok_once && f.count < 2 && (f.check == "game_exited" || f.check == "hello_timeout");
+    return ok_once && f.count < 2 && startup_flake_check(f.check);
   }
 
   /// 失敗紀錄 f（記在 dual 或 runtime）擋不擋「自動」的一卡一眼
@@ -283,6 +288,10 @@ namespace vr::compat {
     adopt_build(r, buildid);
     r.failed.erase(s);
     if (s == step_e::dual) {
+      // dual 建在 runtime 之上：分眼成功＝runtime 也起得來，記在 runtime 的開場失敗次數重來
+      if (const auto it = r.failed.find(step_e::runtime); it != r.failed.end() && startup_flake_check(it->second.check)) {
+        r.failed.erase(it);
+      }
       r.dual_ok_once = true;
     }
     if (s != step_e::steamvr) {

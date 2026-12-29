@@ -846,6 +846,7 @@ namespace vr::compat {
   inline shim_report_t parse_shim_log(std::string_view text) {
     shim_report_t r;
     size_t pos = 0;
+    std::string before;  // 上一行有內容的：只寫 "Abort!" 時，原因在它前面
     bool fatal_from_oc_error = false;  // 上一行才把 fatal 設起來，而且是 "OpenComposite Error"
     while (pos < text.size()) {
       const size_t nl = text.find('\n', pos);
@@ -876,6 +877,12 @@ namespace vr::compat {
         r.fatal = true;
         r.fatal_line = detail::printable(line, 200);
         fatal_from_oc_error = line.find("OpenComposite Error") != std::string_view::npos;
+        if (!before.empty() && line.find("Abort!") != std::string_view::npos) {
+          r.fatal_line += " (after: " + before + ")";
+        }
+      }
+      if (line.find_first_not_of(" \t\r") != std::string_view::npos) {
+        before = detail::printable(line, 200);
       }
     }
     return r;

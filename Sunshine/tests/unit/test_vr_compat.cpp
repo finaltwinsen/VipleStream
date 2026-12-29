@@ -1397,6 +1397,42 @@ TEST(VrCompatLadder, FailureRouteSkipsOneGpuRelaunchForHelloTimeoutAndShim) {
   }
 }
 
+TEST(VrCompatLadder, OneTranslationLayerAbortDoesNotBlockTwoGpus) {
+  for (const bool client_on : {false, true}) {
+    vc::game_record_t r;
+    vc::ladder_ctx_t ctx;
+    ctx.record = &r;
+    ctx.buildid = "1";
+    ctx.server_version = "v";
+    ctx.client_on = client_on;
+    const auto fail = [&](int64_t t) {
+      vc::note_failure(r, vc::step_e::runtime, "1", "OpenComposite gave up: Abort!", "shim", "v", t);
+    };
+    fail(1);  // 從來沒成功過：一次就算
+    EXPECT_TRUE(vc::step_blocked(ctx, vc::step_e::dual, nullptr));
+    r = {};
+    vc::note_ok(r, vc::step_e::dual, "1", "v", 1);
+    fail(2);
+    EXPECT_FALSE(vc::step_blocked(ctx, vc::step_e::dual, nullptr));
+    vc::note_ok(r, vc::step_e::dual, "1", "v", 3);  // 中間成功：次數重來
+    EXPECT_EQ(r.failed.count(vc::step_e::runtime), 0u);
+    fail(4);
+    EXPECT_FALSE(vc::step_blocked(ctx, vc::step_e::dual, nullptr));
+    fail(5);  // 連續第二次
+    EXPECT_TRUE(vc::step_blocked(ctx, vc::step_e::dual, nullptr));
+    EXPECT_TRUE(vc::step_blocked(ctx, vc::step_e::runtime, nullptr));
+  }
+  // 分眼成功不清掉其他種類的 runtime 失敗
+  vc::game_record_t d;
+  vc::note_failure(d, vc::step_e::runtime, "1", "x", "d3d11_share", "v", 1);
+  vc::note_ok(d, vc::step_e::dual, "1", "v", 2);
+  EXPECT_EQ(d.failed.count(vc::step_e::runtime), 1u);
+  // 只寫 Abort! 時把前一行一起記下來
+  const auto s = vc::parse_shim_log("[1] a:1\t- swapchain creation failed\r\n\r\n[1] oovr_abort_raw_va:293\t- Abort!\r\n");
+  EXPECT_TRUE(s.fatal);
+  EXPECT_NE(s.fatal_line.find("swapchain creation failed"), std::string::npos);
+}
+
 TEST(VrCompatLadder, OneStartupCrashDoesNotDemoteAStepThatWorkedBefore) {
   // GRIP 實機：兩張卡成功過很多場，一次開場閃退就從此改走 SteamVR
   for (const char *chk : {"game_exited", "hello_timeout"}) {

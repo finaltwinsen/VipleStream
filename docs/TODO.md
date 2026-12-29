@@ -43,7 +43,7 @@
 
 - **Linux 擷取** — 桌面入口（portal）擷取時改解析度 10 次都恢復（會動到使用者的螢幕，要在別的機器做）。
 
-### 預設關的開關（12-30 清點 18 項，已測完 3 項）
+### 預設關的開關（12-30 清點 18 項，剩 13 項）
 
 功能寫好了但預設關著、一般使用者碰不到的。每項覆測後只有兩種結果：改成預設開（或放進設定頁），或整段刪掉。
 量法：同一款遊戲、頭部固定、開關各三場。故障注入、記錄、傾印用的開關不算在內。
@@ -63,8 +63,7 @@
 **先不動（3 項）**：`videoDc`（相容頁影像走 UDP，商用觸控螢幕那條線暫停中）；熱點自動換 5 GHz
 （`VIPLE_HOTSPOT_5G_SWITCH`，量過沒有比較好，要先做到影像只走一條）；`vr10bit`（頭盔的硬體解碼只輸出 8-bit，不生效）。
 
-**刪除中**：頭盔端的 `vrlatchrelatch`、`vrlatchwaitms`、`vrlatchflightms`、`vrtrackrelock`（12-30 在頭盔 144 Hz 各跑一場，
-沒有動作過或沒有比較好）與主機的 `abr_cut_idr`（量過，舊做法沒有比較好）。
+**已刪除（12-30）**：頭盔端的 `vrlatchrelatch`、`vrlatchwaitms`、`vrlatchflightms`、`vrtrackrelock` 與主機的 `abr_cut_idr`。
 
 **建議刪掉（3 項，刪之前確認沒有別的程式或腳本在用）**：`VIPLE_MIRROR_CSEYE`（已有預設開的 `CS_SPLIT`，先確認兩者涵蓋的情況相同）；
 `vr_dual_eye`（正式的雙顯卡設定出來之前用的）；桌面 client 自己做的 Vulkan 解碼（`VIPLE_VKFRUC_NATIVE_DECODE` 與另外兩個，
