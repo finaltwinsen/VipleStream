@@ -797,7 +797,7 @@ namespace quic_server {
     };
     std::unordered_map<picoquic_cnx_t *, PendingProof> _pendingProof;
 
-    // §Q-PUNCH（全部只在 IO 執行緒讀寫；_punchStunServer 在 start() 建執行緒前寫、之後只讀）：
+    // §Q-PUNCH（全部只在 IO 執行緒讀寫；_punchStun 在 start() 建立，位址由背景查 DNS 的執行緒填）：
     // host 對外位址用 QUIC 監聽 socket 本身查（同一條 socket 才有同一個 NAT 映射），結果快取 20 秒。
     PunchJob _punchJobs[8];
     bool _punchExtValid = false;
@@ -808,8 +808,12 @@ namespace quic_server {
     std::array<std::uint8_t, 12> _punchStunTxn{};
     std::uint64_t _punchStunSentUs = 0;
     int _punchStunResends = 0;
-    struct sockaddr_in _punchStunServer{};
-    bool _punchStunServerValid = false;
+    struct PunchStunServer {
+      std::atomic<bool> stop{false};
+      std::atomic<bool> valid{false};  // true 之後 addr 不再改
+      struct sockaddr_in addr{};
+    };
+    std::shared_ptr<PunchStunServer> _punchStun;
     std::intptr_t _listenSockForPunch = -1;  // ioLoop 綁好監聽 socket 後寫、結束前清；只有 IO 執行緒碰
 
     // §PERF-1113：喚醒用的 loopback UDP socket（自己連自己；IO 執行緒建立與關閉、把它放進 select 的讀取集合）。

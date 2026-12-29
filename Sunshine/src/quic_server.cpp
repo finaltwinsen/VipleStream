@@ -3171,11 +3171,9 @@ namespace quic_server {
     }
 
     // §Q-PUNCH：打洞查 host 對外位址用的 STUN 伺服器（現有設定，同 stun.cpp 的解析）。
-    // 在執行緒建立前（串流執行緒）先解好位址，IO 執行緒送查詢時不再做 DNS（不阻塞收包）；
-    // 解不到只記不可用，打洞那條路失敗，正常串流不受影響。
+    // 查 DNS 可能要好幾秒，也可能開機時還沒有網路：放背景查，沒查到就每 30 秒再試，服務啟動不等它。
+    // 執行緒只碰自己那份共用狀態，停止時設旗標就好，不必等它。
     {
-      _punchStunServerValid = false;
-      std::memset(&_punchStunServer, 0, sizeof(_punchStunServer));
       std::string stunHost = config::stream.stun_server;
       std::uint16_t stunPort = 19302;
       if (stunHost.empty()) {
@@ -3193,26 +3191,24 @@ namespace quic_server {
           }
         }
       }
-      struct addrinfo hints = {};
-      hints.ai_family = AF_INET;
-      hints.ai_socktype = SOCK_DGRAM;
-      char portStr[8] = {};
-      std::snprintf(portStr, sizeof(portStr), "%u", stunPort);
-      struct addrinfo *res = nullptr;
-      if (getaddrinfo(stunHost.c_str(), portStr, &hints, &res) == 0 && res != nullptr) {
-        for (struct addrinfo *it = res; it != nullptr; it = it->ai_next) {
-          if (it->ai_family == AF_INET && it->ai_addr != nullptr) {
-            std::memcpy(&_punchStunServer, it->ai_addr, sizeof(_punchStunServer));
-            _punchStunServerValid = true;
-            break;
+      _punchStun = std::make_shared<PunchStunServer>();
+      std::thread([state = _punchStun, stunHost, port = std::to_string(stunPort)]() {
+        while (!state->stop.load()) {
+          struct addrinfo hints = {};
+          hints.ai_family = AF_INET;
+          hints.ai_socktype = SOCK_DGRAM;
+          struct addrinfo *res = nullptr;
+          if (getaddrinfo(stunHost.c_str(), port.c_str(), &hints, &res) == 0 && res != nullptr) {
+            std::memcpy(&state->addr, res->ai_addr, sizeof(state->addr));
+            state->valid.store(true, std::memory_order_release);
+            freeaddrinfo(res);
+            return;
+          }
+          for (int i = 0; i < 30 && !state->stop.load(); i++) {
+            std::this_thread::sleep_for(std::chrono::seconds(1));
           }
         }
-      }
-      if (res != nullptr) {
-        freeaddrinfo(res);
-      }
-      BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-PUNCH: stun server "
-                      << (_punchStunServerValid ? "ready" : "unavailable (punch address lookup will fail)");
+      }).detach();
     }
 
     _port = port;
@@ -3248,6 +3244,9 @@ namespace quic_server {
       return;
 
     _running.store(false);
+    if (_punchStun) {
+      _punchStun->stop.store(true);
+    }
     {
       std::lock_guard<std::mutex> lock(_statsMutex);
       _statsRunning.store(false);
@@ -3596,7 +3595,7 @@ namespace quic_server {
   }
 
   bool QuicListener::startPunchStunQuery(std::uint64_t nowUs, std::intptr_t sock) {
-    if (sock < 0 || !_punchStunServerValid) {
+    if (sock < 0 || !(_punchStun && _punchStun->valid.load(std::memory_order_acquire))) {
       return false;
     }
     if (RAND_bytes(_punchStunTxn.data(), static_cast<int>(_punchStunTxn.size())) != 1) {
@@ -3611,8 +3610,8 @@ namespace quic_server {
       return false;
     }
     struct sockaddr_storage dest{};
-    const int destLen = punchMappedDest(ntohl(_punchStunServer.sin_addr.s_addr),
-                                        ntohs(_punchStunServer.sin_port), dest);
+    const int destLen = punchMappedDest(ntohl(_punchStun->addr.sin_addr.s_addr),
+                                        ntohs(_punchStun->addr.sin_port), dest);
     const int sent = ::sendto(static_cast<SOCKET>(sock), reinterpret_cast<const char *>(req.data()),
                               reqLen, 0, reinterpret_cast<struct sockaddr *>(&dest), destLen);
     if (sent < 0) {
@@ -3738,12 +3737,12 @@ namespace quic_server {
     namespace qpp = quic_punch_policy;
     if (_punchStunPending && nowUs >= _punchStunSentUs &&
         nowUs - _punchStunSentUs >= static_cast<std::uint64_t>(qpp::kStunWaitMs) * 1000ULL) {
-      if (_punchStunResends < 1 && _punchStunServerValid) {
+      if (_punchStunResends < 1 && _punchStun && _punchStun->valid.load(std::memory_order_acquire)) {
         std::array<std::uint8_t, 20> req{};
         const int reqLen = qpp::build_stun_request(_punchStunTxn, req);
         struct sockaddr_storage dest{};
-        const int destLen = punchMappedDest(ntohl(_punchStunServer.sin_addr.s_addr),
-                                            ntohs(_punchStunServer.sin_port), dest);
+        const int destLen = punchMappedDest(ntohl(_punchStun->addr.sin_addr.s_addr),
+                                            ntohs(_punchStun->addr.sin_port), dest);
         if (reqLen >= 0) {
           (void) ::sendto(static_cast<SOCKET>(sock), reinterpret_cast<const char *>(req.data()), reqLen, 0,
                           reinterpret_cast<struct sockaddr *>(&dest), destLen);
@@ -3855,6 +3854,9 @@ namespace quic_server {
         }
         return;
       }
+    }
+    if (admitted == qpp::admit_e::retry) {
+      return;  // 那一次已經做完：重送不可以再開一輪，否則不佔額度就能一直送探測
     }
     PunchJob *job = nullptr;
     for (auto &candidate : _punchJobs) {
