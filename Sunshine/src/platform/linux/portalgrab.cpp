@@ -1939,7 +1939,10 @@ namespace portal {
         // §REVIEW-1224 P2-1（§PORTAL-PACE）：對準合成器送畫面的時刻取張；對不上整數倍時照原本的計時器。
         // delay 與更新週期每次重讀，串流中途改幀率（set_client_frame_rate）或螢幕換更新率都跟得上
         const auto now = std::chrono::steady_clock::now();
-        const auto next_frame = pacer.next(now, delay.get(), pipewire.refresh_period());
+        // §VIEW-PHASE：微調只加在這一次的取張目標上（pacer 的對齊與長期上限不動）；
+        // 負微調讓目標落在過去時就直接取（snapshot 本來就等下一張新畫面，不會重複）。
+        const auto next_frame = pacer.next(now, delay.get(), pipewire.refresh_period()) +
+                                std::chrono::microseconds(view_phase_step());
         if (next_frame > now) {
           std::this_thread::sleep_until(next_frame);
           sleep_overshoot_logger.first_point(next_frame);

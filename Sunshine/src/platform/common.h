@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <iomanip>  // §VIEW-PHASE: 30 秒 log 的小數格式
 #include <mutex>
 #include <optional>
 #include <set>
@@ -30,6 +31,7 @@
 #include "src/logging.h"
 #include "src/thread_safe.h"
 #include "src/utility.h"
+#include "src/view_phase_policy.h"  // §VIEW-PHASE
 #include "src/video_colorspace.h"
 #include "src/vr/vr_frame_meta.h"
 
@@ -673,6 +675,36 @@ namespace platf {
     // macOS 的擷取、以及不覆寫的來源維持現況。編碼執行緒呼叫，不可在這裡阻塞。
     virtual void set_client_frame_rate(int /*fps*/) {}
 
+    // §VIEW-PHASE：觀看端每約 1 秒回報 pacer 等垂直同步的 p05／p50（0x5515，先經控制執行緒、
+    // 再由編碼執行緒轉交）。這裡只上鎖轉交給政策狀態機；實際套用在各擷取後端的 sleep 目標上，
+    // 沒呼叫 view_phase_step() 的後端（VR 等事件驅動來源）永遠不調節拍，行為不變。
+    void on_view_phase_report(const view_phase::report_t &report, std::uint64_t source_id) {
+      std::lock_guard<std::mutex> lock(view_phase_mtx_);
+      view_phase_ever_ = true;
+      view_phase_.on_report(report, source_id, view_phase_now_ms());
+    }
+
+    /// 擷取端每張呼叫一次：回傳加在這張 sleep 目標上的微調（µs，正＝往後移）。
+    /// 順便每 30 秒印一行彙總（只在收過回報之後；沒協商到的場次不印、不影響節拍）。
+    std::int64_t view_phase_step() {
+      std::lock_guard<std::mutex> lock(view_phase_mtx_);
+      const auto now_ms = view_phase_now_ms();
+      const auto adjust = view_phase_.advance_frame(now_ms);
+      if (view_phase_ever_ && (view_phase_last_log_ms_ == 0 || now_ms - view_phase_last_log_ms_ >= 30000)) {
+        view_phase_last_log_ms_ = now_ms;
+        BOOST_LOG(info) << "[VIPLE-VIEW-PHASE] wait p05/p50=" << std::fixed << std::setprecision(2)
+                        << view_phase_.last_wait_p05_us() / 1000.0 << '/' << view_phase_.last_wait_p50_us() / 1000.0 << "ms"
+                        << std::defaultfloat << " adjust=" << adjust << "us state=" << view_phase::state_name(view_phase_.state());
+      }
+      return adjust;
+    }
+
+    /// §VIEW-PHASE 優先權用：正在 track 時 capture_phase_lock 不拉錨點（見 display_base.cpp）。
+    bool view_phase_tracking() {
+      std::lock_guard<std::mutex> lock(view_phase_mtx_);
+      return view_phase_.state() == view_phase::state_e::track;
+    }
+
     virtual ~display_t() = default;
 
     // Offsets for when streaming a specific monitor. By default, they are 0.
@@ -691,6 +723,17 @@ namespace platf {
   protected:
     // collect capture timing data (at loglevel debug)
     logging::time_delta_periodic_logger sleep_overshoot_logger = {debug, "Frame capture sleep overshoot"};
+
+    // §VIEW-PHASE：政策狀態機與 30 秒 log 節流。on_report 在編碼執行緒、step 在擷取執行緒，
+    // 同一把鎖（無巢狀呼叫：兩個入口都不會互相呼叫）。
+    std::mutex view_phase_mtx_;
+    view_phase::controller_t view_phase_;
+    bool view_phase_ever_ = false;
+    std::int64_t view_phase_last_log_ms_ = 0;
+
+    static std::int64_t view_phase_now_ms() {
+      return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
   };
 
   class mic_t {

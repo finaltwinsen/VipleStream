@@ -325,9 +325,13 @@ namespace platf::dxgi {
       if (frame_pacing_group_start) {
         const uint32_t seconds = (uint64_t) frame_pacing_group_frames * client_frame_rate_adjusted.Denominator / client_frame_rate_adjusted.Numerator;
         const uint32_t remainder = (uint64_t) frame_pacing_group_frames * client_frame_rate_adjusted.Denominator % client_frame_rate_adjusted.Numerator;
+        // §VIEW-PHASE：微調只加在這一次的 sleep 目標上；錨點與張數不動，下一張的目標照舊從錨點算，
+        // 所以每張的間隔只被改動「這次微調與上次微調的差」（≤100 µs），不會累積也不會跳格。
+        // 觀看端沒協商到時恆為 0，節拍與以前逐項相同。
         const auto sleep_target = *frame_pacing_group_start +
                                   std::chrono::nanoseconds(1s) * seconds +
-                                  std::chrono::nanoseconds(1s) * remainder / client_frame_rate_adjusted.Numerator;
+                                  std::chrono::nanoseconds(1s) * remainder / client_frame_rate_adjusted.Numerator +
+                                  std::chrono::microseconds(view_phase_step());
         const auto sleep_period = sleep_target - std::chrono::steady_clock::now();
 
         if (sleep_period <= 0ns) {
@@ -352,7 +356,10 @@ namespace platf::dxgi {
             // 時間跟著此消彼長，年齡一旦超過 client 那邊的餘裕，畫面就晚一整個更新週期才顯示（總和從約 6 ms 跳到約 14 ms）。
             // 做法：看最近一段的最小年齡（最小值＝節拍相對於畫面出現時間的固定落差，不含偶發的晚到），超過目標就把
             // 節拍往前拉回去。拉過頭也沒關係：節拍到了畫面還沒來，下面會改成等畫面（年齡約 0）並重新定錨。
-            if (config::stream.capture_phase_lock && img_out->frame_timestamp && snapshot_steady_now) {
+            // §VIEW-PHASE 優先：view_phase 正在 track 時不拉錨點——拉錨點會把觀看端相位需要的
+            // 延遲抵消掉，兩個控制器搶同一個相位會互鬥。停用只在 track 期間，fade/idle 時
+            // capture_phase_lock 照舊（微調已平滑收回 0，錨點接手時不會跳）。
+            if (config::stream.capture_phase_lock && !view_phase_tracking() && img_out->frame_timestamp && snapshot_steady_now) {
               const auto age = *snapshot_steady_now - *img_out->frame_timestamp;
               if (age >= 0ns && age < phase_min_age) {
                 phase_min_age = age;

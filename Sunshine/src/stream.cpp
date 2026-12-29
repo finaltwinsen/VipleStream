@@ -61,6 +61,7 @@ extern "C" {
 #include "ctrl_app_exit.h"
 #include "bcast_session_gate.h"
 #include "cap_verdict.h"
+#include "view_phase_policy.h"  // §VIEW-PHASE
 #include "control_replay_window.h"
 #include "input_dup_classify.h"  // §Q-DUP-INPUT
 #include "input_dup_filter.h"  // §Q-DUP-INPUT
@@ -757,6 +758,8 @@ namespace stream {
       // §FPS-CHANGE（2026-12-14）：場次一建立就持有 mail::fps_change。mail 只用 weak_ptr 記 event，
       // 沒人持有時 raise 完就消失：0x5504 比編碼執行緒早到（Android 補幀失敗退回第 2 層常常就是這樣），要求整個不見。
       safe::mail_raw_t::event_t<int> fps_events;
+      // §VIEW-PHASE：場次持有事件，0x5515 比編碼執行緒早到時最新一則留得住（同 fps_events 的理由）
+      safe::mail_raw_t::event_t<view_phase::report_t> view_phase_events;
 
       std::unique_ptr<platf::deinit_t> qos;
 
@@ -7333,6 +7336,26 @@ namespace stream {
       session->video.idr_events->raise(true);
     });
 
+    // §VIEW-PHASE：client 每約 1 秒回報 pacer 等垂直同步的 p05／p50（0x5515，格式在
+    // view_phase_policy.h）。只有協商成功的場次才收；解析失敗就丟掉，串流行為不變。
+    // 舊 client 不送這一則；舊 host 的 map 沒有這型別，收到也只會略過。
+    server->map(view_phase::kPtype, [&](session_t *session, const std::string_view &payload) {
+      if (!session->config.viewPhase) {
+        return;
+      }
+      view_phase::report_t report;
+      if (!view_phase::parse_report((const std::uint8_t *) payload.data(), payload.size(), report)) {
+        static std::atomic<int64_t> last_bad_log_ms {0};
+        const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        auto last = last_bad_log_ms.load(std::memory_order_relaxed);
+        if (now_ms - last >= 10000 && last_bad_log_ms.compare_exchange_strong(last, now_ms)) {
+          BOOST_LOG(warning) << "[VIPLE-VIEW-PHASE] invalid report payload size=" << payload.size() << " (dropping; future bad reports suppressed for 10 s)";
+        }
+        return;
+      }
+      session->video.view_phase_events->raise(report);
+    });
+
     // VipleStream §ABR: handle per-frame FEC status from Sunshine-protocol clients.
     // The client sends these instead of legacy 0x0201 loss stats when usePeriodicPing
     // is true (always true for Sunshine). Accumulate loss counts and run AIMD
@@ -12018,6 +12041,7 @@ namespace stream {
       session->config.quicDup = launch_session.quic_dup;  // §Q-DUP：協商結果帶進場次設定，quic_f3_install_locked 據此設 QuicSession
       session->config.quicDupInput = launch_session.quic_dup_input;  // §Q-DUP-INPUT：輸入去重的收端 filter 據此開關（IDX_ENCRYPTED handler 讀）
       session->config.quicPunch = launch_session.quic_punch;  // §Q-PUNCH：協商結果帶進場次設定，quic_f3_install_locked 據此設 QuicSession
+      session->config.viewPhase = launch_session.view_phase;  // §VIEW-PHASE：協商結果帶進場次設定，0x5515 handler 據此收（沒協商到的場次直接丟棄）
 
       session->control.connect_data = launch_session.control_connect_data;
       session->control.feedback_queue = mail->queue<platf::gamepad_feedback_msg_t>(mail::gamepad_feedback);
@@ -12033,6 +12057,7 @@ namespace stream {
 
       session->video.idr_events = mail->event<bool>(mail::idr);
       session->video.fps_events = mail->event<int>(mail::fps_change);  // §FPS-CHANGE
+      session->video.view_phase_events = mail->event<view_phase::report_t>(mail::view_phase);  // §VIEW-PHASE
       session->video.invalidate_ref_frames_events = mail->event<std::pair<int64_t, int64_t>>(mail::invalidate_ref_frames);
       session->video.lowseq = 0;
       session->video.ping_payload = launch_session.av_ping_payload;

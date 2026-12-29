@@ -61,6 +61,9 @@ namespace stream {
     bool quicDupInput = false;
     // §Q-PUNCH：這場協商了「加開路徑打洞」（由 launch_session 複製）；quic_f3_install_locked 據此設 QuicSession
     bool quicPunch = false;
+    // §VIEW-PHASE：這場協商了「觀看端回報 pacer 等待、主機微調擷取節拍」（由 launch_session 複製）；
+    // true 時 0x5515 handler 才收並轉交擷取端，false 時行為與以前相同
+    bool viewPhase = false;
   };
 
   /// §STREAM-MENU：請控制迴圈對所有已連線的 client 送一次「正常結束」通知（不收 session；約一個迴圈週期內送出）。

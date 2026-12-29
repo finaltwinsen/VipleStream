@@ -1393,9 +1393,12 @@ namespace platf {
         while (true) {
           auto now = std::chrono::steady_clock::now();
 
-          if (next_frame > now) {
-            std::this_thread::sleep_for(next_frame - now);
-            sleep_overshoot_logger.first_point(next_frame);
+          // §VIEW-PHASE：微調只加在這一次的 sleep 目標上，下一張的排程照舊累加，
+          // 觀看端沒協商到時 view_phase_step() 恆為 0，行為與以前逐項相同。
+          const auto vp_target = next_frame + std::chrono::microseconds(view_phase_step());
+          if (vp_target > now) {
+            std::this_thread::sleep_for(vp_target - now);
+            sleep_overshoot_logger.first_point(vp_target);
             sleep_overshoot_logger.second_point_now_and_log();
           }
 
@@ -1644,9 +1647,12 @@ namespace platf {
         while (true) {
           auto now = std::chrono::steady_clock::now();
 
-          if (next_frame > now) {
-            std::this_thread::sleep_for(next_frame - now);
-            sleep_overshoot_logger.first_point(next_frame);
+          // §VIEW-PHASE：微調只加在這一次的 sleep 目標上，下一張的排程照舊累加，
+          // 觀看端沒協商到時 view_phase_step() 恆為 0，行為與以前逐項相同。
+          const auto vp_target = next_frame + std::chrono::microseconds(view_phase_step());
+          if (vp_target > now) {
+            std::this_thread::sleep_for(vp_target - now);
+            sleep_overshoot_logger.first_point(vp_target);
             sleep_overshoot_logger.second_point_now_and_log();
           }
 

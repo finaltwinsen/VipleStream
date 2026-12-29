@@ -43,6 +43,7 @@ extern "C" {
 #include "param_set_keep.h"
 #include "session_rules.h"  // §FPS-CHANGE：refresh_x100_after_fps_change
 #include "still_pace.h"
+#include "view_phase_policy.h"  // §VIEW-PHASE
 #include "input.h"
 #include "logging.h"
 #include "src/utf_utils.h"
@@ -3933,6 +3934,7 @@ namespace video {
     auto invalidate_ref_frames_events = mail->event<std::pair<int64_t, int64_t>>(mail::invalidate_ref_frames);
     auto bitrate_events = mail->event<int>(mail::bitrate_change);
     auto fps_events = mail->event<int>(mail::fps_change);
+    auto view_phase_events = mail->event<view_phase::report_t>(mail::view_phase);  // §VIEW-PHASE
     auto cap_status_events = mail->event<cap_verdict::status_t>(mail::capture_status);  // §SRV-LIMIT
 
     // VipleStream 2.0 §VR：VR session 的 encode 端狀態。一般 session 的 vr_state 永遠是
@@ -4792,6 +4794,16 @@ namespace video {
         return;
       }
 
+      // §VIEW-PHASE：觀看端回報的等待（約每秒一則）轉交給擷取端政策狀態機。
+      // event 只留最新一則，編碼執行緒每圈取走一次；VR／事件驅動場次協商本來就排除，直接丟棄不套用。
+      if (view_phase_events->peek()) {
+        if (auto vp = view_phase_events->pop(0ms)) {
+          if (desktop_fps_path && !vr_state) {
+            disp->on_view_phase_report(*vp, (std::uint64_t) (uintptr_t) channel_data);
+          }
+        }
+      }
+
       // VipleStream: Dynamic FPS change — apply new framerate from client (FRUC toggle)
       // §FPS-CHANGE（2026-12-14）：桌面（非事件驅動）擷取另走下面的 apply_desktop_fps_change，事件驅動（VR）維持原本的路徑。
       if (fps_events->peek() && desktop_fps_path && !vr_state) {
@@ -4897,7 +4909,7 @@ namespace video {
           },
           [&]() {
             const auto now = std::chrono::steady_clock::now();
-            return idr_events->peek() || invalidate_ref_frames_events->peek() || bitrate_events->peek() || fps_events->peek() ||
+            return idr_events->peek() || invalidate_ref_frames_events->peek() || bitrate_events->peek() || fps_events->peek() || view_phase_events->peek() ||
                    shutdown_event->peek() || (reinit_event.peek() && frame_nr > 1) ||
                    (idr_deferred && now >= last_idr_emit + idr_gap(now));
           },
