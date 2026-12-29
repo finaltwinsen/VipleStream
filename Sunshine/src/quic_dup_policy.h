@@ -216,7 +216,13 @@ namespace quic_dup_policy {
   constexpr std::uint64_t LIGHT_ALL_DROPPED_MIN = 16;
   /// LIGHT 後至少待多久才試回 FULL；試回去後很快又塞，下次等待加倍、上限約 2 分鐘。
   constexpr std::uint64_t LIGHT_PROBE_MIN_US = 10000000;
-  constexpr std::uint64_t LIGHT_PROBE_MAX_US = 120000000;
+  constexpr std::uint64_t LIGHT_PROBE_MAX_US = 300000000;
+  /// 試回 FULL 時已經知道剛剛放不下，一塞就退回：不等滿 LIGHT_SUSTAINED_US，丟一段就算
+  constexpr std::uint64_t LIGHT_PROBE_SUSTAINED_US = 200000;
+  /// 剛進 LIGHT 這段時間先等線路排空，自動碼率不要跟著降（見 light_mode_t::shedding）
+  constexpr std::uint64_t LIGHT_DRAIN_US = 1500000;
+  /// LIGHT／standby 不載影像的路徑至少這麼久要有一個封包，否則對方會當成斷線，反覆斷開又接回
+  constexpr std::uint64_t KEEP_WARM_US = 200000;
   /// 試回 FULL 後這麼短時間內又進 LIGHT＝試失敗，下一次等待加倍；FULL 活滿 PROBE_OK 才把等待重置回下限。
   constexpr std::uint64_t LIGHT_PROBE_FAST_FAIL_US = 10000000;
   constexpr std::uint64_t LIGHT_PROBE_OK_US = 30000000;
@@ -277,6 +283,7 @@ namespace quic_dup_policy {
     probe_forced,    ///< LIGHT→FULL：待太久且最後一段 allDropped 沒增加，就算不通暢也試回去
     primary_gone,    ///< LIGHT→FULL：主載路徑移出複製集（救援）
     primary_stalled, ///< LIGHT→FULL：主載路徑明顯停住（救援）
+    rejoined,        ///< FULL→LIGHT：LIGHT 中只剩一條、另一條又回來，接著 LIGHT
     too_few_paths,   ///< LIGHT→FULL：合格路徑剩不到兩條（主載還在，沒有救援的必要）
   };
 
@@ -288,6 +295,7 @@ namespace quic_dup_policy {
       case reason_e::probe_forced: return "probe_forced";
       case reason_e::primary_gone: return "primary_gone";
       case reason_e::primary_stalled: return "primary_stalled";
+      case reason_e::rejoined: return "rejoined";
       case reason_e::too_few_paths: return "too_few_paths";
       case reason_e::none: return "none";
     }
@@ -326,6 +334,15 @@ namespace quic_dup_policy {
     /// standby 代班交還：非 standby 連續送達這麼久，中間的空檔不超過 CARRY_GAP_US
     static constexpr std::uint64_t CARRY_RETURN_US = 2000000;
     static constexpr std::uint64_t CARRY_GAP_US = 500000;
+
+    /// 塞車正由「少送一份」處理（FULL 正在累積條件，或剛進 LIGHT 還在排空）：自動碼率這時先不降，
+    /// 否則同一次塞車降兩遍，畫質白白掉一半。FULL 的累積最多 LIGHT_SUSTAINED_US，不會一直擋著。
+    [[nodiscard]] bool shedding(std::uint64_t now_us) const {
+      if (_mode == mode_e::light) {
+        return now_us >= _light_since_us && now_us - _light_since_us < LIGHT_DRAIN_US;
+      }
+      return _queue_since_us != 0;
+    }
 
     /// §CELL-BIND：standby 是否正在代班（呼叫端這時要把全部影像也排給它）
     [[nodiscard]] bool standby_carry() const {
@@ -456,6 +473,7 @@ namespace quic_dup_policy {
         } else {
           _has_primary = false;
         }
+        _resume_light = !rescue && (was_light || (_resume_light && samples.size() == 1));
         if (rescue) {
           _rescue_until_us = now_us + LIGHT_RESCUE_FULL_US;
           return finish(true, mode_e::full, reason_e::primary_gone);
@@ -564,6 +582,17 @@ namespace quic_dup_policy {
         return finish(true, mode_e::full, stalled ? reason_e::primary_stalled : reason_e::primary_gone);
       }
 
+      if (_resume_light) {
+        // 剛剛就放不下兩份，不因為那條斷了一下就重新塞一次
+        _resume_light = false;
+        _mode = mode_e::light;
+        _light_since_us = now_us;
+        _calm_since_us = 0;
+        _forced_stable_since_us = now_us;
+        _forced_stable_all_dropped = all_dropped_total;
+        return finish(true, mode_e::light, reason_e::rejoined);
+      }
+
       if (opening || now_us < _rescue_until_us) {
         // 開場（量測還不可信）與救援回 FULL 的這一小段都不判斷進 LIGHT；計時重新起算，不累積舊資料。
         _queue_since_us = 0;
@@ -579,6 +608,7 @@ namespace quic_dup_policy {
           _probe_wait_us = LIGHT_PROBE_MIN_US;
           _full_was_probe = false;
         }
+        const bool probing = _full_was_probe && now_us >= _full_since_us && now_us - _full_since_us < LIGHT_PROBE_FAST_FAIL_US;
         bool queue_cond = false;
         // 逐路徑比較：每條合格路徑的排隊時間都超過自己的門檻才算「一起塞」；不知道排隊時間的路徑不算。
         bool all_congested = false;
@@ -604,7 +634,7 @@ namespace quic_dup_policy {
           if (_queue_since_us == 0) {
             _queue_since_us = now_us;
           }
-          queue_cond = now_us - _queue_since_us >= LIGHT_SUSTAINED_US;
+          queue_cond = now_us - _queue_since_us >= (probing ? LIGHT_PROBE_SUSTAINED_US : LIGHT_SUSTAINED_US);
         } else {
           _queue_since_us = 0;
         }
@@ -620,7 +650,7 @@ namespace quic_dup_policy {
           _drop_window_start_us = now_us;
           _drop_window_base = all_dropped_total;
         } else {
-          drop_cond = all_dropped_total - _drop_window_base >= LIGHT_ALL_DROPPED_MIN;
+          drop_cond = all_dropped_total - _drop_window_base >= (probing ? 1 : LIGHT_ALL_DROPPED_MIN);
         }
         if (queue_cond || drop_cond) {
           // 試回去後很快又進 LIGHT：下一次等待加倍（本段 LIGHT 就用加倍後的等待）。
@@ -762,6 +792,7 @@ namespace quic_dup_policy {
     mode_e _mode = mode_e::full;
     bool _has_primary = false;
     std::uint64_t _primary_id = 0;
+    bool _resume_light = false;     ///< LIGHT 中只剩一條而回 FULL：另一條回來就接著 LIGHT
     bool _standby_carry = false;    ///< §CELL-BIND：非 standby 的主載停住，standby 正在代班全送
     std::uint64_t _carry_ok_since_us = 0;
     bool _primary_standby = false;  ///< §CELL-BIND：目前主載是不是 standby 路徑

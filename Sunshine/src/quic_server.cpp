@@ -913,6 +913,7 @@ namespace quic_server {
       // §Q-DUP LIGHT：狀態機只吃上面抄來的樣本與 allDropped 累計；改變時印一行，救援回 FULL 時額外要一張 IDR（見下）。
       const auto dupTransition = _dupLight.update(dupNowUs, dupSamples, _dupAllDropped, _dupOpenedUs);
       dupOnlyStandby = dupOnlyStandby || _dupLight.standby_carry();  // §CELL-BIND：代班中 standby 也拿全部影像
+      _dupShedding.store(_dupLight.shedding(dupNowUs), std::memory_order_relaxed);
       dupLightNow = _dupLight.in_light();
       dupHasPrimary = _dupLight.has_primary();
       dupPrimaryId = _dupLight.primary_id();
@@ -2405,6 +2406,16 @@ namespace quic_server {
         }
         // §CELL-BIND：FULL 只剩一條非 standby（或只剩一條 standby 接手）時它也是唯一載體，照樣套 starved 上限
         const bool soleCarrier = isVid && routeIdx.size() == 1;
+        // 沒排到的路徑太久沒封包就順便送這一份，讓對方知道它還通
+        if (isVid && routeIdx.size() < dupEligibleIdx.size()) {
+          for (int idx : dupEligibleIdx) {
+            if (idx >= 0 && idx < _cnx->nb_paths && _cnx->path[idx] != nullptr &&
+                std::find(routeIdx.begin(), routeIdx.end(), idx) == routeIdx.end() &&
+                nowDup - _dupPaths[_cnx->path[idx]->unique_path_id].lastCopyUs >= quic_dup_policy::KEEP_WARM_US) {
+              routeIdx.push_back(idx);
+            }
+          }
+        }
         int queuedOk = 0;
         int queueErr = 0;
         qret = -1;
@@ -2441,6 +2452,7 @@ namespace quic_server {
           if (r == 0) {
             queuedOk++;
             depth++;
+            st.lastCopyUs = nowDup;
             st.copies++;
             if (!isVid) {
               // §Q-AUDIO-FIRST 在 per-path 佇列也要成立：聲音不可排在還沒送出的影像後面

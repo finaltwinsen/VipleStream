@@ -5066,6 +5066,9 @@ namespace stream {
 #ifdef VIPLE_MPQUIC
     if (session->config.quicDup && quic_server::g_listener) {
       const auto quicSession = quic_session_for(session, peer_snapshot(session, socket_e::video).address());
+      if (quicSession && quicSession->dupShedding()) {
+        return;  // 減量正在處理這次塞車：這段時間的排隊不當成要降碼的樣本
+      }
       const int64_t queueingUs = quicSession ? quicSession->dupQueueingUs() : -1;
       if (queueingUs >= 0) {
         rtt = (uint32_t) (queueingUs / 1000);
@@ -5523,6 +5526,16 @@ namespace stream {
     if (relay_rate_feedback_locked(session, lossCount, elapsedMs)) {
       return;  // §RELAY-WS-RATE：固定碼率的場次也是（下面沒開自動碼率就返回）
     }
+#ifdef VIPLE_MPQUIC
+    // §Q-DUP：兩份放不下時先少送一份，這段時間（最多約 2.5 秒）不降碼，過程中的丟棄也不算進之後的判斷
+    if (session->config.quicDup && quic_server::g_listener) {
+      const auto quicSession = quic_session_for(session, peer_snapshot(session, socket_e::video).address());
+      if (quicSession && quicSession->dupShedding()) {
+        quicSession->consumeStaleDropsForAbr();
+        return;
+      }
+    }
+#endif
     int maxBr = session->video.configuredBitrateKbps;
     if (maxBr <= 0 || !session->video.autoAdjustBitrate) {
       return;

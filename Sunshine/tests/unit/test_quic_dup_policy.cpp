@@ -339,7 +339,7 @@ TEST(QuicDupLightTest, PrimaryGoneRescuesToFull) {
   EXPECT_EQ(reentered[0].second.reason, reason_e::queueing);
 }
 
-// 只剩主載一條合格路徑時回 FULL，但不是救援（影像沒中斷）：不設救援等待，路徑回來後直接重新累積
+// 只剩主載一條合格路徑時回 FULL，但不是救援（影像沒中斷）：不設救援等待，路徑回來後接著 LIGHT
 TEST(QuicDupLightTest, OnlyPrimaryLeftReturnsToFullWithoutRescue) {
   using namespace quic_dup_policy;
   dup_rig_t rig;
@@ -357,7 +357,7 @@ TEST(QuicDupLightTest, OnlyPrimaryLeftReturnsToFullWithoutRescue) {
 
   const auto reentered = rig.run(2, both);
   ASSERT_EQ(reentered.size(), 1u);
-  EXPECT_EQ(reentered[0].second.reason, reason_e::queueing);
+  EXPECT_EQ(reentered[0].second.reason, reason_e::rejoined);
 }
 
 // 主載明顯停住（有資料在途中、送達量凍結、別條持續進步）→ 回 FULL 並換主載。
@@ -638,7 +638,7 @@ TEST(QuicDupLightTest, ForcedProbeAfterScalesWithProbeWait) {
   using namespace quic_dup_policy;
   EXPECT_EQ(forced_probe_after_us(LIGHT_PROBE_MIN_US), 60000000);   // max(60s, 20s)
   EXPECT_EQ(forced_probe_after_us(40000000), 80000000);             // max(60s, 80s)
-  EXPECT_EQ(forced_probe_after_us(LIGHT_PROBE_MAX_US), 240000000);  // max(60s, 240s)
+  EXPECT_EQ(forced_probe_after_us(LIGHT_PROBE_MAX_US), 600000000);  // max(60s, 600s)
 }
 
 // 通暢永遠不成立（排隊一直超過門檻）時，LIGHT 待滿 60 秒強制試回一次（probe_forced）；
@@ -887,4 +887,47 @@ TEST(QuicDupCellBindTest, PrimaryMarkedStandbyByPeerIsRescuedOnce) {
   EXPECT_EQ(changed[0].second.reason, reason_e::primary_gone);
   EXPECT_TRUE(rig.run(1, mk(false)).empty());
   EXPECT_EQ(rig.machine.primary_id(), 7u);
+}
+
+// LIGHT 中另一條斷了又回來：接著 LIGHT，不重新塞一次；塞車剛轉成減量時自動碼率先不動
+TEST(QuicDupLightTest, RejoinKeepsLightAndShedding) {
+  using namespace quic_dup_policy;
+  dup_rig_t rig;
+  const auto both = [](std::uint64_t at) {
+    return std::vector<sample_t> {dup_sample(100, 40000, 60000, at), dup_sample(101, 40000, 61000, at)};
+  };
+  ASSERT_EQ(rig.run(2, both).size(), 1u);
+  EXPECT_TRUE(rig.machine.shedding(rig.now));
+  EXPECT_FALSE(rig.machine.shedding(rig.now + LIGHT_DRAIN_US));
+  const auto one = rig.run(2, [](std::uint64_t at) { return std::vector<sample_t> {dup_sample(100, 1000, 60000, at)}; });
+  ASSERT_EQ(one.size(), 1u);
+  EXPECT_EQ(one[0].second.reason, reason_e::too_few_paths);
+  const auto tr = rig.step(both(rig.now));
+  EXPECT_TRUE(tr.changed);
+  EXPECT_EQ(tr.reason, reason_e::rejoined);
+  EXPECT_EQ(rig.machine.mode(), mode_e::light);
+}
+
+// 試回 FULL 又塞：0.2 秒就退回
+TEST(QuicDupLightTest, FailedProbeBacksOffQuickly) {
+  using namespace quic_dup_policy;
+  dup_rig_t rig;
+  const auto busy = [](std::uint64_t at) {
+    return std::vector<sample_t> {dup_sample(100, 40000, 60000, at), dup_sample(101, 40000, 61000, at)};
+  };
+  const auto calm = [](std::uint64_t at) {
+    return std::vector<sample_t> {dup_sample(100, 1000, 60000, at), dup_sample(101, 1000, 61000, at)};
+  };
+  rig.run(2, busy);
+  std::uint64_t probed = 0;
+  for (int i = 0; i < 200 && probed == 0; ++i) {
+    std::uint64_t at = 0;
+    if (rig.step(calm(rig.now), &at).changed) {
+      probed = at;
+    }
+  }
+  ASSERT_NE(probed, 0u);
+  const auto back = rig.run(1, busy);
+  ASSERT_EQ(back.size(), 1u);
+  EXPECT_LE(back[0].first - probed, LIGHT_PROBE_SUSTAINED_US + 200000);
 }

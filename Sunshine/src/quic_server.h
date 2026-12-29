@@ -99,6 +99,10 @@ namespace quic_server {
     // 任何執行緒可呼叫，只寫 atomic；true 的那一刻印一次 on。
     void setDupMode(bool on);
     /// §Q-DUP：最通暢那條路徑的排隊時間（微秒）；沒開或沒有合格路徑是 -1
+    bool dupShedding() const {
+      return _dupMode.load(std::memory_order_acquire) && _dupShedding.load(std::memory_order_relaxed);
+    }
+
     int64_t dupQueueingUs() const {
       return _dupMode.load(std::memory_order_acquire) ? _dupQueueingUs.load(std::memory_order_relaxed) : -1;
     }
@@ -568,6 +572,7 @@ namespace quic_server {
     // §Q-DUP：逐路徑複本的深度與累計（只有 IO 執行緒會碰，key 都是 unique_path_id，
     // picoquic 刪路徑壓縮陣列時 index 會漂移、id 不會）。counter 是整場累計，給 10 秒彙總行用。
     std::atomic<bool> _dupMode{false};
+    std::atomic<bool> _dupShedding{false};  // 塞車正由減量處理，自動碼率先不降
     std::atomic<int64_t> _dupQueueingUs{-1};  // 最通暢那條的排隊時間（給自動碼率），沒有合格路徑是 -1
     uint64_t _dupOpenedUs = 0;                 // 複製集第一次有路徑的時刻
     struct DupPathState {
@@ -577,6 +582,7 @@ namespace quic_server {
       uint64_t copies = 0;      // 成功排進這條路徑的複本累計
       uint64_t capDrops = 0;    // 這條路徑深度到上限、跳過的複本累計
       uint64_t expiredDrops = 0;  // 這條路徑因過期跳過的複本累計
+      uint64_t lastCopyUs = 0;    // 上次排進這條的時刻（KEEP_WARM 用）
       uint64_t lightSkips = 0;    // §Q-DUP LIGHT：非關鍵幀在這條（非主載）故意不送的累計（不是丟，log 用）
       uint64_t standbySkips = 0;  // §CELL-BIND：非關鍵幀在這條 standby（計量）路徑故意不送的累計（不是丟，log 用）
     };
