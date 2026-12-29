@@ -1,3 +1,4 @@
+> **2026-12-30 已移除自製 Vulkan 解碼**：桌面 client 的自製 Vulkan 解碼路徑已移除，正式路徑為 FFmpeg 的 Vulkan／D3D11 硬體解碼；本文件僅供歷史紀錄。
 > **2026-12-21 已移除（§NO-RIFE）**：RIFE／NCNN 補幀與相關程式碼已從 client 完整移除，本文件僅供歷史紀錄。
 
 # §J.3.e.X / §J.3.e.Y — 手刻 RIFE Vulkan inference pipeline
