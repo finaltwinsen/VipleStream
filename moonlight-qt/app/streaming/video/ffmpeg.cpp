@@ -117,6 +117,11 @@ std::atomic<double> g_VkFrucDecodeLatencyMs{0.0};
 
 #endif
 
+    // FFMpeg doesn't completely initialize the codec until the codec
+    // config data comes in. This would be too late for us to change
+    // our minds on the selected video codec, so we'll do a trial run
+    // now to see if things will actually work when the video stream
+    // comes in.
 #ifdef Q_OS_ANDROID
 extern "C" {
 #include <libavcodec/jni.h>
@@ -566,15 +571,7 @@ static inline bool shouldUseVkFrucRendererForVulkanHwaccel()
 
 bool FFmpegVideoDecoder::isHardwareAccelerated()
 {
-    // §J.3.e.2.i.8 Phase 3d.3 — backend renderer reports native decode at a
-    // per-codec granularity now (acceptsNativeDecode is true even when the
-    // current codec falls through to FFmpeg, e.g. AV1 with submit gated off).
-    // Use the finer-grained probe so the SystemProperties HW probe only
-    // reports HW when an actual GPU decode pipeline is producing frames.
     if (m_PyroWaveBridge) {
-        return true;
-    }
-    if (m_BackendRenderer && m_BackendRenderer->isNativelyDecodingCurrentCodec()) {
         return true;
     }
     return m_HwDecodeCfg != nullptr ||
@@ -1965,22 +1962,6 @@ bool FFmpegVideoDecoder::completeInitialization(const AVCodec* decoder, enum AVP
         return false;
     }
 
-    // FFMpeg doesn't completely initialize the codec until the codec
-    // config data comes in. This would be too late for us to change
-    // our minds on the selected video codec, so we'll do a trial run
-    // now to see if things will actually work when the video stream
-    // comes in.
-    //
-    // §J.3.e.2.i.8 Phase 3 — when the backend renderer can decode this codec
-    // natively (skipping FFmpeg's libavcodec entirely), the FFmpeg test
-    // packet path is irrelevant and may fail spuriously even when the real
-    // streaming path will work fine (e.g. AV1 with our native VK decode +
-    // libdav1d as a Pacer drive).  Bypass just the test packet body; do NOT
-    // mutate testMode itself — TestFrameOnly probes rely on it staying
-    // TestFrameOnly so the function returns BEFORE the "real init" block
-    // (prepareToRender, setOverlayRenderer, etc.) at the bottom runs.
-    const bool skipFFmpegTestPacket = (testMode != TestMode::NoTesting
-        && m_BackendRenderer && m_BackendRenderer->acceptsNativeDecode());
 #ifdef Q_OS_ANDROID
     // §P2-AV1（12-12）：Quest 的 c2.qti.av1.decoder 不吃我們的 160-byte 合成 AV1 測試幀
     // （送 5 次、每次等 100 ms 都沒有輸出，之後整批輸入緩衝被當成 unknown buffer 丟掉），
@@ -2006,21 +1987,15 @@ bool FFmpegVideoDecoder::completeInitialization(const AVCodec* decoder, enum AVP
         return false;
     }
 #endif
-    if (skipFFmpegTestPacket) {
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-DIAG] Test decode SKIPPED — backend renderer "
-                    "claims native decode (format=0x%x, testMode=%d)",
-                    params->videoFormat, (int)testMode);
-    }
 #ifdef Q_OS_ANDROID
-    else if (skipAndroidAv1MediacodecTest) {
+    if (skipAndroidAv1MediacodecTest) {
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-DIAG] Test decode SKIPPED — Android mediacodec AV1 (%s) does not take the synthetic frame; "
                     "the real stream is validated on the first decoded frame",
                     m_VideoDecoderCtx->codec->name);
     }
 #endif
-    if (testMode != TestMode::NoTesting && !skipFFmpegTestPacket && !skipAndroidAv1MediacodecTest) {
+    if (testMode != TestMode::NoTesting && !skipAndroidAv1MediacodecTest) {
         switch (params->videoFormat) {
         case VIDEO_FORMAT_H264:
             m_Pkt->data = (uint8_t*)k_H264TestFrame;
@@ -2545,17 +2520,10 @@ void FFmpegVideoDecoder::stringifyVideoStats(VIDEO_STATS& stats, char* output, i
             double peakVideoMbps = m_BwTracker.GetPeakMbps();
 #endif
 
-            // §J.3.e.2.i.8 Phase 3d.3 — 「原生 / HW / SW」per-codec accuracy:
-            //   原生 = backend renderer is REALLY firing vkCmdDecodeVideoKHR
-            //          for the current codec (H.265 always; AV1 only when
-            //          VIPLE_VKFRUC_NATIVE_AV1_SUBMIT=1; H.264 never until Phase 2).
-            //   HW   = FFmpeg 走 hwaccel (m_HwDecodeCfg != nullptr)
-            //   SW   = FFmpeg 純軟解 (libdav1d / hevc / h264 等 SW codec)
+            // 解碼分類：PyroWave 為 Vulkan Wavelet，其餘看 FFmpeg 有沒有硬體解碼設定。
             const char* decoderType =
                 m_PyroWaveBridge
                     ? u8"Vulkan Wavelet"
-                    : (m_BackendRenderer && m_BackendRenderer->isNativelyDecodingCurrentCodec())
-                    ? u8"原生"
                     : (m_HwDecodeCfg != nullptr ? u8"HW" : u8"SW");
 
             ret = snprintf(&output[offset],
@@ -2906,7 +2874,7 @@ IFFmpegRenderer* FFmpegVideoDecoder::createHwAccelRenderer(const AVCodecHWConfig
             // v1.4.161 §R2-ι-1: R2-θ-1 AV1 codec gate 已 revert.
             // 真 root cause 是 VkFruc 本身的 native VkVideoSession 跟 ffmpeg's
             // av1_vulkan hwaccel session 衝突 (AMD APU concurrent-session bug).
-            // 改成 lazy createVideoSession (§R2-ι-3) 解決, AV1+Vulkan path 恢復可用.
+            // 自製解碼 session 已移除（2026-12-30），不再與 FFmpeg 並存，AV1+Vulkan path 恢復可用.
             (void)videoFormat;  // 參數保留, 暫無 codec-specific gate
             // §J.3.e.2.i — VkFrucRenderer (Android architecture port;
             // bypasses libplacebo) returned for Vulkan hwaccel when user
@@ -3722,7 +3690,7 @@ bool FFmpegVideoDecoder::tryInitializeHwAccelDecoder(PDECODER_PARAMETERS params,
         if (pass == 0) {
             if (shouldPreferVulkanDecoderCascade() && hasVulkanVideoDecodeQueue()) {
                 // v1.4.161 §R2-ι-2: R2-θ-2 AV1 skip 已 revert. AV1+Vulkan-first
-                // path 恢復可用; 真 fix 在 §R2-ι-3 (lazy native VkVideoSession).
+                // path 恢復可用；自製解碼 session 已於 2026-12-30 移除，不再與 FFmpeg 並存。
                 for (int j = 0; ; ++j) {
                     const AVCodecHWConfig* cfg = avcodec_get_hw_config(decoder, j);
                     if (!cfg) break;
@@ -6626,84 +6594,6 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
     }
 
     m_ActiveWndVideoStats.totalReassemblyTimeUs += (du->enqueueTimeUs - du->receiveTimeUs);
-
-    // §J.3.e.2.i.8 — VipleStream native VK_KHR_video_decode intercept.
-    // 當 renderer 自己跑 decode (acceptsNativeDecode() == true) 就把 raw NAL
-    // bytes 交給它，跳過 FFmpeg avcodec_send_packet.  目前只有
-    // VkFrucRenderer (Phase 1.x ready) 走此路徑.
-    //
-    // m_BackendRenderer 跟 m_FrontendRenderer 多半是同一個 (D3D11VA、VkFruc
-    // 等都是 backend=frontend).  這裡查 backend 才是真正在 decode 的那位.
-    // §J.3.e.2.i.8 Phase 1.5 — native decode drives Pacer with a SYNTHETIC AVFrame.
-    //
-    // 流程:
-    //   1. submitNativeDecodeUnit(NAL bytes) → parser → submitDecodeFrame →
-    //      vkCmdDecodeVideoKHR + DPB→m_SwUploadImage copy on decode queue
-    //   2. Allocate AVFrame stub with width/height/pts/format only (no data[]).
-    //      VkFrucRenderer::renderFrameSw checks useNativeDecode (m_NewestDecodedSlot
-    //      >= 0) and skips data[] access — samples m_SwUploadImage instead.
-    //   3. m_Pacer->submitFrame(synth) → vsync thread pacing → SDL_USEREVENT
-    //      (SDL_CODE_FRAME_READY) → main thread → renderFrame(synth).
-    //
-    // VIPLE_VKFRUC_NATIVE_DECODE_PARALLEL=1 (legacy debug) keeps FFmpeg also
-    // decoding for direct comparison; default 0 = pure native (Phase 1.5).
-    //
-    // §J.3.e.2.i.8 Phase 1.7e (v1.3.302+) — ONLY mode env var rename.
-    //
-    // Old name `VIPLE_VKFRUC_NATIVE_DECODE_ONLY` is **disabled** (treated as
-    // not set even if user has it `setx`'d).  Phase 1.7 series (1.7a–1.7d)
-    // exhausted every reasonable client-side fix for the 24-78s NVDEC
-    // device-lost in ONLY mode and none stuck — this is a NV driver 596.36
-    // bug in the Vulkan video decode → NVDEC engine path that we can't
-    // route around from the application layer.  See:
-    //   - tools/aftermath_decode/DIAGNOSIS-1777691647.md  (root cause)
-    //   - git log v1.3.298 .. v1.3.301                    (attempted fixes)
-    //
-    // To opt in for further driver / sync diagnosis, set the new name
-    // `VIPLE_VKFRUC_NATIVE_DECODE_ONLY_DANGEROUS=1`.  Renaming forces
-    // anyone with the old `setx` value to make a deliberate choice rather
-    // than silently flipping into a known-broken path on next launch.
-    static const bool s_nativeDecodeOnly =
-        qEnvironmentVariableIntValue("VIPLE_VKFRUC_NATIVE_DECODE_ONLY_DANGEROUS") != 0;
-    static std::once_flag s_onlyModeWarnOnce;
-    if (s_nativeDecodeOnly) {
-        std::call_once(s_onlyModeWarnOnce, []() {
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-VKFRUC] §J.3.e.2.i.8 Phase 1.7e — ONLY mode "
-                        "DANGEROUS opt-in via VIPLE_VKFRUC_NATIVE_DECODE_ONLY_DANGEROUS=1; "
-                        "expect NVDEC device-lost within seconds on NV driver 596.36 "
-                        "(see tools/aftermath_decode/DIAGNOSIS notes). PARALLEL mode "
-                        "(default, env unset) is the supported path.");
-        });
-    }
-    if (!m_VrDual && m_BackendRenderer && m_BackendRenderer->acceptsNativeDecode()) {
-        m_BackendRenderer->submitNativeDecodeUnit(
-            reinterpret_cast<const uint8_t*>(m_Pkt->data), (size_t)m_Pkt->size);
-        if (s_nativeDecodeOnly) {
-            // §J.3.e.2.i.8 Phase 1.5 (experimental) — synthesize AVFrame to drive Pacer.
-            AVFrame* synth = av_frame_alloc();
-            if (synth) {
-                synth->width  = m_VideoDecoderCtx ? m_VideoDecoderCtx->width  : 1920;
-                synth->height = m_VideoDecoderCtx ? m_VideoDecoderCtx->height : 1080;
-                synth->format = AV_PIX_FMT_NV12;
-                synth->pts    = (int64_t)du->enqueueTimeUs;
-                decEnterPacer();  // §REVIEW-1213 H11
-                m_Pacer->submitFrame(synth);
-                decLeavePacer();
-            }
-            // §PERF-1113：這條路不送 avcodec，自己的參照在這裡放掉
-            av_buffer_unref(&m_Pkt->buf);
-            m_Pkt->data = nullptr;
-            m_Pkt->size = 0;
-            m_FrameInfoQueue.enqueue(*du);
-            m_FramesIn++;
-            return DR_OK;
-        }
-        // Parallel (default): fall through to also call avcodec_send_packet →
-        // ffmpeg produces AVFrames → renderFrame fires → renderFrameSw uses
-        // the newest decoded slot from our native pipeline (m_SwUploadImage
-        // populated by decode-queue cmd buffer).
-    }
 
     if (m_VrDual) {
         err = vrDualSend(du);
