@@ -5,6 +5,7 @@
 #pragma once
 
 #include "codec_info.h"
+#include "rtc_video.h"
 #include "util.h"
 
 #include <functional>
@@ -25,6 +26,15 @@ namespace gw {
     int32_t cumulative_lost {};  ///< 累計掉了幾個封包；重傳補回來的已扣掉，所以可能變小
     uint32_t jitter {};  ///< 單位是 RTP 時鐘（90 kHz）
     std::optional<int> rtt_ms;
+  };
+
+  /// 相容頁影像 DataChannel 的累計（每 30 秒一行 log 的差分來源）
+  struct video_dc_counts_t {
+    uint64_t frames {};     ///< 真的排進去送的幀
+    uint64_t packets {};    ///< 真的送出去的片（含重送）
+    uint64_t resent {};     ///< 其中是重送的片
+    uint64_t dropped {};    ///< 因 channel 積太多／還沒開而整幀停送的
+    uint64_t missing {};    ///< 重送要不到的片（已經超過保留時間）
   };
 
   /// 開始到現在的累計
@@ -57,9 +67,11 @@ namespace gw {
     rtc_peer_t &operator=(const rtc_peer_t &) = delete;
 
     /// SDP 不能用、或瀏覽器不收這個編碼時回 false。audio_only＝answer 的明確欄位 audioOnly：
-    /// 沒有影像 H.264 也留著連線，只送 DataChannel 聲音（舊頁面不帶，照舊要求影像）
-    bool answer(const std::string &sdp, bool audio_only = false);
+    /// 沒有影像 H.264 也留著連線，只送 DataChannel 聲音（舊頁面不帶，照舊要求影像）。
+    /// video_dc＝answer 的明確欄位 videoDc：只有 audioOnly 時才成立，影像也走同一條連線的 video 通道
+    bool answer(const std::string &sdp, bool audio_only = false, bool video_dc = false);
     bool audio_only() const;  ///< 這次 answer 談成只有 DataChannel 沒有影像
+    bool video_dc() const;    ///< 這次 answer 談成影像走 DataChannel（一定是 audio_only）
     void candidate(const std::string &candidate, const std::string &mid);
 
     bool ready() const;  ///< 影像與聲音的通道都開了（audio_only 只看聲音的 DataChannel）
@@ -71,6 +83,13 @@ namespace gw {
     }
 
     std::optional<uint16_t> send_video(std::span<const uint8_t> bitstream, uint64_t pts_us);
+    /// 相容頁影像的其中一幀（WebSocket 同一份訊息）：拆片、排隊分散送出；積太多或通道沒開回 false（整幀停送）
+    bool send_video_dc(std::span<const uint8_t> packet, uint32_t frame, bool key);
+    /// 頁面要補的片（幀號, 片號）：最近約 0.5 秒的片優先送，找不到的在計數裡
+    void resend_video_dc(const std::vector<std::pair<uint32_t, uint16_t>> &requests);
+    bool video_dc_open() const;
+    size_t video_dc_buffered() const;
+    video_dc_counts_t video_dc_counts() const;
     void send_audio(std::span<const uint8_t> packet);
     void audio_arrived();  ///< 瀏覽器說 RTP 的聲音收得到：DataChannel 那一份不用再送
     void send_motion(std::span<const uint8_t> packet);  ///< 動態向量，走 DataChannel；有東西在等就不送
