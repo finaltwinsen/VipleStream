@@ -358,7 +358,7 @@ int main(int, char **argv) {
   CHECK(moved.starts_with("HTTP/1.1 307") && moved.find("Location: https://a.example/\r\n") != std::string::npos);
 
   // 登入後反覆問主機：每次都在工作執行緒另開一個 io_context，都要有結果
-  upstream.answer = R"(<root status_code="200"><hostname>PC</hostname><App><AppTitle>Desktop</AppTitle><ID>11</ID><Source>steam-auto</Source><LastPlayed>1800000000</LastPlayed><Playtime>90</Playtime></App><App><AppTitle>Manual</AppTitle><ID>12</ID></App></root>)";
+  upstream.answer = R"(<root status_code="200"><hostname>PC</hostname><App><AppTitle>Desktop</AppTitle><ID>11</ID><Source>steam-auto</Source><LastPlayed>1800000000</LastPlayed><Playtime>90</Playtime><AliasName lang="schinese">简体名</AliasName><AliasName lang="tchinese">Desktop 桌面</AliasName></App><App><AppTitle>Manual</AppTitle><ID>12</ID></App></root>)";
   const auto reader = auth.add_device("Reader", unix_seconds()).cookie;
   for (int i = 0; i < 20; ++i) {
     const auto me = get("Host: a.example\r\nCookie: __Host-viple=" + reader + "\r\n", "/api/me");
@@ -371,7 +371,11 @@ int main(int, char **argv) {
     CHECK(j.is_array() && j.size() == 2 && j[0]["id"] == 11 && j[0]["title"] == "Desktop" && j[0]["source"] == "steam-auto" && j[0]["lastPlayed"] == 1800000000 && j[0]["playtime"] == 90);
     CHECK(j.is_array() && j.size() == 2 && j[1]["id"] == 12 && j[1]["title"] == "Manual");
     CHECK(j.is_array() && j.size() == 2 && j[1].find("source") == j[1].end() && j[1].find("lastPlayed") == j[1].end() && j[1].find("playtime") == j[1].end());
+    // §LOCNAMES：有別名才多 aliases（只有名稱字串、照主機順序），沒有別名不加這個欄位
+    CHECK((j.is_array() && j.size() == 2 && j[0]["aliases"] == nlohmann::json {"简体名", "Desktop 桌面"}));
+    CHECK(j.is_array() && j.size() == 2 && j[1].find("aliases") == j[1].end());
   }
+  CHECK(upstream.last.find("locnames=1") != std::string::npos);  // 閘道抓主機清單時有帶 locnames=1
 
   // 登出：檔案刪不掉要回失敗，而且同一個 cookie 馬上不能用
   const auto logout = [&](const std::string &cookie) {

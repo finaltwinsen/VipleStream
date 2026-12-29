@@ -61,13 +61,26 @@ int main() {
   CHECK(!parse_server_info(xml(R"(status_code="401")", "")));
   CHECK(!parse_server_info("<html/>"));
 
-  const auto apps = parse_app_list(xml(ok_status, "<App><AppTitle>Desktop</AppTitle><ID>1</ID><Source>steam-auto</Source><LastPlayed>1800000000</LastPlayed><Playtime>90</Playtime></App><App><AppTitle></AppTitle><ID>2</ID></App><App><AppTitle>X</AppTitle><ID>bad</ID></App><App><AppTitle>桌面</AppTitle><ID>7</ID><Source>steam-auto</Source><LastPlayed>bad</LastPlayed><Playtime>-5</Playtime></App><App><AppTitle>手動</AppTitle><ID>8</ID><Source></Source><LastPlayed>0</LastPlayed><Playtime>12</Playtime></App>"));
+  const auto apps = parse_app_list(xml(ok_status, "<App><AppTitle>Desktop</AppTitle><ID>1</ID><Source>steam-auto</Source><LastPlayed>1800000000</LastPlayed><Playtime>90</Playtime><AliasName lang=\"schinese\">简体名</AliasName><AliasName lang=\"tchinese\">繁體名</AliasName></App><App><AppTitle></AppTitle><ID>2</ID></App><App><AppTitle>X</AppTitle><ID>bad</ID></App><App><AppTitle>桌面</AppTitle><ID>7</ID><Source>steam-auto</Source><LastPlayed>bad</LastPlayed><Playtime>-5</Playtime><AliasName lang=\"english\">Desk &amp; Top &lt;1&gt;</AliasName><AliasName lang=\"japanese\"></AliasName></App><App><AppTitle>手動</AppTitle><ID>8</ID><Source></Source><LastPlayed>0</LastPlayed><Playtime>12</Playtime></App>"));
   CHECK(apps && apps->size() == 3 && (*apps)[0].id == 1 && (*apps)[0].title == "Desktop");
   CHECK(apps && (*apps)[0].source == "steam-auto" && (*apps)[0].last_played == 1800000000 && (*apps)[0].playtime == 90);
   CHECK(apps && (*apps)[1].id == 7 && (*apps)[1].title == "桌面" && (*apps)[1].source == "steam-auto");
   CHECK(apps && (*apps)[1].last_played == 0 && (*apps)[1].playtime == 0);  // 壞值與負數當 0
   CHECK(apps && (*apps)[2].id == 8 && (*apps)[2].title == "手動" && (*apps)[2].source.empty());
   CHECK(apps && (*apps)[2].last_played == 0 && (*apps)[2].playtime == 12);
+  // §LOCNAMES：別名照主機給的順序收（lang 不留），XML 跳脫字元還原，空的略過，沒有別名就是空清單
+  CHECK((apps && (*apps)[0].aliases == std::vector<std::string> {"简体名", "繁體名"}));
+  CHECK((apps && (*apps)[1].aliases == std::vector<std::string> {"Desk & Top <1>"}));
+  CHECK(apps && (*apps)[2].aliases.empty());
+  {  // 異常回應給了超過 32 個：只收前 32 個（跟主機的單款上限對齊）
+    std::string many_body = "<App><AppTitle>Many</AppTitle><ID>9</ID>";
+    for (int i = 0; i < 40; ++i) {
+      many_body += "<AliasName lang=\"english\">n" + std::to_string(i) + "</AliasName>";
+    }
+    many_body += "</App>";
+    const auto many = parse_app_list(xml(ok_status, many_body));
+    CHECK(many && many->size() == 1 && (*many)[0].aliases.size() == 32 && (*many)[0].aliases.front() == "n0" && (*many)[0].aliases.back() == "n31");
+  }
 
   auto r = parse_launch({200, xml(ok_status, "<sessionUrl0>rtsp://127.0.0.1:48010</sessionUrl0><gamesession>1</gamesession>")});
   CHECK(r.ok && !r.busy && r.session_url == "rtsp://127.0.0.1:48010");
@@ -113,6 +126,7 @@ int main() {
     CHECK(s.requests[0].starts_with("GET /serverinfo?"));
     CHECK(s.requests[0].find("X-Viple-Browser: secret-token\r\n") != std::string::npos);
     CHECK(s.requests[1].starts_with("GET /appasset?") && s.requests[1].find("appid=3") != std::string::npos);
+    CHECK(s.requests[3].starts_with("GET /applist?") && s.requests[3].find("&locnames=1") != std::string::npos);  // §LOCNAMES：抓清單時帶參數
     s.acceptor.close();
     CHECK(!c.server_info());  // 連不上
     CHECK(c.set_bitrate(5000, 0).status == 0);

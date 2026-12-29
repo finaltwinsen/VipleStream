@@ -95,6 +95,8 @@ namespace vr::list_fresh {
     std::map<std::string, std::string> vr_manifest;  ///< appid → "VR"／"openxr"（steamapps.vrmanifest）
     std::set<std::string> installed;  ///< 掃到的 Steam 遊戲
     std::set<std::string> store_vr_only;  ///< 不在 vrmanifest、商店分類是 VR Only 的遊戲
+    /// §LOCNAMES：有沒有讀到各語言名稱。開機還沒人登入時讀不到，之後讀到了要重建一次；名稱內容變了不算
+    bool has_loc_names = false;
 
     bool operator==(const inputs_t &) const = default;
   };

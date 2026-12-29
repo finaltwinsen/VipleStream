@@ -9,11 +9,14 @@
   #include "steam_scanner.h"
   #include "vdf_parser.h"
   #include "src/utf_utils.h"
+  #include "src/platform/windows/vr_win_user.h"  // §LOCNAMES：讀 appinfo.vdf 沿用 vr_win_runtime 的安全讀法
+  #include "src/vr/steam_appinfo.h"              // §LOCNAMES：appinfo.vdf 多語言名稱解析（平台中立純函式）
   #include "src/vr/vr_list_fresh.h"
 
   #include <algorithm>
   #include <atomic>
   #include <chrono>
+  #include <map>
   #include <cstring>
   #include <cwctype>
   #include <initializer_list>
@@ -454,6 +457,216 @@ namespace viple::steam {
     return walk_hkey_users_for_active_user();
   }
 
+
+  // ── §LOCNAMES：appinfo.vdf 的簽名快取（檔案大小＋mtime），解析失敗或讀檔中途被 Steam 改寫時保留上次結果 ──
+  namespace {
+
+    struct loc_file_sig_t {
+      std::string path;
+      uint64_t size = 0;
+      int64_t mtime_ticks = 0;
+      bool operator==(const loc_file_sig_t &o) const = default;
+    };
+
+    struct loc_cache_t {
+      bool initialized = false;
+      std::vector<loc_file_sig_t> files;   ///< 上次成功解析時讀過的檔案簽名
+      std::vector<uint32_t> requested;     ///< 上次成功解析時要求的 appid（排序後去重）
+      std::map<uint32_t, std::vector<locnames_policy::alias_t>> by_appid;  ///< 上次成功解析的結果（鍵＝檔案裡找到的 appid）
+    };
+
+    std::mutex g_loc_mtx;
+    loc_cache_t g_loc_cache;
+    std::optional<std::pair<size_t, size_t>> g_loc_last_logged;  ///< (有名稱的遊戲數, 遊戲總數)：只有數量變才印 log
+
+    std::optional<loc_file_sig_t> loc_file_sig(const fs::path &p) {
+      std::error_code ec;
+      if (!fs::is_regular_file(p, ec)) {
+        return std::nullopt;
+      }
+      const uint64_t size = fs::file_size(p, ec);
+      if (ec) {
+        return std::nullopt;
+      }
+      const auto t = fs::last_write_time(p, ec);
+      if (ec) {
+        return std::nullopt;
+      }
+      return loc_file_sig_t {path_to_utf8(p), size, static_cast<int64_t>(t.time_since_epoch().count())};
+    }
+
+    /// §LOCNAMES 候選檔案：舊版單檔 appinfo.vdf 優先，沒有才看分片目錄 appinfo/appinfo_XX.vdf。
+    /// io_ok 為 false 表示分片目錄讀不到（保留上次結果，不當成「沒有別名」）
+    std::vector<fs::path> loc_candidate_files(const fs::path &steam, bool &io_ok) {
+      io_ok = true;
+      const fs::path appcache = steam / L"appcache";
+      const fs::path single = appcache / L"appinfo.vdf";
+      std::error_code ec;
+      if (fs::is_regular_file(single, ec)) {
+        return {single};
+      }
+      const fs::path dir = appcache / L"appinfo";
+      std::vector<fs::path> out;
+      for (fs::directory_iterator it {dir, ec}, end; !ec && it != end; it.increment(ec)) {
+        std::error_code ec2;
+        if (!it->is_regular_file(ec2)) {
+          continue;
+        }
+        const std::string fname = path_to_utf8(it->path().filename());
+        if (fname.size() != 14 || fname.compare(0, 8, "appinfo_") != 0 || fname.compare(10, 4, ".vdf") != 0) {
+          continue;
+        }
+        const auto hex_ok = [](char c) {
+          return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+        };
+        if (hex_ok(fname[8]) && hex_ok(fname[9])) {
+          out.push_back(it->path());
+        }
+      }
+      if (ec && fs::is_directory(dir, ec)) {
+        io_ok = false;
+      }
+      std::sort(out.begin(), out.end());
+      return out;
+    }
+
+    std::vector<loc_file_sig_t> loc_signatures(const std::vector<fs::path> &files) {
+      std::vector<loc_file_sig_t> out;
+      out.reserve(files.size());
+      for (const auto &f : files) {
+        if (const auto s = loc_file_sig(f)) {
+          out.push_back(*s);
+        }
+      }
+      return out;
+    }
+
+    std::optional<uint32_t> loc_app_id(const std::string &app_id) {
+      if (!is_decimal_id(app_id) || app_id.size() > 10) {
+        return std::nullopt;
+      }
+      const uint64_t v = std::stoull(app_id);
+      return v > 0 && v <= 0xFFFFFFFFull ? std::optional<uint32_t> {static_cast<uint32_t>(v)} : std::nullopt;
+    }
+
+    void loc_apply(const std::map<uint32_t, std::vector<locnames_policy::alias_t>> &by_appid, std::vector<App> &apps) {
+      for (auto &a : apps) {
+        a.loc_names.clear();
+        if (const auto id = loc_app_id(a.app_id)) {
+          if (const auto it = by_appid.find(*id); it != by_appid.end()) {
+            a.loc_names = it->second;
+          }
+        }
+      }
+    }
+
+    /// §LOCNAMES 的一行摘要：數量有變才印（不印任何遊戲名稱）；整理後至少剩一個別名才算「有名稱」
+    void loc_log_if_changed(const std::vector<App> &apps, int64_t parse_ms) {
+      size_t with_names = 0;
+      for (const auto &a : apps) {
+        if (!locnames_policy::sanitize_aliases(a.name, a.loc_names).empty()) {
+          ++with_names;
+        }
+      }
+      const std::pair<size_t, size_t> counts {with_names, apps.size()};
+      if (!g_loc_last_logged || *g_loc_last_logged != counts) {
+        BOOST_LOG_TRIVIAL(info) << "[VIPLE-LOCNAMES] " << with_names << " of " << apps.size()
+                                << " Steam games have localized names (parse " << parse_ms << " ms)";
+        g_loc_last_logged = counts;
+      }
+    }
+
+    /**
+     * §LOCNAMES：掃完 appmanifest 後，把 appinfo.vdf 的各語言名稱附加到每一款上。
+     * 簽名（候選檔案的路徑＋大小＋mtime，加上這次要求的 appid 集合）跟上次成功解析相同就不重讀；
+     * 讀檔前後簽名不同（Steam 正在寫）、讀不到或解析失敗就整輪作廢、套用上次成功結果。
+     * 讀檔沿用 vr_win_runtime.cpp 讀同一份檔案的路徑：win_user::read_console_user_file
+     * （模擬主控台使用者、拒絕 reparse point、最終路徑比對），且只接受本機磁碟路徑。
+     * 本函式只在掃描路徑被呼叫（不在 /applist 的執行緒上讀檔），全程持 g_loc_mtx 序列化。
+     */
+    void loc_attach_localized_names(const fs::path &steam, std::vector<App> &apps) {
+      std::lock_guard lk {g_loc_mtx};
+      if (!is_local_drive_path(steam / L"appcache")) {
+        loc_apply(g_loc_cache.by_appid, apps);  // 非本機路徑不讀（保留上次結果）
+        loc_log_if_changed(apps, 0);
+        return;
+      }
+      std::vector<uint32_t> requested;
+      for (const auto &a : apps) {
+        if (const auto id = loc_app_id(a.app_id)) {
+          requested.push_back(*id);
+        }
+      }
+      std::sort(requested.begin(), requested.end());
+      requested.erase(std::unique(requested.begin(), requested.end()), requested.end());
+
+      bool io_ok = true;
+      const std::vector<fs::path> files = loc_candidate_files(steam, io_ok);
+      const std::vector<loc_file_sig_t> sigs = loc_signatures(files);
+      if (io_ok && g_loc_cache.initialized && g_loc_cache.files == sigs && g_loc_cache.requested == requested) {
+        loc_apply(g_loc_cache.by_appid, apps);
+        loc_log_if_changed(apps, 0);
+        return;
+      }
+
+      std::map<uint32_t, std::vector<locnames_policy::alias_t>> fresh;
+      bool ok = io_ok;
+      const auto parse_start = std::chrono::steady_clock::now();
+      for (const auto &f : files) {
+        if (!ok) {
+          break;
+        }
+        std::vector<uint32_t> remain;
+        for (const uint32_t id : requested) {
+          if (fresh.count(id) == 0) {
+            remain.push_back(id);
+          }
+        }
+        if (remain.empty()) {
+          break;
+        }
+        const auto before = loc_file_sig(f);
+        std::string bytes;
+        if (!before || ::vr::platform::win_user::read_console_user_file(f, ::vr::steam_appinfo::kMaxAppinfoBytes, bytes) != ::vr::platform::win_user::read_e::ok) {
+          ok = false;  // 消失了或讀不到：整輪作廢
+          break;
+        }
+        const auto after = loc_file_sig(f);
+        if (!after || !(*after == *before)) {
+          ok = false;  // 讀檔中途被改寫：整輪作廢，下次掃描再試
+          break;
+        }
+        auto parsed = ::vr::steam_appinfo::parse_localized_names(bytes, remain);
+        if (!parsed.ok) {
+          ok = false;
+          break;
+        }
+        for (auto &[appid, names] : parsed.names) {
+          fresh.emplace(appid, std::move(names));
+        }
+      }
+      const auto parse_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - parse_start).count();
+      if (ok) {
+        // 檔案可能在解析期間新增（例如分片寫到一半）：簽名對不上就不要把這一輪記成最新
+        bool io_ok2 = true;
+        const auto now_sigs = loc_signatures(loc_candidate_files(steam, io_ok2));
+        ok = io_ok2 && now_sigs == sigs;
+      }
+      if (!ok) {
+        loc_apply(g_loc_cache.by_appid, apps);  // 保留上次結果（還沒成功過就是空）
+        loc_log_if_changed(apps, parse_ms);
+        return;
+      }
+      g_loc_cache.initialized = true;
+      g_loc_cache.files = sigs;
+      g_loc_cache.requested = requested;
+      g_loc_cache.by_appid = fresh;
+      loc_apply(g_loc_cache.by_appid, apps);
+      loc_log_if_changed(apps, parse_ms);
+    }
+
+  }  // namespace
+
   // ── Main scan ───────────────────────────────────────────────────────────
 
   std::optional<Result> scan() {
@@ -726,6 +939,8 @@ namespace viple::steam {
     std::sort(r.apps.begin(), r.apps.end(), [](const App &a, const App &b) {
       return a.name < b.name;
     });
+
+    loc_attach_localized_names(steam, r.apps);  // §LOCNAMES：簽名快取，失敗保留上次結果（見 loc_attach_localized_names）
 
     BOOST_LOG_TRIVIAL(info) << "[steam-scan] " << r.apps.size()
                             << " installed apps, " << r.profiles.size() << " profiles, "

@@ -7,8 +7,11 @@
 
 // standard includes
 #include <cstdint>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 // local imports
@@ -88,6 +91,7 @@ namespace {
   struct synth_app_t {
     uint32_t appid = 0;
     std::vector<synth_launch_t> launches;
+    std::vector<std::pair<std::string, std::string>> localized;  ///< §LOCNAMES：name_localized 的 (lang, 名稱)
   };
 
   std::string build_appinfo_vdf(bool is_v29, const std::vector<synth_app_t> &apps) {
@@ -100,7 +104,12 @@ namespace {
       w.write_int("appid", static_cast<int32_t>(app.appid));
       w.begin_map("common");
       w.write_str("name", "Synthetic App");
-      w.end_map();
+      w.begin_map("name_localized");
+      for (const auto &[lang, name] : app.localized) {
+        w.write_str(lang, name);
+      }
+      w.end_map();  // name_localized
+      w.end_map();  // common
       w.begin_map("config");
       w.begin_map("launch");
       for (const auto &l : app.launches) {
@@ -169,6 +178,14 @@ namespace {
       vdf_writer_t w {true, std::move(shared.strings), std::move(shared.str_idx), {}};
       w.begin_map("appinfo");
       w.write_int("appid", static_cast<int32_t>(app.appid));
+      w.begin_map("common");
+      w.write_str("name", "Synthetic App");
+      w.begin_map("name_localized");
+      for (const auto &[lang, name] : app.localized) {
+        w.write_str(lang, name);
+      }
+      w.end_map();  // name_localized
+      w.end_map();  // common
       w.begin_map("config");
       w.begin_map("launch");
       for (const auto &l : app.launches) {
@@ -218,6 +235,20 @@ namespace {
     append_u32(out, static_cast<uint32_t>(data.size()));
     append_u64(out, 0x1122334455667788ull);
     return out + index + strtab + data;
+  }
+
+  /// §LOCNAMES：解析結果裡某個 appid 的某個 lang 名稱（找不到回 nullopt）
+  std::optional<std::string> localized_name(const sa::localized_result_t &r, uint32_t appid, std::string_view lang) {
+    const auto it = r.names.find(appid);
+    if (it == r.names.end()) {
+      return std::nullopt;
+    }
+    for (const auto &n : it->second) {
+      if (n.lang == lang) {
+        return n.name;
+      }
+    }
+    return std::nullopt;
   }
 
 }  // namespace
@@ -449,5 +480,125 @@ TEST(SteamAppinfo, MalformedAndTruncatedInputsNeverCrash) {
     b.append(vdf);
     append_u32(b, 0);
     EXPECT_FALSE(sa::parse_app_launches(b, 546560).ok);
+  }
+}
+
+TEST(SteamAppinfo, LocalizedNamesV28AndV29Multi) {  // §LOCNAMES：一次多個 appid、重複與 0 忽略、沒找到不在結果裡
+  const std::vector<synth_app_t> apps = {
+    {111, {{"0", "a.exe", "", "windows", "", false}}, {{"tchinese", "繁體名"}, {"schinese", "简体名"}, {"english", "English Name"}}},
+    {222, {{"0", "b.exe", "", "windows", "", false}}, {}},
+    {333, {{"0", "c.exe", "", "windows", "", false}}, {{"japanese", "日本語名"}}},
+  };
+  for (const bool v29 : {false, true}) {
+    const std::string bin = build_appinfo_vdf(v29, apps);
+    const auto r = sa::parse_localized_names(bin, {333, 111, 999999, 111, 0});
+    ASSERT_TRUE(r.ok) << (v29 ? "v29" : "v28");
+    EXPECT_EQ(r.names.size(), 2u);  // 222 沒要求、999999 不在檔案裡
+    EXPECT_EQ(localized_name(r, 111, "tchinese"), std::optional<std::string>("繁體名"));
+    EXPECT_EQ(localized_name(r, 111, "schinese"), std::optional<std::string>("简体名"));
+    EXPECT_EQ(localized_name(r, 111, "english"), std::optional<std::string>("English Name"));
+    EXPECT_EQ(localized_name(r, 333, "japanese"), std::optional<std::string>("日本語名"));
+    EXPECT_EQ(r.names.at(111).size(), 3u);
+
+    // 只要求沒有 name_localized 的那款：ok、鍵在、清單空
+    const auto r2 = sa::parse_localized_names(bin, {222});
+    EXPECT_TRUE(r2.ok);
+    ASSERT_EQ(r2.names.size(), 1u);
+    EXPECT_TRUE(r2.names.at(222).empty());
+
+    // 空要求與只有 0：格式正常就 ok、結果空
+    EXPECT_TRUE(sa::parse_localized_names(bin, {}).ok);
+    EXPECT_TRUE(sa::parse_localized_names(bin, {0}).names.empty());
+
+    // launch 的解析不受新欄位影響（同一個 appid 兩個 API 都給）
+    const auto launches = sa::parse_app_launches(bin, 333);
+    ASSERT_TRUE(launches.found);
+    EXPECT_EQ(launches.launches.at(0).executable, "c.exe");
+  }
+}
+
+TEST(SteamAppinfo, LocalizedNamesV30ShardMulti) {  // §LOCNAMES：v30 分片一次多個 appid
+  const std::vector<synth_app_t> apps = {
+    {111, {{"0", "a.exe", "", "windows", "", false}}, {{"tchinese", "繁體名"}}},
+    {222, {{"0", "b.exe", "", "windows", "", false}}, {{"koreana", "한국어 이름"}, {"english", "English Name"}}},
+  };
+  const std::string bin = build_v30_shard(0x3f, apps);
+  const auto r = sa::parse_localized_names(bin, {222, 111, 333});
+  ASSERT_TRUE(r.ok);
+  EXPECT_EQ(r.names.size(), 2u);
+  EXPECT_EQ(localized_name(r, 111, "tchinese"), std::optional<std::string>("繁體名"));
+  EXPECT_EQ(localized_name(r, 222, "koreana"), std::optional<std::string>("한국어 이름"));
+  EXPECT_EQ(localized_name(r, 222, "english"), std::optional<std::string>("English Name"));
+
+  // 這一片沒有任何被要求的 appid：ok、結果空
+  const auto none = sa::parse_localized_names(bin, {333});
+  EXPECT_TRUE(none.ok);
+  EXPECT_TRUE(none.names.empty());
+
+  // 壞資料：截斷、第二筆的資料偏移越界、要求數超過上限
+  EXPECT_FALSE(sa::parse_localized_names(bin.substr(0, bin.size() - 1), {111}).ok);
+  {
+    std::string bad = bin;
+    bad[44 + 80 + 7] = '\x10';  // 第二筆（222）的偏移高位元組改大，超出資料段
+    EXPECT_FALSE(sa::parse_localized_names(bad, {222}).ok);
+  }
+  EXPECT_FALSE(sa::parse_localized_names(bin, std::vector<uint32_t>(sa::kMaxLocalizedAppIds + 1, 111)).ok);
+}
+
+TEST(SteamAppinfo, LocalizedNamesMalformedInputsFail) {  // §LOCNAMES：截斷、超量、超深都回失敗，不給一半的結果
+  const std::vector<synth_app_t> apps = {
+    {111, {{"0", "a.exe", "", "windows", "", false}}, {{"tchinese", "繁體名"}, {"english", "English Name"}}},
+  };
+  const std::string good29 = build_appinfo_vdf(true, apps);
+  // 每一個截斷點：成功的話 111 必須完整（兩個別名都在），不完整就是回了半截結果
+  for (size_t cut = 0; cut < good29.size(); ++cut) {
+    const auto r = sa::parse_localized_names(std::string_view(good29.data(), cut), {111});
+    if (r.ok && r.names.count(111) != 0) {
+      EXPECT_EQ(r.names.at(111).size(), 2u) << "cut=" << cut;
+    }
+  }
+  // 截在項目中間必定失敗
+  EXPECT_FALSE(sa::parse_localized_names(good29.substr(0, 20), {111}).ok);
+  // 錯誤 magic
+  {
+    auto b = good29;
+    b[0] = 'X';
+    EXPECT_FALSE(sa::parse_localized_names(b, {111}).ok);
+  }
+  // 項目 size 亂寫成超大
+  {
+    const std::string good28 = build_appinfo_vdf(false, apps);
+    auto b = good28;
+    b[12] = '\xFF';
+    b[13] = '\xFF';
+    b[14] = '\xFF';
+    b[15] = '\x7F';
+    EXPECT_FALSE(sa::parse_localized_names(b, {111}).ok);
+  }
+  // name_localized 條目超過上限（合成 257 個語言）
+  {
+    std::vector<std::pair<std::string, std::string>> many;
+    for (size_t i = 0; i <= sa::kMaxLocalizedPerApp; ++i) {
+      many.emplace_back("lang" + std::to_string(i), "n" + std::to_string(i));
+    }
+    const std::string bin = build_appinfo_vdf(false, {{111, {{"0", "a.exe", "", "windows", "", false}}, many}});
+    EXPECT_FALSE(sa::parse_localized_names(bin, {111}).ok);
+    // localized 超量不該連帶弄壞 launch 解析（兩條路的上限互不影響）
+    const auto launches = sa::parse_app_launches(bin, 111);
+    ASSERT_TRUE(launches.ok && launches.found);
+    EXPECT_EQ(launches.launches.at(0).executable, "a.exe");
+  }
+  // 超深巢狀
+  {
+    std::string vdf(64, '\x00');
+    std::string b;
+    append_u32(b, sa::kMagicV28);
+    append_u32(b, 1);
+    append_u32(b, 111);
+    append_u32(b, static_cast<uint32_t>(60 + vdf.size()));
+    b.append(60, '\0');
+    b.append(vdf);
+    append_u32(b, 0);
+    EXPECT_FALSE(sa::parse_localized_names(b, {111}).ok);
   }
 }

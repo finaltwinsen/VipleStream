@@ -92,6 +92,7 @@
 #include "quic_cert_pin.h"  // §REVIEW-1213 H4
 #include "relay_auth.h"  // §RELAY-AUTH
 #include "relay.h"
+#include "locnames_policy.h"  // §LOCNAMES：/applist 別名的整理規則（純函式）
 #include "relay_peer_bind.h"
 #include "vr/vr_av1_policy.h"
 #include "vr/vr_codec_offer.h"  // §VR-DUAL-OFFER
@@ -2158,11 +2159,20 @@ namespace nvhttp {
 
     // VipleStream 2.0 §VR M1b V5（S1-16、§D.12）：只在 vr_pcvr=enabled 時有 VR app（disabled／stub 時 ctx_t
     // 的 vr_* 欄位恆為空，輸出與 M1b 之前逐字相同）。標準清單不含 vr_class；`?vr=1` 且 pcvr 可用時加上。
+    auto args = request->parse_query_string();
     bool want_vr = false;
     if (config::vr.pcvr == config::vr_t::pcvr_e::enabled) {
-      auto args = request->parse_query_string();
       auto it = args.find("vr"s);
       want_vr = it != std::end(args) && it->second == "1" && ::vr::platform::pcvr_available();
+    }
+
+    // §LOCNAMES：client 帶 locnames=1（可與 vr=1 併存）才在每款 <App> 裡多輸出 <AliasName lang="…">。
+    // 沒帶這個參數時不要輸出任何新元素，舊 client（與原版 Moonlight）看到的回應要跟以前逐位元組相同。
+    // 別名只讀 ctx_t 裡掃描時存好的資料，這支 handler 不讀檔。
+    bool want_locnames = false;
+    {
+      auto it = args.find("locnames"s);
+      want_locnames = it != std::end(args) && it->second == "1";
     }
 
     // §VR-UNIFY：這一行在清單送出時記一次。客戶端大約每 30 秒抓一次，所以這行也大約 30 秒一次。
@@ -2267,6 +2277,17 @@ namespace nvhttp {
         } else if (kind == vr::kind::result_e::optional) {
           app.put("VrKind"s, "optional"s);
           ++unify_vr_optional;
+        }
+      }
+
+      // §LOCNAMES：整理規則（lang 白名單、合法 UTF-8、去控制字元、去重、最多 32 個、照 lang 排序）在 locnames_policy。
+      // 名稱裡的 XML 特殊字元由 ptree 寫出時跳脫；lang 已驗證只含 [a-z0-9_]，直接放屬性。
+      if (want_locnames && !proc.loc_names.empty()) {
+        for (const auto &alias : locnames_policy::sanitize_aliases(proc.name, proc.loc_names)) {
+          pt::ptree node;
+          node.put("<xmlattr>.lang", alias.lang);
+          node.put_value(alias.name);
+          app.push_back(std::make_pair("AliasName", std::move(node)));
         }
       }
 
