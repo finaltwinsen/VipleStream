@@ -2584,7 +2584,7 @@ static bool sendMessageEnet(short ptype, short paylen, const void* payload, uint
     // 但副本若排在迴圈之後：ENet 那條路斷掉時輸入執行緒會先在這裡等滿
     // 每一則，QUIC 副本晚到，等於沒有複製的意義。所以先放掉 enetMutex
     // 把同一份密文在每條可用路徑各排一份（只取 picoquicMutex，不做 I/O、
-    // 不睡覺），再用原本的鎖取回來；鎖序不倒（netMutex 先放、picoquicMutex
+    // 不睡覺），再用原本的鎖取回來；鎖序不倒（enetMutex 先放、picoquicMutex
     // 後拿，跟迴圈內放鎖睡眠是同一把鎖的放法）。
     // 順序不會亂：seq 在加密時已由 enetMutex 配發、ENet 佇列順序在
     // enet_peer_send 時已固定；放鎖期間另一條執行緒最多先配到下一個 seq
