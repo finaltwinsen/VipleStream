@@ -43,19 +43,18 @@
 
 - **Linux 擷取** — 桌面入口（portal）擷取時改解析度 10 次都恢復（會動到使用者的螢幕，要在別的機器做）。
 
-### 預設關的開關（12-30 清點 18 項，剩 13 項）
+### 預設關的開關（12-30 清點 18 項，剩 9 項）
 
 功能寫好了但預設關著、一般使用者碰不到的。每項覆測後只有兩種結果：改成預設開（或放進設定頁），或整段刪掉。
 量法：同一款遊戲、頭部固定、開關各三場。故障注入、記錄、傾印用的開關不算在內。
 
-**要覆測（7 項）**
+**要覆測（6 項）**
 
 | 開關 | 做什麼 | 改成預設開的條件 |
 |---|---|---|
 | `vr_multilink_repair_rtt` | 補包等待照往返時間算（遠端已預設開，這個是區網也用） | 10-10 量過救不回的張數少約 85%；差低碼率、自動碼率兩組，重複顯示不可變多 |
 | `mpquic_enabled` | 主機的多路徑傳輸 | 12-30 已改成預設開（用戶端仍要自己勾）、網頁補了開關；差：部署後確認新裝與舊設定檔都生效、沒勾的用戶端不受影響 |
 | `vr_direct_kick` | Windows 主機 90 Hz 以下多延遲一格時自動推回來 | 半速 60 Hz 三場：延遲少一格、沒有誤觸發、不多掉張 |
-| `vr_latch_mode = v3` | 相位鎖定的新算法 | 用 `vr_latch_ab` 跟 v2 同場比：重複顯示較少、開場對齊不變慢 |
 | `VIPLE_MIRROR_ASYM_VRS` | 弱卡那隻眼周邊畫粗 | 進行中（異色瞳第 3 期）；跟著視線走之後戴頭盔看 |
 | `VIPLE_MIRROR_ASYM_MSAA` | 弱卡那隻眼降抗鋸齒 | 同上 |
 | `VIPLE_MIRROR_SWAP_EYES` | 左右眼對調，強卡畫右眼 | 同上；另外 Linux 主機編過了、還沒實測 |
@@ -63,11 +62,8 @@
 **先不動（3 項）**：`videoDc`（相容頁影像走 UDP，商用觸控螢幕那條線暫停中）；熱點自動換 5 GHz
 （`VIPLE_HOTSPOT_5G_SWITCH`，量過沒有比較好，要先做到影像只走一條）；`vr10bit`（頭盔的硬體解碼只輸出 8-bit，不生效）。
 
-**已刪除（12-30）**：頭盔端的 `vrlatchrelatch`、`vrlatchwaitms`、`vrlatchflightms`、`vrtrackrelock` 與主機的 `abr_cut_idr`。
-
-**建議刪掉（3 項，刪之前確認沒有別的程式或腳本在用）**：`VIPLE_MIRROR_CSEYE`（已有預設開的 `CS_SPLIT`，先確認兩者涵蓋的情況相同）；
-`vr_dual_eye`（正式的雙顯卡設定出來之前用的）；桌面 client 自己做的 Vulkan 解碼（`VIPLE_VKFRUC_NATIVE_DECODE` 與另外兩個，
-4 月做到一半，正式路徑走 FFmpeg）。
+**已刪除（12-30）**：頭盔端的 `vrlatchrelatch`、`vrlatchwaitms`、`vrlatchflightms`、`vrtrackrelock` 與主機的 `abr_cut_idr`；`VIPLE_MIRROR_CSEYE`、
+`vr_dual_eye`、桌面 client 自己做的 Vulkan 解碼；相位鎖定的 v3 與 legacy（真頭盔同場交替比較跟 v2 打平，正在刪）。
 
 ### Android（實機）
 
