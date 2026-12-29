@@ -64,7 +64,7 @@ pushd $BUILD_FOLDER
 # fresh build dir:
 #   1. Top-level qmake6 has already produced $BUILD_FOLDER/Makefile (above).
 #   2. `make qmake_all` recurses qmake into each SUBDIR (app, AntiHooking,
-#      moonlight-common-c, qmdnsengine, h264bitstream, 3rdparty/nvvideoparser)
+#      moonlight-common-c, qmdnsengine, h264bitstream)
 #      so that $BUILD_FOLDER/app/Makefile.Release exists.  Skipping this
 #      step on a clean build dir → "make: app/Makefile.Release: No such
 #      file or directory" (v1.4.0 release run hit this).

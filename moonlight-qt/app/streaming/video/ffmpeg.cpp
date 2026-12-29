@@ -4124,7 +4124,7 @@ bool FFmpegVideoDecoder::initializeInternal(PDECODER_PARAMETERS params)
     // vulkan hwaccel 經 2026-05-03 雙端 ffmpeg CLI smoke test 確認在這台
     // NV driver 上對三種 codec 都能 init + decode（與 §J.3.e.2.i.8 Phase
     // 3d.6 raw integration grey 不同；ffmpeg 包裝多走 parser/DPB 程式碼
-    // 路徑，避開了我們自製 nvvideoparser 的 9 個 bug）.  失敗會 fall
+    // 路徑，避開了我們自製解析器的 9 個 bug）.  失敗會 fall
     // through 標準 cascade（D3D11VA/DXVA2）保底.
     auto* vkPrefs2 = StreamingPreferences::get(nullptr);
     bool prefsForceD3D11_2 = (vkPrefs2 && vkPrefs2->rendererSelection == StreamingPreferences::RS_D3D11) || srvAssistWantsD3D11();
