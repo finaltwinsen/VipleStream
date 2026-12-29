@@ -712,6 +712,13 @@ namespace nvhttp {
     // 舊 client 不帶這個參數：host 不放元素也不開收端 filter（舊 host 沒有去重，多送一份會執行兩次）
     launch_session->quic_dup_input = launch_session->quic_dup &&
                                      get_arg(args, "quicDupInput", "0") == "1";
+    // §Q-PUNCH：client 帶 quicPunch=1 代表它看得懂 <VipleStreamQuicPunch>、且知道主連線
+    // datagram 的打洞交換格式。不要求同時協商 quicDup（備援模式的第二條路也要能打洞）；
+    // 舊 client 不帶這個參數，host 不放元素也不回應打洞要求，行為不變。
+    launch_session->quic_punch = config::stream.mpquic_enabled &&
+                                 get_arg(args, "quicPunch", "0") == "1" &&
+                                 get_arg(args, "vr", "0") != "1" &&
+                                 !launch_session->flat_ml;
     // §FLAT-FRUC-SRV（2026-12-01）：client 要求 server 協力補幀（支援 H.264=0 / HEVC=1 / AV1=2）。舊 client 不會送；VR 場次不理
     const bool flat_fruc_asked = get_arg(args, "flatFrucSrv", "0") == "1";
     const auto flat_fruc_codec = get_arg(args, "flatFrucSrvCodec", "");
@@ -3643,6 +3650,7 @@ namespace nvhttp {
       launch_session->flat_ml = false;
       launch_session->quic_dup = false;  // §Q-DUP：VR 場次不做 MPQUIC 複製（和 flat_ml 同一處清）
       launch_session->quic_dup_input = false;  // §Q-DUP-INPUT：同上，VR 場次不複製輸入
+      launch_session->quic_punch = false;  // §Q-PUNCH：同上，VR 場次不打洞
       if (launch_session->flat_fruc_srv) {
         launch_session->flat_fruc_srv = false;
         launch_session->flat_fruc_srv_reason = "vr";
@@ -3655,6 +3663,9 @@ namespace nvhttp {
       if (launch_session->quic_dup_input) {
         tree.put("root.VipleStreamQuicDupInput", "1");  // §Q-DUP-INPUT：另加元素（值不裝進 QuicDup，舊 client 只認精確的 "1"，改成 2 會連影音 dup 一起失去）
       }
+    }
+    if (launch_session->quic_punch) {
+      tree.put("root.VipleStreamQuicPunch", "1");  // §Q-PUNCH：client 看到這個元素才經主連線要求打洞；沒有就只試固定位址
     }
     withdraw_flat_fruc_srv_if_unusable(*launch_session);
     if (launch_session->flat_fruc_srv) {
@@ -4026,6 +4037,7 @@ namespace nvhttp {
       launch_session->flat_ml = false;
       launch_session->quic_dup = false;  // §Q-DUP：VR 場次不做 MPQUIC 複製（和 flat_ml 同一處清）
       launch_session->quic_dup_input = false;  // §Q-DUP-INPUT：同上，VR 場次不複製輸入
+      launch_session->quic_punch = false;  // §Q-PUNCH：同上，VR 場次不打洞
       if (launch_session->flat_fruc_srv) {
         launch_session->flat_fruc_srv = false;
         launch_session->flat_fruc_srv_reason = "vr";
@@ -4038,6 +4050,9 @@ namespace nvhttp {
       if (launch_session->quic_dup_input) {
         tree.put("root.VipleStreamQuicDupInput", "1");  // §Q-DUP-INPUT：另加元素（值不裝進 QuicDup，舊 client 只認精確的 "1"，改成 2 會連影音 dup 一起失去）
       }
+    }
+    if (launch_session->quic_punch) {
+      tree.put("root.VipleStreamQuicPunch", "1");  // §Q-PUNCH：client 看到這個元素才經主連線要求打洞；沒有就只試固定位址
     }
     withdraw_flat_fruc_srv_if_unusable(*launch_session);
     if (launch_session->flat_fruc_srv) {

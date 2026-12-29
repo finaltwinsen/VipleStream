@@ -634,6 +634,8 @@ int LiStartConnection(PSERVER_INFORMATION serverInfo, PSTREAM_CONFIGURATION stre
             // §Q-DUP-INPUT：host 另回 <VipleStreamQuicDupInput>1 才會是 1（代表 host 已去重）；
             // 沒這個元素（舊 host）輸入照舊單路，行為不變
             quicSetDupInputMode(StreamConfig.quicDupInput);
+            // §Q-PUNCH：host 回 <VipleStreamQuicPunch>1 才會是 1；沒這個元素（舊 host）加開的路只試固定位址
+            quicSetPunchMode(StreamConfig.quicPunch);
             quicSetCellCapBytes(StreamConfig.quicMeteredCapBytes);  // §CELL-CAP
             QUIC_CONNECT_PARAMS qparams;
             memset(&qparams, 0, sizeof(qparams));
@@ -880,6 +882,7 @@ int LiStartConnection(PSERVER_INFORMATION serverInfo, PSTREAM_CONFIGURATION stre
                         // host 10.35.78.x）落得 PATH_ID_BLOCKED。
                         int onlink = quicOnLinkAltPeerIndex(&interfaces[i].addr,
                                                             interfaces[i].prefixLen);
+                        bool joinedHere = false;  // §Q-PUNCH：這張網卡有沒有建成任何一條路
                         if (onlink != -1) {
                             SOCKADDR_LEN olLen = 0;
                             const struct sockaddr_storage* ol =
@@ -896,8 +899,17 @@ int LiStartConnection(PSERVER_INFORMATION serverInfo, PSTREAM_CONFIGURATION stre
                                     interfaces[i].index, interfaces[i].name,
                                     interfaces[i].prefixLen, onlink,
                                     rc3 >= 0 ? "added" : "failed");
-                            if (rc3 >= 0)
+                            if (rc3 >= 0) {
                                 added++;
+                                joinedHere = true;
+                            }
+                            if (!joinedHere) {
+                                // §Q-PUNCH：只記錄，真正的打洞在復原執行緒（開場不等待）
+                                quicNotePunchInterface(interfaces[i].index, interfaces[i].name,
+                                                       interfaces[i].type, &interfaces[i].addr,
+                                                       interfaces[i].addrLen, interfaces[i].netHandle,
+                                                       interfaces[i].metered);
+                            }
                             continue;
                         }
                         int rc = quicAddSubflowEx2(interfaces[i].index,
@@ -908,6 +920,7 @@ int LiStartConnection(PSERVER_INFORMATION serverInfo, PSTREAM_CONFIGURATION stre
                                                    interfaces[i].netHandle, interfaces[i].metered);  // §CELL-BIND
                         if (rc >= 0) {
                             added++;
+                            joinedHere = true;
                         }
                         // §MP-ADV: 嘗試所有 alt peer（不只一個）
                         for (int ap = 0; ap < altPeerCount; ap++) {
@@ -922,7 +935,15 @@ int LiStartConnection(PSERVER_INFORMATION serverInfo, PSTREAM_CONFIGURATION stre
                                 Limelog("[VIPLE-MPQUIC] Subflow on if %d joined via alt peer[%d]\n",
                                         interfaces[i].index, ap);
                                 added++;
+                                joinedHere = true;
                             }
+                        }
+                        if (!joinedHere) {
+                            // §Q-PUNCH：主位址與替代位址都沒建成，只記錄不等待（復原執行緒才打洞）
+                            quicNotePunchInterface(interfaces[i].index, interfaces[i].name,
+                                                   interfaces[i].type, &interfaces[i].addr,
+                                                   interfaces[i].addrLen, interfaces[i].netHandle,
+                                                   interfaces[i].metered);
                         }
                     }
                     quicSubflowSetupDone();

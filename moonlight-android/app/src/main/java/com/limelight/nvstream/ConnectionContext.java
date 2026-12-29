@@ -67,4 +67,6 @@ public class ConnectionContext {
     public boolean quicDup;
     // §Q-DUP-INPUT：host 另回 <VipleStreamQuicDupInput>1 的協商結果（輸入也逐路徑複製、host 去重）。
     public boolean quicDupInput;
+    // §Q-PUNCH：host 另回 <VipleStreamQuicPunch>1 的協商結果（加開路徑經主連線打洞）；不要求 quicDup。
+    public boolean quicPunch;
 }

@@ -478,6 +478,9 @@ public class MoonBridge {
     // §Q-DUP-INPUT：host 另同意輸入也逐路徑複製（回 <VipleStreamQuicDupInput>1）時為 true。
     public static native void setQuicDupInput(boolean quicDupInput);
 
+    // §Q-PUNCH：host 另同意加開路徑打洞（回 <VipleStreamQuicPunch>1）時為 true。
+    public static native void setQuicPunch(boolean quicPunch);
+
     // §CELL-CAP：計量路徑每場位元組上限（0＝不限）。要在 startConnection 之前呼叫（每一場都要設）。
     public static native void setQuicMeteredCapBytes(long capBytes);
 

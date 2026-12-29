@@ -1376,8 +1376,12 @@ public class NvHTTP {
         final boolean quicDupAsked = vrLaunch == null
                 && context.streamConfig.getMpQuicEnabled()
                 && context.streamConfig.getMpQuicScheduler() == 3;
+        // §Q-PUNCH：啟用 MPQUIC、非 VR 就提（不要求排程值 3；備援模式的第二條路也要能打洞）
+        final boolean quicPunchAsked = vrLaunch == null
+                && context.streamConfig.getMpQuicEnabled();
         context.quicDup = false;
         context.quicDupInput = false;  // §Q-DUP-INPUT：每次先清（比照 quicDup）
+        context.quicPunch = false;  // §Q-PUNCH：每次先清（比照 quicDupInput）
 
         String xmlStr = openHttpConnectionToString(httpClientLongConnectNoReadTimeout, getHttpsUrl(true), verb,
             "appid=" + appId +
@@ -1399,7 +1403,8 @@ public class NvHTTP {
                     ? "&" + com.limelight.relay.RelayTunnelPeers.PARAM_NAME + "=" + context.relayTcpPeerUuid
                     : "") +
             FlatFrucLaunch.query(flatFrucSrvAsked, flatFrucCodec, context.streamConfig.getFrucServerAssistRatio()) +
-            (quicDupAsked ? "&quicDup=1&quicDupInput=1" : ""));  // §Q-DUP-INPUT：帶了代表看得懂 <VipleStreamQuicDupInput>
+            (quicDupAsked ? "&quicDup=1&quicDupInput=1" : "")  // §Q-DUP-INPUT：帶了代表看得懂 <VipleStreamQuicDupInput>
+            + (quicPunchAsked ? "&quicPunch=1" : ""));  // §Q-PUNCH
         // §QUEST-VR：為什麼只在 VR 檢查——Sunshine 的錯誤是 HTTP 200，status_code 寫在 root。
         // 不檢查的話 VRLINK_ACTIVE 只會讓 launchApp 回 false，vrForce 重試不會發生。
         // 一般 session 不走這裡，成敗仍只看 gamesession／resume 是不是 0。
@@ -1428,10 +1433,15 @@ public class NvHTTP {
             String quicDupInputReply = getXmlString(xmlStr, "VipleStreamQuicDupInput", false);
             context.quicDupInput = context.quicDup && quicDupInputReply != null
                     && "1".equals(quicDupInputReply.trim());
+            // §Q-PUNCH：另一個元素才算（不要求 quicDup；舊 host 沒有＝只試固定位址）
+            String quicPunchReply = getXmlString(xmlStr, "VipleStreamQuicPunch", false);
+            context.quicPunch = quicPunchAsked && quicPunchReply != null && "1".equals(quicPunchReply.trim());
             LimeLog.info("[VIPLE-MPQUIC] §Q-DUP: " + (context.quicDup ? "on" : "off")
                     + " (asked=" + quicDupAsked + ", scheduler="
                     + context.streamConfig.getMpQuicScheduler()
                     + ", dupInput=" + context.quicDupInput + ")");
+            LimeLog.info("[VIPLE-MPQUIC] §Q-PUNCH: " + (context.quicPunch ? "on" : "off")
+                    + " (asked=" + quicPunchAsked + ")");
             // §QUEST-VR：沒要求 VR 就不讀這個元素，避免多一次解析改到一般 session 的失敗路徑。
             if (vrLaunch != null) {
                 context.vrSession = VrSessionInfo.parse(getXmlString(xmlStr, "VipleStreamVRSession", false));

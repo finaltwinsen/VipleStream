@@ -39,6 +39,7 @@
 #include "quic_session_proof.h"
 #include "quic_session_registry.h"
 #include "quic_dup_policy.h"  // §Q-DUP
+#include "quic_punch_policy.h"  // §Q-PUNCH
 #include "quic_video_backlog.h"  // §Q-STALE-RATE
 
 struct _reed_solomon;
@@ -108,6 +109,13 @@ namespace quic_server {
     }
     bool dupMode() const {
       return _dupMode.load(std::memory_order_acquire);
+    }
+
+    // §Q-PUNCH：這場協商了「加開路徑打洞」時設 true（由 stream.cpp 的場次設定帶進來，/resume 換設定時跟著更新或清掉）。
+    // 任何執行緒可呼叫，只寫 atomic；true 的那一刻印一次 on。
+    void setPunchMode(bool on);
+    bool punchMode() const {
+      return _punchMode.load(std::memory_order_acquire);
     }
 
     // §Q-REINJECT v1.5.172: 對所有 active path 同送同一個 datagram
@@ -254,7 +262,7 @@ namespace quic_server {
     void enqueuePendingLocked(PendingDgram &&item);
     std::atomic<uint64_t> _pendingDropped{0};
 
-    uint16_t _seqCounters[4] = {};
+    uint16_t _seqCounters[8] = {};  // §Q-PUNCH：flow 5 也要一格（上限留到 8，其他 flow 編號不可直接當索引）
 
     // Picoquic does not expose a public "get number of paths" API, so we
     // track active path ids ourselves via picoquic_callback_path_available
@@ -556,14 +564,15 @@ namespace quic_server {
     uint64_t _lastEmergencyPromoteTime = 0;
     uint64_t _lastEmergencyPromotedId = UINT64_MAX;
 
-    // §K.10 diag: per-flow 計數器 (index = flowType: 0=unused, 1=video, 2=audio, 3=control)
-    std::atomic<uint64_t> _dgramQueuedByFlow[4]{};
-    std::atomic<uint64_t> _dgramFailedByFlow[4]{};
-    std::atomic<uint64_t> _dgramRequeuedByFlow[4]{};  // §Q-DGRAM-RETRY：失敗後放回 pending 佇列
-    std::atomic<uint64_t> _dgramDroppedByFlow[4]{};   // §Q-DGRAM-RETRY：重排上限用完／不可重排的最終丟棄
-    std::atomic<uint64_t> _bytesByFlow[4]{};
+    // §K.10 diag: per-flow 計數器 (index = flowType: 0=unused, 1=video, 2=audio, 3=control；
+    // §Q-PUNCH 的 5 也放得下，陣列開到 8；logStats 只印 1..3 不變）
+    std::atomic<uint64_t> _dgramQueuedByFlow[8]{};
+    std::atomic<uint64_t> _dgramFailedByFlow[8]{};
+    std::atomic<uint64_t> _dgramRequeuedByFlow[8]{};  // §Q-DGRAM-RETRY：失敗後放回 pending 佇列
+    std::atomic<uint64_t> _dgramDroppedByFlow[8]{};   // §Q-DGRAM-RETRY：重排上限用完／不可重排的最終丟棄
+    std::atomic<uint64_t> _bytesByFlow[8]{};
     // 上次 stats snapshot（用於計算 delta 速率）
-    uint64_t _prevBytesByFlow[4] = {};
+    uint64_t _prevBytesByFlow[8] = {};
     std::chrono::steady_clock::time_point _prevStatsTime = std::chrono::steady_clock::now();
     // §LOGDROP-1127：§K.10 paths 行只印有變化的路徑；這裡記上一次每條 path 的摘要（0.0Mbps 的路徑
     // 只要狀態沒變就不再印）。索引＝stats[i].pathId 對應的位置。
@@ -572,6 +581,8 @@ namespace quic_server {
     // §Q-DUP：逐路徑複本的深度與累計（只有 IO 執行緒會碰，key 都是 unique_path_id，
     // picoquic 刪路徑壓縮陣列時 index 會漂移、id 不會）。counter 是整場累計，給 10 秒彙總行用。
     std::atomic<bool> _dupMode{false};
+    std::atomic<bool> _punchMode{false};  // §Q-PUNCH
+    quic_punch_policy::host_limiter_t _punchLimiter;  // §Q-PUNCH：限流狀態，只有 IO 執行緒會碰
     std::atomic<bool> _dupShedding{false};  // 塞車正由減量處理，自動碼率先不降
     std::atomic<int64_t> _dupQueueingUs{-1};  // 最通暢那條的排隊時間（給自動碼率），沒有合格路徑是 -1
     uint64_t _dupOpenedUs = 0;                 // 複製集第一次有路徑的時刻
@@ -726,6 +737,32 @@ namespace quic_server {
     // §Q-SESSION-TOKEN：關掉等太久還沒送證明的連線（IO 執行緒）
     void expirePendingProofs(uint64_t nowUs);
 
+    // §Q-PUNCH：打洞要求與背景工作，全部只在 IO 執行緒呼叫（callback 與 ioLoop 同一條執行緒，
+    // 不需要另外的鎖；等待與重送都在 ioLoop 的節拍裡做，不在 callback 裡睡）。
+    struct PunchJob {
+      bool active = false;
+      bool waitingExt = false;   // 等 host 對外位址（STUN）查到
+      bool rspSent = false;
+      bool ackLogged = false;
+      std::shared_ptr<QuicSession> session;
+      std::array<std::uint8_t, quic_punch_policy::kNonceLen> nonce{};
+      std::uint32_t clientIpv4Host = 0;
+      std::uint16_t clientPortHost = 0;
+      std::uint64_t startedUs = 0;
+      std::uint64_t nextProbeUs = 0;
+      int probesSent = 0;
+    };
+    void handlePunchReq(picoquic_cnx_t *cnx, const std::uint8_t *payload, size_t len);
+    bool sendPunchRsp(const PunchJob &job);
+    bool startPunchStunQuery(std::uint64_t nowUs, std::intptr_t sock);
+    void completePunchJobsWithExt(std::uint64_t nowUs);
+    void failWaitingPunchJobs(const char *reason, std::uint64_t nowUs);
+    void servicePunchJobs(std::uint64_t nowUs, std::intptr_t sock);
+    bool handlePunchStunPacket(const std::uint8_t *data, size_t len, std::uint64_t nowUs, std::intptr_t sock);
+    bool handlePunchProbePacket(const std::uint8_t *data, size_t len,
+                                const struct sockaddr_storage &peer, std::intptr_t sock);
+    [[nodiscard]] bool punchWorkPending() const;
+
     picoquic_quic_t *_quic = nullptr;
     std::thread _ioThread;
     std::atomic<bool> _running{false};
@@ -759,6 +796,25 @@ namespace quic_server {
       uint64_t readyUs;
     };
     std::unordered_map<picoquic_cnx_t *, PendingProof> _pendingProof;
+
+    // §Q-PUNCH（全部只在 IO 執行緒讀寫；_punchStun 在 start() 建立，位址由背景查 DNS 的執行緒填）：
+    // host 對外位址用 QUIC 監聽 socket 本身查（同一條 socket 才有同一個 NAT 映射），結果快取 20 秒。
+    PunchJob _punchJobs[8];
+    bool _punchExtValid = false;
+    std::uint32_t _punchExtIpHost = 0;
+    std::uint16_t _punchExtPortHost = 0;
+    std::uint64_t _punchExtAtUs = 0;
+    bool _punchStunPending = false;
+    std::array<std::uint8_t, 12> _punchStunTxn{};
+    std::uint64_t _punchStunSentUs = 0;
+    int _punchStunResends = 0;
+    struct PunchStunServer {
+      std::atomic<bool> stop{false};
+      std::atomic<bool> valid{false};  // true 之後 addr 不再改
+      struct sockaddr_in addr{};
+    };
+    std::shared_ptr<PunchStunServer> _punchStun;
+    std::intptr_t _listenSockForPunch = -1;  // ioLoop 綁好監聽 socket 後寫、結束前清；只有 IO 執行緒碰
 
     // §PERF-1113：喚醒用的 loopback UDP socket（自己連自己；IO 執行緒建立與關閉、把它放進 select 的讀取集合）。
     // -1＝沒有。_wakeMutex 包住 wake() 的 send 與 IO 執行緒的關閉，關掉之後不會有人還對舊的 handle 送
