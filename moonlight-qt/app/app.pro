@@ -647,12 +647,10 @@ libplacebo {
         SOURCES += \
             streaming/video/ffmpeg-renderers/plvk.cpp \
             streaming/video/ffmpeg-renderers/vkfruc.cpp \
-            streaming/video/ffmpeg-renderers/vkfruc-decode.cpp \
             streaming/video/ffmpeg-renderers/vkfruc-aftermath.cpp
         HEADERS += \
             streaming/video/ffmpeg-renderers/plvk.h \
             streaming/video/ffmpeg-renderers/vkfruc.h \
-            streaming/video/ffmpeg-renderers/vkfruc-decode.h \
             streaming/video/ffmpeg-renderers/vkfruc-aftermath.h \
             streaming/video/ffmpeg-renderers/vkfruc_shaders_spv.h
     }
@@ -929,22 +927,6 @@ else:unix: LIBS += -L$$OUT_PWD/../h264bitstream/ -lh264bitstream
 
 INCLUDEPATH += $$PWD/../h264bitstream/h264bitstream
 DEPENDPATH += $$PWD/../h264bitstream/h264bitstream
-
-# §J.3.e.2.i.8 — H.265 native VK_KHR_video_decode parser (Apache 2.0)
-win32:CONFIG(release, debug|release): LIBS += -L$$OUT_PWD/../3rdparty/nvvideoparser/release/ -lnvvideoparser
-else:win32:CONFIG(debug, debug|release): LIBS += -L$$OUT_PWD/../3rdparty/nvvideoparser/debug/ -lnvvideoparser
-else:android: LIBS += -L$$OUT_PWD/../3rdparty/nvvideoparser/ -lnvvideoparser_$$ANDROID_ABIS
-else:unix: LIBS += -L$$OUT_PWD/../3rdparty/nvvideoparser/ -lnvvideoparser
-
-# 4 條 INCLUDEPATH match nvvideoparser.pro 的設定 — 上游 #include 用
-# bare angle-bracket (e.g. <cpudetect.h>) 跟 quoted (e.g. "VulkanVideoParserIf.h")
-# 都需要對應 sub-dir 在 INCLUDEPATH.
-INCLUDEPATH += \
-    $$PWD/../3rdparty/nvvideoparser/include \
-    $$PWD/../3rdparty/nvvideoparser/include/NvVideoParser \
-    $$PWD/../3rdparty/nvvideoparser/include/vkvideo_parser \
-    $$PWD/../3rdparty/nvvideoparser/include/VkCodecUtils
-DEPENDPATH += $$PWD/../3rdparty/nvvideoparser/include
 
 # PyroWave GPU wavelet codec (MIT)
 win32:CONFIG(release, debug|release): LIBS += -L$$OUT_PWD/../3rdparty/pyrowave/release/ -lpyrowave

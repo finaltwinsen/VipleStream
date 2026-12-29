@@ -181,7 +181,6 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
 | tray | v2026.323.31823 | 1 檔修改 | [patch](patches/sunshine-tray.patch)：use-after-free |
 | qmdnsengine | `b7a5a9f` | 8 檔修改 | [patch](patches/qt-qmdnsengine.patch)：計時器；解析器的位移與名稱長度界限；快取的過濾與筆數上限、查詢頻率上限；回移上游 `0bbe56e` |
 | h264bitstream | `34f3c58` | 1 檔修改（另 5 檔只差換行） | [patch](patches/qt-h264bitstream.patch)：越界寫入 |
-| NvVideoParser | vk_video_samples `71bcdee` | 目錄重排；23／32 檔相同、7 檔修改 | [patch](patches/qt-nvvideoparser.patch) |
 | picoquic（gitlink） | merge-base `55c3553` | fork 多 12 個 commit | [patch](patches/picoquic.patch) |
 | flatpak-builder-tools、kde-protocols、Vulkan 標頭（libs 內） | 見 inventory | 子集，完全相同 | 無 |
 
@@ -190,7 +189,6 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
 - `moonlight-qt/libs`（上游 cgutman/moonlight-qt-prebuilts）：最接近的 commit `aba5ddf` 也有 461 檔不同。我們換掉了部分 DLL、加了
   onnxruntime、ncnn、nvofa，所以改用逐檔比對：1118 檔中 918 檔在上游某個版本出現過，其餘列在上面的「沒有來源紀錄」。
 - UEVR plugin API 標頭（`Sunshine/tools/uevr_mv_plugin/third_party/uevr`）：三個檔都在上游歷史中，但分屬三個不同的 commit。
-- NvVideoParser：有最接近的 commit，但目錄是重排過的子集。
 - moonlight-android 母專案本身的基底：Android 的 moonlight-common-c 是從 moonlight-qt 副本同步的，不是上游 Android 的 gitlink，
   所以推不出 Android 母專案確切的基底。
 
@@ -259,7 +257,6 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
 | 1 | `media-svt-av1` | fetch | v4.3.0 | S-W S-L | archive＋SHA256 | 只編碼 viple-ffmpeg 解出的畫面 |
 | 1 | `media-viple-ffmpeg` | runtime | n9.1 | S-W S-L | release tarball＋SHA256，自建 | 解析分享資料夾裡任意來源的影片（§MEDIA-XCODE，使用者身分子行程） |
 | 1 | `qt-h264bitstream` | vendored | 0.2.0-26-g34f3c58（2018-03-29） | C-W C-L HS | blob-match | 解析 server 影像串流的 H.264 SPS |
-| 1 | `qt-nvvideoparser` | vendored | 71bcdee（2026-04-15） | C-W C-L | blob-match | 解析 server 送來的 H.264／H.265／AV1 位元流（Vulkan Video … |
 | 1 | `qt-pyrowave` | vendored | 819ba83 | C-W C-L HS | blob-match | 解碼 server 送來的 PyroWave 影像 |
 | 1 | `sunshine-libdisplaydevice` | vendored | v2026.322.2407 @fe7e6a8 | S-W | blob-match | 依已配對 client 要求的解析度／更新率改 Windows 顯示設定（SYSTEM） |
 | 1 | `sunshine-vigemclient` | vendored | v1.21.222.0-40-g8d71f67 | S-W | blob-match | 把已配對 client 的手把輸入轉成對 ViGEmBus 核心驅動的 IOCTL |

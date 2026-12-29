@@ -156,7 +156,6 @@ DRM／KMS 路徑與上述 Wayland 專屬路徑，只適用於從原始碼或 dis
 | SDL | `SDL2.dll` + `SDL3.dll`（`build_moonlight_package.cmd` 的 `[pkg 1/5]` 清單） | `libSDL2-2.0.so.0`：x64 AppImage 連結真正的 SDL2（不是 sdl2-compat），見 `build-appimage-native.sh` 檔頭 |
 | ncnn (Vulkan EP) | （2026-12-21 已移除，§NO-RIFE） | （2026-12-21 已移除，§NO-RIFE） |
 | Aftermath SDK | `GFSDK_Aftermath_Lib.x64.dll` | — Windows-only |
-| nvvideoparser | （static linked，MSVC `/arch:AVX2`）| （static linked，gcc `-mavx2 -mfma -mavx512*`） |
 | Sunshine NVENC | `viplestream-server.exe` 內 | `libnvidia-encode.so`（system runtime） |
 | Sunshine VAAPI | — | **OFF**（FetchContent FFmpeg 用 `vaMapBuffer2` 未在 noble libva 2.20 上；server 走 NVENC）|
 
@@ -172,7 +171,6 @@ DRM／KMS 路徑與上述 Wayland 專屬路徑，只適用於從原始碼或 dis
 | `nv-codec-headers v13` field renames (4 處) | `Sunshine/src/nvenc/nvenc_base.cpp` | ✓ 已 patch v12/v13 dual via `#if NVENCAPI_MAJOR_VERSION >= 13` |
 | `closesocket close` macro 撞 class member | `relay.cpp` / `stun.cpp` | ✓ 已改 `(::close(fd))` |
 | `chrono::ratio rep != 1ll` | `stream.cpp std::max` | ✓ 已加 `<long long>` template arg |
-| `/arch:AVX2` 沒 `*-msvc` gate | `nvvideoparser.pro` | ✓ 已拆 msvc / gcc 兩條，gcc 改 `-mssse3 -mavx -mavx2 -mfma -mavx512{f,bw,dq,vl}` |
 | qmake `.qmake.cache` 帶 MSVC spec from rsync | `rsync` 從 Windows 帶過來的 qmake artifact | ✓ 已 gitignore + 清理腳本 |
 | Win32-only Vulkan ext 沒 Linux elif | `vkfruc.cpp` 兩處 | ✓ 已加 X11/XCB/Wayland surface + FD external memory ext |
 | Sunshine packaging FQDN 不對齊 PROJECT_FQDN | `dev.lizardbyte.app.Sunshine.*` 7 檔 | ✓ 已 `git mv` 到 `app.viplestream.server.*`，`linux_build.sh` validation step hardcoded path 同步改 |

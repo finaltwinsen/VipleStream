@@ -1591,52 +1591,6 @@
       "purl": "pkg:github/aizvorski/h264bitstream@34f3c58afa3c47b6cf0a49308a68cbf89c5e0bff"
     },
     {
-      "id": "qt-nvvideoparser",
-      "name": "NvVideoParser（vk_video_samples 移植）",
-      "kind": "vendored-source",
-      "paths": [
-        "moonlight-qt/3rdparty/nvvideoparser"
-      ],
-      "upstream": {
-        "url": "https://github.com/nvpro-samples/vk_video_samples",
-        "subpath": "vk_video_decoder/libs/NvVideoParser 等（重新排目錄）"
-      },
-      "version": "71bcdee（2026-04-15）",
-      "base_commit": "71bcdee8a70735e8790604072cc25a19ca9fa90f",
-      "match": {
-        "status": "restructured-subset：32 檔中 23 檔與 71bcdee 相同，7 檔本地修改，README.md 與 nvvideoparser.pro 是本地新增",
-        "content_modified": [
-          "src/NextStartCodeAVX2.cpp",
-          "src/NextStartCodeAVX512.cpp",
-          "src/NextStartCodeSSSE3.cpp",
-          "src/VulkanAV1Decoder.cpp",
-          "src/VulkanH264Parser.cpp",
-          "src/VulkanVideoDecoder.cpp",
-          "include/vkvideo_parser/VulkanVideoParserIf.h"
-        ]
-      },
-      "provenance": "blob-match（逐檔）",
-      "license": "Apache-2.0",
-      "runs_on": [
-        "client-win",
-        "client-linux"
-      ],
-      "tier": 1,
-      "tier_reason": "解析 server 送來的 H.264／H.265／AV1 位元流（Vulkan Video 解碼路徑）",
-      "delta": {
-        "patch": "docs/third_party/patches/qt-nvvideoparser.patch",
-        "summary": "§J.3.e.2.i.8 上游 AV1 解析 bug（frame_type 沒複製、RefFrameSignBias 沒重設）；§M2a-R4 SIMD 檔改用 #pragma GCC target"
-      },
-      "osv": {
-        "queries": [
-          {
-            "commit": "71bcdee8a70735e8790604072cc25a19ca9fa90f"
-          }
-        ]
-      },
-      "purl": "pkg:github/nvpro-samples/vk_video_samples@71bcdee8a70735e8790604072cc25a19ca9fa90f"
-    },
-    {
       "id": "qt-pyrowave",
       "name": "PyroWave（qt 副本）",
       "kind": "vendored-source",
