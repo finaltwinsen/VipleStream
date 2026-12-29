@@ -308,7 +308,7 @@ XrContext::XrContext() : XrContext(Options()) {}
 XrContext::XrContext(const Options& options)
     : m_Options(options), m_Screen(new XrDesktopScreen(options.quadDistanceM, options.quadFovDeg))
 {
-    setPcvrStreamDiv(options.pcvrStreamDiv);  // §VR-LATCH-WAIT：起始值；協商完由 Session 再設一次
+    setPcvrStreamDiv(options.pcvrStreamDiv);  // 起始值；協商完由 Session 再設一次
 }
 
 void XrContext::requestRecenter()
@@ -872,8 +872,8 @@ bool XrContext::bringUp(int timeoutMs, QString* error)
     if (const std::string recovered = xrrate::PanelSetting::recoverStale(); !recovered.empty()) {
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-HZ] %s", recovered.c_str());
     }
-    // §VR-LATCH-HZ／§VR-SHELL-VIS：frame thread 的狀態，新的一場從頭來（frame thread 還沒起跑；下面 pcvrLatchWaitEffUs()
-    // 要讀到「還不知道更新率」＝設定值，不是上一場留下的）
+    // §VR-LATCH-HZ／§VR-SHELL-VIS：frame thread 的狀態，新的一場從頭來（frame thread 還沒起跑；
+    // m_LatchDelayEffUs 讀到「還不知道更新率」＝設定值，不是上一場留下的）
     m_DisplayHz.reset();
     m_LatchDelayEffUs = m_Options.pcvrLatchDelayUs;
     m_ShellVis = xrshellvis::Gate();
@@ -923,36 +923,6 @@ bool XrContext::bringUp(int timeoutMs, QString* error)
         vc.unwarpYuv = m_Options.unwarpYuv;  // §VR-UNWARP-YUV
         vc.fovLayers = m_Options.fovLayers;  // §VR-FOVEA-LAYERS  // §VR-LDIAG（dev）：--vr-test-jitter
         vc.passTimers = m_Options.pcvr;        // §VR-PASS：每個 pass 的 GPU 時間（[VIPLE-VR-PASS]；VR 的 tag，XR 桌面不開）
-        // §VR-LATCH-RELATCH／§VR-LATCH-WAIT：整場維持（A/B 切換只切 frame thread 那一側，發布的方式不跟著變）
-        vc.notifyPublish = pcvrLatchWaitEffUs() > 0;
-        vc.atomicPublish = (m_Options.pcvr && m_Options.pcvrLatchRelatch && !m_Options.pcvrSynth) || vc.notifyPublish;
-        if (!pcvrLatchWaitSupported() && m_Options.pcvr && !m_Options.pcvrSynth && m_Options.pcvrLatchWaitUs > 0) {
-            // §VR-LATCH-WAIT：這個平台不等（見 pcvrLatchWaitSupported）。設定了卻沒作用，要讓看 log 的人知道
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-VR-LDIAG] latch wait %.2f ms ignored on this platform: its timed waits are too coarse to keep delay + wait within 6 ms",
-                        m_Options.pcvrLatchWaitUs / 1000.0);
-        }
-        // §VR-LATCH-FLIGHT：一樣整場維持（同場切換只切 frame thread 那一側）。補幀開著時也開——等的是第一次發布
-        vc.flightNotify = pcvrLatchFlightEffUs() > 0;
-        if (m_Options.pcvr && m_Options.pcvrLatchFlightUs > 0) {
-            if (!vc.flightNotify) {
-                // 設定了卻整場不作用，要讓看 log 的人知道原因（顯示不是 120 Hz 的那一種要跑起來才知道，見 pcvrFlightWait）
-                char why[112];
-                if (!pcvrLatchWaitSupported()) {
-                    std::snprintf(why, sizeof(why), "timed waits on this platform are too coarse");
-                }
-                else {
-                    std::snprintf(why, sizeof(why), "the latch delay of %.1f ms leaves no room before the %.1f ms limit",
-                                  m_Options.pcvrLatchDelayUs / 1000.0, kLatchSpanMaxUs / 1000.0);
-                }
-                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-LDIAG] latch flight %.2f ms ignored: %s",
-                            m_Options.pcvrLatchFlightUs / 1000.0, why);
-            }
-            if (!m_Options.pcvrSynth && m_Options.pcvrLatchWaitUs > 0) {
-                // 兩種等待不疊加：設了 flight，§VR-LATCH-WAIT 就不作用（pcvrLatchWaitEffUs() 回 0）
-                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-LDIAG] latch wait ignored: latch flight is set");
-            }
-        }
         m_Video = new XrVideo(this, vc);
         QString verr;
         if (!m_Video->init(&verr)) {
@@ -1012,14 +982,12 @@ bool XrContext::bringUp(int timeoutMs, QString* error)
     m_PredictAheadNs = 0;
     m_LatchDiag = LatchDiag();  // §VR-LDIAG：XrVideo 是新的，發布序號從頭算
     m_LoopDiag = LoopDiag();    // §VR-XRLOOP
-    m_Flight = FlightState();   // §VR-LATCH-FLIGHT：顯示紀錄跟著新的發布序號從頭算；防護的基準也重新量
     m_SynthGate = xrrate::SynthGate();  // §VR-SYNTH-AUTO：XrVideo 是新的（補幀關著），判斷也從頭來
     m_SynthManual = xrsynth::ManualGate();
     m_SynthOffBySession.store(false, std::memory_order_relaxed);
     m_SynthBlockLogged = xrsynth::SynthBlock::None;
     m_SynthSlots = xrsynth::SlotWindow();
     m_SynthGuard = xrrate::SynthLoadGuard();
-    m_Flight.guard.start(m_BringUpNs);
     if (m_Options.pcvr) {
         m_LoopDiag.reserveWindow();
         // §REVIEW-1111（第二輪）：這三個也是 frame thread 每格 push 的 10 秒統計，先配好，第一個視窗不在熱路徑上長大
@@ -1041,9 +1009,6 @@ bool XrContext::bringUp(int timeoutMs, QString* error)
         m_LatchDiag.latchPhase.reserve(2048);
         m_LatchDiag.age10s.reserve(2048);
     }
-    if (pcvrLatchFlightEffUs() > 0) {
-        m_Flight.win.reserveWindow();  // 等過的那一格在 xrBeginFrame 之前記帳，那裡不可以配置記憶體
-    }
     {
         std::lock_guard<std::mutex> lk(m_HmdMutex);
         m_Hmd = HmdSample();
@@ -1057,24 +1022,6 @@ bool XrContext::bringUp(int timeoutMs, QString* error)
         m_ProjFrames = 0;
         m_ProjNoMeta = 0;
     }
-    if (m_Options.pcvr && m_Options.pcvrLatchAbSec > 0) {
-        // §VR-LATCH A/B：會跟著切換的開關有哪幾個。兩個以上一起切就分不出是誰的效果——要比哪一個就只開那一個
-        QStringList armed;
-        if (m_Options.pcvrLatchRelatch && !m_Options.pcvrSynth) {
-            armed << QStringLiteral("latchRelatch");
-        }
-        if (pcvrLatchWaitEffUs() > 0) {
-            armed << QStringLiteral("latchWait");
-        }
-        if (pcvrLatchFlightEffUs() > 0) {
-            armed << QStringLiteral("latchFlight");  // §VR-LATCH-FLIGHT（設了它 latchWait 就不會在名單裡）
-        }
-        if (armed.size() >= 2) {
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-LDIAG] ab: %d switches are armed and will toggle together: %s",
-                        static_cast<int>(armed.size()), qUtf8Printable(armed.join(QStringLiteral(", "))));
-        }
-    }
-    pcvrApplyAb();  // §VR-LATCH A/B：起始的那一邊（切換從「關」開始）；frame thread 還沒起跑
     m_FrameThreadRunning.store(true, std::memory_order_release);
     m_FrameThread = std::thread(&XrContext::frameThreadMain, this);
     // §VRDUAL-11A：看門狗與 frame thread 一起起。shutdown 先把它停掉，再決定 join 或 detach frame thread。
@@ -3166,16 +3113,6 @@ bool XrContext::maybeLogStats(uint64_t nowNs, bool deferPrint)
         m_StatsAtWindowStart = m_Stats;
         return false;
     }
-    // §VR-LATCH A/B：這個函式每一格呼叫一次。下面 10s video 那一行的 10 s 視窗是這裡自己計時的，所以另外數這個視窗裡
-    // 「開」「關」兩邊各跑了幾格（行尾的 ab= 照它標）
-    if (m_Options.pcvr && m_Options.pcvrLatchAbSec > 0) {
-        if (m_PcvrTiming.abOn) {
-            m_PcvrTiming.abVideoOnFrames++;
-        }
-        else {
-            m_PcvrTiming.abVideoOffFrames++;
-        }
-    }
     if (nowNs - m_StatsWindowStartNs < kStatsWindowNs || deferPrint) {
         return false;
     }
@@ -3194,10 +3131,6 @@ bool XrContext::maybeLogStats(uint64_t nowNs, bool deferPrint)
         m_StatsAtWindowStart = m_Stats;
     }
     m_StatsWindowStartNs = nowNs;
-    // §VR-LATCH A/B：這個視窗兩邊各跑了幾格（沒有影像路徑的建置用不到）
-    [[maybe_unused]] const uint32_t abOnFrames = m_PcvrTiming.abVideoOnFrames, abOffFrames = m_PcvrTiming.abVideoOffFrames;
-    m_PcvrTiming.abVideoOnFrames = 0;
-    m_PcvrTiming.abVideoOffFrames = 0;
     Stats d;
     d.frames = cur.frames - prev.frames;
     d.missed = cur.missed - prev.missed;
@@ -3224,18 +3157,9 @@ bool XrContext::maybeLogStats(uint64_t nowNs, bool deferPrint)
     byLap(0);
 #ifdef HAVE_XR_VIDEO
     if (m_Video != nullptr) {
-        // §VR-LATCH A/B：開了切換時在行尾標這個視窗是哪一邊。這一行的 10 s 視窗是這個函式自己的計時，但它和
-        // [VIPLE-VR-MTP10]／[VIPLE-VR-LDIAG] 的視窗都是從第一格起算的，整場只差幾格；換邊發生在那兩行的 10 s 區塊裡，
-        // 多半就是這一行要印的同一格（比這裡早）。所以不能用「上一次印之後換過邊沒有」來標：那樣每一邊的最後一個
-        // 視窗——幾乎整段都在換邊之前——會被標成混合，換邊之後還沒穩下來的那一個反而標成乾淨的。照這個視窗實際跑在
-        // 哪一邊的格數標（xrphase::abWindowSide）：99% 以上的格在同一邊就標那一邊，否則 m（兩邊混在一起，不拿來比）
-        char ab[8] = "";
-        if (m_Options.pcvr && m_Options.pcvrLatchAbSec > 0) {
-            std::snprintf(ab, sizeof(ab), " ab=%c", xrphase::abWindowSide(abOnFrames, abOffFrames));
-        }
         // §VR-LOGASYNC：這裡只把視窗資料換出來，排序與組字串在 log 執行緒做（見 XrVideo::takeStatsDeferred）
-        m_AsyncLog.postTask([fmt = m_Video->takeStatsDeferred(), tail = std::string(ab)]() {
-            return "[VIPLE-XR] 10s video " + fmt() + tail;
+        m_AsyncLog.postTask([fmt = m_Video->takeStatsDeferred()]() {
+            return "[VIPLE-XR] 10s video " + fmt();
         });
     }
 #endif
@@ -3481,7 +3405,7 @@ void XrContext::frameThreadMain()
 {
 #ifdef __linux__
     // §PERF-1113：一般排程類別的執行緒，核心預設把定時器到期放寬 50 µs 以便合併喚醒。這條執行緒的定時等待
-    // （延後挑影像的 sleep_for、§VR-LATCH-WAIT／FLIGHT 的 wait_until）都吃到它。只影響呼叫的這條執行緒、
+    // （延後挑影像的 sleep_for 等定時等待）都吃到它。只影響呼叫的這條執行緒、
     // 不需要權限（Flatpak 沙箱裡也能用）；失敗就維持預設，不必處理
     prctl(PR_SET_TIMERSLACK, 1UL, 0UL, 0UL, 0UL);
 #endif
@@ -3927,44 +3851,6 @@ void XrContext::frameThreadMain()
                 // §PERF-1113：按鍵快照與 haptic 已經移到 xrSyncActions 後面，這裡只剩要用這一格預測顯示時間的姿態
                 m_VrCtl->updateGripPose(fs.predictedDisplayTime, m_TrackSpace);
             }
-#ifdef HAVE_XR_VIDEO
-            // §VR-LATCH-FLIGHT：有一張串流影像已經送進 GPU、只差一點就做完的話多等它一下（見 pcvrFlightWait）。和下面的
-            // §VR-LATCH-WAIT 一樣不持任何鎖。關著（預設）時 flightUs 是 0，整段跳過；設了它，下面的 waitUs 一定是 0
-            // （pcvrLatchWaitEffUs），所以兩段不會在同一格都等
-            const uint32_t flightUs = pcvrLatchFlightEffUs();
-            if (flightUs > 0 && fs.shouldRender && m_Video != nullptr) {
-                pcvrFlightWait(wakeNs, fs.predictedDisplayPeriod > 0 ? static_cast<uint64_t>(fs.predictedDisplayPeriod) : 0ull, flightUs);
-            }
-            // §VR-LATCH-WAIT：這一格該有的新影像還沒到就等它，最晚等到「xrWaitFrame 返回＋延後＋等待」。準時的影像
-            // 照舊在延後那一點被挑，只有差一點沒趕上的才多等。這裡不持任何鎖——絕對不可以持 m_QueueMutex 等，
-            // 影像 render thread 要它才 release 得出去。關著（預設）時 waitUs 是 0，整段跳過。
-            // §VR-SYNTH-AUTO：補幀的配置下（或正要換過去）不等——那時 XrVideo 不會叫醒 waitNewerThan()
-            const uint32_t waitUs = pcvrLatchWaitEffUs();
-            if (waitUs > 0 && fs.shouldRender && m_Video != nullptr && !pcvrSynthNow() &&
-                (m_Options.pcvrLatchAbSec == 0 || m_PcvrTiming.abOn) && steadyNowNs() >= m_PcvrTiming.waitOffUntilNs) {
-                const uint64_t deadlineUs = wakeNs / 1000ull + m_LatchDelayEffUs + waitUs;  // §VR-LATCH-HZ：換算後的延後量
-                uint64_t latestSeq = 0, latestPubUs = 0;
-                // 最新那一張已經顯示過，才有「等下一張」這回事
-                if (steadyNowNs() / 1000ull < deadlineUs && m_Video->latest(&latestSeq, &latestPubUs) &&
-                    latestSeq == m_PcvrTiming.lastLatchedSeq) {
-                    // 串流一幀的長度（半速＝兩個顯示格）。下一張照節拍會在截止時間之前發布，才是「這一格該有新影像」
-                    // （半速串流沒有新影像的那一格不等）；最新那一張太舊（超過三幀）＝串流停了，也不等
-                    const uint64_t streamPeriodUs =
-                        (fs.predictedDisplayPeriod > 0 ? static_cast<uint64_t>(fs.predictedDisplayPeriod) / 1000ull : 0ull) *
-                        static_cast<uint64_t>(m_PcvrStreamDiv.load(std::memory_order_relaxed));
-                    if (streamPeriodUs > 0 && latestPubUs + streamPeriodUs <= deadlineUs &&
-                        latestPubUs + 3 * streamPeriodUs >= deadlineUs) {
-                        m_PcvrTiming.waited10s++;
-                        if (m_Video->waitNewerThan(latestSeq, deadlineUs)) {
-                            m_PcvrTiming.waitSaved10s++;
-                        }
-                        else {
-                            m_PcvrTiming.waitTimeout10s++;
-                        }
-                    }
-                }
-            }
-#endif
         }
         XrFrameBeginInfo bfi = xrStruct<XrFrameBeginInfo>(XR_TYPE_FRAME_BEGIN_INFO);
         XrResult br;
@@ -4079,7 +3965,7 @@ void XrContext::frameThreadMain()
                                             xrStruct<XrCompositionLayerQuad>(XR_TYPE_COMPOSITION_LAYER_QUAD)};  // §VR-FOVEA-LAYERS
         XrCompositionLayerQuad fullQ[2] = {xrStruct<XrCompositionLayerQuad>(XR_TYPE_COMPOSITION_LAYER_QUAD),
                                            xrStruct<XrCompositionLayerQuad>(XR_TYPE_COMPOSITION_LAYER_QUAD)};  // §VR-FOVEA-REPROJ
-        // §REVIEW-1119：送出前重建 projection（relatch／synthGuard）時要照同一套做法重建，所以記下這一格用的設定
+        // §REVIEW-1119：送出前重建 projection（synthGuard）時要照同一套做法重建，所以記下這一格用的設定
         bool pcvrInsetsOn = false;      // 這一格有疊注視點 quad（insetQ 已在 layers[] 裡）
         bool pcvrFullQuadsOn = false;   // 這一格有疊全視野 quad（fullQ 已在 layers[] 裡）
         int pcvrLayersMode = 0;
@@ -5651,20 +5537,15 @@ void XrContext::frameThreadMain()
             // 2026-10-05（§VR 錯配計數）：release 也在這把鎖內，所以這裡讀到的就是 xrEndFrame 會用的那張
             // §VR-BUFFER：開緩衝時比的是顯示的那一條 swapchain 自己的序號（releaseNoFor）
             if (m_Options.pcvr && videoLayer && m_Video != nullptr && m_Video->releaseNoFor(vcur) != vcur.releaseNo) {
-                // §VR-LATCH-RELATCH：開著時試一次——放掉 queue 鎖，看新發布的那一張（XrVideo 的 atomicPublish 保證
-                // 快照已經是它），把 projection 原地改成它自己的姿態（proj 已經在 layers[] 裡，存的是指標；
-                // buildProjection 只會在寫入 views 之前失敗，不會留下半套），再拿回 queue 鎖。重建只拿 m_StatsMutex。
-                // 關著時 fixed 恆為 false，下面就是原本的計數。
-                bool fixed = false;
                 // §VR-SYNTH（2026-10-10）：這一格原本要顯示合成的那一半（swapchain 影像的下半），但 render thread 又
                 // release 了一張。runtime 用的是最新 release 的那一張，而它如果是下一張影像「第一次發布」的那一張，
                 // 下半不是我們要的合成畫面（那一半沒有重畫，是更早的內容）。改成顯示上半——任何一張影像的上半都是真的；
-                // 姿態用新發布的那一張（快照已經換成它的話），還沒換就沿用原本的。放掉 queue 鎖再重建，做法同下面的 relatch。
+                // 姿態用新發布的那一張（快照已經換成它的話），還沒換就沿用原本的。放掉 queue 鎖再重建。
                 // §VR-SYNTH-RACE（2026-12-05，規則與三種情況見 xrsynthguard.h）：
                 //   - 上面那一種（情況 A）原本只把全視野那一層指回上半，注視點的 quad 還指著下半（current() 已經把它的列位置
                 //     加上補幀那一半的起點）＝那一格畫面中央是更早以前補出來的影像。現在一起指回上半；新的那一張已經發布的話
                 //     連裁切與位置都用它自己的。
-                //   - 這一格要顯示真的那一半、進來的卻是下一張影像（情況 B）：原本不處理（補幀時 relatch 是關的），實際顯示
+                //   - 這一格要顯示真的那一半、進來的卻是下一張影像（情況 B）：原本不處理，實際顯示
                 //     下一張、姿態卻是這一張的。現在改用下一張的姿態與注視點位置，並記成顯示了它。
                 //   - release 與發布之間有幾微秒的空窗（補幀時不是同一段鎖）：peekSettled 等快照跟上這次 release 再判斷。
                 if ((m_Options.pcvrSynth || m_Options.pcvrSynthAuto) && (vcur.synthShown || pcvrSynthNow())) {
@@ -5721,12 +5602,11 @@ void XrContext::frameThreadMain()
                             // peek 的快照沒有 current() 補上的那兩欄（host 節拍照最新的一張）
                             v2.fbSeq = v2.seq;
                             v2.fbDrawnUs = v2.lastDrawnUs;
-                            pcvrTimingRelatch(v2.seq, v2.lastDrawnUs, v2.renderUs, v2.hasMeta, v2.meta.echoSampleId,
+                            pcvrTimingRepick(v2.seq, v2.lastDrawnUs, v2.renderUs, v2.hasMeta, v2.meta.echoSampleId,
                                               v2.meta.renderRot, v2.meta.renderPos, steadyNowNs(), periodUs, v2.fbSeq, v2.fbDrawnUs,
                                               v2.hostGapCum, v2.hostFrame, v2.decodedUs);
                             vcur = v2;
                             videoGen = v2.generation;
-                            fixed = true;
                             m_PcvrTiming.synthRaceFix10s++;
                         }
                         if (fx.markShown) {
@@ -5735,41 +5615,8 @@ void XrContext::frameThreadMain()
                     }
                     lk.lock();
                 }
-                const bool relatchOn = m_Options.pcvrLatchRelatch && !m_Options.pcvrSynth && !pcvrSynthNow() &&
-                                       (m_Options.pcvrLatchAbSec == 0 || m_PcvrTiming.abOn);
-                if (relatchOn) {
-                    lk.unlock();
-                    XrVideo::Current v2;
-                    // §REVIEW-1119：注視點 quad 已經在 layers[] 裡時，新的那一張也要有注視點那一塊才換（沒有的話 quad 會貼到
-                    // 不存在的區域）；換了之後 projection 的眼睛位置、全視野 quad、注視點 quad 的裁切與姿態都照新的那一張重算，
-                    // 否則周邊是新影像、注視點那一塊還是舊影像的裁切位置與姿態。
-                    if (m_Video->peek(&v2) && v2.seq != vcur.seq && v2.hasMeta && v2.generation == vcur.generation &&
-                        (!pcvrInsetsOn || v2.hasInset) &&
-                        buildProjection(v2.subImage.swapchain, v2.subImage.imageRect, v2.meta.renderRot, v2.meta.renderPos,
-                                        v2.meta.echoSampleId, &proj, projViews)) {
-                        if (pcvrLayersMode >= 1) {
-                            relocateViewsToDisplay(projViews);
-                        }
-                        if (pcvrFullQuadsOn) {
-                            buildFullQuads(projViews, fullQ);
-                        }
-                        if (pcvrInsetsOn) {
-                            buildInsetQuads(v2.subImage.swapchain, v2.insetRect, v2.insetOut, projViews, insetQ);
-                        }
-                        pcvrTimingRelatch(v2.seq, v2.lastDrawnUs, v2.renderUs, v2.hasMeta, v2.meta.echoSampleId,
-                                          v2.meta.renderRot, v2.meta.renderPos, steadyNowNs(), periodUs, v2.fbSeq, v2.fbDrawnUs,
-                                          v2.hostGapCum, v2.hostFrame, v2.decodedUs);
-                        vcur = v2;
-                        videoGen = v2.generation;
-                        fixed = true;
-                    }
-                    lk.lock();
-                }
                 if (m_Video->releaseNoFor(vcur) != vcur.releaseNo) {
                     m_PcvrTiming.mismatch10s++;  // 沒修到，或放掉鎖的這一小段又 release 了一張
-                }
-                else if (fixed) {
-                    m_PcvrTiming.relatch10s++;
                 }
             }
 #endif
@@ -5780,7 +5627,7 @@ void XrContext::frameThreadMain()
 #endif
             te0 = steadyNowNs();
             {
-                XrPhaseScope phase(this, kXrPhaseEnd);  // §VRDUAL-11A：不含 relatch 與等 queue 鎖
+                XrPhaseScope phase(this, kXrPhaseEnd);  // §VRDUAL-11A：不含送出前的競態修正與等 queue 鎖
                 if (!epochLive()) {
                     er = XR_ERROR_SESSION_LOST;
                 }
@@ -5832,10 +5679,6 @@ void XrContext::frameThreadMain()
                           static_cast<uint64_t>(fs.predictedDisplayPeriod));
             // §VR-XRLOOP：這一格的時刻（返回、挑影像、交幀）一樣等送出去之後才記
             pcvrLoopDiag(wakeNs, cpuT0, te0, te1, static_cast<uint64_t>(fs.predictedDisplayPeriod));
-            // §VR-LATCH-FLIGHT：這一格顯示了哪一張（空格閘門用；開關關著也照記）。只有真的送出串流影像的 projection、
-            // 而且 xrEndFrame 成功的格才算；用的是最後送出的那一張（relatch 成功時 vcur 已經換成新的那一張；
-            // synthGuard 那一支沒有換 vcur，照帳面記，和 XrVideo::current() 的輪替一致）
-            pcvrFlightAfterFrame(haveVideo && videoLayer && XR_SUCCEEDED(er), vcur.seq);
         }
 #endif
         // §VR-LOGSPLIT（2026-10-18）：印 10 s 行的那一格在 xrEndFrame 之後要多做 0.7～1.4 ms（2026-10-17 頭盔 B1 的 tail max；
@@ -6042,7 +5885,7 @@ int16_t sat16s(int64_t v) { return static_cast<int16_t>((std::max<int64_t>)(-327
 //   waitNew／waitBy／waitSlots＝有等待格之後才顯示的新影像：幾張、比最後一個等待格的 latch 晚多久才發布、等了幾格；
 //   resc／rescBy＝其中在那個 latch 當下已經送出的（那一格就發布的話顯示得到）與它們晚多久；
 //   flip＝沒有等待格、但上一格的 latch 當下已經送出的（一送出就發布的話會搶掉前一張的格）。
-std::string latchWaitTail(const xrlatch::Counters& c)
+std::string latchLateTail(const xrlatch::Counters& c)
 {
     char buf[512];
     std::snprintf(buf, sizeof(buf),
@@ -6125,7 +5968,7 @@ void XrContext::pcvrSynthSlot(bool newFrame, uint64_t nowUs, uint32_t periodUs)
         }
     }
     // 開場就選「半速並補幀」的場次不經過 SynthGate，原本補不了的一卡一眼場次整場用兩倍高的 swapchain 空跑。
-    // 單顯卡不動：失敗之後的配置維持原樣。註：relatch 與等待看的是開場的設定，這裡只換回影像的配置與緩衝
+    // 單顯卡不動：失敗之後的配置維持原樣。這裡只換回影像的配置與緩衝
     if (dual && m_Options.pcvrSynth && !m_SynthOffBySession.load(std::memory_order_relaxed) &&
         m_SynthManual.update(!xrsynth::synthAllowed(dual, block), nowUs)) {
         m_Video->setSynthWanted(!m_SynthManual.off());
@@ -6272,7 +6115,7 @@ void XrContext::pcvrRateSlot(bool newFrame, uint64_t nowUs, uint32_t periodUs, u
     // 分頻（m_RateDiv，onPcvrRateApplied 設），不是判斷器想要的。
     // §VR-SYNTH-DUAL：一卡一眼的場次有整場的原因不能補時不開（原因消失再開）。單顯卡照舊只看分頻：補不了的時候
     // XrVideo::applySynthMode 自己不換配置
-    // 只在這裡（frame thread）改要求：這一格後面的 relatch／等待判斷讀到的 pcvrSynthNow() 就已經是新的
+    // 只在這裡（frame thread）改要求：這一格後面讀到的 pcvrSynthNow() 就已經是新的
     if (m_Options.pcvrSynthAuto && m_Video != nullptr) {
         const int appliedDiv = m_RateDiv.load(std::memory_order_relaxed);
         const bool allowed = xrsynth::synthAllowed(VrDualEye::active(), m_Video->synthBlock());
@@ -6860,7 +6703,7 @@ void XrContext::pcvrTimingOnLatch(uint64_t seq, uint64_t lastDrawnUs, uint32_t r
         pcvrSynthSlot(seq != t.lastLatchedSeq, latchNs / 1000ull, periodUs);             // §VR-SYNTH-DUAL／SLOTS
     }
     else if (seq != t.lastLatchedSeq) {
-        // §VR-RATE-CAUSE-HOST：這一格已經餵過（pcvrTimingRelatch 換了一張），不再餵，但「上一張顯示的影像」要跟著換，
+        // §VR-RATE-CAUSE-HOST：這一格已經餵過（pcvrTimingRepick 換了一張），不再餵，但「上一張顯示的影像」要跟著換，
         // 否則下一張新影像會把這一張之前 host 少出的格數也算進去
         m_RateHostCum = hostGapCum;
         m_RateHostCumValid = true;
@@ -6958,11 +6801,11 @@ void XrContext::pcvrTimingOnLatch(uint64_t seq, uint64_t lastDrawnUs, uint32_t r
     }
 }
 
-// §VR-LATCH-RELATCH：frame thread。這一格原本挑的那張影像沒有真的顯示——xrEndFrame 之前影像 render thread 又 release
-// 了一張，runtime 顯示的是新的那一張，projection 也已經改用它的姿態。把 pcvrTimingOnLatch 對原本那張記的帳改過來，
-// 再照「這一格挑到新的那一張」記一次（參數都是新的那一張）。改的只有計數：原本那一張已經記進 MTP／slack／render
-// 統計與 pcvrPoseErr 的樣本不拿掉，10 Hz 的 LATCH 在這之前若剛好輪到送出，帶的也是原本那一張（每 10 s 不到兩次）。
-void XrContext::pcvrTimingRelatch(uint64_t seq, uint64_t lastDrawnUs, uint32_t renderUs, bool hasMeta, uint32_t echoSampleId,
+// 補幀競態修正的記帳：frame thread。這一格原本挑的那張影像沒有真的顯示——送出前被換成另一張，projection
+// 已改用它的姿態。把 pcvrTimingOnLatch 對原本那張記的帳改過來，再照「這一格挑到新的那一張」記一次
+// （參數都是新的那一張）。改的只有計數：原本那一張已經記進 MTP／slack／render 統計與 pcvrPoseErr
+// 的樣本不拿掉，10 Hz 的 LATCH 在這之前若剛好輪到送出，帶的也是原本那一張（每 10 s 不到兩次）。
+void XrContext::pcvrTimingRepick(uint64_t seq, uint64_t lastDrawnUs, uint32_t renderUs, bool hasMeta, uint32_t echoSampleId,
                                   const float renderRot[4], const float renderPos[3], uint64_t nowNs, uint32_t periodUs,
                                   uint64_t fbSeq, uint64_t fbDrawnUs, uint32_t hostGapCum, uint32_t fbHostFrame, uint64_t decodedUs)
 {
@@ -7041,9 +6884,8 @@ void XrContext::pcvrTrackPhaseStep(std::vector<uint32_t>& mtpUs, uint64_t period
     // 10 s 區塊會把累計的比例清掉（MTP10 行印完歸零），這裡承接 frame thread 的欄位。
     st.lateSum = t.trkLateSum;
     st.lateN = t.trkLateN;
-    st.prevSum = t.trkPrevSum;
     const xrphase::TrackLockStepResult res =
-        xrphase::trackPhaseLockStep(st, mtpUs, periodNs, VIPLE_VR_TRACKING_RATE_MUL, m_Options.pcvrTrackRelock);
+        xrphase::trackPhaseLockStep(st, mtpUs, periodNs, VIPLE_VR_TRACKING_RATE_MUL);
     t.trkMode = st.mode == 0 ? 0 : 1;  // MTP10 的 trk 欄位只有 search／hold 兩種
     t.trkPhaseNs = st.phaseNs;
     t.trkLastGoodNs = st.lastGoodNs;
@@ -7055,8 +6897,6 @@ void XrContext::pcvrTrackPhaseStep(std::vector<uint32_t>& mtpUs, uint64_t period
     t.trkBackoffs = st.backoffs;
     t.trkLateSum = st.lateSum;
     t.trkLateN = st.lateN;
-    t.trkPrevSum = st.prevSum;
-    t.trkMixRun = st.mixRun;
     if (res.applyPhase) {
         VrTrackingSender::setPhaseNs(t.trkPhaseNs);
     }
@@ -7064,11 +6904,6 @@ void XrContext::pcvrTrackPhaseStep(std::vector<uint32_t>& mtpUs, uint64_t period
     const int64_t sampleNs = static_cast<int64_t>(periodNs) / VIPLE_VR_TRACKING_RATE_MUL;
     auto mtpMs = [](uint32_t us) { return us == 0xffffffffu ? -1.0 : static_cast<double>(us) / 1000.0; };
     switch (ev.kind) {
-    case xrphase::TrackLockEventKind::MixedRelock:
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VR-POSE] tracking phase: %.0f%% of frames use the previous sample at the locked phase - searching again",
-                    ev.frac * 100.0);
-        break;
     case xrphase::TrackLockEventKind::AboveRelock:
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-VR-POSE] tracking phase: MTP %.1f ms is above the locked level %.1f ms - searching again",
@@ -7198,18 +7033,6 @@ void XrContext::pcvrTimingTick(uint64_t nowNs, uint64_t periodNs)
         if (LiSendVrMessage(tlv, sizeof(tlv), false) == 0) {
             t.timingSent++;
         }
-        if (pcvrLatchWaitEffUs() > 0) {
-            pcvrWaitGuard(nowNs, periodNs, ct.xrMissed);  // §VR-LATCH-WAIT：runtime 防護（等待開著才做）
-        }
-        if (pcvrLatchFlightEffUs() > 0 && m_Video != nullptr) {
-            // §VR-LATCH-FLIGHT 的 runtime 防護（規則同上面那一個，見 xrguard.h）。同場切換的兩邊都要呼叫：基準與上一次的
-            // 漏幀總數在另一邊也照樣更新，只是那幾秒發生的事不算在它頭上。觸發時那一行等這一格送出去之後才印
-            // （這裡在挑影像到 xrEndFrame 之間）
-            const uint64_t aheadNs = m_PredictAheadNs > 0 ? static_cast<uint64_t>(m_PredictAheadNs) : 0ull;
-            if (m_Flight.guard.tick(nowNs, pcvrAbActive(), aheadNs, periodNs, ct.xrMissed) != xrguard::Trip::NoTrip) {
-                m_Flight.pauseLogDue = true;
-            }
-        }
         pcvrTrackPhaseStep(t.mtp1sUs, periodNs);
         {
             // §VR-HUD：把這一秒算好的值發布給狀態面板（主執行緒讀）。用上面那一次算出來的，不可以再呼叫一次
@@ -7305,31 +7128,21 @@ void XrContext::pcvrTimingTick(uint64_t nowNs, uint64_t periodNs)
         // 2026-10-05：尾端加 frames new／repeat／skip（前段欄位順序不變）
         m_AsyncLog.postf(
                          "[VIPLE-VR-MTP10] n=%zu p50=%.1f p95=%.1f p99=%.1f ms noSample=%u | latch sent=%u (%.1f/s) lastSlack=%d us | timing sent=%u%s"
-                         " | frames new=%u repeat=%u skip=%u mismatch=%u%s%s%s%s"
+                         " | frames new=%u repeat=%u skip=%u mismatch=%u%s%s"
                          " | repRun max=%u ge3=%u ge5=%u latchSkip=%u rr=%s%s%s",
                          n, pctOf(t.mtp10sUs, 0.50) / 1000.0, pctOf(t.mtp10sUs, 0.95) / 1000.0,
                          pctOf(t.mtp10sUs, 0.99) / 1000.0, t.mtpNoSample, t.latchSent,
                          secs > 0 ? t.latchSent / secs : 0.0, t.lastSlackUs, t.timingSent,
                          m_TimeConv != nullptr ? "" : " (mtp approx: no time conversion ext)", t.new10s, t.repeat10s, t.skip10s,
                          t.mismatch10s,
-                         // §VR-LATCH-RELATCH：錯配時改用新影像的姿態救回來的次數（救回來的不算進 mismatch；開著才印）
-                         m_Options.pcvrLatchRelatch && !m_Options.pcvrSynth
-                             ? qUtf8Printable(QString(" relatch=%1").arg(t.relatch10s))
-                             : "",
                          // §VR-TRACK-LOCK：相位、這 10 s 用到前一筆樣本的比例、重新搜尋的次數
                          m_Options.pcvrTrackLock
-                             ? qUtf8Printable(QString(" | trk %1 phase=%2 ms late=%3% researches=%4%5")
+                             ? qUtf8Printable(QString(" | trk %1 phase=%2 ms late=%3% researches=%4")
                                                   .arg(t.trkMode == 0 ? "search" : "hold")
                                                   .arg(t.trkPhaseNs / 1e6, 0, 'f', 2)
                                                   .arg(t.trkLateN ? 100.0 * t.trkLateSum / t.trkLateN : 0.0, 0, 'f', 1)
-                                                  .arg(t.trkBackoffs)
-                                                  // §VR-TRACK-RELOCK：這 10 s 用到前一筆樣本的幀（不含晚一格顯示的）
-                                                  .arg(m_Options.pcvrTrackRelock
-                                                           ? QString(" prev=%1%").arg(t.trkLateN ? 100.0 * t.trkPrevSum / t.trkLateN : 0.0, 0, 'f', 1)
-                                                           : QString()))
+                                                  .arg(t.trkBackoffs))
                              : "",
-                         // §VR-LATCH A/B：這個視窗是哪一邊
-                         m_Options.pcvrLatchAbSec > 0 ? (t.abOn ? " ab=1" : " ab=0") : "",
                          // §VR-SYNTH：要顯示合成那一半時最新的影像已經換掉、改顯示上半的次數（開著合成才印）
                          // §VR-SYNTH-RING（量測）：guardStale＝錯配時快照 150 µs 內沒跟上／跟上了卻用不了的次數（那一格新內容配舊姿態）
                          m_Options.pcvrSynth ? qUtf8Printable(QString(" synthGuard=%1 guardStale=%2/%3")
@@ -7386,7 +7199,6 @@ void XrContext::pcvrTimingTick(uint64_t nowNs, uint64_t periodNs)
         t.latchSkip10s = 0;
         t.rrSeen10s = 0;
         t.trkLateSum = 0.0;
-        t.trkPrevSum = 0.0;
         t.trkLateN = 0;
         t.mtp10sUs.clear();
         t.segS2dUs.clear();
@@ -7398,72 +7210,13 @@ void XrContext::pcvrTimingTick(uint64_t nowNs, uint64_t periodNs)
         t.latchSent = 0;
         t.timingSent = 0;
         t.new10s = t.repeat10s = t.skip10s = t.mismatch10s = 0;
-        t.relatch10s = 0;
         t.synthGuard10s = 0;
         t.synthRaceFix10s = 0;
         t.guardTimeout10s = t.guardUnusable10s = 0;
-        t.windowRolled = true;  // §VR-LATCH-RELATCH：這一格記的那一筆已經印在上面那一行（見 pcvrTimingRelatch）
+        t.windowRolled = true;  // 這一格記的那一筆已經印在上面那一行（見 pcvrTimingRepick）
         // §VR-LDIAG：同一個視窗的逐張量測接在 MTP10 後面印，但等這一格送出去（xrEndFrame 之後，見 frameThreadMain）
-        // 才算、才印。A/B 是哪一邊先記下來（下面可能換邊）
+        // 才算、才印。
         m_LatchDiag.logDue = true;
-        m_LatchDiag.logAb = t.abOn;
-        if (m_Options.pcvrLatchAbSec > 0) {
-            // §VR-LATCH A/B：這一邊跑滿了就換邊（[VIPLE-VR-MTP10] 與 [VIPLE-VR-LDIAG] 印的都是剛結束的視窗用的那一邊）。
-            // 視窗是 10 s 一個，所以實際的切換間隔是 10 s 的整數倍
-            t.abElapsedSec += secs;
-            if (t.abElapsedSec >= static_cast<double>(m_Options.pcvrLatchAbSec)) {
-                t.abElapsedSec = 0.0;
-                t.abOn = !t.abOn;
-                pcvrApplyAb();
-            }
-        }
-    }
-}
-
-// §VR-LATCH A/B：把「受切換控制的開關這一刻開不開」（pcvrAbActive）推給別的執行緒的唯一出口。bringUp 成功後、
-// frame thread 起跑前呼叫一次，之後每次換邊（上面的 10 s 區塊）在 frame thread 呼叫一次。frame thread 自己的功能
-// （relatch、等待）在用到的地方直接讀那個條件，不經這裡。decoder 與影像 render thread 那一側的開關之後接在這裡：
-// 寫各自的 atomic，那一側每張串流影像開頭讀一次、整張沿用。目前還沒有這種開關，所以沒有東西要推。
-void XrContext::pcvrApplyAb()
-{
-}
-
-// §VR-LATCH-WAIT 的 runtime 防護：frame thread，每秒一次（等待開著才呼叫）。「等這一格的影像」讓 frame thread 每一格
-// 的長短不一；runtime 不接受的話會把提前量加大、整幀往後排（延後 8 ms 那一場：predictAhead 在 26～37 ms 之間跳，
-// 開始漏幀）。predictAhead 連 2 秒比基準（bring-up 3 s 之後看過的最小值）高過半個週期，或最近 10 s XR 漏了 3 幀以上，
-// 就把等待暫停一段時間；冷卻由 60 s 起每次加倍、上限 480 s，結束後自動恢復，沒有整場停用。
-void XrContext::pcvrWaitGuard(uint64_t nowNs, uint64_t periodNs, uint32_t xrMissedTotal)
-{
-    auto& t = m_PcvrTiming;
-    if (nowNs - m_BringUpNs >= 3000000000ull && m_PredictAheadNs > 0 &&
-        (t.waitPaBaseNs == 0 || m_PredictAheadNs < t.waitPaBaseNs)) {
-        t.waitPaBaseNs = m_PredictAheadNs;  // 等待關著的那一邊、冷卻期間也照樣更新
-    }
-    const uint32_t missedDelta = t.waitMissedInit ? xrMissedTotal - t.waitMissedLast : 0u;
-    t.waitMissedLast = xrMissedTotal;
-    t.waitMissedInit = true;
-    auto clearWindow = [&t]() {
-        std::fill(std::begin(t.waitMissed), std::end(t.waitMissed), 0u);
-        t.waitPaHighRun = 0;
-    };
-    const bool active = (m_Options.pcvrLatchAbSec == 0 || t.abOn) && nowNs >= t.waitOffUntilNs;
-    if (!active) {
-        clearWindow();  // 沒在等的時候（A/B 的另一邊、冷卻中）發生的事不算在等待頭上
-        return;
-    }
-    t.waitMissed[t.waitMissedIdx++ % 10u] = missedDelta;
-    uint32_t missed10 = 0;
-    for (uint32_t m : t.waitMissed) {
-        missed10 += m;
-    }
-    const bool paHigh = t.waitPaBaseNs > 0 && m_PredictAheadNs > t.waitPaBaseNs + static_cast<int64_t>(periodNs / 2);
-    t.waitPaHighRun = paHigh ? t.waitPaHighRun + 1 : 0;
-    if (t.waitPaHighRun >= 2 || missed10 >= 3) {
-        t.waitOffUntilNs = nowNs + static_cast<uint64_t>(t.waitCooldownSec) * 1000000000ull;
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-LDIAG] wait paused %d s (predictAhead %.1f ms, missed %u)",
-                    static_cast<int>(t.waitCooldownSec), static_cast<double>(m_PredictAheadNs) / 1e6, missed10);
-        t.waitCooldownSec = (std::min)(t.waitCooldownSec * 2u, 480u);
-        clearWindow();
     }
 }
 
@@ -7477,7 +7230,7 @@ void XrContext::pcvrWaitGuard(uint64_t nowNs, uint64_t periodNs, uint32_t xrMiss
 //  - age：每個顯示格的內容年齡（含重複的格；補幀開著時合成的那一格也算成重複，見 pcvrTimingOnLatch）。
 //  - slackPub：每張影像（含被跳過的）發布到「第一個挑得到它的 latch」還有多久，250 µs 一格；第 0 格附近＝險過，
 //    接近一個週期的那幾格＝剛錯過上一個 latch。尾端的 0 省略。
-//  - events 起的那一段：不看 Classifier 基準的晚到計數，見 latchWaitTail。late／lateShift／early 的分法靠基準，
+//  - events 起的那一段：不看 Classifier 基準的晚到計數，見 latchLateTail。late／lateShift／early 的分法靠基準，
 //    而基準在每場開頭與事件多的場次會停在另一邊（那時晚到的影像全記成 early、lateMax 是 0）；這一段不受影響。
 void XrContext::pcvrLatchDiagLog()
 {
@@ -7501,43 +7254,16 @@ void XrContext::pcvrLatchDiagLog()
     for (uint32_t v : d.wake2latch) {
         wakeMax = (std::max)(wakeMax, v);
     }
-    // §VR-LATCH-WAIT：設定了等待才印——實際生效的上限（延後＋等待 ≤ 6 ms，可能是 0）、這 10 s 等了幾格、
-    // 其中等到新影像的、等到逾時的
-    auto& t = m_PcvrTiming;
-    const QByteArray waitTail =
-        m_Options.pcvr && !m_Options.pcvrSynth && m_Options.pcvrLatchWaitUs > 0
-            ? QString(" wait=%1 ms waited=%2 saved=%3 timeout=%4")
-                  .arg(pcvrLatchWaitEffUs() / 1000.0, 0, 'f', 2)
-                  .arg(t.waited10s)
-                  .arg(t.waitSaved10s)
-                  .arg(t.waitTimeout10s)
-                  .toUtf8()
-            : QByteArray();
-    t.waited10s = 0;
-    t.waitSaved10s = 0;
-    t.waitTimeout10s = 0;
     // 不看 Classifier 基準的那一段（events 起）接在最後面，既有欄位的位置不動
-    const std::string lateTail = latchWaitTail(c);
-    // §VR-LATCH-FLIGHT：設定了才印（沒設定時這一行和原本逐字相同）——實際生效的上限（整場不作用時 0.00）、這 10 s
-    // 等了幾格、等到的、逾時的、有一張在途卻沒等的各種原因、每次等了多久、防護是不是暫停中、GPU 時間的典型值
-    // （組字串在 xrflight.h，有自測）
-    std::string flightTail;
-    if (m_Options.pcvr && m_Options.pcvrLatchFlightUs > 0) {
-        // 顯示不是 120 Hz 時一格都不等（spanMax 給 0），上限照「不作用」印 0.00
-        flightTail = m_Flight.win.tail(m_Flight.rate120 ? pcvrLatchFlightEffUs() : 0u, m_Flight.guard.paused(steadyNowNs()),
-                                       m_Flight.gTypUs);
-    }
-    m_Flight.win.clear();
+    const std::string lateTail = latchLateTail(c);
     m_AsyncLog.postf(
                      "[VIPLE-VR-LDIAG] 10s late=%u lateShift=%u gap=%u early=%u catchup=%u lateMax=%u us | held=%u heldMiss=%u rtyp=%u us "
                      "pubLag p50/p95=%u/%u us | wake2latch p50/p95/max=%u/%u/%u us latchPhase p50=%u us | "
-                     "age p50/p95/p99=%.1f/%.1f/%.1f ms | slackPub(250us)=%s%s%s%s%s",
+                     "age p50/p95/p99=%.1f/%.1f/%.1f ms | slackPub(250us)=%s%s",
                      c.late, c.lateShift, c.gap, c.early, c.catchup, c.lateMaxUs, d.held10s, d.heldMiss10s, d.rtypUs,
                      pctOf(d.pubLag, 0.50), pctOf(d.pubLag, 0.95), pctOf(d.wake2latch, 0.50), pctOf(d.wake2latch, 0.95), wakeMax,
                      pctOf(d.latchPhase, 0.50), pctOf(d.age10s, 0.50) / 1000.0, pctOf(d.age10s, 0.95) / 1000.0,
-                     pctOf(d.age10s, 0.99) / 1000.0, qUtf8Printable(hist), waitTail.constData(), lateTail.c_str(), flightTail.c_str(),
-                     // §VR-LATCH A/B：這個視窗是哪一邊（和同一輪的 [VIPLE-VR-MTP10] 相同；10 s 區塊在換邊之前記下來的）
-                     m_Options.pcvrLatchAbSec > 0 ? (d.logAb ? " ab=1" : " ab=0") : "");
+                     pctOf(d.age10s, 0.99) / 1000.0, qUtf8Printable(hist), lateTail.c_str());
     std::fill(std::begin(d.hist), std::end(d.hist), 0u);
     d.pubLag.clear();
     d.wake2latch.clear();
@@ -7568,7 +7294,7 @@ void XrContext::pcvrLatchDiagLog()
     }
 }
 
-// §VR-XRLOOP：10 s 一行，和 [VIPLE-VR-LDIAG] 10s 同一格印、排在它後面（同一個視窗、同一個 ab=；每第 6 個視窗中間
+// §VR-XRLOOP：10 s 一行，和 [VIPLE-VR-LDIAG] 10s 同一格印、排在它後面（同一個視窗；每第 6 個視窗中間
 // 隔著 pcvrLatchDiagLog 印的那一行 60s gpu-by-phase，所以配對要找「前一行 LDIAG 10s」）。frame loop 每一格的時刻；
 // 相位都是 LDIAG 的座標（原點是預測顯示時刻的格點；換成距 vblank 多久見 xrphase.h）。
 //  - wakePhase：xrWaitFrame 返回的相位（p50 是環狀的中位數；p95、max 從 p50 往晚的方向數，晚到繞過格點的那一格會
@@ -7652,16 +7378,14 @@ void XrContext::pcvrLoopDiagLog()
                      "endCall p50/p95/max=%u/%u/%u us | ahead p50/min/max=%.2f/%.2f/%.2f ms%s | waitShort=%u | "
                      "chain dec/render/slack/lead p50=%s/%s/%s/%s ms sum=%s ms | tail p50/max=%u/%u us"
                      " logCost ldiag/loop/stats=%u/%u/%u us statsBy xr/video/pcvr/input=%u/%u/%u/%u us"
-                     " | latch2end p50/p95/max=%u/%u/%u us%s",
+                     " | latch2end p50/p95/max=%u/%u/%u us",
                      wakeP50, wakeP95, wakeMax, leadP50 / 1000.0, leadP05 / 1000.0, endLeadP50 / 1000.0, endLeadP05 / 1000.0,
                      endLeadMin / 1000.0, spanP50, spanP95, spanMax, d.beginCallMaxUs, endCallP50, endCallP95, endCallMax,
                      aheadP50 / 1000.0, aheadMin / 1000.0, aheadMax / 1000.0, m_TimeConv != nullptr ? "" : " (approx)", d.waitShort,
                      decText, renderText, slackText, leadText, sumText, tailP50, tailMax,
                      // §VR-LOGSPLIT：ldiag 是這一次量的（已經印完），loop、stats 是上一次的
                      d.logCostLdiagUs, d.logCostLoopUs, d.logCostStatsUs, d.statsByUs[0], d.statsByUs[1], d.statsByUs[2],
-                     d.statsByUs[3], l2eP50, l2eP95, l2eMax,
-                     // §VR-LATCH A/B：和同一輪的 [VIPLE-VR-LDIAG] 相同（10 s 區塊在換邊之前記下來的那一邊）
-                     m_Options.pcvrLatchAbSec > 0 ? (m_LatchDiag.logAb ? " ab=1" : " ab=0") : "");
+                     d.statsByUs[3], l2eP50, l2eP95, l2eMax);
     d.wakePhaseUs.clear();
     d.latchLeadUs.clear();
     d.endLeadUs.clear();
@@ -7808,129 +7532,6 @@ void XrContext::pcvrLoopDiag(uint64_t wakeNs, uint64_t latchNs, uint64_t endCall
     d.lastEndLoop = d.loopNo;
 }
 
-// §VR-LATCH-FLIGHT：frame thread，延後睡完、控制器快照之後、xrBeginFrame 之前呼叫（flight 生效、這一格要算圖、有影像
-// 路徑才呼叫）。不持任何鎖：等的時候絕對不可以持 m_QueueMutex，影像 render thread 要它才 release 得出去；flightInfo()
-// 與 waitNewerThan() 自己拿 XrVideo 的 m_SwMutex。
-//   wakeNs＝這一格 xrWaitFrame 返回的時刻；periodNs＝顯示週期（0＝runtime 沒給）；capUs＝上限（pcvrLatchFlightEffUs）。
-// 要不要等由 xrflight::decide 判斷（四個條件與順序見 xrflight.h），這裡負責把輸入備齊：
-//  - 這一邊開不開：同場切換只有一個主人，直接讀 pcvrAbActive()；防護暫停中也算關。關著時整段不做（不多拿一次鎖）。
-//  - 最晚等到 xrWaitFrame 返回後 kLatchSpanMaxUs。那個數字只在 120 Hz 量過：顯示不是 120 Hz 的格給 0（一律沒有空間，
-//    記在 noRoom），連續夠久就印一次說明。
-//  - 這一格會不會印 10 秒行：印的那一格在 xrEndFrame 之後要多做零點幾毫秒到一毫秒（排序、組字串、輸出），回到
-//    xrWaitFrame 本來就最晚，再晚交幀會貼到 runtime 的放行點（2026-10-11 量到餘裕最小的幾乎都是這一格）。旗標
-//    （m_LatchDiag.logDue）要到這一格稍後才設，所以用兩個 10 秒視窗的起點預測：[VIPLE-VR-MTP10]／[VIPLE-VR-LDIAG]／
-//    [VIPLE-VR-XRLOOP] 那一組（pcvrTimingTick）與 maybeLogStats 的那一組——各自計時、多半同一格、不保證。往前看
-//    一個顯示週期：每個視窗少等一兩格，換來不必猜這一格還要多久才走到那兩個判斷。
-// 等到或逾時之後照原本的流程往下走（xrBeginFrame → 挑影像）；等到的話 current() 挑到的就是新的那一張。
-void XrContext::pcvrFlightWait(uint64_t wakeNs, uint64_t periodNs, uint32_t capUs)
-{
-    auto& f = m_Flight;
-    const uint64_t nowNs = steadyNowNs();
-    const uint32_t periodUs = static_cast<uint32_t>((std::min<uint64_t>)(periodNs / 1000ull, 0xffffffffu));
-#ifdef Q_OS_ANDROID
-    const bool rate120 = false;
-#else
-    const bool rate120 = xrphase::is120Hz(periodUs);
-#endif
-    f.rate120 = rate120;
-    const uint32_t kOffRateFrames = 600;  // 120 Hz 的 5 秒：開場更新率還在切換的那一小段不算
-    if (rate120) {
-        f.offRateRun = 0;
-    }
-    else if (periodUs != 0 && !f.offRateLogged && ++f.offRateRun >= kOffRateFrames) {
-        f.offRateLogged = true;
-        f.offRateLogUs = periodUs;  // 這裡不印 log，pcvrFlightAfterFrame 印
-    }
-    if (!pcvrAbActive() || f.guard.paused(nowNs)) {
-        return;  // xrflight::Why::Off
-    }
-    if (f.pending.seq != 0) {
-        // 上一筆還沒對到的話先對一次：下面可能要記新的一筆（多半是上一格送出之後已經發布了）
-        pcvrFlightResolvePending(nowNs / 1000ull);
-    }
-    const uint64_t lookNs = (std::max<uint64_t>)(5000000ull, (std::min<uint64_t>)(periodNs, 20000000ull));
-    xrflight::Input in;
-    in.active = true;
-    in.busy = xrflight::windowDue(nowNs, m_PcvrTiming.mtpWindowStartNs, kStatsWindowNs, lookNs) ||
-              xrflight::windowDue(nowNs, m_StatsWindowStartNs, kStatsWindowNs, lookNs);
-    in.nowUs = nowNs / 1000ull;
-    in.wakeUs = wakeNs / 1000ull;
-    // xrWaitFrame 擋住了多久（frameThreadMain 量的）：幾乎沒擋住＝上一格晚回、這一格返回得晚，不等（xrflight::kMinWakeBlockUs）
-    in.wakeBlockedUs = static_cast<uint32_t>((std::min<uint64_t>)(m_DiagWaitNs / 1000ull, 0xfffffffeull));
-    in.capUs = capUs;
-    in.spanMaxUs = rate120 ? kLatchSpanMaxUs : 0u;
-    in.shownSeq = f.shown.seq;
-    in.shownCount = f.shown.count;
-    in.streamDiv = static_cast<uint32_t>((std::max)(1, m_PcvrStreamDiv.load(std::memory_order_relaxed)));
-    m_Video->flightInfo(&in.latestSeq, &in.flightSeq, &in.flightSubmitUs);
-    in.gTypUs = f.gTypUs = m_Video->gpuTypUs();
-    const xrflight::Decision d = xrflight::decide(in);
-    if (d.why != xrflight::Why::Wait) {
-        f.win.note(d.why);
-        // 量測：判成太遠、而且不是卡住的那一種（照典型值上限內做不完）→ 記下來，看它其實晚「判斷＋上限」多少才發布
-        const uint64_t elapsedUs = in.nowUs > in.flightSubmitUs ? in.nowUs - in.flightSubmitUs : 0;
-        if (d.why == xrflight::Why::Far && elapsedUs + in.capUs < in.gTypUs) {
-            if (f.pending.seq != 0) {
-                f.win.notePending(f.pending, xrflight::Resolve::Unknown, 0);
-            }
-            f.pending = {in.flightSeq, in.nowUs + in.capUs, in.nowUs, true};
-        }
-        return;
-    }
-    const bool got = m_Video->waitNewerThan(in.latestSeq, d.deadlineUs);
-    const uint64_t afterUs = steadyNowNs() / 1000ull;
-    // 逾時的那一次醒來比截止時刻晚多少：定時等待準不準，10 秒行的 toLate
-    const uint64_t lateByUs = (!got && afterUs > d.deadlineUs) ? afterUs - d.deadlineUs : 0;
-    f.win.noteWait(got, static_cast<uint32_t>((std::min<uint64_t>)(afterUs > in.nowUs ? afterUs - in.nowUs : 0, 0xffffffffu)),
-                   static_cast<uint32_t>((std::min<uint64_t>)(lateByUs, 0xffffffffu)));
-    if (!got) {
-        // 量測：逾時的那一張後來什麼時候發布（missBy）。這一格送出去之後才去對（pcvrFlightAfterFrame）
-        if (f.pending.seq != 0) {
-            f.win.notePending(f.pending, xrflight::Resolve::Unknown, 0);
-        }
-        f.pending = {in.flightSeq, d.deadlineUs, afterUs, false};
-    }
-}
-
-void XrContext::pcvrFlightResolvePending(uint64_t nowUs)
-{
-    auto& f = m_Flight;
-    XrVideo::PubRec rec = {};
-    // 序號大於 seq−1 的第一筆就是那一張（如果已經發布）；發布紀錄只留 64 筆，太舊的找不到 → 50 ms 後算 unk
-    const bool found = m_Video->drainPublished(f.pending.seq - 1, UINT64_MAX, &rec, 1) == 1 && rec.seq == f.pending.seq;
-    uint32_t us = 0;
-    const xrflight::Resolve r = xrflight::resolvePending(f.pending, found, rec.pubUs, nowUs, &us);
-    if (r != xrflight::Resolve::Keep) {
-        f.win.notePending(f.pending, r, us);
-        f.pending = {};
-    }
-}
-
-// §VR-LATCH-FLIGHT：frame thread，每一格送出去（xrEndFrame）之後呼叫。latched＝這一格真的送出了串流影像的 projection
-// 而且 xrEndFrame 成功，seq 是那一張。不該在等待之前、或挑影像到 xrEndFrame 之間印的 log 也延後到這裡印
-void XrContext::pcvrFlightAfterFrame(bool latched, uint64_t seq)
-{
-    auto& f = m_Flight;
-    if (latched) {
-        f.shown.onLatched(seq);
-    }
-    if (f.pending.seq != 0) {
-        pcvrFlightResolvePending(steadyNowNs() / 1000ull);
-    }
-    if (f.pauseLogDue) {
-        // 防護在這一格的 1 Hz 區塊觸發了（見 pcvrTimingTick）；冷卻結束時自動恢復，不另外印
-        f.pauseLogDue = false;
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-LDIAG] flight paused %u s (predictAhead %.2f ms, missed %u)",
-                    f.guard.lastPauseSec(), static_cast<double>(f.guard.lastAheadNs()) / 1e6, f.guard.lastMissed());
-    }
-    if (f.offRateLogUs != 0) {
-        // 一場只印一次。每一格都重新判斷，之後回到 120 Hz 就照常作用
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VR-LDIAG] latch flight %.2f ms ignored: the display period is %u us, not 120 Hz (the %.1f ms limit was only measured at 120 Hz)",
-                    pcvrLatchFlightEffUs() / 1000.0, f.offRateLogUs, kLatchSpanMaxUs / 1000.0);
-        f.offRateLogUs = 0;
-    }
-}
 #endif
 
 // §FLAT-SYNTH（2026-12-27）：預測顯示時刻換算成 client steady 時鐘；pcvrAfterWaitFrame 與平面桌面顯示格點共用
@@ -8464,7 +8065,7 @@ bool XrContext::buildProjection(XrSwapchain swapchain, const XrRect2Di& rect, co
                                 const float renderPos[3], uint32_t echoSampleId, XrCompositionLayerProjection* proj,
                                 XrCompositionLayerProjectionView views[2])
 {
-    // §REVIEW-1119：relatch／synthGuard 會帶另一張的 meta 進來，沒經過上面那個判斷。不合格就不要寫 views。
+    // §REVIEW-1119：synthGuard 會帶另一張的 meta 進來，沒經過上面那個判斷。不合格就不要寫 views。
     if (!renderPoseUsable(renderRot, renderPos)) {
         return false;
     }

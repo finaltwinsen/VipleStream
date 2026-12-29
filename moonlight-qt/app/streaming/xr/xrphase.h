@@ -109,24 +109,6 @@ inline uint32_t deferWaitUs(uint32_t vblankPhaseUs, uint32_t loUs, uint32_t hiUs
     return (vblankPhaseUs >= loUs && vblankPhaseUs < hiUs) ? hiUs - vblankPhaseUs : 0u;
 }
 
-// 同場切換（§VR-LATCH A/B）：一個統計視窗裡「開」那一邊跑了 onFrames 格、「關」那一邊跑了 offFrames 格，這個視窗算
-// 哪一邊。少的那一邊不超過 1%（120 Hz 的 10 秒視窗是 12 格）就算多的那一邊——'1'＝開、'0'＝關；否則兩邊混在一起，
-// 回 'm'（不拿來比）。一格都沒有也回 'm'
-inline char abWindowSide(uint32_t onFrames, uint32_t offFrames)
-{
-    const uint64_t total = static_cast<uint64_t>(onFrames) + offFrames;
-    if (total == 0) {
-        return 'm';
-    }
-    if (static_cast<uint64_t>(offFrames) * 100u <= total) {
-        return '1';
-    }
-    if (static_cast<uint64_t>(onFrames) * 100u <= total) {
-        return '0';
-    }
-    return 'm';
-}
-
 // 一個視窗（一千多筆整數，通常是微秒）的分位數：掃一遍建立計數，之後每個分位數只要掃計數，不排序、不複製。
 // 為什麼不逐一 nth_element：印 10 秒行的那一格要十幾個分位數，1200 筆每挑一個約 10 µs，加起來在開發機上是
 // 0.2 ms（頭盔更久），而那一格離下一次 xrWaitFrame 放行只有一毫秒多。一個視窗裡的數值通常只差幾百到幾千，
@@ -344,17 +326,16 @@ inline uint32_t phaseMedianUs(RankScan& rank, const std::vector<uint32_t>& phase
 //   mode 2 驗證候選點：先退到 lastGood 之前 T/6，等 1 秒後看這一秒 p50 是否仍在低的水準
 //          （基準 p50＋退後的量＋T/2 以內）。不是就依序退到 T/8、T/12 重試，最多 3 個候選點；
 //          都超過時選實測最低的那一點停住，不再立刻重找（避免震盪）。
-//   mode 1 維持：跟原本一樣，連續 3 秒高過基準 T/2 才重新搜尋；relock 選項的混合比例規則不變。
+//   mode 1 維持：連續 3 秒高過基準 T/2 才重新搜尋。
 // 為什麼不能只比 p50 是否變高：一個顯示週期（例如 144 Hz 的 6.94 ms）的跳動也有可能是鎖定前後的影片晚一格，
 // 那不是樣本相位造成的，拿它當邊界會鎖到任意相位。候選點退 T/6 而不是固定 2 ms，是因為樣本間隔 T 在
 // 144 Hz（4× 取樣）只有 1.736 ms，固定 2 ms 會繞過 T 回到邊界另一側（等效只退 0.264 ms）；T/6、T/8、T/12
 // 都在一個週期內，退後的量也比舊版略大，晚到比例不會變差；太大的退後量會跨過 host 取樣點另一側，
 // 所以第一次驗證不過就往回退少一點。
-enum class TrackLockEventKind { None, MixedRelock, AboveRelock, CandidateFailed, Locked, LockFailed };
+enum class TrackLockEventKind { None, AboveRelock, CandidateFailed, Locked, LockFailed };
 
 struct TrackLockEvent {
     TrackLockEventKind kind = TrackLockEventKind::None;
-    double frac = 0.0;              // MixedRelock：最近一秒用到前一筆樣本的比例
     int64_t phaseNs = 0;            // 鎖定／失敗時最後的相位；CandidateFailed 是目前試的相位
     uint32_t baseMtpUs = 0;         // 邊界前（lastGood）的低水位 p50
     uint32_t edgeMtpUs = 0;         // 偵測到樣本邊界那一秒的 p50
@@ -385,8 +366,6 @@ struct TrackPhaseLockState {
     uint32_t backoffs = 0;
     double lateSum = 0.0;
     uint32_t lateN = 0;
-    int mixRun = 0;
-    double prevSum = 0.0;
     uint32_t baseMtpUs = 0;
     uint32_t edgeMtpUs = 0;
     int candIdx = 0;
@@ -448,7 +427,7 @@ inline uint32_t trackPctUs(std::vector<uint32_t> v, double p)
 
 // 每秒一次。回傳的事件給呼叫端印 log；狀態全部在 st 裡，測試可以拿同一支函式跑模擬。
 inline TrackLockStepResult trackPhaseLockStep(TrackPhaseLockState& st, const std::vector<uint32_t>& mtpUs, uint64_t periodNs,
-                                              int trackMul, bool relock)
+                                              int trackMul)
 {
     TrackLockStepResult out;
     if (mtpUs.empty() || periodNs == 0 || trackMul <= 0) {
@@ -468,15 +447,6 @@ inline TrackLockStepResult trackPhaseLockStep(TrackPhaseLockState& st, const std
     }
     st.lateSum += static_cast<double>(lateN) / static_cast<double>(mtpUs.size());
     st.lateN++;
-    double prevFrac = 0.0;
-    if (relock) {
-        size_t prevN = 0;
-        for (const uint32_t v : mtpUs) {
-            prevN += (v > lo + jumpUs && v <= lo + 3 * jumpUs) ? 1 : 0;
-        }
-        prevFrac = static_cast<double>(prevN) / static_cast<double>(mtpUs.size());
-        st.prevSum += prevFrac;
-    }
     if (st.warm < 20) {
         // 串流剛開始時 host 的虛擬 vsync 還在往顯示的節拍收斂，這時看到的跳動不是樣本相位造成的。
         st.warm++;
@@ -496,7 +466,6 @@ inline TrackLockStepResult trackPhaseLockStep(TrackPhaseLockState& st, const std
             st.mode = 2;
             st.settle = 1;
             st.clean = 0;
-            st.mixRun = 0;
         }
         else if (jumped) {
             // 大於樣本邊界的跳動（約一個顯示週期）是影片晚一格，不是樣本相位造成的：不鎖、相位先不動，等它回來。
@@ -529,7 +498,6 @@ inline TrackLockStepResult trackPhaseLockStep(TrackPhaseLockState& st, const std
             st.mode = 1;
             st.clean = 0;
             st.settle = 0;
-            st.mixRun = 0;
             st.locks++;
             out.event.kind = TrackLockEventKind::Locked;
             out.event.phaseNs = st.phaseNs;
@@ -572,7 +540,6 @@ inline TrackLockStepResult trackPhaseLockStep(TrackPhaseLockState& st, const std
         st.mode = 1;
         st.clean = 0;
         st.settle = 0;
-        st.mixRun = 0;
         st.locks++;
         out.event.kind = TrackLockEventKind::LockFailed;
         out.event.phaseNs = st.phaseNs;
@@ -589,19 +556,6 @@ inline TrackLockStepResult trackPhaseLockStep(TrackPhaseLockState& st, const std
         return out;
     }
     // mode 1：維持
-    if (relock) {
-        st.mixRun = prevFrac >= 0.15 ? st.mixRun + 1 : 0;
-        if (st.mixRun >= 5) {
-            out.event.kind = TrackLockEventKind::MixedRelock;
-            out.event.frac = prevFrac;
-            st.mode = 0;
-            st.prevMtpUs = 0;
-            st.clean = 0;
-            st.mixRun = 0;
-            st.backoffs++;
-            return out;
-        }
-    }
     if (p50 > st.prevMtpUs + jumpUs) {
         if (++st.clean >= 3) {
             out.event.kind = TrackLockEventKind::AboveRelock;
@@ -1002,24 +956,6 @@ inline int selfTest(const std::function<void(const char* name, bool ok, const st
         std::snprintf(buf, sizeof(buf), "empty -> 0, period 0 -> %u us, one sample per bin -> cut at %u us, out-of-range samples -> %u us",
                       noPeriod, cutEven.cutUs, mixedMedian);
         caseDone("phase-cut-edge-cases", ok, buf);
-    }
-    {
-        // 同場切換：一個視窗算哪一邊。少的那一邊不超過 1% 才算多的那一邊（1200 格的視窗：12 格可以、13 格就是混合）
-        const struct {
-            uint32_t on, off;
-            char want;
-        } k[] = {{1200, 0, '1'},   {0, 1200, '0'},   {1199, 1, '1'},  {1, 1199, '0'}, {1188, 12, '1'}, {1187, 13, 'm'},
-                 {12, 1188, '0'},  {13, 1187, 'm'},  {600, 600, 'm'}, {1, 0, '1'},    {0, 1, '0'},     {99, 1, '1'},
-                 {98, 1, 'm'},     {0, 0, 'm'},      {4000000000u, 40000000u, '1'},   {4000000000u, 40404041u, 'm'},
-                 {40000000u, 4000000000u, '0'},      {40404041u, 4000000000u, 'm'},   {4294967295u, 1, '1'}};
-        // （最後五組：用 32 bit 算會溢位的大小）
-        int wrong = 0;
-        for (const auto& e : k) {
-            wrong += abWindowSide(e.on, e.off) == e.want ? 0 : 1;
-        }
-        std::snprintf(buf, sizeof(buf), "%d of %d wrong; 1188+12 -> %c, 1187+13 -> %c, 13+1187 -> %c", wrong,
-                      static_cast<int>(sizeof(k) / sizeof(k[0])), abWindowSide(1188, 12), abWindowSide(1187, 13), abWindowSide(13, 1187));
-        caseDone("ab-window-side", wrong == 0, buf);
     }
     return failures;
 }

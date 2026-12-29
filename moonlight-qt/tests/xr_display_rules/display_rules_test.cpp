@@ -96,14 +96,6 @@ void testLatchScale()
     for (float hz : {90.0f, 72.0f, 60.0f, 100.0f}) {
         CHECK(latchScaledUs(3000u, hz) == 3000u, "%.0f Hz must not grow: %u", hz, latchScaledUs(3000u, hz));
     }
-    // 等待的空間：延後＋等待 ≤ 6 ms（120 Hz 的值）照同樣規則換算
-    using xrdisp::latchWaitRoomUs;
-    CHECK(latchWaitRoomUs(2000u, 3000u, 6000u, 120.0f) == 2000u, "120: wait fits");
-    CHECK(latchWaitRoomUs(4000u, 3000u, 6000u, 120.0f) == 3000u, "120: wait clipped to 3000");
-    CHECK(latchWaitRoomUs(4000u, 3000u, 6000u, 0.0f) == 3000u, "unknown = 120 values");
-    CHECK(latchWaitRoomUs(4000u, 2500u, 6000u, 144.0f) == 2500u, "144: span 5000 - delay 2500");
-    CHECK(latchWaitRoomUs(4000u, 7000u, 6000u, 120.0f) == 0u, "delay above the span: no wait");
-    CHECK(latchWaitRoomUs(0u, 3000u, 6000u, 144.0f) == 0u, "wait off");
 }
 
 // ── xreyecentre.h ──

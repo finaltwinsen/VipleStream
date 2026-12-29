@@ -1565,7 +1565,15 @@ namespace config {
     generic_f(vars, "nvenc_split_encode", video.nv.split_encode, nv::split_encode_from_view);  // §NVENC-SPLIT
     bool_f(vars, "nvenc_h264_cavlc", video.nv.h264_cavlc);
     bool_f(vars, "nvenc_realtime_hags", video.nv_realtime_hags);
-    bool_f(vars, "abr_cut_idr", video.abr_cut_idr);  // §LAT-2D
+    // abr_cut_idr（§LAT-2D，2026-11-05 的 2D ABR 降碼強制 IDR）已經刪掉：2026-12-30 覆測後確定平滑降碼就好，
+    // 預設一直是關的。舊設定檔留著這個鍵照樣啟動；只在它被設成開的時候提醒一次已經沒有作用，不讓它落到最後
+    // 變成「不認得的選項」（比照下面 vr_abr_experimental 的處理）
+    if (const auto it = vars.find("abr_cut_idr"); it != std::end(vars)) {
+      if (to_bool(it->second)) {
+        warn_config("config: 'abr_cut_idr' was removed and is ignored; 2D adaptive bitrate always lowers the bitrate smoothly now (no encoder reset or forced IDR)");
+      }
+      vars.erase(it);
+    }
     bool_f(vars, "flat_fruc_srv", video.flat_fruc_srv);  // §FLAT-FRUC-SRV
     // §REVIEW-1213 U045#6：診斷延遲會讓編碼／擷取執行緒每幀照數字睡，夾上限（與 VR 的 vr_fruc_srv_test_delay_* 相同：0–500 ms、0–600 s）
     int_between_f(vars, "flat_fruc_srv_test_delay_ms", video.flat_fruc_srv_test_delay_ms, {0, 500});   // §FLAT-FRUC-SRV-AUTO（診斷）

@@ -902,9 +902,7 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
                           "even while charging - to check how it looks. Not saved.");
     parser.addToggleOption("vr-10bit", "PCVR: ask the host for 10-bit HEVC (Main10, SDR) instead of 8-bit");
     parser.addToggleOption("vr-track-lock", "PCVR: lock the tracking samples to the display refresh and tune their phase from the measured latency");
-    parser.addChoiceOption("vr-track-relock", "PCVR with --vr-track-lock: whether to search for the tracking phase again when part of the frames "
-                           "start using the previous sample at the locked phase (this run only, the saved setting is not changed)",
-                           {"on", "off"});
+    parser.addObsoleteOption("vr-track-relock", true);  // §VR-TRACK-RELOCK 2026-12-30 覆測後移除：收下不作用，舊捷徑照常啟動
     parser.addToggleOption("vr-half-rate", "PCVR: run the game and the stream at half the headset refresh rate (the headset still displays at full rate)");
     parser.addToggleOption("vr-rate-auto", "PCVR at full rate: drop to half rate automatically while the network is unstable and go back when it recovers (default on)");
     parser.addChoiceOption("vr-dual-gpu", "PCVR: dual-GPU VR acceleration (auto = use both GPUs when the host has two suitable "
@@ -930,19 +928,10 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
                           "(100 = off, up to 250; the edges get fewer pixels, the stream size stays the same)");
     parser.addValueOption("vr-latch-delay", "PCVR: wait this many milliseconds (0-20) after the XR runtime wakes the frame loop before picking the "
                           "newest decoded frame, so each displayed frame is fresher (default 3). Saved.");
-    parser.addChoiceOption("vr-latch-relatch", "PCVR: whether to re-check the newest frame right before the XR frame is submitted and, when a newer "
-                           "one was released in between, show it with its own render pose (this run only, the saved setting is not "
-                           "changed; no effect with --vr-synth)",
-                           {"on", "off"});
-    parser.addValueOption("vr-latch-wait", "PCVR: after --vr-latch-delay, wait up to this many milliseconds (0-1.0) for the stream frame that is due "
-                          "on this display refresh when it has not arrived yet; the delay plus the wait never exceeds 6 ms "
-                          "(this run only, the saved setting is not changed; no effect with --vr-synth; default 0)");
-    parser.addValueOption("vr-latch-flight", "PCVR: after --vr-latch-delay, when a stream frame has already been handed to the GPU and is about "
-                          "to finish, wait up to this many milliseconds (0-1.0) for it instead of showing the previous frame again. "
-                          "Nothing in flight means no wait; works with --vr-synth; replaces --vr-latch-wait when both are set "
-                          "(this run only, the saved setting is not changed; default 0)");
-    parser.addValueOption("vr-latch-ab", "(dev) PCVR: switch the armed latch experiments on and off every this many seconds (0 = off, 20-600), "
-                          "for a same-session comparison. Not saved.");
+    parser.addObsoleteOption("vr-latch-relatch", true);  // §VR-LATCH-RELATCH 2026-12-30 覆測後移除：收下不作用，舊捷徑照常啟動
+    parser.addObsoleteOption("vr-latch-wait", true);  // §VR-LATCH-WAIT 2026-12-30 覆測後移除：收下不作用，舊捷徑照常啟動
+    parser.addObsoleteOption("vr-latch-flight", true);  // §VR-LATCH-FLIGHT 2026-12-30 覆測後移除：收下不作用，舊捷徑照常啟動
+    parser.addObsoleteOption("vr-latch-ab", true);  // §VR-LATCH A/B 2026-12-30 覆測後移除：收下不作用，舊捷徑照常啟動
     parser.addChoiceOption("vr-repair-rtt", "PCVR multi-link: whether this client offers the repair rules that follow the measured round trip "
                            "(when to ask for lost packets again, how long to wait for them). They are used only when the host has "
                            "vr_multilink_repair_rtt enabled (this run only, the saved setting is not changed)",
@@ -1571,10 +1560,7 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
     }
     preferences->vr10Bit = parser.getToggleOptionValue("vr-10bit", preferences->vr10Bit);
     preferences->vrTrackLock = parser.getToggleOptionValue("vr-track-lock", preferences->vrTrackLock);
-    if (parser.isSet("vr-track-relock")) {
-        // §VR-TRACK-RELOCK：只覆寫這一次（不改 vrTrackRelock，session 開始時存檔的仍是原本的設定）
-        preferences->cliTrackRelock = parser.getChoiceOptionValue("vr-track-relock").compare("on", Qt::CaseInsensitive) == 0 ? 1 : 0;
-    }
+    parser.warnIfObsolete("vr-track-relock");
     preferences->vrSynth = parser.getToggleOptionValue("vr-synth", preferences->vrSynth);
     if (parser.isSet("vr-game-mv")) {
         // §VR-GAME-MV：只覆寫這一次（不寫入設定檔）
@@ -1605,37 +1591,10 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
         }
         preferences->vrLatchDelayMs = ms;
     }
-    if (parser.isSet("vr-latch-relatch")) {
-        // §VR-LATCH-RELATCH：只覆寫這一次（不改 vrLatchRelatch）
-        preferences->cliLatchRelatch = parser.getChoiceOptionValue("vr-latch-relatch").compare("on", Qt::CaseInsensitive) == 0 ? 1 : 0;
-    }
-    if (parser.isSet("vr-latch-wait")) {
-        // §VR-LATCH-WAIT：只覆寫這一次（不改 vrLatchWaitMs）
-        bool ok = false;
-        const double ms = parser.value("vr-latch-wait").toDouble(&ok);
-        if (!ok || !(ms >= 0.0 && ms <= 1.0)) {
-            parser.showError(QString("vr-latch-wait must be a number of milliseconds within 0-1.0: %1").arg(parser.value("vr-latch-wait")));
-        }
-        preferences->cliLatchWaitMs = ms;
-    }
-    if (parser.isSet("vr-latch-flight")) {
-        // §VR-LATCH-FLIGHT：只覆寫這一次（不改 vrLatchFlightMs）。0＝這一場不等，即使保存的設定有開
-        bool ok = false;
-        const double ms = parser.value("vr-latch-flight").toDouble(&ok);
-        if (!ok || !(ms >= 0.0 && ms <= 1.0)) {
-            parser.showError(QString("vr-latch-flight must be a number of milliseconds within 0-1.0: %1").arg(parser.value("vr-latch-flight")));
-        }
-        preferences->cliLatchFlightMs = ms;
-    }
-    if (parser.isSet("vr-latch-ab")) {
-        // §VR-LATCH A/B：只覆寫這一次（不改 vrLatchAbSec）。0＝這一場不切換，即使保存的設定有開
-        bool ok = false;
-        const int sec = parser.value("vr-latch-ab").toInt(&ok);
-        if (!ok || !(sec == 0 || (sec >= 20 && sec <= 600))) {
-            parser.showError(QString("vr-latch-ab must be 0 (off) or a number of seconds within 20-600: %1").arg(parser.value("vr-latch-ab")));
-        }
-        preferences->cliLatchAbSec = sec;
-    }
+    parser.warnIfObsolete("vr-latch-relatch");
+    parser.warnIfObsolete("vr-latch-wait");
+    parser.warnIfObsolete("vr-latch-flight");
+    parser.warnIfObsolete("vr-latch-ab");
     if (parser.isSet("vr-repair-rtt")) {
         // §VR-REPAIR-RTT：只覆寫這一次（不改 vrRepairRtt）
         preferences->cliRepairRtt = parser.getChoiceOptionValue("vr-repair-rtt").compare("on", Qt::CaseInsensitive) == 0 ? 1 : 0;

@@ -56,9 +56,7 @@
 #include "xrdisplayhz.h"   // §VR-LATCH-HZ：穩定的顯示更新率、延後挑影像照更新率換算（header-only，不依賴 OpenXR）
 #include "xreyecentre.h"   // §VR-SYNTH-EYE-CENTRE：每眼投影的正前方在影像裡的位置（header-only，不依賴 OpenXR）
 #include "xrshellvis.h"    // §VR-SHELL-VIS：頭盔 VR 介面看不看得到（header-only，不依賴 OpenXR）
-#include "xrflight.h"      // §VR-LATCH-FLIGHT：等不等在途的幀（header-only，不依賴 OpenXR）
 #include "xrfoveabounds.h"  // §VR-FOVEA-BOUNDS／FOCUS：注視點 quad 什麼時候不疊（header-only，不依賴 OpenXR）
-#include "xrguard.h"       // §VR-LATCH-FLIGHT：runtime 防護的狀態機（header-only，不依賴 OpenXR）
 #include "xrexit.h"        // §XR-EXIT-PREP：結束前空幀與逾時的判斷（header-only，不依賴 OpenXR）
 #include "xrinput.h"
 #include "streaming/transitiontips.h"  // §TIPS：LoadingGate（載入畫面的提示什麼時候收掉）
@@ -165,9 +163,6 @@ public:
         uint32_t pcvrLatchDelayUs = 0;
         // 2026-10-08（§VR-TRACK-LOCK）：追蹤樣本的送出時刻鎖到顯示的節拍，相位依 MTP 自動找（見 pcvrTrackPhaseStep）
         bool pcvrTrackLock = false;
-        // 2026-10-08（§VR-TRACK-RELOCK）：鎖定之後有一部分的幀開始用到前一筆樣本（host 的相位移動了，樣本離邊界太近；
-        // 中位數不會跳，原本的維持模式看不出來）就重新搜尋。只在 pcvrTrackLock 開著時有作用
-        bool pcvrTrackRelock = false;
         // 2026-10-08（§VR-SYNTH）：PCVR 半速串流時，沒有新影像的那一格顯示合成影像（見 XrVideo::renderSynth）
         bool pcvrSynth = false;
         // §FLAT-SYNTH（2026-12-27）：頭盔虛擬螢幕（平面桌面）用主機向量補幀。非 PCVR／非播放器才成立（見 xrcontext.cpp）。
@@ -176,7 +171,7 @@ public:
         std::function<void(const FlatMv::FrameDecision&)> onFlatDecision;
         // §VR-SYNTH-AUTO（2026-12-05）：備妥——這一場是「自動」（全速、網路不穩時降半速，pcvrRateAuto），降到半速的那一段
         // 自動補出中間那一格、升回全速就停（xrrate::SynthGate，frame thread 在 pcvrRateSlot 判斷）。全速時什麼都不多做：
-        // 影像的配置、緩衝、relatch、等待都和沒有這個選項時一樣。pcvrSynth（開場就選半速並補幀）開著時不用它
+        // 影像的配置、緩衝都和沒有這個選項時一樣。pcvrSynth（開場就選半速並補幀）開著時不用它
         bool pcvrSynthAuto = false;
         // §VR-GAME-MV（M-MV2）：合成那一格改用 host 送來的遊戲內動態向量與深度（--vr-game-mv off 關掉）。
         // 只在補幀開著時（pcvrSynth，或 pcvrSynthAuto 正在補的那一段）生效；其餘時候整條路徑（ring 查詢、貼圖、shader）都不執行
@@ -187,24 +182,7 @@ public:
         bool pcvrGameMvDepth = true;
         // §VR-GAMEMV-HOLD：重送的舊遊戲幀沿用上一筆外部遊戲 MV 續推（--vr-game-mv-hold off 關掉，A/B 用）
         bool pcvrGameMvHold = true;
-        // 2026-10-08（§VR-LATCH-RELATCH）：xrEndFrame 之前再確認一次。frame thread 挑完影像之後、xrEndFrame 之前影像
-        // render thread 又 release 了一張的話，runtime 顯示的是新的那一張、projection 的姿態卻是舊的（錯配一幀，
-        // 原本只計數）；開著就把這一格的 projection 改用新影像自己的姿態。這個空窗只有幾十微秒，救的就是這幾次，
-        // 不是把截止時間往後延。pcvrSynth 開著時不作用。
-        bool pcvrLatchRelatch = false;
-        // 2026-10-08（§VR-LATCH A/B）：> 0＝每這麼多秒把 pcvrLatchRelatch（與之後的等待）在「開／關」之間切換一次，
-        // 同一場裡比對（10 s 行尾的 ab=<0|1> 標示那個視窗是哪一邊）。0＝不切換，一直照設定
-        int pcvrLatchAbSec = 0;
-        // 2026-10-08（§VR-LATCH-WAIT）：延後（pcvrLatchDelayUs）之後，這一格該有的新影像還沒到就再等它，最多這麼久。
-        // 「延後＋等待」不超過 6.0 ms（量過沒事的最後一列；8 ms 時 runtime 把整幀往後排），超過的部分不等；
-        // pcvrSynth 開著時不作用。0＝不等（舊行為）。實際生效的值見 pcvrLatchWaitEffUs()
-        uint32_t pcvrLatchWaitUs = 0;
-        // 2026-10-11（§VR-LATCH-FLIGHT）：延後（pcvrLatchDelayUs）之後，有一張串流影像已經送進 GPU、只差一點就做完的話
-        // 多等它，最多這麼久（µs；0＝不等，預設）。和上面的等待不同：沒有東西在途就不等；上限是「xrWaitFrame 返回後
-        // kLatchSpanMaxUs」而不是 6.0 ms；pcvrSynth 開著時也作用。設了它，上面的等待就不作用（兩種不疊加）。
-        // 實際生效的值見 pcvrLatchFlightEffUs()
-        uint32_t pcvrLatchFlightUs = 0;
-        // §VR-LATCH-WAIT：串流一幀佔幾個顯示格（半速串流 2）。用協商出來的值——半速是量到更新率之後才決定的，
+        // 串流一幀佔幾個顯示格（半速串流 2）。用協商出來的值——半速是量到更新率之後才決定的，
         // 所以 bring-up 之後由 setPcvrStreamDiv() 設；這裡只是起始值
         int pcvrStreamDiv = 1;
         // M4a R2（dev）：PCVR 控制器按鍵改用合成序列（pose 仍來自 runtime），驗 0x5506 打包
@@ -363,8 +341,7 @@ public:
     void setPcvrSynthEnabled(bool on);
     // §VR-SYNTH-DUAL（main thread；轉給 XrVideo）：一卡一眼、指定「只用主機的向量」而主機沒有同意送
     void setPcvrHostVectorsMissing(bool missing);
-    // §VR-SYNTH-AUTO（frame thread）：影像路徑此刻是不是補幀的配置（或正要換過去）。補幀的配置下不可以 relatch、
-    // 不可以等這一格的影像（XrVideo 那一側的 atomicPublish／notifyPublish 是關的）。pcvrSynth 的場次整場是 true
+    // §VR-SYNTH-AUTO（frame thread）：影像路徑此刻是不是補幀的配置（或正要換過去）。pcvrSynth 的場次整場是 true
     bool pcvrSynthNow() const;
     // §VR-FOVEA-TILES：server 回的 foveaTiles／foveaRender（每塊尺寸、每眼算圖尺寸；tw＝0＝沒有分塊）
     // §REVIEW-1215 R073：不修——四個值各自 relaxed 發布，frame thread 可能有一格讀到新舊混合的一組。一場只設一次
@@ -377,7 +354,7 @@ public:
         m_PcvrTileRH.store(rh, std::memory_order_relaxed);
         m_PcvrTileW.store(tw, std::memory_order_relaxed);
     }
-    // §VR-LATCH-WAIT：串流一幀佔幾個顯示格（半速串流 2）。main thread 在決定串流更新率之後設，frame thread 讀
+    // 串流一幀佔幾個顯示格（半速串流 2）。main thread 在決定串流更新率之後設，frame thread 讀
     void setPcvrStreamDiv(int div) { m_PcvrStreamDiv.store(div >= 1 ? div : 1, std::memory_order_relaxed); }
     // §VR-RATE-AUTO：main thread 收到 host 的 S2C_RATE。accepted 時立刻換分頻（等待閘門、補包上限、緩衝），
     // 判斷器的狀態交給 frame thread 在下一格更新
@@ -813,7 +790,7 @@ private:
     std::atomic<int> m_PcvrTileH{0};
     std::atomic<int> m_PcvrTileRW{0};
     std::atomic<int> m_PcvrTileRH{0};
-    std::atomic<int> m_PcvrStreamDiv{1};   // §VR-LATCH-WAIT（見 setPcvrStreamDiv）
+    std::atomic<int> m_PcvrStreamDiv{1};   // 見 setPcvrStreamDiv
     std::atomic<bool> m_LostByGpu{false};  // frame thread 看到就當成 session loss
     std::atomic<bool> m_GpuWedged{false};  // M4a 收尾：GPU 等待逾時（見 waitSemaphoreBounded）
     uint32_t m_VkApiVersion = 0;
@@ -1175,9 +1152,6 @@ private:
         uint32_t trkBackoffs = 0;        // 維持中重新搜尋的次數
         double trkLateSum = 0.0;         // 10 s 視窗：每秒晚到比例的總和／秒數
         uint32_t trkLateN = 0;
-        // §VR-TRACK-RELOCK：維持時連續幾秒有 15% 以上的幀用到前一筆樣本；10 s 視窗的比例總和（秒數同 trkLateN）
-        int trkMixRun = 0;
-        double trkPrevSum = 0.0;
         uint64_t lastLatchedSeq = 0;
         bool haveLatch = false;
         uint32_t lastFrameId = 0;
@@ -1198,9 +1172,7 @@ private:
         uint32_t skip10s = 0;
         // 2026-10-05：xrEndFrame 時 runtime 會用的影像（最後 release 的）不是 projection 姿態所屬的那張（錯配一幀）
         uint32_t mismatch10s = 0;
-        // §VR-LATCH-RELATCH：錯配時改用新影像的姿態成功的次數（10 s 視窗）；這一格原本挑的是不是重複上一張；
-        // 這一格的 pcvrTimingOnLatch 之後 10 s 視窗有沒有印出並歸零過（有的話原本那一筆已經算在上一個視窗）
-        uint32_t relatch10s = 0;
+        // 這一格原本挑的是不是重複上一張、10 s 視窗有沒有在這格印出並歸零過（補幀競態修正的記帳用，見 pcvrTimingRepick）
         // §VR-SYNTH（2026-10-10）：要顯示合成那一半、但 xrEndFrame 之前 render thread 又 release 了一張，改顯示上半的次數
         uint32_t synthGuard10s = 0;
         // §VR-SYNTH-RACE（2026-12-05）：補幀時這一格要顯示真的那一半、送出前卻換成了下一張影像，改用下一張的姿態的次數
@@ -1211,27 +1183,6 @@ private:
         uint32_t guardUnusable10s = 0;
         bool lastWasRepeat = false;
         bool windowRolled = false;
-        // §VR-LATCH A/B：目前是哪一邊（true＝開）、這一邊已經跑了幾秒
-        bool abOn = false;
-        double abElapsedSec = 0.0;
-        // [VIPLE-XR] 10s video 那一行的 10 s 視窗是 maybeLogStats 自己計時的：這個視窗裡「開」「關」兩邊各跑了幾格
-        // （行尾的 ab= 照它標，見 maybeLogStats）
-        uint32_t abVideoOnFrames = 0;
-        uint32_t abVideoOffFrames = 0;
-        // §VR-LATCH-WAIT：10 s 視窗——等了幾格、其中等到新影像的、等到逾時的
-        uint32_t waited10s = 0;
-        uint32_t waitSaved10s = 0;
-        uint32_t waitTimeout10s = 0;
-        // §VR-LATCH-WAIT 的 runtime 防護（見 pcvrWaitGuard）：等待暫停到這個時刻、下一次暫停多久（每次加倍，上限 480 s）、
-        // predictAhead 的基準（bring-up 3 s 之後看過的最小值）、連續幾秒高過基準半個週期、最近 10 s 每秒的 XR 漏幀
-        uint64_t waitOffUntilNs = 0;
-        uint32_t waitCooldownSec = 60;
-        int64_t waitPaBaseNs = 0;
-        int waitPaHighRun = 0;
-        uint32_t waitMissed[10] = {};
-        uint32_t waitMissedIdx = 0;
-        uint32_t waitMissedLast = 0;
-        bool waitMissedInit = false;
         // §VR-LDIAG：每個顯示格的內容年齡（含重複那幾格）。目前這張影像第一次顯示時的 MTP（0＝沒量到）、之後重複了幾格
         uint32_t lastMtpUs = 0;
         uint32_t repRun = 0;
@@ -1261,17 +1212,12 @@ private:
                            uint32_t echoSampleId, uint64_t latchNs, uint32_t periodUs,
                            uint64_t fbSeq = 0, uint64_t fbDrawnUs = 0, bool feedRate = true, uint32_t hostGapCum = 0,
                            uint32_t fbHostFrame = 0, uint64_t decodedUs = 0);
-    // §VR-LATCH-RELATCH：這一格改送另一張影像（參數是新的那一張）——把 pcvrTimingOnLatch 對原本那張記的帳改過來
-    void pcvrTimingRelatch(uint64_t seq, uint64_t lastDrawnUs, uint32_t renderUs, bool hasMeta, uint32_t echoSampleId,
+    // 補幀競態修正：這一格改送另一張影像（參數是新的那一張）——把 pcvrTimingOnLatch 對原本那張記的帳改過來
+    void pcvrTimingRepick(uint64_t seq, uint64_t lastDrawnUs, uint32_t renderUs, bool hasMeta, uint32_t echoSampleId,
                            const float renderRot[4], const float renderPos[3], uint64_t nowNs, uint32_t periodUs,
                            uint64_t fbSeq = 0, uint64_t fbDrawnUs = 0, uint32_t hostGapCum = 0, uint32_t fbHostFrame = 0,
                            uint64_t decodedUs = 0);
     void pcvrTimingTick(uint64_t nowNs, uint64_t periodNs);
-    // §VR-LATCH A/B：同場切換只有一個主人——換邊只發生在 pcvrTimingTick 的 10 s 區塊。受它控制的開關這一刻開不開：
-    // 沒開切換（pcvrLatchAbSec＝0）恆為開，否則看現在是哪一邊。只在 frame thread 呼叫
-    bool pcvrAbActive() const { return m_Options.pcvrLatchAbSec == 0 || m_PcvrTiming.abOn; }
-    // §VR-LATCH A/B：把 pcvrAbActive() 推給別的執行緒的唯一出口（見 .cpp）
-    void pcvrApplyAb();
 
     // §XR-OFF-TIME：拿下頭盔（presence／state）到影像路徑降速或停止送畫面的毫秒數；每場只記第一次。frame thread 存取
     xroff::Tracker m_OffTracker;
@@ -1295,9 +1241,8 @@ private:
         uint32_t held10s = 0;              // 10 s：render 時間比典型值多 1 ms 以上的張數（被 GPU 忙碌期卡住）
         uint32_t heldMiss10s = 0;          //       其中差不到 1.5 ms 就趕得上前一個 latch 的
         uint32_t windows = 0;              // 已經印過幾個 10 s 視窗（每 6 個印一次 gpu-by-phase）
-        // pcvrTimingTick 的 10 s 區塊設：這一格送出（xrEndFrame）之後要印 [VIPLE-VR-LDIAG]；那個視窗的 A/B 是哪一邊
+        // pcvrTimingTick 的 10 s 區塊設：這一格送出（xrEndFrame）之後要印 [VIPLE-VR-LDIAG]
         bool logDue = false;
-        bool logAb = false;
     } m_LatchDiag;
     void pcvrLatchDiag(bool latched, uint64_t seq, uint64_t latchNs, uint64_t wakeNs, XrTime predictedDisplayTime,
                        uint64_t periodNs);
@@ -1348,81 +1293,9 @@ private:
     } m_LoopDiag;
     void pcvrLoopDiag(uint64_t wakeNs, uint64_t latchNs, uint64_t endCallNs, uint64_t endNs, uint64_t periodNs);
     void pcvrLoopDiagLog();
-    // §VR-LATCH-WAIT：這個平台能不能用「等這一格的影像」。「延後＋等待 ≤ 6.0 ms」的上限靠 condition_variable 的逾時
-    // 準時醒來才守得住；Windows 的逾時是毫秒級的（開發機實測，MSVC 的 STL：計時器刻度 1 ms 時超過截止時間 p50
-    // 0.6～0.7 ms、p95 1.5～1.9 ms，系統預設的刻度下約 14 ms），等不到影像的那一格會超過 6 ms 很多，所以 Windows 上
-    // 一律不等（等同沒開，bring-up 時印一行警告）。Linux（頭盔）的逾時走高解析度計時器（libstdc++ 用 CLOCK_MONOTONIC
-    // 的 pthread_cond_clockwait），預期只超過數十微秒——這個數字還沒有在頭盔上量過，看 10 s 行的 timeout 與 predictAhead。
-    static constexpr bool pcvrLatchWaitSupported()
-    {
-#if defined(Q_OS_WIN)
-        return false;
-#else
-        return true;
-#endif
-    }
-    // §VR-LATCH-WAIT：實際會等多久（µs）。設定值夾在「延後＋等待 ≤ 6.0 ms」之內；非 PCVR、補幀開著、這個平台
-    // 不能用（見上）、或設了 §VR-LATCH-FLIGHT（pcvrLatchFlightUs > 0，不管它實際作不作用——兩種等待不疊加）時 0
-    // §VR-LATCH-HZ：6.0 ms 與延後量都是 120 Hz 時的值，照穩定的顯示更新率換算（xrdisplayhz.h；120 Hz 與更低時不變）。
-    // frame thread 以外（bring-up 的 log）呼叫時 m_DisplayHz 還沒有值，就是設定值
-    uint32_t pcvrLatchWaitEffUs() const
-    {
-        if (!m_Options.pcvr || m_Options.pcvrSynth || m_Options.pcvrLatchWaitUs == 0 || m_Options.pcvrLatchFlightUs > 0) {
-            return 0;
-        }
-        const float hz = m_DisplayHz.hz();
-        const uint32_t waitUs =
-            xrdisp::latchWaitRoomUs(m_Options.pcvrLatchWaitUs, xrdisp::latchScaledUs(m_Options.pcvrLatchDelayUs, hz), 6000u, hz);
-        return pcvrLatchWaitSupported() ? waitUs : 0u;
-    }
-    void pcvrWaitGuard(uint64_t nowNs, uint64_t periodNs, uint32_t xrMissedTotal);
 
-    // ── §VR-LATCH-FLIGHT（2026-10-11）：等在途的幀。判斷在 xrflight.h、防護在 xrguard.h（都是純邏輯、有自測）──
-    // xrWaitFrame 返回之後最晚等到多久（µs）。依據是 2026-10-11 的量測（頭盔無人、全速 120 Hz、每個延後值一場
-    // 110 秒）：把「延後挑影像」穩定設在 6.5 ms，runtime 那一側和 6.0 ms 分不出來（重投影扣掉開場各 3 次、漏幀 0），
-    // frame thread 回到 xrWaitFrame 到下一次放行的餘裕 p5 1.02 ms、最小 0.44 ms；6.8 ms 最小只剩 0.07 ms；
-    // 7.0 ms 一場 71 次重投影。量的是穩定延後；這裡是少數幾格偶爾晚到這個位置，那種間歇的樣式沒有直接量過
-    // （照量到的經驗式——runtime 看的是最近 32 格的最大值——不會比穩定延後更糟），所以另有防護（FlightState::guard）。
-    // 只量過 120 Hz：別的更新率一律不等（見 pcvrFlightWait）。要改大先重量
-    static constexpr uint32_t kLatchSpanMaxUs = 6500;
-    // 10 秒彙總視窗的長度：maybeLogStats、pcvrTimingTick 判斷「滿了沒」與 pcvrFlightWait 預測「這一格會不會印」共用這一個
+    // 10 秒彙總視窗的長度：maybeLogStats、pcvrTimingTick 判斷「滿了沒」共用這一個
     static constexpr uint64_t kStatsWindowNs = 10000000000ull;
-    // 實際的上限（µs）：就是設定值；整場不作用時 0——非 PCVR、沒設、這個平台的定時等待太粗（同 §VR-LATCH-WAIT），
-    // 或延後量已經貼到 kLatchSpanMaxUs（留不到 100 µs）。補幀開著時照樣作用
-    uint32_t pcvrLatchFlightEffUs() const
-    {
-        if (!m_Options.pcvr || m_Options.pcvrLatchFlightUs == 0 || !pcvrLatchWaitSupported()) {
-            return 0;
-        }
-        return m_Options.pcvrLatchDelayUs + 100u < kLatchSpanMaxUs ? m_Options.pcvrLatchFlightUs : 0u;
-    }
-    // 全部只在 frame thread 存取（bringUp 重設的時候 frame thread 還沒起跑）
-    struct FlightState {
-        // 正在顯示哪一張串流影像、已經顯示了幾格（空格閘門用）。開關關著、同場切換的另一邊也照記
-        xrflight::Shown shown;
-        // runtime 防護：規則同 pcvrWaitGuard，不設觸發次數的上限
-        xrguard::RuntimeGuard guard;
-        // 10 s 視窗（和 [VIPLE-VR-LDIAG] 10s 同一個）：等了幾格、各種沒等的原因、每次等了多久
-        xrflight::Window win;
-        // 最近一次判斷時讀到的 GPU 時間典型值（XrVideo::gpuTypUs；0＝還沒判斷過），只給 10 s 行印
-        uint32_t gTypUs = 0;
-        // 防護這一格觸發了：等這一格送出去（xrEndFrame 之後）才印那一行
-        bool pauseLogDue = false;
-        // 顯示不是 120 Hz 的連續格數；連續夠久就印一次說明（offRateLogUs＝要印的那一格看到的週期，印完歸零）
-        uint32_t offRateRun = 0;
-        uint32_t offRateLogUs = 0;
-        bool offRateLogged = false;
-        // 最近一次判斷時顯示是不是 120 Hz：不是的話這一格一定不等，10 秒行的 flight= 印 0.00
-        bool rate120 = true;
-        // 量測（2026-10-18）：逾時／太遠的那一格在途的那一張，等它發布之後記 missBy／farBy（見 xrflight::Pending）
-        xrflight::Pending pending;
-    } m_Flight;
-    // frame thread，xrBeginFrame 之前、不持任何鎖：判斷這一格要不要等在途的那一張，要就等（見 .cpp）
-    void pcvrFlightWait(uint64_t wakeNs, uint64_t periodNs, uint32_t capUs);
-    // frame thread：去發布紀錄找 m_Flight.pending 的那一張，找到或放棄就記進 10 s 視窗（量測）
-    void pcvrFlightResolvePending(uint64_t nowUs);
-    // frame thread，這一格送出去之後：記這一格顯示了哪一張，印延後到這裡的 log
-    void pcvrFlightAfterFrame(bool latched, uint64_t seq);
 #ifdef Q_OS_ANDROID
     std::atomic<uint32_t> m_QuestHapticRx{0};
     // §VIPLE-QUEST-P3：Quest（Android）的邊界情況

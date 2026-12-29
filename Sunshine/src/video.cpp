@@ -4327,8 +4327,8 @@ namespace video {
                         << nvenc_ff_ramp::k_min_gap_ms << " ms apart)";
       }
     }
-    // 換碼率帶出來的關鍵幀不經閘門，也要記進「最近送了幾張」：NVENC 降碼強制的 IDR（abr_cut_idr = enabled 才有，預設關），
-    // 以及 Quick Sync 直接改碼率時跨過 level、驅動自己插的那一張（§REVIEW-1224 P1-1）。
+    // 換碼率帶出來的關鍵幀不經閘門，也要記進「最近送了幾張」：Quick Sync 直接改碼率時跨過 level、
+    // 驅動自己插的那一張（§REVIEW-1224 P1-1）。
     // 審查 11-20：這一張是 host 在降碼（多半是壅塞）當下主動送的完整恢復點，所以也啟動間隔（last_idr_emit）、
     // 並取消延後中的 client 請求。以前兩者都不動：IDR 請求觸發緊急降碼時，同一輪閘門先把請求延後、接著這裡
     // 強制一張，幾秒後延後的那張又送一次——每次緊急降碼都是兩張大幀，L3 的長間隔等於沒有作用。
@@ -4384,7 +4384,7 @@ namespace video {
       }
       // §REVIEW-1219：不修——FFmpeg 的 *_nvenc 只要 bit_rate／rc_max_rate／rc_buffer_size 有變，nvenc.c 的 reconfig_encoder()
       // 就用寫死的 resetEncoder=1、forceIDR=1 重設，沒有選項可以關，編碼器的 handle 在 FFmpeg 的私有結構裡也拿不到；Linux 連結的是
-      // 預編譯的 FFmpeg，帶不了補丁。所以這條路徑升、降碼率都是一張 IDR（Windows 原生 NVENC 預設不送，見下面的 abr_cut_idr），
+      // 預編譯的 FFmpeg，帶不了補丁。所以這條路徑升、降碼率都是一張 IDR（Windows 原生 NVENC 改碼率不送 IDR），
       // 而且這一張是 FFmpeg 自己插的，不經 IDR 閘門。調降不能延後（壅塞時要盡快降）；回升在控制端合併成較少次
       // （§NVENC-FF-RAMP：上面發布 abr_signals::rate_change_forces_idr，stream.cpp 的 run_abr_aimd 照 nvenc_ff_ramp_policy.h 決定
       // 這一輪送不送。不可在這裡留值——applied 要維持「真的送出過的值」）。
@@ -4413,13 +4413,9 @@ namespace video {
         auto nvenc_dev = nvenc_session->get_nvenc_device();
         if (nvenc_dev && nvenc_dev->nvenc) {
           // §VR F13：VR session 降碼也走平滑過渡（不 reset、不 IDR）；一幀大 IDR 在 VR
-          // 就是一次明顯卡頓，恢復交給 intra refresh。一般 session 行為不變。
-          // §LAT-2D：abr_cut_idr = disabled 時 2D 也平滑降碼（A/B 用）
-          const bool cut_idr = is_decrease && !config.vrProfile && config::video.abr_cut_idr;
-          const bool ok = nvenc_dev->nvenc->reconfigure_bitrate(enc_kbps, config.framerate, cut_idr);
-          if (ok && cut_idr) {
-            host_idr_sent("bitrate cut forced an IDR");
-          }
+          // 就是一次明顯卡頓，恢復交給 intra refresh。2D 降碼同樣平滑（§LAT-2D 當年的 abr_cut_idr
+          // 2026-12-30 覆測後移除，預設一直是關的）；升碼率也一樣，不送 IDR。
+          const bool ok = nvenc_dev->nvenc->reconfigure_bitrate(enc_kbps, config.framerate, false);
           return ok;
         }
         return false;

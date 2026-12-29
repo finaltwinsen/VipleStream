@@ -1531,10 +1531,9 @@ driver viplestream implements interfaces … IVRDriverDirectModeComponent_009 �
                                                                                     服務重開後要到第 3 場 VR 才會出現 hit（第 1 場沒有 session config、第 2 場 miss 後存）
 [VIPLE-VR-SESSION] 10-bit HEVC (Main10, SDR) requested by the client                    ← §VR-10BIT（server）：這個 VR session 用 10-bit 編碼
 [VIPLE-VR-SESSION] 10-bit was requested (vr10bit) but this device's hardware decoder path only outputs 8-bit - streaming 8-bit   ← client（Frame）：不要求 10-bit
-[VIPLE-VR-LDIAG] client cfg: latchDelay=… ms trackLock=… halfRate=… synth=… fovea=… overscan=… jitter=<spec|off> trackRelock=… latchRelatch=… latchWait=… ms abSec=… flight=… ms
+[VIPLE-VR-LDIAG] client cfg: latchDelay=… ms trackLock=… halfRate=… synth=… fovea=… overscan=… jitter=<spec|off>
                                                                                     ← client，PCVR 第一次建立 XR 時印一次：這一場 client 端的設定值（2026-10-09 起；之前的 log 查不到延後挑影像是幾毫秒）。
-                                                                                       行尾的 flight＝§VR-LATCH-FLIGHT 的設定值（2026-10-11 起，見 5b-7）
-[VIPLE-VR-LDIAG] 10s late=N lateShift=N gap=N early=N catchup=N lateMax=N us | held=N heldMiss=N rtyp=N us pubLag p50/p95=… us | wake2latch p50/p95/max=… us latchPhase p50=… us | age p50/p95/p99=… ms | slackPub(250us)=n0,n1,…[ wait=… ms waited=N saved=N timeout=N] | events=N …（2026-10-11 起，見 5b-6）[ | flight=… …（設了 vrlatchflightms 才有，見 5b-7）][ ab=<0|1>]
+[VIPLE-VR-LDIAG] 10s late=N lateShift=N gap=N early=N catchup=N lateMax=N us | held=N heldMiss=N rtyp=N us pubLag p50/p95=… us | wake2latch p50/p95/max=… us latchPhase p50=… us | age p50/p95/p99=… ms | slackPub(250us)=n0,n1,… | events=N …（2026-10-11 起，見 5b-6）
                                                                                     ← client 每 10 s，緊接在 [VIPLE-VR-MTP10] 之後（視窗相同）。量測一律開著，不改變呈現。
                                                                                        late＝有影像但沒趕上自己那一格、被下一張蓋掉（串流幀數）；lateShift＝整條對位晚幾格（顯示格數）；
                                                                                        gap＝那一格根本沒有影像（host 沒出、掉包，或到了 client 沒發布——對照 10s video 的 overwritten／errors）；
@@ -1544,15 +1543,11 @@ driver viplestream implements interfaces … IVRDriverDirectModeComponent_009 �
                                                                                        wake2latch＝xrWaitFrame 返回到 latch；latchPhase＝latch 落在顯示格點之後多久；
                                                                                        age＝每個顯示格的內容年齡（**含重複的那幾格**，MTP10 不含）；
                                                                                        slackPub＝每張發布的影像到「第一個挑得到它的 latch」還有多久的直方圖（每格 250 µs；0 附近＝險過，接近一個週期＝剛錯過）；
-                                                                                       wait…＝§VR-LATCH-WAIT 開著時：實際上限、等了幾格、等到幾張、逾時幾次；ab＝同場 A/B（vrlatchabsec／--vr-latch-ab）是哪一邊。
                                                                                        分類用每張影像的 pts（host 的 Present 時刻）：Present 間隔偏離半格以上的那幾次可能多算 gap 1＋early 1
 [VIPLE-VR-LDIAG] 60s gpu-by-phase (250 us bins after the display grid; n/avgUs/maxUs) <相位 ms>:<張數>/<平均 µs>/<最大 µs> …
                                                                                     ← client 每 60 s：影像 render thread 開始處理的時刻落在顯示格點之後多久 → 那一格的平均／最大處理時間。
                                                                                        某一段的平均明顯較長＝頭盔 GPU 的忙碌期；那幾格的最大值＝被卡住的影像最晚多久做完
-[VIPLE-VR-LDIAG] wait paused N s (predictAhead … ms, missed N)                         ← §VR-LATCH-WAIT 的 runtime 防護：predictAhead 連 2 s 高過半個週期、或 10 s 內 XR 漏 3 幀 → 暫停等待（60 s 起加倍、上限 480 s，自動恢復）
-[VIPLE-VR-LDIAG] latch wait … ms ignored on this platform: …                            ← Windows 的定時等待太粗，守不住「延後＋等待 ≤ 6 ms」：等待不作用（頭盔上不會出現）
-[VIPLE-VR-POSE] tracking phase: N% of frames use the previous sample at the locked phase - searching again   ← §VR-TRACK-RELOCK（vrtrackrelock）：鎖相維持中連 5 s 有 15% 以上的幀用到前一筆樣本 → 重新搜尋
-[VIPLE-VR-MTP10] … mismatch=N[ relatch=N][ | trk … researches=N[ prev=P%]][ ab=<0|1>]      ← relatch＝§VR-LATCH-RELATCH 救回來的次數（不算進 mismatch）；prev＝用到前一筆樣本的幀（不含晚一格顯示的）
+[VIPLE-VR-MTP10] … mismatch=N[ | trk … researches=N]
 [VIPLE-XR] 10s video … jit n=N p95=… ms                                                 ← dev：--vr-test-jitter 開著時，這個視窗被延後的張數與延後時間
 [VIPLE-XR-PROBE] selftest-latch <PASS|FAIL> <案例> …／selftest-latch: N case(s), N failure(s)   ← `VipleStream.exe xr-probe --selftest-latch`（不需要 XR runtime；全過 rc 0、有失敗 14）
 [VIPLE-VR-POSE] tracking phase locked: phase=P ms (sample interval T ms, MTP A -> B ms at the edge) #N   ← §VR-TRACK-LOCK（client）：找到邊界，退 2 ms 維持
@@ -1693,24 +1688,13 @@ PCVR 走真 XR 時 client 這一側的量測：一律開著、不改變任何一
 行尾加欄位、另加幾種新行。之後要調頭盔端管線的每一步都拿它們當儀表。
 
 ```
-同場切換（§VR-LATCH A/B）
-[VIPLE-VR-LDIAG] client cfg: …原樣… abSec=N                                   ← 既有欄位，現在印的是實際生效的值：`--vr-latch-ab <秒>`（dev，0 或 20～600；只覆寫這一次、
-                                                                                 不存設定，0＝這一場不切換）優先，沒帶才用保存的 `vrlatchabsec`
-[VIPLE-VR-LDIAG] ab: N switches are armed and will toggle together: latchRelatch, latchWait
-                                                                              ← warning，bring-up 時一次：開了同場切換、會跟著切的開關卻有兩個以上——分不出是誰的效果，
-                                                                                 要比哪一個就只開那一個。名單裡可能出現的名稱：latchRelatch、latchWait、latchFlight（5b-7）
-[VIPLE-XR] 10s video …原樣… ab=<0|1|m>                                        ← 行尾新增（開了同場切換才印）：這個視窗 99% 以上的格跑在哪一邊；m＝兩邊混在一起（換邊落在
-                                                                                 視窗中間），不拿來比。這一行的 10 秒視窗是它自己的計時，但和 [VIPLE-VR-MTP10]／[VIPLE-VR-LDIAG]
-                                                                                 的視窗一樣從第一格起算，整場只差幾格，所以平常和同一輪的 LDIAG 標的是同一邊：每一邊的最後
-                                                                                 一個視窗標那一邊，換邊後的第一個視窗標新的那一邊（還沒穩下來的那一個，比的時候照樣丟掉）。
-                                                                                 兩種視窗差到 1% 以上（120 Hz 是 12 格）的時候，換邊的那個視窗才會標 m
 
 frame loop（XR 桌面也有）
 [VIPLE-XR] 10s frames=… …原樣… stale=N discarded=N                            ← 行尾新增：這 10 秒 xrBeginFrame 回 XR_FRAME_DISCARDED 的次數（正常是 0）
 [VIPLE-XR] xrBeginFrame returned XR_FRAME_DISCARDED (N so far)                ← warning，一場最多 10 行：前一格 begin 之後沒有 xrEndFrame 就又 begin，runtime 把前一格作廢。
                                                                                  它是成功碼，流程照常；以前只檢查失敗碼，這個結果看不到
-[VIPLE-VR-XRLOOP] 10s order=legacy | wakePhase p50/p95/max=…/…/… us | latchLead p50/p05=…/… ms endLead p50/p05/min=…/…/… ms | span p50/p95/max=…/…/… us | beginCall max=… us endCall p50/p95/max=…/…/… us | ahead p50/min/max=…/…/… ms[ (approx)] | waitShort=N | chain dec/render/slack/lead p50=…/…/…/… ms sum=… ms | tail p50/max=…/… us logCost ldiag/loop/stats=…/…/… us statsBy xr/video/pcvr/input=…/…/…/… us[ ab=<0|1>]
-                                                                              ← PCVR，每 10 秒一行，和 [VIPLE-VR-LDIAG] 10s 同一格印、排在它後面（視窗與 ab 都相同）。
+[VIPLE-VR-XRLOOP] 10s order=legacy | wakePhase p50/p95/max=…/…/… us | latchLead p50/p05=…/… ms endLead p50/p05/min=…/…/… ms | span p50/p95/max=…/…/… us | beginCall max=… us endCall p50/p95/max=…/…/… us | ahead p50/min/max=…/…/… ms[ (approx)] | waitShort=N | chain dec/render/slack/lead p50=…/…/…/… ms sum=… ms | tail p50/max=…/… us logCost ldiag/loop/stats=…/…/… us statsBy xr/video/pcvr/input=…/…/…/… us
+                                                                              ← PCVR，每 10 秒一行，和 [VIPLE-VR-LDIAG] 10s 同一格印、排在它後面（視窗相同）。
                                                                                  每第 6 個視窗兩行中間隔著一行 [VIPLE-VR-LDIAG] 60s gpu-by-phase，所以要把兩行配成一對就找
                                                                                  「前一行 LDIAG 10s」，不要找「上一行」。相位是 LDIAG 相位。
                                                                                  order＝frame loop 的呼叫順序，目前固定是 legacy；
@@ -1749,8 +1733,8 @@ frame loop（XR 桌面也有）
                                                                                  （session 沒在跑、xrWaitFrame／xrBeginFrame 失敗的圈之後那一格不算）
 
 逐張的晚到計數（PCVR；不看分類器的基準）
-[VIPLE-VR-LDIAG] 10s …原樣…[ wait=…] | events=N stride=N waitNew=N waitBy(us<250,500,750,1000,1500,2500,4000,+)=n,n,n,n,n,n,n,n waitSlots(1,2,3+)=n,n,n resc=N rescBy(us<250,500,750,1000,1500,+)=n,n,n,n,n,n flip=N[ | flight=…（5b-7）][ ab=<0|1>]
-                                                                              ← 行尾新增（排在 wait=… 之後、ab= 之前）。
+[VIPLE-VR-LDIAG] 10s …原樣… | events=N stride=N waitNew=N waitBy(us<250,500,750,1000,1500,2500,4000,+)=n,n,n,n,n,n,n,n waitSlots(1,2,3+)=n,n,n resc=N rescBy(us<250,500,750,1000,1500,+)=n,n,n,n,n,n flip=N
+                                                                              ← 行尾新增。
                                                                                  events＝多出來的重複顯示格數＝lateShift＋early＋stride×(late＋gap)。**流暢度看它**：late／lateShift／
                                                                                  early 怎麼分要靠分類器的基準，基準要連 120 張正常才更新，每場開頭與事件多的場次可能整場停在
                                                                                  另一邊（晚到的影像全記成 early、lateMax 是 0），這個總和不受影響；
@@ -1772,7 +1756,7 @@ frame loop（XR 桌面也有）
 
 影像 render thread（XR 桌面也有；沒有顯示格點時相位與比例印 -。顯示格點只有 PCVR、而且那一格的預測顯示時刻換算得出來才有：
                    沒有時間換算擴充、或那一格換算失敗時，那幾張影像不記相位——不拿「返回後兩個週期」的估計值充數）
-[VIPLE-XR] 10s video …原樣… | mbox p50/p95=…/… ms swWait p95/max=…/… ms swNotOk=N rel max=… us | sub/done p50=…/… us coll=P% queued=P%[ synthSub/synthDone p50=…/… us][ ab=<0|1|m>]
+[VIPLE-XR] 10s video …原樣… | mbox p50/p95=…/… ms swWait p95/max=…/… ms swNotOk=N rel max=… us | sub/done p50=…/… us coll=P% queued=P%[ synthSub/synthDone p50=…/… us]
                                                                               ← 行尾新增。mbox＝解碼幀在 mailbox 裡等多久（放進去到影像 render thread 取出；延遲鏈沒有含的
                                                                                  那一段。補幀開著時影像 render thread 還在做補幀那一批，新的一幀進不來，p95 會比較長）。
                                                                                  只記畫出來並發布的那幾張：沒有 meta 被丟的、stall 測試丟掉的、acquire／render 失敗的幀不在
@@ -1812,8 +1796,8 @@ decoder 執行緒（VR 走真 XR 才有）
                                                                                  pollUs＝輪詢的間隔（目前沒有另外設，固定印 0）；mixed＝這個視窗裡間隔有沒有變過（目前固定 0）
 
 自測
-[VIPLE-XR-PROBE] selftest-latch <PASS|FAIL> <案例> (…)                        ← `xr-probe --selftest-latch` 現在依序跑八個純邏輯 header 的自測、一共 134 個案例
-                                                                                 （前三個 header 的 71 個是 5b-6 這一批的，輸出不變；xrflight.h 26 個與 xrguard.h 14 個是 5b-7 加的；
+[VIPLE-XR-PROBE] selftest-latch <PASS|FAIL> <案例> (…)                        ← `xr-probe --selftest-latch` 現在依序跑六個純邏輯 header 的自測、一共 93 個案例
+                                                                                 （前三個 header 的 70 個是 5b-6 這一批的，輸出不變；
                                                                                  xrasynclog.h 2 個是 §VR-LOGASYNC 的：`logasync-order-flush`（照順序、stop 印完、長行、stop 後重起）、
                                                                                  `logasync-drop-full`（印的執行緒卡住時佇列滿了丟、計數、stop 補一行））。
                                                                                  playerformat.h 15 個與 playersync.h 6 個是 §VR-PLAYER 的（檔名標記、名稱來回、判斷順序、中繼資料、
@@ -1821,18 +1805,13 @@ decoder 執行緒（VR 走真 XR 才有）
                                                                                  xrlatchstats.h：原有的 27 個（輸出不變），加上 `latch-wait-…`／`latch-flip-…`／
                                                                                  `latch-half-wait-…`／`latch-half-flip-…` 15 個（不看基準的晚到計數：差一點、真的晚、150 µs 的
                                                                                  邊界、半速、基準過期、兩張擠在同一格、沒有送出時刻、分格的邊界、隨機腳本的自洽）；
-                                                                                 xrphase.h 的 19 個：`phase-…` 17 個（LDIAG 相位 ↔ vblank 相位、120 Hz 的判斷、交出相位的
+                                                                                 xrphase.h 的 18 個：`phase-…` 17 個（LDIAG 相位 ↔ vblank 相位、120 Hz 的判斷、交出相位的
                                                                                  分類、延遲鏈與 events 的算式，以及相位的環狀中位數：橫跨接縫的一群、整群轉任何角度、
                                                                                  散滿整圈的視窗、離群值、不折回的 p95／max、邊界）、`rank-scan-matches-sort`（10 秒行那些
-                                                                                 分位數的取法，逐一和排序的結果比對）與 `ab-window-side`（同場切換時一個視窗算哪一邊）；
+                                                                                 分位數的取法，逐一和排序的結果比對）；
                                                                                  xrvideostats.h 的 10 個：`video-…` 7 個（`10s video` 行尾那一段：空的視窗、全速、補幀那一批
                                                                                  橫跨接縫、沒有顯示格點、別的更新率、分位數的位置、視窗的輪替）與 `pass-…` 3 個
-                                                                                 （[VIPLE-VR-PASS]：pass 的名稱怎麼認、60 秒那一行、沒有計時只說一次）；
-                                                                                 xrflight.h 的 20 個（`flight-…`，§VR-LATCH-FLIGHT 的判斷：四個條件各自的邊界與先後順序、
-                                                                                 半速＋補幀逐格、印 10 秒行的那一格、開場、顯示紀錄跟著 frame thread 走一段、GPU 時間
-                                                                                 典型值的估計、10 秒行那一段的計數與字串）；
-                                                                                 xrguard.h 的 12 個（`guard-…`，runtime 防護：基準從哪一秒起算、兩種觸發、只偏高一秒、
-                                                                                 另一邊發生的不算、冷卻加倍到上限、次數上限、漏幀的 10 秒視窗、嚴格大於的邊界）
+                                                                                 （[VIPLE-VR-PASS]：pass 的名稱怎麼認、60 秒那一行、沒有計時只說一次）
 ```
 
 - 相位有兩種座標：這份文件裡 `latchPhase`、`gpu-by-phase` 與這一節新增的相位欄位都是 **LDIAG 相位**（原點是預測顯示時刻的
@@ -1848,66 +1827,7 @@ decoder 執行緒（VR 走真 XR 才有）
 
 ### 5b-7. 等在途的幀（§VR-LATCH-FLIGHT，2026-10-11）
 
-PCVR 的 frame thread 挑影像之前，如果有一張串流影像已經送進 GPU、只差一點就做完，多等它最多 `vrlatchflightms` 毫秒
-（保存鍵，0～1.0，預設 0＝關；`--vr-latch-flight <ms>` 只覆寫這一次、不存設定）。**已實作、預設關；還沒有經過正式建置，
-也還沒有在頭盔上跑過**——判斷條件與驗收場次見 `steam_frame_client.md`「頭盔端管線下一輪」裡「等在途的幀」那一項。
-沒設定時下面這些行與欄位都不出現、既有各行逐字不變，唯一的例外是 `client cfg` 行尾固定多一欄。
-
-```
-[VIPLE-VR-LDIAG] client cfg: …原樣… abSec=N flight=F ms                       ← 行尾新增（一律印）：flight＝這一場的設定值（毫秒；`--vr-latch-flight` 優先）。
-                                                                                 設了 flight 時 `latchWait=` 印 0.00：§VR-LATCH-WAIT 不作用，兩種等待不疊加
-[VIPLE-VR-LDIAG] latch flight F ms ignored: <原因>                             ← warning：設定了卻不作用。bring-up 時印的兩種是整場不作用——
-                                                                                 `timed waits on this platform are too coarse`（Windows：定時等待是毫秒級的）、
-                                                                                 `the latch delay of D ms leaves no room before the 6.5 ms limit`（延後＋0.1 ms ≥ 6.5 ms）。
-                                                                                 跑起來之後印的 `the display period is P us, not 120 Hz (…)` 一場最多一次：連續 600 格的
-                                                                                 顯示週期不在 8.17～8.50 ms。那個 6.5 ms 只在 120 Hz 量過，別的更新率一律不等；
-                                                                                 每一格都重新判斷，回到 120 Hz 就照常作用
-[VIPLE-VR-LDIAG] latch wait ignored: latch flight is set                       ← warning，bring-up 時一次：同時設了 `vrlatchwaitms`（而且補幀沒開），它不作用
-[VIPLE-VR-LDIAG] flight paused N s (predictAhead … ms, missed N)               ← warning：runtime 防護觸發。規則同 `wait paused`：predictAhead 連 2 s 高過基準半個週期
-                                                                                 （基準＝bring-up 3 s 之後看過的最小值），或 10 s 內 XR 漏 3 幀 → 暫停 N 秒（60 起每次加倍、
-                                                                                 上限 480），到時自動恢復、不另外印。同場切換的另一邊、暫停期間發生的不算。
-                                                                                 這一行在觸發的那一格送出去（xrEndFrame）之後才印
-[VIPLE-VR-LDIAG] 10s …原樣… flip=N | flight=F ms waited=N got=N timeout=N gate=N far=N noRoom=N wait p50/max=…/… us guard=<ok|paused> busy=N gTyp=… us quick=N toLate p50/max=…/… us missBy p50/p90/max=…/…/… us n=N unk=N farBy p50/p90/max=…/…/… us n=N unk=N[ ab=<0|1>]
-                                                                              ← 行尾新增（排在 flip= 之後、ab= 之前；設了 `vrlatchflightms` 才印，整場不作用時照印、數字都是 0）。
-                                                                                 視窗和這一行的其他欄位相同，ab 也是同一個。
-                                                                                 flight＝實際生效的上限（整場不作用、或這個視窗最後的顯示不是 120 Hz 時 0.00）；
-                                                                                 waited＝這 10 秒等了幾格（＝got＋timeout）；got＝等到新影像的格數；**got − quick 是主指標**
-                                                                                 ——不等就會重複上一張、它晚一格才出現的影像（quick 見下面）；timeout＝等到截止時刻的；
-                                                                                 gate／far／noRoom／busy 只數「有一張在途、卻因為那個條件沒有等」的格，照這個順序判斷，
-                                                                                 兩個條件同時不成立時記前面那一個：
-                                                                                 gate＝這一格不是重複格——最新發布的那一張還沒顯示過，或半速時它才顯示了一格（補幀開著時
-                                                                                 那一格要顯示合成的那一半，等到新影像會把它跳掉）；
-                                                                                 far＝剛送出，照典型的 GPU 時間（gTyp）上限之內做不完；或送出之後已經超過 gTyp＋16 ms
-                                                                                 還沒做完（當成卡住，不等）；
-                                                                                 noRoom＝離「xrWaitFrame 返回後 6.5 ms」不到 20 µs（延後量太大，或顯示不是 120 Hz），
-                                                                                 或這一格的 xrWaitFrame 擋住不到 150 µs 就返回（上一格晚回，這一格返回的時刻本身就晚，
-                                                                                 等滿會超出量過的範圍）；
-                                                                                 busy＝本來會等，但這一格在 xrEndFrame 之後要印 10 秒行，所以沒等（那一格回到 xrWaitFrame
-                                                                                 本來就最晚）。用兩個 10 秒視窗的起點往前看一個顯示週期預測，每個視窗有 2～4 格受影響，
-                                                                                 這個數字是其中本來會等的；
-                                                                                 wait p50/max＝等過的那幾格實際等了多久（等到的也算；一次都沒等印 0/0），從判斷點起算——
-                                                                                 判斷點在延後睡醒、控制器快照之後，所以不能拿「6.5 ms − 延後」去減它；
-                                                                                 guard＝印這一行的當下防護是不是暫停中；
-                                                                                 gTyp＝frame thread 最近一次判斷時用的 GPU 時間典型值：影像 render thread 每 64 張取一次
-                                                                                 「送出 → 做完」的中位數、和舊值做 1／4 的平滑，夾在 300～5000 µs，起始 1500（0＝還沒判斷過）；
-                                                                                 quick＝got 裡等不到 150 µs 就等到的。判斷點到挑影像之間本來就還有 0.1～0.15 ms，
-                                                                                 這種多半不等也趕得上這一格，所以效果看 got − quick（quick 也會含少數真的救回的，偏保守）；
-                                                                                 toLate p50/max＝逾時的那幾次醒來比截止時刻晚多少（定時等待準不準；2026-10-17 頭盔上 max 77～253 µs）；
-                                                                                 missBy（2026-10-18，量測）＝逾時的那一張後來發布的時刻 − 截止時刻：差多少才等得到；
-                                                                                 farBy＝判成 far（照 gTyp 上限內做不完；卡住的那一種不算）的那一張發布的時刻 −（判斷時刻＋上限），
-                                                                                 0＝其實上限內就做完了（F3 估得太保守）。p90 是第 n*9/10 個；n＝對到的筆數；unk＝50 ms 內在
-                                                                                 發布紀錄裡找不到（只留 64 張，或那一張沒發布），或還沒對到就又記了新的一筆
-```
-
-- 開著時既有欄位的定義不變，數值會跟著變：等過的那幾格晚一點才挑影像（最多晚一個上限），所以 `wake2latch` 的 max、
-  `[VIPLE-VR-XRLOOP]` 的 `span max` 變大、`endLead min` 變小；被救回的影像在 `slackPub` 由最後幾格搬到第 0 格（生效的直接
-  證據）；`resc`／`rescBy` 變小（被救回的不再有等待格）——預測救得到幾張要看關的那一邊的 `rescBy`；送給 host 的 LATCH slack
-  對被救回的影像是很小的正值。
-- `got` 略為低估：截止時刻剛好落在「影像已經交還給 runtime、還沒發布」的那幾十微秒時記成 timeout，那一格其實挑得到它。
-- 影像那一側的 GPU 工作卡住時（等超過 1 秒才判定，接著 session 當成 lost），在途的標記會一直掛著；送出之後超過
-  gTyp＋16 ms 的那一張不再等（記在 `far`），所以只有最初那十幾毫秒的一兩格會等滿。
-- 同時設了 `vrlatchwaitms` 與 `vrlatchflightms` 時，一行裡有兩組 `waited=`／`timeout=`（前一組是 §VR-LATCH-WAIT 的，恆為 0）：
-  解析 flight 的欄位要從 ` | flight=` 之後找。
+§VR-LATCH-FLIGHT 與 §VR-LATCH-WAIT、§VR-LATCH-RELATCH、client 同場切換 A/B 均已於 2026-12-30 覆測後移除（預設一直是關的）；§VR-TRACK-RELOCK 的混合比例規則同日移除。相關 log 行與欄位一併刪除。
 
 ### 探測的開始與結束行
 

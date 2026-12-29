@@ -369,7 +369,6 @@ protected:
   // 兩邊都沒有、或這裡列了但 config.cpp 已經沒有、或這裡列了但其實已經進了設定頁，測試都會失敗。
   static inline const std::set<std::string, std::less<>> configFileOnlyOptions = {
     // abr_*：2D 自適應碼率的調校值，預設值是實測定的
-    "abr_cut_idr",
     "abr_floor_kbps",
 
     // mpquic_*：多路徑 QUIC 傳輸的調校（開關 mpquic_enabled 在設定頁的網路分頁）

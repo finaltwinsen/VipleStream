@@ -494,34 +494,6 @@ public:
     int  vrWheelRange = 180;
     bool vr10Bit = false;             // §VR-10BIT：--vr-10bit，PCVR 要求 HEVC Main10（SDR）；寫入設定（vr10bit）。PCVR 不看 enableHdr
     bool vrTrackLock = true;          // §VR-TRACK-LOCK（2.0.30 起預設開）：--vr-track-lock，追蹤樣本鎖到顯示的節拍；寫入設定（vrtracklock）
-    // §VR-TRACK-RELOCK：鎖相之後有一部分的幀開始用到前一筆樣本就重新搜尋（只在 vrTrackLock 開著時有作用）；寫入設定
-    // （vrtrackrelock，預設關）。--vr-track-relock on|off 只覆寫這一次、不存設定（-1＝命令列沒指定）：session 開始時
-    // 整份偏好會被存檔，無人場次的參數不可以留在頭盔上
-    bool vrTrackRelock = false;
-    int cliTrackRelock = -1;
-    bool effectiveTrackRelock() const { return cliTrackRelock >= 0 ? cliTrackRelock == 1 : vrTrackRelock; }
-    // §VR-LATCH-RELATCH：xrEndFrame 之前再確認一次，錯配的那一幀改用新影像自己的姿態；寫入設定（vrlatchrelatch，預設關）。
-    // --vr-latch-relatch on|off 只覆寫這一次、不存設定（-1＝命令列沒指定）。補幀（vrSynth）開著時不作用
-    bool vrLatchRelatch = false;
-    int cliLatchRelatch = -1;
-    bool effectiveLatchRelatch() const { return cliLatchRelatch >= 0 ? cliLatchRelatch == 1 : vrLatchRelatch; }
-    // §VR-LATCH A/B：每這麼多秒把 vrLatchRelatch（與 vrLatchWaitMs）在開／關之間切換一次，同一場裡比對；寫入設定
-    // （vrlatchabsec；0＝不切換，20～600）。--vr-latch-ab <秒> 只覆寫這一次、不存設定（負值＝命令列沒指定）
-    int vrLatchAbSec = 0;
-    int cliLatchAbSec = -1;
-    int effectiveLatchAbSec() const { return cliLatchAbSec >= 0 ? cliLatchAbSec : vrLatchAbSec; }
-    // §VR-LATCH-WAIT：延後挑影像之後，這一格該有的新影像還沒到就再等它，最多幾毫秒（0～1.0；0＝不等）；寫入設定
-    // （vrlatchwaitms，預設 0）。「延後＋等待」超過 6.0 ms 的部分不等。--vr-latch-wait <ms> 只覆寫這一次、不存設定
-    // （負值＝命令列沒指定）。補幀（vrSynth）開著時不作用
-    double vrLatchWaitMs = 0.0;
-    double cliLatchWaitMs = -1.0;
-    double effectiveLatchWaitMs() const { return cliLatchWaitMs >= 0.0 ? cliLatchWaitMs : vrLatchWaitMs; }
-    // §VR-LATCH-FLIGHT：延後挑影像之後，有一張串流影像已經送進 GPU、只差一點就做完的話多等它，最多幾毫秒
-    // （0～1.0；0＝不等）；寫入設定（vrlatchflightms，預設 0；超出範圍當成 0）。--vr-latch-flight <ms> 只覆寫這一次、
-    // 不存設定（負值＝命令列沒指定）。補幀（vrSynth）開著時也作用；設了它 vrLatchWaitMs 就不作用（兩種等待不疊加）
-    double vrLatchFlightMs = 0.0;
-    double cliLatchFlightMs = -1.0;
-    double effectiveLatchFlightMs() const { return cliLatchFlightMs >= 0.0 ? cliLatchFlightMs : vrLatchFlightMs; }
     // §VR-REPAIR-RTT：client 願不願意讓補包的門檻、等待、重報跟著量到的往返時間走；寫入設定（vrrepairrtt，預設開
     // ＝跟著 host）。實際用不用由 host 的 vr_multilink_repair_rtt 決定。--vr-repair-rtt on|off 只覆寫這一次、不存設定
     // （-1＝命令列沒指定）
