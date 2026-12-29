@@ -8,6 +8,7 @@
   #include "final_path.h"
   #include "steam_scanner.h"
   #include "vdf_parser.h"
+  #include "src/logging.h"
   #include "src/utf_utils.h"
   #include "src/platform/windows/vr_win_user.h"  // §LOCNAMES：讀 appinfo.vdf 沿用 vr_win_runtime 的安全讀法
   #include "src/vr/steam_appinfo.h"              // §LOCNAMES：appinfo.vdf 多語言名稱解析（平台中立純函式）
@@ -33,7 +34,6 @@
   #include <wtsapi32.h>
   #include <sddl.h>
 
-  #include <boost/log/trivial.hpp>
 
 namespace viple::steam {
 
@@ -570,7 +570,7 @@ namespace viple::steam {
       }
       const std::pair<size_t, size_t> counts {with_names, apps.size()};
       if (!g_loc_last_logged || *g_loc_last_logged != counts) {
-        BOOST_LOG_TRIVIAL(info) << "[VIPLE-LOCNAMES] " << with_names << " of " << apps.size()
+        BOOST_LOG(info) << "[VIPLE-LOCNAMES] " << with_names << " of " << apps.size()
                                 << " Steam games have localized names (parse " << parse_ms << " ms)";
         g_loc_last_logged = counts;
       }
@@ -674,7 +674,7 @@ namespace viple::steam {
     r.scanned_at    = std::chrono::system_clock::now();
     r.steam_root    = find_steam_root();
     if (r.steam_root.empty()) {
-      BOOST_LOG_TRIVIAL(info) << "[steam-scan] Steam not installed (no registry entry)";
+      BOOST_LOG(info) << "[steam-scan] Steam not installed (no registry entry)";
       return std::nullopt;
     }
     r.steam_running = is_steam_running();
@@ -760,7 +760,7 @@ namespace viple::steam {
           r.profiles.emplace_back(std::move(p));
         }
       } catch (const std::exception &e) {
-        BOOST_LOG_TRIVIAL(warning) << "[steam-scan] error enumerating userdata: " << utf_utils::acp_to_utf8(e.what());
+        BOOST_LOG(warning) << "[steam-scan] error enumerating userdata: " << utf_utils::acp_to_utf8(e.what());
       }
     }
 
@@ -793,7 +793,7 @@ namespace viple::steam {
               const fs::path lib_path {utf8_to_wstr(path)};
               // §REVIEW-1215 R014：使用者可寫的 libraryfolders.vdf 不可把 SYSTEM 服務導向 UNC／裝置或相對路徑。
               if (!is_local_drive_path(lib_path)) {
-                BOOST_LOG_TRIVIAL(warning) << "[steam-scan] ignoring non-local Steam library path";
+                BOOST_LOG(warning) << "[steam-scan] ignoring non-local Steam library path";
                 continue;
               }
               library_roots.emplace_back(lib_path);
@@ -889,7 +889,7 @@ namespace viple::steam {
           // 檔名已確認是 "appmanifest_"（12 字元）開頭、".acf"（4 字元）結尾。
           const std::string file_appid = fname.size() > 16 ? fname.substr(12, fname.size() - 16) : std::string {};
           if (!is_decimal_id(app_id) || !is_decimal_id(file_appid) || app_id != file_appid) {
-            BOOST_LOG_TRIVIAL(warning) << "[steam-scan] ignoring manifest with invalid or mismatched appid: " << fname;
+            BOOST_LOG(warning) << "[steam-scan] ignoring manifest with invalid or mismatched appid: " << fname;
             continue;
           }
           // StateFlags: bit 2 (= 4) means "fully installed". Filter the
@@ -930,7 +930,7 @@ namespace viple::steam {
           r.apps.emplace_back(std::move(a));
         }
       } catch (const std::exception &e) {
-        BOOST_LOG_TRIVIAL(warning) << "[steam-scan] error enumerating steamapps in " << path_to_utf8(lib) << ": " << utf_utils::acp_to_utf8(e.what());
+        BOOST_LOG(warning) << "[steam-scan] error enumerating steamapps in " << path_to_utf8(lib) << ": " << utf_utils::acp_to_utf8(e.what());
       }
     }
 
@@ -942,7 +942,7 @@ namespace viple::steam {
 
     loc_attach_localized_names(steam, r.apps);  // §LOCNAMES：簽名快取，失敗保留上次結果（見 loc_attach_localized_names）
 
-    BOOST_LOG_TRIVIAL(info) << "[steam-scan] " << r.apps.size()
+    BOOST_LOG(info) << "[steam-scan] " << r.apps.size()
                             << " installed apps, " << r.profiles.size() << " profiles, "
                             << r.library_count << " libraries";
     return r;
