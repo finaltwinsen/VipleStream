@@ -13,6 +13,7 @@
 #include "src/platform/linux/vr_linux_log.h"
 #include "src/platform/common.h"
 #include "src/vr/vr_clock.h"
+#include "src/vr/vr_dual_tiles.h"
 #include "src/vr/vr_runtime_lead.h"
 #include "tools/linux_vr/runtime/viple_xr_pace.h"
 #include "tools/linux_vr/runtime/viple_xr_track.h"
@@ -304,11 +305,9 @@ namespace platf::linux_vr {
       return g_gaze;
     }
 
-    // 視線樣本能不能用：頭盔有送、信心 > 0、樣本不舊、角度有限且不超過 ±85°（tan 不會爆掉）
+    // 視線樣本能不能用：跟影像注視點那塊同一條規則
     bool gaze_tan(const gaze_sample_t &g, float &tx, float &ty) {
-      if (!g.present || g.conf == 0 || g.age_ms >= 250 || g.arrival_ns <= 0) return false;
-      if (!std::isfinite(g.yaw) || !std::isfinite(g.pitch)) return false;
-      if (std::fabs(g.yaw) > 1.48f || std::fabs(g.pitch) > 1.48f) return false;
+      if (g.arrival_ns <= 0 || !::vr::dual_tiles::gaze_usable(g.present, g.conf, g.age_ms, g.yaw, g.pitch)) return false;
       tx = std::tan(g.yaw);
       ty = std::tan(g.pitch);
       return std::isfinite(tx) && std::isfinite(ty);

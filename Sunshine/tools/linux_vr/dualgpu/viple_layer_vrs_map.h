@@ -36,14 +36,14 @@ namespace vrsmap {
   }
 
   // ── §ASYM-VRS-GAZE：清晰的 1x1 區跟著視線走 ────────────────────────────────────────
-  // 中心格點：9×9，涵蓋 ±0.6（半寬＝1），間隔 0.15。格點量化誤差（半格的對角）加進 1x1 半徑，
+  // 中心格點：9×9，涵蓋 ±0.6（半寬＝1），間隔 0.15。格點量化誤差（含遲滯的 0.6 格，取對角）加進 1x1 半徑，
   // 視線落在格點附近時，周圍 gaze_center 的圓一定還在 1x1 區內。
   inline constexpr int kGridN = 9;
   inline constexpr float kGridHalf = 0.6f;
   inline constexpr float kGridStep = 2.0f * kGridHalf / static_cast<float>(kGridN - 1);
   inline constexpr int kGridCount = kGridN * kGridN;
-  inline constexpr float kQuantDiag = kGridStep * 0.5f * 1.4142135623730951f;
   inline constexpr float kKeepCells = 0.6f;  ///< 遲滯：離目前格點超過 0.6 格才換格
+  inline constexpr float kQuantDiag = kGridStep * kKeepCells * 1.4142135623730951f;  ///< 視線離採用中的格點最遠多少（要算遲滯，不是半格）
   inline constexpr int64_t kGazeFreshNs = 250'000'000LL;  ///< 主機收到的視線超過這麼久＝失效
   inline constexpr int64_t kGazeHoldNs = 300'000'000LL;  ///< 失效後先維持最後位置這麼久，之後退回中央
 
@@ -73,17 +73,17 @@ namespace vrsmap {
     else if (std::isfinite(y) && std::fabs(y - grid_pos(iy)) > kKeepCells * kGridStep) iy = grid_nearest(y);
   }
 
-  /// 視線格的 1x1 半徑：要求的半徑再加格點量化誤差（半格的對角）
+  /// 視線格的 1x1 半徑：要求的半徑再加格點量化誤差（含遲滯，取對角）
   inline float widen_radius(float clear_radius) {
     return clear_radius + kQuantDiag;
   }
 
-  /// 格點 (ix, iy) 的選格範圍內，視線離格點最遠的距離：內部格＝半格對角；邊緣格要算到畫面邊緣（±limit）
+  /// 格點 (ix, iy) 的選格範圍內，視線離格點最遠的距離：內部格＝遲滯範圍（0.6 格）的對角；邊緣格要算到畫面邊緣（±limit）
   inline float cell_quant_error(int ix, int iy, float limit = 1.0f) {
     auto axis = [limit](int i) {
       const float g = grid_pos(i);
-      const float lo = i == 0 ? -limit : std::max(-limit, g - 0.5f * kGridStep);
-      const float hi = i == kGridN - 1 ? limit : std::min(limit, g + 0.5f * kGridStep);
+      const float lo = i == 0 ? -limit : std::max(-limit, g - kKeepCells * kGridStep);
+      const float hi = i == kGridN - 1 ? limit : std::min(limit, g + kKeepCells * kGridStep);
       return std::max(std::fabs(lo - g), std::fabs(hi - g));
     };
     const float ex = axis(ix), ey = axis(iy);

@@ -127,7 +127,7 @@ TEST(DualGpuVrsMap, GazeGridShapeAndConstants) {
   EXPECT_EQ(vrsmap::kGridCount, 81);
   EXPECT_NEAR(vrsmap::kGridHalf, 0.6f, 1e-6f);
   EXPECT_NEAR(vrsmap::kGridStep, 0.15f, 1e-6f);
-  EXPECT_NEAR(vrsmap::kQuantDiag, 0.075f * std::sqrt(2.0f), 1e-6f);
+  EXPECT_NEAR(vrsmap::kQuantDiag, 0.09f * std::sqrt(2.0f), 1e-6f);
   EXPECT_NEAR(vrsmap::grid_pos(0), -0.6f, 1e-6f);
   EXPECT_NEAR(vrsmap::grid_pos(4), 0.0f, 1e-6f);
   EXPECT_NEAR(vrsmap::grid_pos(8), 0.6f, 1e-6f);
@@ -184,6 +184,25 @@ TEST(DualGpuVrsMap, GazeSideBySideOnlyRightHalf) {
     }
   }
   EXPECT_NEAR(vrsmap::radius_at(3000, 1000, w, h, vrsmap::right_half, 0.2f, -0.1f), 0.2236068f, 1e-4f);
+}
+
+// 視線慢慢移時因為遲滯會停在舊格子上：清晰範圍仍然要包含視線周圍（用真正的選格，不是最近的格點）
+TEST(DualGpuVrsMap, GazeClearRegionHoldsWithHysteresis) {
+  int ix = -1, iy = -1;
+  uint32_t rng = 12345;
+  float x = 0, y = 0;
+  float worst = 0;
+  for (int n = 0; n < 200000; ++n) {
+    rng = rng * 1664525u + 1013904223u;
+    x += (static_cast<float>(rng >> 16 & 0xff) - 127.5f) * 2e-4f;
+    y += (static_cast<float>(rng >> 24) - 127.5f) * 2e-4f;
+    x = std::min(1.0f, std::max(-1.0f, x)), y = std::min(1.0f, std::max(-1.0f, y));
+    vrsmap::grid_pick(x, y, ix, iy);
+    const float q = std::hypot(x - vrsmap::grid_pos(ix), y - vrsmap::grid_pos(iy));
+    ASSERT_LE(q + 0.3f, vrsmap::widen_radius_cell(0.3f, ix, iy) + 1e-5f) << x << "," << y;
+    if (ix > 0 && ix < 8 && iy > 0 && iy < 8) worst = std::max(worst, q);
+  }
+  EXPECT_GT(worst, vrsmap::kGridStep * 0.5f * 1.4142f);  // 真的走到超過半格的情況，測試才有意義
 }
 
 TEST(DualGpuVrsMap, GazeGridHysteresisDoesNotChatter) {

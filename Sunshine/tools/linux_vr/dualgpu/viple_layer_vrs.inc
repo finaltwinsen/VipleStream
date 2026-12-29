@@ -527,6 +527,7 @@ bool vrs_build(Disp &d, VkDevice dev, VkQueue qb, uint32_t famb, VrsAtt &a) {
       n1 += v == 0;
     }
   if (gz) {
+    n1 = 0;  // log 的比例改報「看正中央」那一張
     for (int gy = 0; gy < vrsmap::kGridN; gy++)
       for (int gx = 0; gx < vrsmap::kGridN; gx++) {
         const int li = vrsmap::grid_layer(gx, gy);
@@ -538,7 +539,7 @@ bool vrs_build(Disp &d, VkDevice dev, VkQueue qb, uint32_t famb, VrsAtt &a) {
             const float r = vrsmap::radius_at((x + 0.5f) * g_vrs.texel_w, (y + 0.5f) * g_vrs.texel_h, a.w, a.h, a.kind, cx, cy);
             const uint8_t v = a.enc[vrs_level_gaze(r, gaze_clear)];
             dst[(size_t) y * a.tw + x] = v;
-            n1 += v == 0;
+            n1 += v == 0 && gx == vrsmap::kGridN / 2 && gy == vrsmap::kGridN / 2;
           }
       }
   }
@@ -621,7 +622,7 @@ bool vrs_build(Disp &d, VkDevice dev, VkQueue qb, uint32_t famb, VrsAtt &a) {
   if (sb && d.destroy_buffer) d.destroy_buffer(dev, sb, nullptr);
   if (sm && d.free_mem) d.free_mem(dev, sm, nullptr);
   logfmt("[VIPLE-VR-DUAL] asym-vrs %s attachment for %ux%u %u samples: %ux%u tiles of %ux%u px, %.0f%% of tiles at 1x1, rings 2x1/2x2/4x4 use %s/%s/%s -> %s", vrs_name(g_vrs.mode), a.w, a.h, a.samples,
-    a.tw, a.th, g_vrs.texel_w, g_vrs.texel_h, px.empty() ? 0.0 : 100.0 * (double) n1 / (double) px.size(), lvn[1], lvn[2], lvn[3], ok ? "ready" : "FAILED (this size stays 1x1)");
+    a.tw, a.th, g_vrs.texel_w, g_vrs.texel_h, px.empty() ? 0.0 : 100.0 * (double) n1 / ((double) a.tw * a.th), lvn[1], lvn[2], lvn[3], ok ? "ready" : "FAILED (this size stays 1x1)");
   if (gz && ok && !g_vrs.gaze_logged) {
     g_vrs.gaze_logged = true;
     logfmt("[VIPLE-VR-DUAL] asym-vrs gaze: %u maps per target (%dx%d grid + 1 centre fallback), %llu bytes per target, centre radius %.2f (inner %.3f / corner %.3f 1x1)",
