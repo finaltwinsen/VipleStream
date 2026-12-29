@@ -967,6 +967,7 @@
     s = s.replace(FILTER_REMOVE, '');
     if (typeof s.normalize === 'function') s = s.normalize('NFKD'); // 舊瀏覽器沒有就跳過這一步
     s = s.replace(FILTER_COMBINING, '');
+    s = filterConvertT2s(s);
     s = s.toLowerCase().replace(/\u03C2/g, '\u03C3');
     s = s.replace(FILTER_PUNCT, ' ');
     return s.replace(/\s+/g, ' ').replace(/^\s+|\s+$/g, '');
@@ -1051,19 +1052,82 @@
   function filterMatchesQuery(query, name) {
     var q = normalizeFilterText(query);
     if (!q) return true;
-    var n = normalizeFilterText(name);
-    var compact = n.replace(/ /g, '');
-    var terms = q.split(' ');
-    for (var i = 0; i < terms.length; i++) {
-      var term = terms[i];
-      var hay = term.length >= 4 ? compact : n;
-      if (hay.indexOf(term) === -1) return false;
+    return filterMatchesNormalizedFields([normalizeFilterText(name)], q);
+  }
+
+  // 多欄位比對：查詢的每個詞要在同一個欄位全部命中才算；normalizedQuery 已正規化（ES5 版，與 app-filter.js 同一套）
+  function filterMatchesNormalizedFields(fields, normalizedQuery) {
+    if (!normalizedQuery) return true;
+    var terms = normalizedQuery.split(' ');
+    for (var f = 0; f < fields.length; f++) {
+      var fieldText = fields[f];
+      var compact = fieldText.replace(/ /g, '');
+      var all = true;
+      for (var i = 0; i < terms.length; i++) {
+        var term = terms[i];
+        var hay = term.length >= 4 ? compact : fieldText;
+        if (hay.indexOf(term) === -1) { all = false; break; }
+      }
+      if (all) return true;
+    }
+    return false;
+  }
+
+  function filterStringAliases(aliases) {
+    var out = [];
+    if (!aliases || typeof aliases.length !== 'number') return out;
+    for (var i = 0; i < aliases.length; i++) {
+      if (typeof aliases[i] === 'string') out.push(aliases[i]);
+    }
+    return out;
+  }
+
+  function filterMatchesFields(query, name, aliases) {
+    var q = normalizeFilterText(query);
+    if (!q) return true;
+    var fields = [normalizeFilterText(name)];
+    var list = filterStringAliases(aliases);
+    for (var i = 0; i < list.length; i++) fields.push(normalizeFilterText(list[i]));
+    return filterMatchesNormalizedFields(fields, q);
+  }
+
+  // 每款的正規化結果快取：清單載入時先算好（filterPrepareApps），打字時只比對快取、不重做正規化；
+  // title 或 aliases 變了才重算。沒有 WeakMap 的舊瀏覽器退回每次現算，結果相同（ES5 限定語法）
+  var filterFieldsCache = typeof WeakMap === 'function' ? new WeakMap() : null;
+
+  function filterSameAliases(a, b) {
+    if (a.length !== b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] !== b[i]) return false;
     }
     return true;
   }
 
+  function filterFieldsOf(app) {
+    var title = app && app.title !== null && app.title !== undefined ? String(app.title) : '';
+    var aliases = filterStringAliases(app ? app.aliases : undefined);
+    var fields = [normalizeFilterText(title)];
+    var i;
+    if (filterFieldsCache && app && (typeof app === 'object' || typeof app === 'function')) {
+      var hit = filterFieldsCache.get(app);
+      if (hit && hit.title === title && filterSameAliases(hit.aliases, aliases)) return hit.fields;
+      for (i = 0; i < aliases.length; i++) fields.push(normalizeFilterText(aliases[i]));
+      filterFieldsCache.set(app, { title: title, aliases: aliases.slice(), fields: fields });
+      return fields;
+    }
+    for (i = 0; i < aliases.length; i++) fields.push(normalizeFilterText(aliases[i]));
+    return fields;
+  }
+
+  function filterPrepareApps(apps) {
+    if (!apps) return;
+    for (var i = 0; i < apps.length; i++) filterFieldsOf(apps[i]);
+  }
+
   function filterMatchesSearch(app, query) {
-    return filterMatchesQuery(query, app ? app.title : '');
+    var q = normalizeFilterText(query);
+    if (!q) return true;
+    return filterMatchesNormalizedFields(filterFieldsOf(app || {}), q);
   }
 
   function filterOpts(opts) {
@@ -1125,11 +1189,12 @@
     var query = opts.query || '';
     var now = filterNow(opts);
     var list = filterVisible(apps);
+    var normalizedQuery = normalizeFilterText(query);
     var out = [];
     var i;
     for (i = 0; i < list.length; i++) {
       var app = list[i];
-      if (filterMatchesTab(app, tab, now) && filterMatchesQuery(query, app ? app.title : '')) out.push(app);
+      if (filterMatchesTab(app, tab, now) && filterMatchesNormalizedFields(filterFieldsOf(app || {}), normalizedQuery)) out.push(app);
     }
     if (tab === 'recent') {
       var indexed = [];
@@ -2391,6 +2456,8 @@
         var version = (me.host && me.host.version) || '';
         document.title = name + ' · ' + t('appTitle');
         var apps = JSON.parse(list);
+        // 先把每款名稱與別名的正規化結果快取起來，打字時不對每款重做正規化（別名只供搜尋，顯示名不變）
+        filterPrepareApps(apps);
         // 遙控器那一頁要 2021 年以後的瀏覽器，更舊的不列
         var modern = !!Array.prototype.at;
         var page = {
@@ -5744,6 +5811,7 @@
     VideoDcReassembler: VideoDcReassembler, VideoDcTracker: VideoDcTracker,
     normalize: normalizeFilterText, normalizeFilterText: normalizeFilterText, appKind: filterKind,
     isHidden: filterHidden, hasPlayData: filterHasPlayData, matchesTab: filterMatchesTab, matchesQuery: filterMatchesQuery,
+    matchesFields: filterMatchesFields, prepareApps: filterPrepareApps,
     matchesSearch: filterMatchesSearch, visibleTabs: filterVisibleTabs, tabsFor: filterVisibleTabs, filterApps: filterApps,
     filterBarVisible: filterBarVisible,
     isBackKey: isBackKey, playRefused: playRefused, pickText: pickText, tapStartText: tapStartText, parseStrings: parseStrings,

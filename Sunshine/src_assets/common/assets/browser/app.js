@@ -1,7 +1,7 @@
 // 主頁：配對 → 應用程式清單 → 串流。
 
 import * as api from './api.js';
-import { FILTER_DEBOUNCE_MS, filterApps, filterBarVisible, isHidden, visibleTabs } from './app-filter.js';
+import { FILTER_DEBOUNCE_MS, filterApps, filterBarVisible, isHidden, prepareApps, visibleTabs } from './app-filter.js';
 import { barVisible, fullPageUrl, linuxTouch, metrics } from './car.js';
 import { CODEC_LABEL, codecName } from './codecs.js';
 import { Gamepads } from './gamepad.js';
@@ -240,6 +240,8 @@ async function appsView() {
     return;
   }
   if (outdated(host)) return;
+  // 先把每款名稱與別名的正規化結果快取起來，打字時不對每款重做正規化（別名只供搜尋，顯示名不變）
+  prepareApps(list);
   const nowSeconds = () => Math.floor(Date.now() / 1000);
   const tabKey = { all: 'filterAll', vr: 'filterVr', flat: 'filterFlat', recent: 'filterRecent', new: 'filterNew' };
   const tabLabel = (key) => t(tabKey[key] || 'filterAll');
