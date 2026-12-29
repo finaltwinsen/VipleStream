@@ -2402,6 +2402,7 @@ namespace proc {
       in.vr_manifest = vr_ids;
       for (const auto &sa : scan.apps) {
         in.installed.insert(sa.app_id);
+        in.has_loc_names = in.has_loc_names || !sa.loc_names.empty();
       }
       if (vr_apps) {
         for (const auto &id : ::vr::list_fresh::store_candidates(in.installed, in.vr_manifest)) {
@@ -2525,6 +2526,10 @@ namespace proc {
     /// 商店查詢從未知（nullopt）變成 false 不影響清單，不算變。
     std::string linux_steam_signature(const linux_steam_snapshot_t &s) {
       std::string out = std::string(s.vr_enabled ? "vr=1\n" : "vr=0\n") + (s.steam_exe_found ? "steam=1\n" : "steam=0\n");
+      // §LOCNAMES：第一次讀到名稱時重建一次；名稱內容變了不算（跟 Windows 的 inputs_t 同一規則）
+      out += std::any_of(s.scanned.begin(), s.scanned.end(), [](const auto &a) {
+               return !a.loc_names.empty();
+             }) ? "loc=1\n" : "loc=0\n";
       std::set<std::string> vr_listed;
       for (const auto &g : s.vr_games) {
         vr_listed.insert(g.app_id);

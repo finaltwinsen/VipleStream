@@ -263,3 +263,13 @@ TEST(VrListFresh, LinuxVrListRejectsStoreLookupMissUnlessOtherEvidenceExists) {
   // Steam 工具即使有其他旗標仍一律排除
   EXPECT_EQ(linux_vr_decide({true, true, true, true}), linux_vr_decision_e::exclude);
 }
+
+// 開機沒人登入時讀不到各語言名稱，之後讀到了要重建一次
+TEST(VrListFresh, FirstLocalizedNamesRebuildOnce) {
+  vr::list_fresh::inputs_t built;
+  built.installed = {"620"};
+  auto now = built;
+  EXPECT_EQ(vr::list_fresh::decide(built, now), vr::list_fresh::decision_e::same);
+  now.has_loc_names = true;
+  EXPECT_EQ(vr::list_fresh::decide(built, now), vr::list_fresh::decision_e::rebuild);
+}
