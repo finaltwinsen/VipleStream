@@ -117,11 +117,6 @@ std::atomic<double> g_VkFrucDecodeLatencyMs{0.0};
 
 #endif
 
-    // FFMpeg doesn't completely initialize the codec until the codec
-    // config data comes in. This would be too late for us to change
-    // our minds on the selected video codec, so we'll do a trial run
-    // now to see if things will actually work when the video stream
-    // comes in.
 #ifdef Q_OS_ANDROID
 extern "C" {
 #include <libavcodec/jni.h>
@@ -1995,6 +1990,11 @@ bool FFmpegVideoDecoder::completeInitialization(const AVCodec* decoder, enum AVP
                     m_VideoDecoderCtx->codec->name);
     }
 #endif
+    // FFMpeg doesn't completely initialize the codec until the codec
+    // config data comes in. This would be too late for us to change
+    // our minds on the selected video codec, so we'll do a trial run
+    // now to see if things will actually work when the video stream
+    // comes in.
     if (testMode != TestMode::NoTesting && !skipAndroidAv1MediacodecTest) {
         switch (params->videoFormat) {
         case VIDEO_FORMAT_H264:
