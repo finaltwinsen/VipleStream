@@ -2936,7 +2936,7 @@ namespace {
   void split_disable(const char *why, uint32_t reason = (uint32_t) viple_vr_ipc::DegradeReason::Unsupported, bool report = true);
   VKAPI_ATTR VkResult VKAPI_CALL QueueSubmit2(VkQueue queue, uint32_t n, const VkSubmitInfo2 *si, VkFence fence);
   void gen_destroy_b(VkDevice db);
-  // §LOCK-PRESCAN（2026-12-09，Windows）：送出時的髒頁掃描（GetWriteWatch）移到鎖外。
+  // §LOCK-PRESCAN（2026-12-09；Linux 2026-12-29 跟進）：送出時的髒頁掃描（GetWriteWatch／PAGEMAP_SCAN）移到鎖外。
   // 掃描時間跟映射範圍大小成正比（host 實測桌球 240 Hz：每幀 5.5 筆送出、共掃 1.2～1.7 GB、約 3 ms）。以前整段拿著外層鎖，
   // DXVK 的 CS 執行緒要外層鎖的 hook（BeginCB／EndCB／ResetEvent 等）每幀被擋 4.3 ms，xrEndFrame 要等 CS 執行緒做完，
   // 幀率卡在約 150、兩張卡都沒滿。
@@ -2947,7 +2947,7 @@ namespace {
   //     所以 prescan_busy > 0 時它們改成整段比對；這一筆抄完才把 busy 減回去。
   //   - 放鎖期間影子或映射範圍變了：那一塊整段比對（不能再掃，剛清掉的頁會漏掉）。
   //   - 放鎖期間新映射的記憶體不在清單裡，抄的時候照舊在鎖裡掃（它的寫入狀態沒被動過）。
-  // Linux（PAGEMAP_SCAN）先不改，行為跟以前一樣。
+  // Windows 的 GetWriteWatch 與 Linux 的 PAGEMAP_SCAN 共用下面同一套條件與 wp_scan_par。
   struct WpPre {
     Mem *m = nullptr;
     void *shadow = nullptr;
@@ -2976,7 +2976,6 @@ namespace {
   };
   // 持有外層鎖（深度 1、沒有內層）時呼叫：釘住、放鎖、掃、拿回鎖。條件不符或沒有東西要掃就什麼都不做
   void s1b_prescan(WpPreSet &ps) {
-#if defined(_WIN32)
     if (!g.out_local || g.mu.depth != 1 || g.mu.has_inner) return;
     for (auto &kv : g.mems) {
       Mem &m = kv.second;
@@ -3039,9 +3038,6 @@ namespace {
     g.prescan_mems += ps.v.size();
     g.prescan_bytes += bytes;
     g.prescan_maxb = std::max(g.prescan_maxb, maxb);
-#else
-    (void) ps;
-#endif
   }
   void s1b_copy_mem(Mem &m, WpPre *pre, bool own);
   // pre：這一塊鎖外掃好的結果；own：呼叫端就是做鎖外掃描的那一筆送出（busy 是它自己加的，不必退回整段比對）

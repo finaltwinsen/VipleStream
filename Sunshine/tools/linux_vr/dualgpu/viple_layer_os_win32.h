@@ -6,7 +6,7 @@
 //   kLayerLibFrag／kLoaderLibFrag   driver_leaf() 認模組用的檔名片段（module_of() 回的路徑一律轉小寫）
 //   mono_ns()                       QueryPerformanceCounter 換成 ns（跟 runtime 的 plat::mono_ns 同一個時鐘）
 //   tid_now()                       GetCurrentThreadId
-//   futex_wait()／futex_wake()      WaitOnAddress／WakeByAddressSingle（逾時以毫秒計，0.1 ms 會變成 1 ms；只影響搶鎖時的喚醒延遲）
+//   futex_wait()／futex_wake()／futex_wake_all()  WaitOnAddress／WakeByAddressSingle／WakeByAddressAll（逾時以毫秒計，0.1 ms 會變成 1 ms；只影響搶鎖時的喚醒延遲）
 //   local_time()／make_dir()／allow_any_tracer()（沒有對應，空的）／pin_self()（GET_MODULE_HANDLE_EX_FLAG_PIN）
 //   each_thread()                   Toolhelp32 列出這個行程的執行緒（名稱用 GetThreadDescription；沒有 state／wchan）
 //   bt_arm()／bt_signal_others()    Windows 沒有「對別的執行緒送訊號拿背蹤」：bt_arm() 回 0，卡住診斷只列執行緒
@@ -96,6 +96,7 @@ namespace vos {
   }
 
   inline void futex_wake(int *addr) { WakeByAddressSingle(addr); }
+  inline void futex_wake_all(int *addr) { WakeByAddressAll(addr); }
 
   inline void local_time(time_t t, tm *out) { localtime_s(out, &t); }
 

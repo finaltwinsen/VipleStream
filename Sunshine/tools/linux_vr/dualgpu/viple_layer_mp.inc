@@ -997,7 +997,6 @@ void mp_stats_tick() {
   ei_stats((double) df);
   xfb_stats((double) df);
   if (rptime_cfg()) rptime_poll(false);
-#if defined(_WIN32)
   {
     const uint64_t cur[4] = {g.prescan_n, g.prescan_ns, g.prescan_fb_n, g.prescan_fb_ns};
     logfmt("PRESCAN-STAT %.1fs scans=%llu scan_ms_per_frame=%.3f fallback_full_compares=%llu fallback_ms=%.2f busy_now=%d", secs,
@@ -1015,7 +1014,6 @@ void mp_stats_tick() {
       dd[5] ? 100.0 * dd[6] / dd[5] : 0.0, dd[8] ? dd[7] / 1e3 / dd[8] : 0.0, (unsigned long long) dd[9]);
     g.prescan_maxb = 0;
   }
-#endif
   {
     // §UPLOAD-STAT：跟 MP-STAT 同一個 5 秒視窗，報告 CPU→GPU 上傳各部分每幀平均
     const UploadStat &c = g.up;

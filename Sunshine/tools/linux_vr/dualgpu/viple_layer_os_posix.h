@@ -90,6 +90,7 @@ namespace vos {
   }
 
   inline void futex_wake(int *addr) { syscall(SYS_futex, addr, FUTEX_WAKE_PRIVATE, 1, nullptr, nullptr, 0); }
+  inline void futex_wake_all(int *addr) { syscall(SYS_futex, addr, FUTEX_WAKE_PRIVATE, 0x7fffffff, nullptr, nullptr, 0); }
 
   inline void local_time(time_t t, tm *out) { localtime_r(&t, out); }
 
