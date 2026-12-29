@@ -100,6 +100,7 @@ PvDev *pv_dev() {
   if (g.nvk) p.off = true, p.off_why = "native Vulkan engine";
   else if (g.verify || g_mp.verify) p.off = true, p.off_why = "whole-session verify is on";
   else if (vrs_ok()) p.off = true, p.off_why = "reduced shading density on the second GPU";  // 核對中右眼那幾層不掛密度附件，頭盔看到的清晰度會跳一下
+  else if (asym_ms_cap()) p.off = true, p.off_why = "fewer samples on the second GPU";
   if (p.off) logfmt("[VIPLE-DUAL-VERIFY] second-GPU check off: %s", p.off_why.c_str());
   else
     logfmt("[VIPLE-DUAL-VERIFY] second-GPU check on: first after %.0f s of content, then every %.0f s; %s", p.sched.t.start / 1e9, p.sched.t.period / 1e9,

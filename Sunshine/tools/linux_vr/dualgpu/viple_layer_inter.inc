@@ -528,6 +528,7 @@ void ei_rp(Cb *c, const VkRenderingInfo *info) {
     bool same = info->colorAttachmentCount <= 8;
     for (int i = 0; i < n; i++)
       if (at[i].color) same = same && (!one || (one->w == at[i].im->w && one->h == at[i].im->h && one->samples == at[i].im->samples)), one = at[i].im;
+    if (one && asym_ms_cap() && one->samples > asym_ms_cap()) same = false;  // 兩張卡的倍數不同，數到的樣本數不能比
     if (one && same && info->renderArea.offset.x == 0 && info->renderArea.offset.y == 0 && info->renderArea.extent.width >= one->w && info->renderArea.extent.height >= one->h) {
       c->ei_w = one->w, c->ei_h = one->h;
       c->ei_want = (uint64_t) one->w * one->h * std::max<uint32_t>(1, one->samples);

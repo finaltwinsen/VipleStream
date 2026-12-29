@@ -279,6 +279,7 @@ void mvs_pipe_eye(VkDevice dev_a, VkPipeline app, const VkGraphicsPipelineCreate
       fail("pipeline 的 pNext 有不認得的結構");
       break;
     }
+    if (side) vrs_pipe(x, store);  // 上面複製的是應用程式原本的設定：不補的話，單眼版會忽略掛上的密度附件
     VkShaderModule tmp = VK_NULL_HANDLE;
     if (kind == 1) {
       std::vector<uint32_t> rw;

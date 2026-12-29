@@ -28,3 +28,20 @@ TEST(DualGpuVrsMap, RightHalfMatchesASeparateEye) {
     }
   }
 }
+
+TEST(DualGpuVrsMap, SampleCapOnlyLowers) {
+  EXPECT_EQ(vrsmap::cap_samples(8, 4), 4u);
+  EXPECT_EQ(vrsmap::cap_samples(4, 4), 4u);
+  EXPECT_EQ(vrsmap::cap_samples(2, 4), 2u);
+  EXPECT_EQ(vrsmap::cap_samples(1, 4), 1u);
+  EXPECT_EQ(vrsmap::cap_samples(8, 0), 8u);
+}
+
+TEST(DualGpuVrsMap, CapSettingAcceptsOnlyTwoAndFour) {
+  EXPECT_EQ(vrsmap::parse_cap("4"), 4u);
+  EXPECT_EQ(vrsmap::parse_cap("2"), 2u);
+  for (const char *v : {"", "0", "1", "8", "16", "off", "4x", "24"}) {
+    EXPECT_EQ(vrsmap::parse_cap(v), 0u) << v;
+  }
+  EXPECT_EQ(vrsmap::parse_cap(nullptr), 0u);
+}

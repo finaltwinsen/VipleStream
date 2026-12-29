@@ -1585,6 +1585,10 @@ namespace {
   void *filter_pipe_pnext(const void *pnext, std::vector<std::vector<uint8_t>> &store);
   // 異色瞳不對稱：弱卡那隻眼只降周邊的著色密度（viple_layer_vrs.inc）
   bool vrs_ok();
+  // 弱卡的多重取樣上限（VIPLE_MIRROR_ASYM_MSAA）：第二張卡的影像、pipeline、動態倍數一律過這個，三者才一致
+  void asym_ms_init();
+  uint32_t asym_ms_cap();
+  VkSampleCountFlagBits asym_ms(VkSampleCountFlagBits n);
   void vrs_enable_b(VkDeviceCreateInfo &ci, VkPhysicalDeviceFragmentShadingRateFeaturesKHR &f);
   void vrs_pipe(VkGraphicsPipelineCreateInfo &bi, std::vector<std::vector<uint8_t>> &store);
   void vrs_attach(Cb *c, const VkRenderingInfo *info, VkRenderingInfo &bi, VkRenderingFragmentShadingRateAttachmentInfoKHR &fsr);
@@ -3390,6 +3394,7 @@ namespace {
     VkPhysicalDeviceSynchronization2Features sync2 {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES};
     if (g.nvk) nvk_enable_sync2(ci, sync2);
     VkPhysicalDeviceFragmentShadingRateFeaturesKHR fsrf {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR};
+    asym_ms_init();  // 要在第二張卡的第一張影像與 pipeline 之前
     vrs_enable_b(ci, fsrf);  // VIPLE_MIRROR_ASYM_VRS 關（預設）時什麼都不做
     if (g.has_features && !g.feat_has_features2) ci.pEnabledFeatures = &g.features;
     logfmt("pfnLayerCreateDevice GPU B『%s』 qfam=%u 功能鏈節點=%zu（不在 vkCreateDevice 裡、不銷毀）", g.name_b, g.qfam_b, g.feat_nodes.size());
@@ -4328,7 +4333,9 @@ namespace {
     im.usage = ci2.usage;
     im.samples = (uint8_t) ci2.samples;
     if (g.B.create_image && g.dev_b) {
-      if (g.B.create_image(g.dev_b, &ci2, nullptr, &im.b) != VK_SUCCESS) {
+      VkImageCreateInfo cb2 = ci2;
+      cb2.samples = asym_ms(ci2.samples);
+      if (g.B.create_image(g.dev_b, &cb2, nullptr, &im.b) != VK_SUCCESS) {
         im.b = VK_NULL_HANDLE;
         miss("vkCreateImage");
       }
@@ -4595,6 +4602,7 @@ namespace {
     struct One {
       bool ok = false;
       VkGraphicsPipelineCreateInfo bi {};
+      VkPipelineMultisampleStateCreateInfo ms {};
       std::vector<VkPipelineShaderStageCreateInfo> st;
       std::vector<std::vector<uint8_t>> pstore;
       VkPipeline bp = VK_NULL_HANDLE;
@@ -4623,6 +4631,11 @@ namespace {
         if (o.bi.basePipelineHandle) o.bi.basePipelineHandle = tr_u(g.pipes, ci[i].basePipelineHandle, "vkCreateGraphicsPipelines.base");
         o.bi.pNext = filter_pipe_pnext(ci[i].pNext, o.pstore);
         vrs_pipe(o.bi, o.pstore);  // 異色瞳不對稱開著時：B 的 pipeline 接受密度附件
+        if (asym_ms_cap() && ci[i].pMultisampleState) {  // 取樣遮罩多出來的位元規格上會被忽略
+          o.ms = *ci[i].pMultisampleState;
+          o.ms.rasterizationSamples = asym_ms(o.ms.rasterizationSamples);
+          o.bi.pMultisampleState = &o.ms;
+        }
         if (!o.bi.layout || (ci[i].renderPass && !o.bi.renderPass)) o.ok = false;
       }
     }

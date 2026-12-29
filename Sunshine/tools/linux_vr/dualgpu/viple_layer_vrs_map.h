@@ -22,4 +22,14 @@ namespace vrsmap {
     const float cx = (px - mid_x) / half_w, cy = (py - h * 0.5f) / (h * 0.5f);
     return std::sqrt(cx * cx + cy * cy);
   }
+
+  /// 弱卡實際用的多重取樣數：cap 是上限（0＝不限）。只往下壓，不會把沒開的變成有開
+  inline uint32_t cap_samples(uint32_t n, uint32_t cap) {
+    return cap && n > cap ? cap : n;
+  }
+
+  /// 設定值：只收 2、4；其他（含 off、1、8）都是 0＝不限。1 倍的來源不能 resolve，所以不收
+  inline uint32_t parse_cap(const char *v) {
+    return v && v[1] == 0 && (v[0] == '2' || v[0] == '4') ? (uint32_t) (v[0] - '0') : 0;
+  }
 }  // namespace vrsmap

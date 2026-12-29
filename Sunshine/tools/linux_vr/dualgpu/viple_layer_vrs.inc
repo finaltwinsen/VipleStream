@@ -64,6 +64,23 @@ VrsState g_vrs;
 
 const char *vrs_name(int m) { return m == 1 ? "2x1" : m == 2 ? "2x2" : m == 3 ? "4x4" : "off"; }
 
+// 弱卡的多重取樣上限（開發用，預設關）：VIPLE_MIRROR_ASYM_MSAA = off｜4｜2
+//   - GTX 1660 Ti 在 8 倍時貴得不成比例（2026-12-30 逐層計時：Arizona 兩個 8 倍的場景層占一張的 75%，是強卡的 6 倍）。
+//   - 只改第二張卡：超過上限的影像、pipeline 與動態倍數全部壓到上限，彼此一致；resolve 與後面的繪圖不用改。
+//   - 著色器自己讀第 N 個取樣點、而 N 超過上限時結果沒有定義：用之前要看過畫面。
+//   - 原生 Vulkan（傳統 render pass 另外宣告倍數）不支援，維持原倍數。
+std::atomic<uint32_t> g_asym_ms {0};
+uint32_t asym_ms_cap() { return g_asym_ms.load(std::memory_order_relaxed); }
+VkSampleCountFlagBits asym_ms(VkSampleCountFlagBits n) { return (VkSampleCountFlagBits) vrsmap::cap_samples((uint32_t) n, asym_ms_cap()); }
+void asym_ms_init() {
+  const char *e = vcfg("VIPLE_MIRROR_ASYM_MSAA");
+  const uint32_t cap = vrsmap::parse_cap(e);
+  const bool on = cap && !g.nvk;
+  g_asym_ms.store(on ? cap : 0, std::memory_order_relaxed);
+  if (cap) logfmt("[VIPLE-VR-DUAL] asym-msaa: second GPU %s (at most %u samples)", on ? "limited" : "not limited, native Vulkan engine", cap);
+  else if (e && e[0] && std::strcmp(e, "off") != 0 && std::strcmp(e, "0") != 0) logfmt("[VIPLE-VR-DUAL] asym-msaa: unknown VIPLE_MIRROR_ASYM_MSAA=%s (off|4|2), staying off", e);
+}
+
 int vrs_mode() {
   if (g_vrs.mode >= 0) return g_vrs.mode;
   const char *e = vcfg("VIPLE_MIRROR_ASYM_VRS");
@@ -262,7 +279,7 @@ void vrs_attach(Cb *c, const VkRenderingInfo *info, VkRenderingInfo &bi, VkRende
   if (w < 64 || h < 64) return;
   uint32_t samples = 0;  // 繪圖層的 sample 數：看深度附件那張影像（呼叫端拿著錄製鎖，表可以讀）
   if (auto vt = g.views.find(K(info->pDepthAttachment->imageView)); vt != g.views.end())
-    if (auto im = g.images.find(K(vt->second.image)); im != g.images.end()) samples = im->second.samples;
+    if (auto im = g.images.find(K(vt->second.image)); im != g.images.end()) samples = vrsmap::cap_samples(im->second.samples, asym_ms_cap());
   if (!samples) return;
   for (auto &a : g_vrs.att) {
     const int st = a.st.load(std::memory_order_acquire);

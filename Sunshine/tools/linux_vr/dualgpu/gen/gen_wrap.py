@@ -143,6 +143,8 @@ MORE = {'vkCmdSetDeviceMask', 'vkCmdDispatchBase', 'vkCmdSetRenderingAttachmentL
         'vkCmdSetLogicOpEXT', 'vkCmdSetVertexInputEXT', 'vkCmdSetColorWriteEnableEXT', 'vkCmdSetColorBlendAdvancedEXT', 'vkCmdSetProvokingVertexModeEXT', 'vkCmdSetLineStipple',
         'vkCmdSetLineStippleEnableEXT', 'vkCmdSetDepthClipNegativeOneToOneEXT', 'vkCmdSetDepthClampRangeEXT', 'vkCmdSetAttachmentFeedbackLoopEnableEXT', 'vkCmdSetFragmentShadingRateKHR',
         'vkCmdPushConstants2', 'vkCmdPushDescriptorSet'}
+# 第一個參數是取樣倍數：第二張卡要跟它的影像一樣套上限（VIPLE_MIRROR_ASYM_MSAA）
+MS_ARG = {'vkCmdSetRasterizationSamplesEXT', 'vkCmdSetSampleMaskEXT'}
 DISABLE = {'vkCmdBindDescriptorBufferEmbeddedSamplers2EXT', 'vkCmdBindDescriptorBufferEmbeddedSamplersEXT', 'vkCmdBindDescriptorBuffersEXT', 'vkCmdBindResourceHeapEXT', 'vkCmdBindSamplerHeapEXT',
            'vkCmdPushDataEXT', 'vkCmdSetDescriptorBufferOffsets2EXT', 'vkCmdSetDescriptorBufferOffsetsEXT',
            'vkQueueBindSparse', 'vkCopyMemoryToImage', 'vkCopyImageToMemory', 'vkCopyImageToImage', 'vkTransitionImageLayout', 'vkGetDescriptorEXT',
@@ -208,6 +210,8 @@ for name, c in cmds.items():
     else:
         kind = 'off'
     args = [conv(p, ps) for p in ps[1:]] if kind == 'mirror' and iscmd else []
+    if name in MS_ARG and args:
+        args[0] = 'asym_ms(%s)' % args[0]
     if None in args:
         kind = 'off'
     if kind == 'a' and not iscmd:
