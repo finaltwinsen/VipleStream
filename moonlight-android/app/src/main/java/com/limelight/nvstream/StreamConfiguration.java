@@ -32,6 +32,7 @@ public class StreamConfiguration {
     private boolean enableMpQuic;
     private int mpQuicScheduler;
     private int mpQuicPort = 48010;
+    private int meteredCapMb = 500;  // §CELL-CAP：行動網路每場上限（MB），0＝不限
     private boolean autoAdjustBitrate = true;
 
     // §FLAT-FRUC-SRV：這一場打算補幀（/launch 帶 flatFrucSrv=1），上面的幀率是砍過的
@@ -148,6 +149,12 @@ public class StreamConfiguration {
         public StreamConfiguration.Builder setMpQuic(boolean enable, int scheduler) {
             config.enableMpQuic = enable;
             config.mpQuicScheduler = scheduler;
+            return this;
+        }
+
+        // §CELL-CAP
+        public StreamConfiguration.Builder setMeteredCapMb(int meteredCapMb) {
+            config.meteredCapMb = meteredCapMb;
             return this;
         }
 
@@ -315,6 +322,11 @@ public class StreamConfiguration {
 
     public int getMpQuicScheduler() {
         return mpQuicScheduler;
+    }
+
+    // §CELL-CAP
+    public int getMeteredCapMb() {
+        return meteredCapMb;
     }
 
     public int getMpQuicPort() {

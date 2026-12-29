@@ -367,6 +367,15 @@
             android:entryValues="@array/mpquic_scheduler_values"
             android:defaultValue="0"
             android:dependency="checkbox_enable_mpquic" />
+        <!-- §CELL-CAP：行動網路每場上限（MB），只在啟用多路徑時可選 -->
+        <ListPreference
+            android:key="list_cellular_cap"
+            android:title="@string/title_cellular_cap"
+            android:summary="@string/summary_cellular_cap"
+            android:entries="@array/mpquic_cell_cap_names"
+            android:entryValues="@array/mpquic_cell_cap_values"
+            android:defaultValue="500"
+            android:dependency="checkbox_enable_mpquic" />
         <!-- VipleStream §M.parity W4: packet MTU, mirrors PC packetSize.
              Default 1392 matches the previous hardcoded value (1500-byte
              Ethernet minus IP/UDP/ENet headers); tune down to 1024 over

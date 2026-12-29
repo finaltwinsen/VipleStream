@@ -368,6 +368,15 @@ public class MoonBridge {
         }
     }
 
+    // §CELL-CAP：common-c 的短暫提示（Game 端是 Toast）。執行緒由 native 呼叫端決定，
+    // 實作端（Game.displayTransientMessage）自己切回 UI 執行緒。
+    public static void bridgeClDisplayTransientMessage(String message) {
+        NvConnectionListener listener = connectionListener;
+        if (listener != null && message != null) {
+            listener.displayTransientMessage(message);
+        }
+    }
+
     public static void bridgeClSetHdrMode(boolean enabled, byte[] hdrMetadata) {
         // §REVIEW-1104：先將靜態參考抄至區域變數再檢查與呼叫，防止與 cleanupBridge 產生資料競爭導致 NPE
         NvConnectionListener listener = connectionListener;
@@ -445,8 +454,11 @@ public class MoonBridge {
     // types: NetworkCapabilities.TRANSPORT_* values (1=WIFI, 0=CELLULAR, 3=ETHERNET)
     // families: AF_INET (2) or AF_INET6 (10) for each interface
     // addrs: raw IP address bytes (4 bytes for IPv4, 16 for IPv6)
+    // §CELL-BIND: netHandles = Network.getNetworkHandle() per entry (0 when unavailable),
+    // metered = true when the network has no NET_CAPABILITY_NOT_METERED.
     public static native void setNetInterfaces(String[] names, int[] types,
-                                                int[] families, byte[][] addrs);
+                                                int[] families, byte[][] addrs,
+                                                long[] netHandles, boolean[] metered);
 
     // VipleStream §Q Phase 5 (5f): set the 0-RTT ticket store file.
     // picoquic auto-loads cached tickets at quicConnect() and auto-saves new
@@ -465,6 +477,9 @@ public class MoonBridge {
 
     // §Q-DUP-INPUT：host 另同意輸入也逐路徑複製（回 <VipleStreamQuicDupInput>1）時為 true。
     public static native void setQuicDupInput(boolean quicDupInput);
+
+    // §CELL-CAP：計量路徑每場位元組上限（0＝不限）。要在 startConnection 之前呼叫（每一場都要設）。
+    public static native void setQuicMeteredCapBytes(long capBytes);
 
     // §LAT-2D：相對滑鼠改送累計位移封包（SS_MOUSE_MOVE_REL_CUM_MAGIC）。只有 host 的 <VipleStreamInput> bit 0
     // 有設才可以開；要在 startConnection 之前呼叫，而且每一場都要設（開或關）。

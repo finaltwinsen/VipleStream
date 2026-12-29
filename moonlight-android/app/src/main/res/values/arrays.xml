@@ -146,6 +146,20 @@
         <item>3</item>
     </string-array>
 
+    <!-- VipleStream §CELL-CAP: mobile data cap per session in MB (0 = unlimited) -->
+    <string-array name="mpquic_cell_cap_names">
+        <item>200 MB per session</item>
+        <item>500 MB per session (default)</item>
+        <item>1 GB per session</item>
+        <item>Unlimited</item>
+    </string-array>
+    <string-array name="mpquic_cell_cap_values" translatable="false">
+        <item>200</item>
+        <item>500</item>
+        <item>1024</item>
+        <item>0</item>
+    </string-array>
+
     <!-- VipleStream H Phase 2: app-list sort mode picker labels.
          Order MUST match app_sort_mode_values 1:1. Values are the
          AppSortMode enum.name() strings so the same persisted value

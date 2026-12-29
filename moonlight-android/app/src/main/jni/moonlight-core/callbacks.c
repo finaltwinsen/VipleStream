@@ -22,6 +22,9 @@ static char s_quicPeerCertSha256[sizeof(((STREAM_CONFIGURATION*)0)->quicPeerCert
 static int s_quicDup;
 // §Q-DUP-INPUT：Java 在 startConnection 之前設的輸入 dup 協商結果，用法同 s_quicDup
 static int s_quicDupInput;
+// §CELL-CAP：Java 在 startConnection 之前設的計量上限；startConnection 複製進
+// STREAM_CONFIGURATION 後清掉，每一場都要重新設（0＝不限）。
+static uint64_t s_quicMeteredCapBytes;
 #endif
 #endif
 
@@ -60,6 +63,7 @@ static jmethodID BridgeClRumbleTriggersMethod;
 static jmethodID BridgeClSetMotionEventStateMethod;
 static jmethodID BridgeClSetControllerLEDMethod;
 static jmethodID BridgeClScHidFeatureRequestMethod;
+static jmethodID BridgeClDisplayTransientMessageMethod;  // §CELL-CAP
 static jbyteArray DecodedFrameBuffer;
 // §PERF-1113：PyroWave 場次的影像資料由 native 直接從 bufferList 讀（thread-local 的 decode unit），
 // Java 那份 byte[] 沒人看，記下來好跳過每幀的整幀複製。只在 BridgeDrSetup 寫、解碼執行緒讀。
@@ -172,6 +176,7 @@ Java_com_limelight_nvstream_jni_MoonBridge_init(JNIEnv *env, jclass clazz) {
     BridgeClSetMotionEventStateMethod = (*env)->GetStaticMethodID(env, clazz, "bridgeClSetMotionEventState", "(SBS)V");
     BridgeClSetControllerLEDMethod = (*env)->GetStaticMethodID(env, clazz, "bridgeClSetControllerLED", "(SBBB)V");
     BridgeClScHidFeatureRequestMethod = (*env)->GetStaticMethodID(env, clazz, "scHidFeatureRequest", "(BBB[BB)V");
+    BridgeClDisplayTransientMessageMethod = (*env)->GetStaticMethodID(env, clazz, "bridgeClDisplayTransientMessage", "(Ljava/lang/String;)V");  // §CELL-CAP
 }
 
 int BridgeDrSetup(int videoFormat, int width, int height, int redrawRate, void* context, int drFlags) {
@@ -675,6 +680,30 @@ void BridgeClScHidFeatureRequest(uint8_t reportId, uint8_t op, uint8_t seq,
     }
 }
 
+// §CELL-CAP：common-c 的短暫提示 → Java listener（Game 端是 Toast）。呼叫緒可能是 IO 執行緒，
+// GetThreadEnv 會附掛；例外清掉就好（Modal 的提示不會讓流程掛）。
+static void BridgeClDisplayTransientMessage(const char* message) {
+    JNIEnv* env;
+    jstring js;
+    if (message == NULL) {
+        return;
+    }
+    env = GetThreadEnv();
+    if (env == NULL || (*env)->ExceptionCheck(env)) {
+        return;
+    }
+    js = (*env)->NewStringUTF(env, message);
+    if (js == NULL) {
+        (*env)->ExceptionClear(env);
+        return;
+    }
+    (*env)->CallStaticVoidMethod(env, GlobalBridgeClass, BridgeClDisplayTransientMessageMethod, js);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+    }
+    (*env)->DeleteLocalRef(env, js);
+}
+
 void BridgeClLogMessage(const char* format, ...) {
     va_list va;
     va_start(va, format);
@@ -720,6 +749,7 @@ static CONNECTION_LISTENER_CALLBACKS BridgeConnListenerCallbacks = {
         .setControllerLED = BridgeClSetControllerLED,
         .scHidFeatureRequest = BridgeClScHidFeatureRequest,  // §SC-HID feature tunnel
         .vrMessage = BridgeClVrMessage,  // §QUEST-VR
+        .displayTransientMessage = BridgeClDisplayTransientMessage,  // §CELL-CAP
 };
 
 static bool
@@ -820,6 +850,7 @@ Java_com_limelight_nvstream_jni_MoonBridge_startConnection(JNIEnv *env, jclass c
             .quicScheduler = mpQuicScheduler,
             .quicDup = s_quicDup ? 1 : 0, // §Q-DUP：setQuicDup 設的協商結果，預設 0
             .quicDupInput = s_quicDupInput ? 1 : 0, // §Q-DUP-INPUT：setQuicDupInput 設的協商結果
+            .quicMeteredCapBytes = s_quicMeteredCapBytes, // §CELL-CAP：setQuicMeteredCapBytes 設的上限，預設 0
             .quicCongestion = 1, // BBR default, optimal for streaming
 #endif
     };
@@ -830,6 +861,7 @@ Java_com_limelight_nvstream_jni_MoonBridge_startConnection(JNIEnv *env, jclass c
     memset(s_quicPeerCertSha256, 0, sizeof(s_quicPeerCertSha256));
     s_quicDup = 0; // §Q-DUP：用完清掉，下一場沒設就回到 0
     s_quicDupInput = 0;  // §Q-DUP-INPUT：同上
+    s_quicMeteredCapBytes = 0;  // §CELL-CAP：同上
 #endif
 
     // §QUEST-VR：一般場次傳 0，與指定初始化器清掉的值相同，線上封包不變。
@@ -850,6 +882,7 @@ Java_com_limelight_nvstream_jni_MoonBridge_startConnection(JNIEnv *env, jclass c
         // §Q-DUP：VR 場次不協商 dup（Java 端 vrLaunch 非 null 時根本不會提）。
         streamConfig.quicDup = 0;
         streamConfig.quicDupInput = 0;  // §Q-DUP-INPUT：同上
+        streamConfig.quicMeteredCapBytes = 0;  // §CELL-CAP：同上
 #endif
         __android_log_print(ANDROID_LOG_INFO, "moonlight-common-c",
                             "[VIPLE-VR-SESSION] vrFlags=0x%x repair hold=0 ab=0 idle=0 ahead=on quicVideo=0 flatMultilink=0 quicDup=0",
@@ -1005,11 +1038,14 @@ Java_com_limelight_nvstream_jni_MoonBridge_setNetInterfaces(JNIEnv *env, jclass 
                                                              jobjectArray names,
                                                              jintArray types,
                                                              jintArray families,
-                                                             jobjectArray addrs) {
+                                                             jobjectArray addrs,
+                                                             jlongArray netHandles,
+                                                             jbooleanArray metered) {
 #ifdef VIPLE_MPQUIC
     // §REVIEW-1127 android #16：四個陣列必須都在且等長，否則 typeArr[i]／familyArr[i]／addrs[i]
     // 會越界。唯一的呼叫端（NvConnection）一定給等長陣列，這裡只是加固。
-    if (names == NULL || types == NULL || families == NULL || addrs == NULL) {
+    if (names == NULL || types == NULL || families == NULL || addrs == NULL ||
+            netHandles == NULL || metered == NULL) {
         __android_log_print(ANDROID_LOG_WARN, "moonlight-common-c",
                             "[VIPLE-MPQUIC] setNetInterfaces: null array, ignored");
         return;
@@ -1017,7 +1053,9 @@ Java_com_limelight_nvstream_jni_MoonBridge_setNetInterfaces(JNIEnv *env, jclass 
     int count = (*env)->GetArrayLength(env, names);
     if ((*env)->GetArrayLength(env, types) != count ||
             (*env)->GetArrayLength(env, families) != count ||
-            (*env)->GetArrayLength(env, addrs) != count) {
+            (*env)->GetArrayLength(env, addrs) != count ||
+            (*env)->GetArrayLength(env, netHandles) != count ||
+            (*env)->GetArrayLength(env, metered) != count) {
         __android_log_print(ANDROID_LOG_WARN, "moonlight-common-c",
                             "[VIPLE-MPQUIC] setNetInterfaces: array length mismatch, ignored");
         return;
@@ -1027,7 +1065,9 @@ Java_com_limelight_nvstream_jni_MoonBridge_setNetInterfaces(JNIEnv *env, jclass 
 
     jint *typeArr = (*env)->GetIntArrayElements(env, types, NULL);
     jint *familyArr = (*env)->GetIntArrayElements(env, families, NULL);
-    if (typeArr == NULL || familyArr == NULL) {
+    jlong *handleArr = (*env)->GetLongArrayElements(env, netHandles, NULL);        // §CELL-BIND
+    jboolean *meteredArr = (*env)->GetBooleanArrayElements(env, metered, NULL);    // §CELL-BIND
+    if (typeArr == NULL || familyArr == NULL || handleArr == NULL || meteredArr == NULL) {
         // §REVIEW-1127 android #16：取不到元素（OOM）時不能解參照
         (*env)->ExceptionClear(env);
         if (typeArr != NULL) {
@@ -1035,6 +1075,12 @@ Java_com_limelight_nvstream_jni_MoonBridge_setNetInterfaces(JNIEnv *env, jclass 
         }
         if (familyArr != NULL) {
             (*env)->ReleaseIntArrayElements(env, families, familyArr, JNI_ABORT);
+        }
+        if (handleArr != NULL) {
+            (*env)->ReleaseLongArrayElements(env, netHandles, handleArr, JNI_ABORT);
+        }
+        if (meteredArr != NULL) {
+            (*env)->ReleaseBooleanArrayElements(env, metered, meteredArr, JNI_ABORT);
         }
         return;
     }
@@ -1070,6 +1116,8 @@ Java_com_limelight_nvstream_jni_MoonBridge_setNetInterfaces(JNIEnv *env, jclass 
         // Address family and sockaddr
         interfaces[i].family = familyArr[i];
         interfaces[i].up = true;
+        interfaces[i].netHandle = (uint64_t) handleArr[i];       // §CELL-BIND
+        interfaces[i].metered = meteredArr[i] ? true : false;    // §CELL-BIND
         // §REVIEW-1104：用系統的介面編號，不用陣列順序。網路變動時清單會重交，順序會變；
         // QUIC 的路徑復原靠編號判斷「介面集合變了沒」與「這條 subflow 綁哪張網卡」
         {
@@ -1109,6 +1157,8 @@ Java_com_limelight_nvstream_jni_MoonBridge_setNetInterfaces(JNIEnv *env, jclass 
 
     (*env)->ReleaseIntArrayElements(env, types, typeArr, JNI_ABORT);
     (*env)->ReleaseIntArrayElements(env, families, familyArr, JNI_ABORT);
+    (*env)->ReleaseLongArrayElements(env, netHandles, handleArr, JNI_ABORT);          // §CELL-BIND
+    (*env)->ReleaseBooleanArrayElements(env, metered, meteredArr, JNI_ABORT);        // §CELL-BIND
 
     lcSetNetInterfacesFromJni(interfaces, count);
 
@@ -1116,6 +1166,7 @@ Java_com_limelight_nvstream_jni_MoonBridge_setNetInterfaces(JNIEnv *env, jclass 
                         "[VIPLE-MPQUIC] setNetInterfaces: injected %d interface(s)", count);
 #else
     (void)env; (void)clazz; (void)names; (void)types; (void)families; (void)addrs;
+    (void)netHandles; (void)metered;  // §CELL-BIND
 #endif
 }
 
@@ -1193,6 +1244,16 @@ Java_com_limelight_nvstream_jni_MoonBridge_setQuicDupInput(JNIEnv *env, jclass c
     (void)env; (void)clazz;
 #ifdef VIPLE_MPQUIC
     s_quicDupInput = quicDupInput ? 1 : 0;
+#endif
+}
+
+// §CELL-CAP：Java 端在 startConnection() 之前設一次（0＝不限，每一場都要設）。
+JNIEXPORT void JNICALL
+Java_com_limelight_nvstream_jni_MoonBridge_setQuicMeteredCapBytes(JNIEnv *env, jclass clazz,
+                                                                  jlong capBytes) {
+    (void)env; (void)clazz;
+#ifdef VIPLE_MPQUIC
+    s_quicMeteredCapBytes = capBytes > 0 ? (uint64_t) capBytes : 0;
 #endif
 }
 

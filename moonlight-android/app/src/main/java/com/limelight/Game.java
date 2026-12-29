@@ -1165,6 +1165,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 .setColorRange(decoderRenderer.getPreferredColorRange())
                 .setPersistGamepadsAfterDisconnect(!prefConfig.multiController)
                 .setMpQuic(prefConfig.enableMpQuic, prefConfig.mpQuicScheduler)
+                .setMeteredCapMb(prefConfig.meteredCapMb)  // §CELL-CAP
                 // §FLAT-FRUC-SRV：補幀開著就在 /launch 要求主機的向量；主機做不到時 NvConnection 改用 setFullFrameRate 的值。
                 // codec 跟這一場真正會選的編碼走（Android 的自動不會選 AV1，除非使用者強制）。
                 .setFrucServerAssist(prefConfig.enableFruc)

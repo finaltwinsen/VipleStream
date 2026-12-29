@@ -190,6 +190,8 @@ public class NvConnection {
             java.util.ArrayList<Integer> typeList = new java.util.ArrayList<>();
             java.util.ArrayList<Integer> familyList = new java.util.ArrayList<>();
             java.util.ArrayList<byte[]> addrList = new java.util.ArrayList<>();
+            java.util.ArrayList<Long> handleList = new java.util.ArrayList<>();   // §CELL-BIND
+            java.util.ArrayList<Boolean> meteredList = new java.util.ArrayList<>();  // §CELL-BIND
 
             for (Network net : networks) {
                 NetworkCapabilities caps = cm.getNetworkCapabilities(net);
@@ -201,6 +203,12 @@ public class NvConnection {
                 // §NET-VPN-FIRST：VPN 先判（JNI 把 4 對應成 LC_NETIF_TYPE_VPN，以前從來送不到）
                 final int transport = com.limelight.binding.net.MultiNetworkAdapter.classifyTransport(caps);
                 if (transport < 0) continue;
+
+                // §CELL-BIND：這條網路的 handle 與計量旗標。getNetworkHandle() 需 API 31，
+                // 低版本給 0（socket 走系統預設網路，行為跟綁定前相同）。
+                final long netHandle = android.os.Build.VERSION.SDK_INT >= 31 ? net.getNetworkHandle() : 0L;
+                final boolean metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED);
+                boolean addedV4 = false;
 
                 String ifName = props.getInterfaceName();
                 if (ifName == null) ifName = "unknown";
@@ -214,8 +222,51 @@ public class NvConnection {
                     typeList.add(transport);
                     familyList.add(family);
                     addrList.add(raw);
+                    handleList.add(netHandle);
+                    meteredList.add(metered);
+                    if (family == 2) addedV4 = true;
                     LimeLog.info("[VIPLE-MPQUIC] Interface: " + ifName
-                            + " type=" + transport + " addr=" + a.getHostAddress());
+                            + " type=" + transport + " addr=" + a.getHostAddress()
+                            + " handle=" + netHandle + " metered=" + metered);
+                }
+
+                // §CELL-BIND：行動網路 IPv6-only（464XLAT）時 getLinkAddresses() 可能只有 IPv6，
+                // IPv4 位址在疊加介面 v4-<ifName> 上。LinkProperties 的 stacked link 是隱藏 API
+                // 不能用，改用 NetworkInterface.getByName("v4-" + ifName) 補上 IPv4 位址——
+                // 主機位址是 IPv4 時，沒有 IPv4 位址的網路會被原生層整條跳過（family 不合）。
+                // 補上的位址配同一個 netHandle／metered，socket 綁到行動網路後走 464XLAT 出去。
+                if (transport == NetworkCapabilities.TRANSPORT_CELLULAR && !addedV4) {
+                    try {
+                        java.net.NetworkInterface stacked =
+                                java.net.NetworkInterface.getByName("v4-" + ifName);
+                        if (stacked != null) {
+                            java.util.Enumeration<java.net.InetAddress> stackedAddrs =
+                                    stacked.getInetAddresses();
+                            while (stackedAddrs.hasMoreElements()) {
+                                java.net.InetAddress a = stackedAddrs.nextElement();
+                                if (a.isLoopbackAddress() || !(a instanceof java.net.Inet4Address)) {
+                                    continue;
+                                }
+                                byte[] raw = a.getAddress();
+                                if (raw.length != 4) {
+                                    continue;
+                                }
+                                nameList.add(stacked.getName());
+                                typeList.add(transport);
+                                familyList.add(2);  // AF_INET
+                                addrList.add(raw);
+                                handleList.add(netHandle);
+                                meteredList.add(metered);
+                                LimeLog.info("[VIPLE-MPQUIC] Interface: " + stacked.getName()
+                                        + " type=" + transport + " addr=" + a.getHostAddress()
+                                        + " handle=" + netHandle + " metered=" + metered
+                                        + " (stacked v4 of " + ifName + ")");
+                            }
+                        }
+                    } catch (Exception e) {
+                        LimeLog.warning("[VIPLE-MPQUIC] stacked v4 lookup failed for " + ifName
+                                + ": " + e.getMessage());
+                    }
                 }
             }
 
@@ -228,7 +279,13 @@ public class NvConnection {
                     families[i] = familyList.get(i);
                 }
                 byte[][] addrs = addrList.toArray(new byte[0][]);
-                MoonBridge.setNetInterfaces(names, types, families, addrs);
+                long[] handles = new long[handleList.size()];
+                boolean[] meteredFlags = new boolean[meteredList.size()];
+                for (int i = 0; i < handleList.size(); i++) {
+                    handles[i] = handleList.get(i);
+                    meteredFlags[i] = meteredList.get(i);
+                }
+                MoonBridge.setNetInterfaces(names, types, families, addrs, handles, meteredFlags);
             }
         }
     }
@@ -1498,6 +1555,11 @@ public class NvConnection {
                     MoonBridge.setQuicDup(context.quicDup);
                     // §Q-DUP-INPUT：輸入去重的協商結果，每一場也設一次（開或關）
                     MoonBridge.setQuicDupInput(context.quicDupInput);
+                    // §CELL-CAP：行動網路每場上限（MB 設定換成位元組；0＝不限）。每一場都要設一次。
+                    {
+                        int capMb = context.streamConfig.getMeteredCapMb();
+                        MoonBridge.setQuicMeteredCapBytes(capMb <= 0 ? 0L : capMb * 1000000L);
+                    }
                     LimeLog.info("[VIPLE-INPUT] relative mouse: " + (relMouseCumulative ? "cumulative packets" : "legacy reliable packets")
                             + " (host VipleStreamInput=" + context.serverVipleStreamInput + ")");
 
