@@ -36,6 +36,19 @@ TEST(RelayProxyPolicy, FastRequestsStaySynchronous) {
   }
 }
 
+TEST(RelayProxyPolicy, ApplistLocnamesParamPassesThrough) {  // §LOCNAMES：relay 轉給本機 /applist 時查詢字串原樣帶過去（path_only 只看路徑）
+  for (const char *p : {"/applist?locnames=1", "/applist?uniqueid=x&locnames=1", "/applist?uniqueid=x&vr=1&locnames=1",
+                        "/applist?locnames=1&vr=1", "/applist?locnames=1&x=/launch"}) {
+    EXPECT_TRUE(rp::allowed(p)) << p;
+    EXPECT_EQ(rp::classify_path(p), rp::endpoint_e::app_list) << p;
+    EXPECT_FALSE(rp::needs_background(p)) << p;  // 還是同步快端點，沒有因為多參數變慢端點
+    EXPECT_EQ(rp::timeout_ms(p), rp::kFastTimeoutMs) << p;
+  }
+  // locnames 加在別的路徑上不能讓那條路徑變成放行
+  EXPECT_FALSE(rp::allowed("/evil?locnames=1"));
+  EXPECT_EQ(rp::classify_path("/serverinfo?locnames=1"), rp::endpoint_e::server_info);
+}
+
 TEST(RelayProxyPolicy, EndpointIsTakenFromPathOnly) {
   // 查詢字串裡出現 /launch 不可以把 /serverinfo 當成慢端點
   EXPECT_EQ(rp::classify_path("/serverinfo?x=/launch"), rp::endpoint_e::server_info);
