@@ -134,6 +134,7 @@ void split_disable(const char *why, uint32_t reason, bool report) {
   // 否則之後的 copy 會把舊標記傳下去，CPU 讀到第二張卡的舊資料。
   if (!b_dead()) s1b_drain_b();  // 等的途中才發現它卡住也會在 3 秒內回來
   if (b_dead()) b_cut();
+  s1b_rb_drop_b_after_split();  // §DUAL-READBACK：停用第二張卡之後它的暫存環與別名 buffer 收乾淨
   for (auto &om : g.own)
     for (auto &seg : om.second)
       if (seg.second.o == OWN_A || seg.second.o == OWN_B) seg.second.o = OWN_BOTH;

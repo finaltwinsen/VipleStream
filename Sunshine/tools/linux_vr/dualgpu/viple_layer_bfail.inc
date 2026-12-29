@@ -223,6 +223,7 @@ void b_cut() {
     s.slots.clear();
     s.rp_b.clear();
   }
+  s1b_rb_abort_gpu(true);  // §DUAL-READBACK：B 的暫存槽全部放掉，未讀的也不可以再等
   const size_t kept = g.s1b_dead.size();
   g.s1b_dead.clear();  // 延後的銷毀不做了
   own_hold_forget();  // §DUAL-VRAM-RESERVE：切斷後不可再對 B 叫 free_mem，留到行程結束

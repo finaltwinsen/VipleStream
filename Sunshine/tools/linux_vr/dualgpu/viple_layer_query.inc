@@ -306,6 +306,8 @@ void s2b_finish_copies(S1bSub &s) {
     upload_wait_range(m.last, q.at, q.at + n);  // §UPLOAD-PAR：下面直接改 last 與第二張卡的映射
     memcpy(&x, (uint8_t *) m.last + q.at, n);
     x += add;
+    std::unique_lock<std::mutex> snap_lk(g.rb_snap_mu, std::defer_lock);
+    if (g.prescan_busy.load(std::memory_order_acquire) > 0) snap_lk.lock();
     for (void *p : {m.shadow, m.last, m.ptr_a, m.ptr_b})
       if (p) memcpy((uint8_t *) p + q.at, &x, n);
     g.q_copies++;

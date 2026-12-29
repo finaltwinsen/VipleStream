@@ -15,10 +15,37 @@ struct S1bOp {  // 錄進 command buffer 的一次 buffer 寫入
   uint8_t owner;               // copy=false 時的屬主
   uint64_t mem, off, size;     // 目的（VkDeviceMemory 內的位元組範圍）
   uint64_t smem, soff;
+  uint64_t buf = 0;            // 寫入用的目的 buffer（之後優先用它當 GPU 抄回的來源）
 };
 struct S1bRange {
   uint64_t mem;
   VkDeviceSize off, size;  // 記憶體物件內的位元組範圍（讀回時再查屬主表決定從哪張卡拿）
+  uint64_t buf = 0;        // 寫這個範圍的目的 buffer（應用程式的 handle）
+};
+struct S1bStagePiece {  // §DUAL-READBACK：這個送出在某一張卡上抄進暫存的一段
+  uint64_t mem = 0;
+  VkDeviceSize off = 0, size = 0;
+  uint64_t src = 0;       // 來源 VkBuffer（該張卡的 handle key）
+  VkDeviceSize src_base = 0;
+  VkDeviceSize src_off = 0;
+  int slot = -1;          // 暫存環的實體槽
+  VkDeviceSize slot_off = 0;
+};
+struct RbStageSlot {  // 暫存環的一格：HOST_VISIBLE｜HOST_CACHED 的 buffer 與映射
+  VkBuffer buf = VK_NULL_HANDLE;
+  VkDeviceMemory mem = VK_NULL_HANDLE;
+  void *ptr = nullptr;
+  VkDeviceSize size = 0;
+  bool coherent = false;
+};
+struct RbStageGpu {
+  viple_dual_rb::Ring ring;
+  RbStageSlot slot[viple_dual_rb::kSlotCount];
+};
+struct RbPool {  // layer 自己的 command pool（每張卡、每個 queue family 一份）與每個暫存槽一條 CB
+  VkCommandPool pool = VK_NULL_HANDLE;
+  VkCommandBuffer cb[viple_dual_rb::kSlotCount] {};
+  uint32_t fam = 0;
 };
 // 「應用程式確認到哪裡」用（queue, 該 queue 上的提交序號）表示：某條 queue 做到 N，只代表同一條 queue 上 N 以前的，
 // 加上那些提交用 semaphore 等過的別條 queue 的提交；不代表全域序號比較小的都做完。
@@ -50,6 +77,9 @@ struct S1bSub {
   bool sent = false;  // A／B 都送出去之後才開始查完成（送出前 fa 是空的）
   int pin = 0;        // 有執行緒放掉 g.mu 在等這筆的 fence：不可以回收
   std::vector<S1bRange> ranges;
+  std::vector<S1bStagePiece> stage[2];  // §DUAL-READBACK：A／B 各自抄到暫存環的段
+  VkCommandBuffer rb_cb[2] {};          // layer 自己的抄寫 CB（附加在該筆送出最後）
+  bool rb_res[2] {};                    // 有向暫存環預留槽（要依 seq 釋放）
   std::vector<QCopy> qcopies;
   std::vector<std::pair<uint64_t, int>> slots;  // (應用程式 CB, 影子槽)
   std::vector<std::shared_ptr<RpRec>> rp_a, rp_b;
@@ -100,6 +130,8 @@ struct UploadStat {
   uint64_t wa_local = 0, wa_nonlocal = 0;   // 目標記憶體是否 device-local
   uint64_t wb_local = 0, wb_nonlocal = 0;
   uint64_t pull_ns = 0, pull_wc = 0, pull_cached = 0;  // GPU 寫過的內容讀回影子：時間、從不快取／可快取的映射讀了多少
+  uint64_t rb_gpu_bytes = 0, rb_cpu_bytes = 0;  // §DUAL-READBACK：走 GPU 抄回／走 CPU 讀的位元組
+  uint64_t rb_fb_n[static_cast<size_t>(viple_dual_rb::Fallback::Count)] {};  // 各退回原因的次數
 };
 struct DevState {
   std::atomic<uint64_t> hit_n[kHitMax] {};  // 各呼叫點的次數
@@ -122,6 +154,12 @@ struct DevState {
   std::unordered_map<uint64_t, std::vector<S1bOp>> s1b_cbw;  // 應用程式 CB → 錄進去的 buffer 寫入
   std::unordered_map<uint64_t, S1bBind> s1b_bind;  // buffer → 記憶體
   std::unordered_map<uint64_t, VkDeviceSize> s1b_bufsz;
+  std::unordered_map<uint64_t, VkBufferUsageFlags> s1b_bufuse;
+  bool rb_gpu_on = true, cmp_out_on = true;  // §DUAL-READBACK 開發開關（VIPLE_MIRROR_RB_GPU／VIPLE_MIRROR_CMP_OUT）
+  RbStageGpu rb_stage[2];                    // 兩張卡各自的暫存環
+  std::map<uint32_t, RbPool> rb_pools[2];    // (卡, queue family) → layer 的 pool 與抄寫 CB
+  std::unordered_map<uint64_t, viple_dual_rb::VersionMap> rb_ver[2];  // 每張卡、每塊記憶體已讀回的提交版本
+  std::mutex rb_snap_mu;                     // §DUAL-READBACK 工作 2：鎖外比對讀影子／last 時保護
   std::unordered_map<uint64_t, S1bPts> s1b_fence;  // 應用程式 fence → 它觸發時代表哪些提交做完
   std::unordered_map<uint64_t, std::vector<S1bSig>> s1b_sem;  // semaphore → 每次觸發代表哪些提交做完
   HMap s1b_qlast;  // queue → 最後一筆提交
