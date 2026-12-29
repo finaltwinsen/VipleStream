@@ -44,6 +44,7 @@
 #include "src/vr/vr_compat_host.h"
 #include "src/vr/vr_dualgpu_decision.h"  // §VR-DUAL-AV1：dual_av1_failures
 #include "src/vr/vr_dual_cadence.h"  // §VR-ARRIVAL-JITTER
+#include "src/vr/vr_encode_offload.h"  // §VR-ENC-OFFLOAD
 #include "src/vr/vr_dual_tiles.h"
 #include "src/vr/vr_platform.h"  // §VR-ARRIVAL-JITTER：foreground_kind
 #include "src/vr/vr_game_mv_job.h"
@@ -428,7 +429,7 @@ namespace platf::linux_vr {
 
     /// 建立這一隻眼的估計器（已經有就不做事）。編碼器每次重開都要再做一次。失敗只是沒有向量
     void enable_eye_motion(const encode_device_t &dev, const MotionEye &eye, int index, const char *path) {
-      if (dev.vr_mv_mode <= 0 || !eye.enc->is_open() || eye.enc->motion_enabled(eye.view)) {
+      if (dev.vr_mv_mode <= 0 || (!eye.enc->is_open() && !eye.enc->is_convert_open()) || eye.enc->motion_enabled(eye.view)) {
         return;
       }
       if (eye.enc->enable_motion(index == 0 ? dev.vr_mv_cx_l : dev.vr_mv_cx_r, index == 0 ? dev.vr_mv_cy_l : dev.vr_mv_cy_r, dev.vr_mv_tan_w, dev.vr_mv_tan_h, VRMV_MAX_GRID_W, VRMV_MAX_GRID_H, eye.view)) {
@@ -460,6 +461,12 @@ namespace platf::linux_vr {
         bool launched[2] = {false, false};
         std::shared_ptr<video::vr_game_mv_job_t> job;
       };
+
+      double last_gpu_ms[2] = {-1.0, -1.0};  ///< 上一次 finish() 每隻眼的估計時間（沒有 event 時用 wait_ms）
+
+      void rebind_eye(int index, MotionEye eye) {
+        eye_[index] = eye;
+      }
 
       Picture begin(const MotionInput &j) {
         Picture pic;
@@ -550,6 +557,7 @@ namespace platf::linux_vr {
 
       /// 封包已經送出
       void finish(Picture &pic, const MotionInput &j) {
+        last_gpu_ms[0] = last_gpu_ms[1] = -1.0;
         if (!pic.run) {
           return;
         }
@@ -573,6 +581,11 @@ namespace platf::linux_vr {
           if (dev_.vr_mv_test_delay_secs <= 0 || now - test_start_s_ < dev_.vr_mv_test_delay_secs) {
             std::this_thread::sleep_for(std::chrono::milliseconds(dev_.vr_mv_test_delay_ms));
             wait_ms += dev_.vr_mv_test_delay_ms;
+          }
+        }
+        for (int i = 0; i < 2; ++i) {
+          if (pic.launched[i]) {
+            last_gpu_ms[i] = r[i].ok ? (r[i].gpu_ms >= 0.0 ? r[i].gpu_ms : r[i].wait_ms) : -1.0;
           }
         }
         const auto t_pack = std::chrono::steady_clock::now();
@@ -725,7 +738,7 @@ namespace platf::linux_vr {
       }
 
       const encode_device_t &dev_;
-      const MotionEye eye_[2];
+      MotionEye eye_[2];
       const bool one_gpu_;
       const char *const path_;
       ::vr::mv_dual::ref_t ref_;
@@ -1218,6 +1231,7 @@ namespace platf::linux_vr {
       std::string layer_extra;  ///< 開發用：接在這一場 layer 設定後面的 KEY=VALUE（以 ; 分隔），試新遊戲的設定用
       bool pipeline = true;  ///< §VR-DUAL-PIPE：編這一張的同時轉下一張（pipeline=0＝照以前先轉再編，A/B 用）
       int fail_open = 0;  ///< §VR-CAP-RETRY：測試用，開兩眼編碼器的前幾次直接當成失敗（驗重試與收場打斷）
+      vr::encode_offload::config_t offload;  ///< §VR-ENC-OFFLOAD：encode_offload／encode_offload_mv／encode_offload_fail_after
     };
 
     DualTest read_dual_test() {
@@ -1272,6 +1286,8 @@ namespace platf::linux_vr {
           test.pipeline = value != "0";
         } else if (key == "fail_open") {
           test.fail_open = std::max(0, std::atoi(value.c_str()));
+        } else {
+          test.offload.parse(key, value);  // §VR-ENC-OFFLOAD：encode_offload、encode_offload_mv、encode_offload_fail_after
         }
       }
       return test;
@@ -1363,6 +1379,27 @@ namespace platf::linux_vr {
       };
 
       Eye eye[2];
+      // §VR-ENC-OFFLOAD：右眼在強卡用 eye[1].enc 只轉 NV12（convert-only），第二張卡的 NVENC 是 weak。
+      // 第二張卡出錯時 weak 關掉、eye[1].enc 就地接上 NVENC（promote_to_encoder）變回強卡的編碼器，同一場不再試。
+      NvencCuda weak;
+      int weak_device_index = -1;
+      ::nvenc::cuda_tune::speed_guard_t weak_tune_guard;  ///< weak 的 §VR-CUDA-TUNE（eye[1].tune_guard 是強卡右眼的）
+      bool offload_requested = false;  ///< 測試鍵與協商都成立
+      bool offload_active = false;     ///< 現在真的用弱卡編右眼
+      bool offload_dead = false;       ///< 這一場退回過強卡，不再試
+      bool offload_mv_weak = true;     ///< encode_offload_mv：向量由哪張卡算（1＝第二張卡）
+      int offload_fail_after = 0;      ///< encode_offload_fail_after：第 N 幀假裝失敗
+      uint64_t offload_frames = 0;     ///< 已經讓弱卡處理幾張（fail_after 計數用，只在右眼工作執行緒寫）
+      int offload_fallback_count = 0;  ///< 這一場退回強卡幾次（最多 1）
+      int offload_other_hint = -1;     ///< 第二張卡先猜哪個 CUDA 編號（開場 want[1]）
+      void *offload_host = nullptr;    ///< 釘住、兩個 context 都讀得到的中繼（≥2 格）
+      size_t offload_host_bytes = 0;
+      size_t offload_slot_bytes = 0;
+      uint32_t offload_stage_pitch = 0;
+      uint32_t offload_stage_rows = 0;
+      uint32_t offload_stage_width = 0;
+      std::mutex offload_conv_mu;  ///< 保護強卡轉換器：主執行緒 convert() 與右眼工作執行緒的搬運／就地接 NVENC 不重疊
+      vr::encode_offload::staging_ring_t offload_ring;
       EncoderRequest base;  ///< 單眼尺寸；cuda_device 與碼率每隻眼自己填
       std::string ptx;
       EyeWorker worker;  ///< convert 的右眼
@@ -1407,6 +1444,11 @@ namespace platf::linux_vr {
 
       ~linux_vr_dual_device_t() override {
         wait_encode();
+        if (offload_host != nullptr) {
+          eye[1].enc.free_portable_host(offload_host);
+          offload_host = nullptr;
+        }
+        weak.close();
         eye[0].enc.close();
         eye[1].enc.close();
         std::lock_guard lock(shared_dual().mu);
@@ -1420,7 +1462,171 @@ namespace platf::linux_vr {
 
       /// §VR-DUAL-PIPE：兩隻眼都有兩塊 NV12 才交給編碼執行緒；否則照以前在呼叫端先轉再編
       bool pipelined() const {
-        return test.pipeline && eye[0].enc.double_nv12() && eye[1].enc.double_nv12();
+        if (!test.pipeline) {
+          return false;
+        }
+        if (offload_active) {
+          return eye[0].enc.double_nv12() && eye[1].enc.double_nv12() && weak.double_nv12();
+        }
+        return eye[0].enc.double_nv12() && eye[1].enc.double_nv12();
+      }
+
+      /// §VR-ENC-OFFLOAD：現在真正編右眼的物件（弱卡或退回後的強卡）
+      NvencCuda &right_encoder() {
+        return offload_active ? weak : eye[1].enc;
+      }
+      const NvencCuda &right_encoder() const {
+        return offload_active ? weak : eye[1].enc;
+      }
+      ::nvenc::cuda_tune::speed_guard_t &right_tune_guard() {
+        return offload_active ? weak_tune_guard : eye[1].tune_guard;
+      }
+      int right_device_index() const {
+        return offload_active ? weak_device_index : eye[1].device_index;
+      }
+      bool right_ready() const {
+        return offload_active ? (eye[1].enc.is_convert_open() && weak.is_open()) : eye[1].enc.is_open();
+      }
+      int other_device_for(int strong) const {
+        const int count = NvencCuda::device_count();
+        if (count < 2) {
+          return -1;
+        }
+        if (offload_other_hint >= 0 && offload_other_hint != strong && offload_other_hint < count) {
+          return offload_other_hint;
+        }
+        if (weak_device_index >= 0 && weak_device_index != strong && weak_device_index < count) {
+          return weak_device_index;
+        }
+        for (int d = 0; d < count; ++d) {
+          if (d != strong) {
+            return d;
+          }
+        }
+        return -1;
+      }
+
+      // §VR-ENC-OFFLOAD：強卡右眼轉換器（不開 NVENC session）
+      bool open_convert_eye(int index, int cuda_device) {
+        Eye &e = eye[index];
+        e.enc.close();
+        e.imported = false;
+        e.has_picture = false;
+        EncoderRequest request = base;
+        request.cuda_device = cuda_device;
+        request.bitrate_kbps = std::max<uint32_t>(e.kbps, 1);
+        if (!e.enc.open_convert_only(request, ptx)) {
+          BOOST_LOG(error) << "[VIPLE-VR-OFFLOAD] eye " << index << " convert-only open failed on device " << cuda_device << ": " << e.enc.last_error();
+          e.device_index = -1;
+          return false;
+        }
+        e.device_index = e.enc.cuda_device();
+        e.tune_guard.reset();
+        if (test.pipeline && !e.enc.enable_double_nv12()) {
+          BOOST_LOG(warning) << "[VIPLE-VR-OFFLOAD] eye " << index << " converter second NV12 unavailable (" << e.enc.last_error()
+                             << "); converting and moving one after the other";
+        }
+        if (tile_w > 0 && !e.enc.set_tiles(static_cast<uint32_t>(tile_w), static_cast<uint32_t>(tile_h), static_cast<uint32_t>(tile_render_w), static_cast<uint32_t>(tile_render_h))) {
+          BOOST_LOG(error) << "[VIPLE-VR-OFFLOAD] eye " << index << " converter foveation tiles unavailable on device " << cuda_device << ": " << e.enc.last_error();
+          e.enc.close();
+          e.device_index = -1;
+          return false;
+        }
+        BOOST_LOG(info) << "[VIPLE-VR-OFFLOAD] right converter ready device=" << e.device_index << " " << base.width << "x" << base.height
+                        << " tiles=" << (tile_w > 0 ? 1 : 0) << " nv12_buffers=" << (e.enc.double_nv12() ? 2 : 1);
+        return true;
+      }
+
+      // §VR-ENC-OFFLOAD：第二張卡的右眼編碼器（不匯入擷取環，NV12 由中繼搬進來）
+      bool open_weak_eye(int cuda_device) {
+        weak.close();
+        weak_device_index = -1;
+        EncoderRequest request = base;
+        request.cuda_device = cuda_device;
+        request.bitrate_kbps = std::max<uint32_t>(eye[1].kbps, 1);
+        if (!weak.open(request, ptx)) {
+          BOOST_LOG(error) << "[VIPLE-VR-OFFLOAD] second GPU encoder open failed on device " << cuda_device << ": " << weak.last_error();
+          return false;
+        }
+        weak_device_index = weak.cuda_device();
+        weak_tune_guard.reset();
+        if (test.pipeline && !weak.enable_double_nv12()) {
+          BOOST_LOG(warning) << "[VIPLE-VR-OFFLOAD] second GPU second NV12 unavailable (" << weak.last_error()
+                             << "); converting and encoding one after the other";
+        }
+        if (tile_w > 0 && !weak.set_tiles(static_cast<uint32_t>(tile_w), static_cast<uint32_t>(tile_h), static_cast<uint32_t>(tile_render_w), static_cast<uint32_t>(tile_render_h))) {
+          BOOST_LOG(error) << "[VIPLE-VR-OFFLOAD] second GPU foveation tiles unavailable on device " << cuda_device << ": " << weak.last_error();
+          weak.close();
+          weak_device_index = -1;
+          return false;
+        }
+        BOOST_LOG(info) << "[VIPLE-VR-OFFLOAD] second GPU encoder ready device=" << weak_device_index << " " << base.width << "x" << base.height
+                        << " kbps=" << eye[1].kbps << " nv12_buffers=" << (weak.double_nv12() ? 2 : 1)
+                        << " mv=" << (offload_mv_weak ? "second GPU" : "strong GPU");
+        return true;
+      }
+
+      void free_offload_host() {
+        if (offload_host != nullptr) {
+          eye[1].enc.free_portable_host(offload_host);
+          offload_host = nullptr;
+        }
+        offload_host_bytes = 0;
+        offload_slot_bytes = 0;
+      }
+
+      bool setup_offload_staging() {
+        free_offload_host();
+        const vr::encode_offload::layout_t layout = vr::encode_offload::make_layout(base.width, base.height, static_cast<uint32_t>(eye[1].enc.nv12_pitch()), static_cast<uint32_t>(weak.nv12_pitch()));
+        if (!layout.ok) {
+          BOOST_LOG(error) << "[VIPLE-VR-OFFLOAD] staging layout rejected: " << layout.error;
+          return false;
+        }
+        const size_t bytes = static_cast<size_t>(layout.slot_bytes) * static_cast<size_t>(vr::encode_offload::kMinStagingSlots);
+        void *ptr = nullptr;
+        std::string err;
+        if (!eye[1].enc.alloc_portable_host(bytes, &ptr, &err)) {
+          BOOST_LOG(error) << "[VIPLE-VR-OFFLOAD] staging allocation failed: " << err;
+          return false;
+        }
+        if (!offload_ring.configure(layout)) {
+          eye[1].enc.free_portable_host(ptr);
+          BOOST_LOG(error) << "[VIPLE-VR-OFFLOAD] staging ring configure failed";
+          return false;
+        }
+        offload_host = ptr;
+        offload_host_bytes = bytes;
+        offload_slot_bytes = static_cast<size_t>(layout.slot_bytes);
+        offload_stage_pitch = layout.pitch;
+        offload_stage_rows = layout.rows;
+        offload_stage_width = layout.width;
+        BOOST_LOG(info) << "[VIPLE-VR-OFFLOAD] staging: " << vr::encode_offload::kMinStagingSlots << " slots x " << layout.slot_bytes
+                        << " B (pitch " << layout.pitch << ", " << layout.rows << " rows, PORTABLE pinned)";
+        return true;
+      }
+
+      void drop_offload_resources() {
+        offload_ring.reset_encoder();
+        free_offload_host();
+        weak.close();
+        weak_device_index = -1;
+        if (eye[1].enc.is_convert_open() || eye[1].enc.convert_only()) {
+          eye[1].enc.close();
+        }
+        eye[1].device_index = -1;
+      }
+
+      // 這個場次決定不再用弱卡（開不起來、搬運／編碼失敗、格式不支援）：資源收乾淨，呼叫端負責把右眼開回強卡
+      void disable_offload(const char *why, bool count_fallback) {
+        const bool was_active = offload_active;
+        offload_active = false;
+        offload_dead = true;
+        if (count_fallback && was_active) {
+          ++offload_fallback_count;
+        }
+        drop_offload_resources();
+        BOOST_LOG(warning) << "[VIPLE-VR-OFFLOAD] falling back to the strong GPU for the right eye: " << why
+                           << " (offload off for the rest of this session)";
       }
 
       bool open_eye(int index, int cuda_device) {
@@ -1468,14 +1674,19 @@ namespace platf::linux_vr {
       /// 編碼器開好之後才填進來的（video.cpp 的 make_encode_device），所以 session 建構時再呼叫一次。失敗只是沒有向量
       void enable_motion(int index) {
 #if defined(VIPLE_VR_DUAL_MV)
+        if (index == 1 && offload_active) {
+          NvencCuda *target = offload_mv_weak ? &weak : &eye[1].enc;
+          enable_eye_motion(*this, {target, MotionView::Whole}, index, offload_mv_weak ? "offload-weak" : "offload-strong");
+          return;
+        }
         enable_eye_motion(*this, {&eye[index].enc, MotionView::Whole}, index, "dual");
 #else
         (void) index;
 #endif
       }
 
-      // 把這隻眼換到新的來源：需要時把編碼器搬到來源所在的卡，再匯入擷取環。spec 的 fd 一律吃掉。
-      void apply_eye(int index, DualEyeSource &spec, DualMode new_mode) {
+      // 原本的單眼換來源（一卡一眼或退回強卡後）。spec 的 fd 一律吃掉。
+      void apply_eye_normal(int index, DualEyeSource &spec, DualMode new_mode) {
         Eye &e = eye[index];
         e.imported = false;
         if (new_mode == DualMode::Pattern || new_mode == DualMode::Hold || spec.cuda_device < 0) {
@@ -1514,6 +1725,88 @@ namespace platf::linux_vr {
           e.enc.release_ring();
         }
         e.imported = ok;
+      }
+
+      // §VR-ENC-OFFLOAD：右眼在強卡用 eye[1].enc 只轉 NV12、weak 在第二張卡編碼；來源的 fds 先 dup 一份給轉換器，
+      // 成功才吃掉，失敗就還原成強卡編碼（同一場不再試）。
+      void apply_eye_offload(DualEyeSource &spec, DualMode new_mode) {
+        Eye &e = eye[1];
+        e.imported = false;
+        if (new_mode == DualMode::Pattern || new_mode == DualMode::Hold || spec.cuda_device < 0) {
+          close_fds(spec.fds);
+          if (e.enc.is_convert_open()) {
+            e.enc.release_ring();
+          }
+          return;
+        }
+        if (new_mode != DualMode::Sbs && new_mode != DualMode::Mono) {
+          disable_offload("capture is not one side-by-side picture", true);
+          apply_eye_normal(1, spec, new_mode);
+          return;
+        }
+        const int strong = spec.cuda_device;
+        const int weak_dev = other_device_for(strong);
+        if (weak_dev < 0) {
+          disable_offload("no second CUDA device", true);
+          apply_eye_normal(1, spec, new_mode);
+          return;
+        }
+        if (!e.enc.is_convert_open() || e.device_index != strong || !weak.is_open() || weak_device_index != weak_dev || offload_host == nullptr) {
+          free_offload_host();
+          if (e.enc.is_convert_open() || e.enc.convert_only()) {
+            e.enc.close();
+          }
+          weak.close();
+          weak_device_index = -1;
+          e.device_index = -1;
+          if (!open_convert_eye(1, strong)) {
+            disable_offload("right converter open failed", true);
+            apply_eye_normal(1, spec, new_mode);
+            return;
+          }
+          if (!open_weak_eye(weak_dev)) {
+            const std::string why = "second GPU encoder open failed: " + weak.last_error();
+            disable_offload(why.c_str(), true);
+            apply_eye_normal(1, spec, new_mode);
+            return;
+          }
+          if (!setup_offload_staging()) {
+            disable_offload("staging memory allocation failed", true);
+            apply_eye_normal(1, spec, new_mode);
+            return;
+          }
+          offload_ring.reset_encoder();
+          need_idr_flag_.store(true);
+          enable_motion(1);
+        }
+        if (spec.vk_format != 0 && spec.vk_format != kVkFormatB8G8R8A8Unorm && spec.vk_format != kVkFormatR8G8B8A8Unorm) {
+          BOOST_LOG(warning) << "[VIPLE-VR-DUAL] vk_format=" << spec.vk_format << " treated as RGBA";
+        }
+        e.enc.set_source_bgr(spec.vk_format == kVkFormatB8G8R8A8Unorm);
+        os_handle_t cfds[3] = {dup_os_handle(spec.fds[0]), dup_os_handle(spec.fds[1]), dup_os_handle(spec.fds[2])};
+        bool ok = e.enc.import_ring(cfds, spec.sizes, spec.tex_w, spec.tex_h);
+        if (ok && spec.rect_w > 0) {
+          ok = e.enc.set_source_rect(spec.rect_x, spec.rect_w);
+        }
+        if (!ok) {
+          BOOST_LOG(error) << "[VIPLE-VR-OFFLOAD] right converter import failed: " << e.enc.last_error();
+          e.enc.release_ring();
+          disable_offload("right converter import failed", true);
+          apply_eye_normal(1, spec, new_mode);
+          return;
+        }
+        close_fds(spec.fds);
+        spec.fds[0] = spec.fds[1] = spec.fds[2] = kNoOsHandle;
+        e.imported = true;
+      }
+
+      // 把這隻眼換到新的來源：需要時把編碼器搬到來源所在的卡，再匯入擷取環。spec 的 fd 一律吃掉。
+      void apply_eye(int index, DualEyeSource &spec, DualMode new_mode) {
+        if (index == 1 && offload_active) {
+          apply_eye_offload(spec, new_mode);
+          return;
+        }
+        apply_eye_normal(index, spec, new_mode);
       }
 
       int convert(img_t &img) override {
@@ -1601,9 +1894,18 @@ namespace platf::linux_vr {
           }
           auto one = [&](int index) {
             const int hold = vr->eye_hold[index];
-            const ConvertResult converted = tile_w > 0 ?
-                                              eye[index].enc.convert_slot_tiles(static_cast<int>(vr->holds[hold].slot), org[index][0], org[index][1], &last_crop[index], consist_seq) :
-                                              eye[index].enc.convert_slot(static_cast<int>(vr->holds[hold].slot), consist_seq);
+            ConvertResult converted;
+            if (index == 1 && offload_active) {
+              // §VR-ENC-OFFLOAD：右眼轉換器同時被上一張的搬運／就地接 NVENC 使用，用同一個鎖排開
+              std::lock_guard conv_lock(offload_conv_mu);
+              converted = tile_w > 0 ?
+                            eye[index].enc.convert_slot_tiles(static_cast<int>(vr->holds[hold].slot), org[index][0], org[index][1], &last_crop[index], consist_seq) :
+                            eye[index].enc.convert_slot(static_cast<int>(vr->holds[hold].slot), consist_seq);
+            } else {
+              converted = tile_w > 0 ?
+                            eye[index].enc.convert_slot_tiles(static_cast<int>(vr->holds[hold].slot), org[index][0], org[index][1], &last_crop[index], consist_seq) :
+                            eye[index].enc.convert_slot(static_cast<int>(vr->holds[hold].slot), consist_seq);
+            }
             // 各有各的 slot 時，這隻眼讀完就還，不等另一張卡。
             if (!vr->shared_hold) {
               vr->release_hold(hold);
@@ -1678,8 +1980,15 @@ namespace platf::linux_vr {
           device_->enable_motion(0);
           device_->enable_motion(1);
 #if defined(VIPLE_VR_DUAL_MV)
-          motion_.emplace(*device_, MotionEye {&device_->eye[0].enc, MotionView::Whole}, MotionEye {&device_->eye[1].enc, MotionView::Whole}, false);
+          NvencCuda *right_mv = (device_->offload_active && device_->offload_mv_weak) ? &device_->weak : &device_->eye[1].enc;
+          motion_.emplace(*device_, MotionEye {&device_->eye[0].enc, MotionView::Whole}, MotionEye {right_mv, MotionView::Whole}, false);
 #endif
+          if (device_->offload_active) {
+            BOOST_LOG(info) << "[VIPLE-VR-OFFLOAD] start: strong GPU " << device_->eye[0].device_index
+                            << " converts+encodes left eye and converts right eye; second GPU " << device_->weak_device_index
+                            << " copies right NV12 via " << vr::encode_offload::kMinStagingSlots << " staging slots and encodes it"
+                            << (device_->offload_mv_weak ? " + estimates motion vectors" : "; motion vectors stay on the strong GPU");
+          }
           BOOST_LOG(info) << "[VIPLE-VR-DUAL] encode pipeline " << (device_->pipelined() ? "on" : "off")
                           << " (convert the next picture while both GPUs encode this one"
                           << (device_->test.pipeline ? "" : "; disabled by dual-test.conf pipeline=0") << ")";
@@ -1727,7 +2036,7 @@ namespace platf::linux_vr {
         }
         // §VR-DUAL-PIPE：「最後編好的是哪一張」由編碼執行緒寫，在途那一張編完再算
         device_->wait_encode();
-        if (!device_->eye[0].enc.can_invalidate_from(first_lost) || !device_->eye[1].enc.can_invalidate_from(first_lost)) {
+        if (!device_->eye[0].enc.can_invalidate_from(first_lost) || !device_->right_encoder().can_invalidate_from(first_lost)) {
           return false;
         }
         rfi_first_ = first_lost;
@@ -1749,11 +2058,12 @@ namespace platf::linux_vr {
 
       // 兩隻眼各拿一半。有一邊沒改成，就把另一邊改回去，回報失敗（呼叫端不會記成已套用）。
       bool reconfigure_bitrate(int kbps) {
-        if (!device_ || kbps <= 1 || !device_->eye[0].enc.is_open() || !device_->eye[1].enc.is_open()) {
+        if (!device_ || kbps <= 1 || !device_->eye[0].enc.is_open() || !device_->right_ready()) {
           return false;
         }
         // §VR-DUAL-PIPE：nvEncReconfigureEncoder 不跟編碼同時呼叫
         device_->wait_encode();
+        NvencCuda &right_enc = device_->right_encoder();
         const uint32_t want[2] = {
           static_cast<uint32_t>(nvenc::dual_eye_kbps(kbps, true)),
           static_cast<uint32_t>(nvenc::dual_eye_kbps(kbps, false)),
@@ -1762,7 +2072,7 @@ namespace platf::linux_vr {
         if (!device_->eye[0].enc.reconfigure_bitrate(want[0])) {
           return false;
         }
-        if (!device_->eye[1].enc.reconfigure_bitrate(want[1])) {
+        if (!right_enc.reconfigure_bitrate(want[1])) {
           if (!device_->eye[0].enc.reconfigure_bitrate(before[0])) {
             BOOST_LOG(error) << "[VIPLE-VR-DUAL] the two eyes are now at different bitrates (" << want[0] << " and " << before[1] << " kbps)";
             device_->eye[0].kbps = want[0];
@@ -1781,7 +2091,7 @@ namespace platf::linux_vr {
         std::optional<std::chrono::steady_clock::time_point> frame_timestamp,
         const video::vr_frame_meta_t *vr_meta
       ) {
-        if (!device_ || !device_->eye[0].enc.is_open() || !device_->eye[1].enc.is_open()) {
+        if (!device_ || !device_->eye[0].enc.is_open() || !device_->right_ready()) {
           return -1;
         }
         linux_vr_dual_device_t &dev = *device_;
@@ -1811,9 +2121,10 @@ namespace platf::linux_vr {
           // §VR-RFI：兩隻眼這一張都改參考丟張之前那張。任一邊作廢失敗，兩邊一起用 IDR 當恢復點
           if (!want_idr_now) {
             for (int index = 0; index < 2; ++index) {
-              if (!dev.eye[index].enc.invalidate_from(*rfi_first_)) {
+              NvencCuda &enc = index == 0 ? dev.eye[0].enc : dev.right_encoder();
+              if (!enc.invalidate_from(*rfi_first_)) {
                 BOOST_LOG(warning) << "[VIPLE-VR-RFI] f=" << frame_nr << " eye " << index << " invalidation failed ("
-                                   << dev.eye[index].enc.last_error() << "), sending an IDR on both eyes";
+                                   << enc.last_error() << "), sending an IDR on both eyes";
                 want_idr_now = true;
                 break;
               }
@@ -1859,6 +2170,9 @@ namespace platf::linux_vr {
         if (dev.fresh) {
           dev.eye[0].enc.swap_nv12();
           dev.eye[1].enc.swap_nv12();
+          if (dev.offload_active) {
+            dev.weak.swap_nv12();  // 第二張卡那一塊也跟著換，搬運寫前面那塊、編碼讀前面那塊
+          }
           dev.fresh = false;
         }
         // 旗標在送出時就取走（以前是編好才清）；編壞時下一次 encode_one 回 -1 並補 IDR，跟以前一樣
@@ -1897,6 +2211,16 @@ namespace platf::linux_vr {
         host_stall::encode_pending_t stall {};  ///< §HOST-STALL：encode_one 在呼叫端執行緒抄過來的這一張資料
         int hz = 0;  ///< §VR-CUDA-TUNE：目前的更新率（一幀的編碼預算）
         bool async = false;
+        // §VR-ENC-OFFLOAD：這一張右眼走弱卡的各段時間；offload_failed 由右眼工作執行緒寫，enc_lane 等它結束才讀
+        bool offload_used = false;
+        bool offload_failed = false;
+        int offload_fail_kind = 0;  ///< vr::encode_offload::failure_e
+        std::string offload_error;
+        double offload_copy_ms = -1;
+        double offload_upload_ms = -1;
+        double offload_weak_encode_ms = -1;
+        double offload_mv_ms = -1;
+        uint64_t offload_bytes = 0;
       };
 
       /// §VR-DUAL-PIPE：編一張、接起來、送出。管線開著時在 enc_lane 上跑（一次只有一張），否則在 encode_run 上。
@@ -1911,28 +2235,172 @@ namespace platf::linux_vr {
 #if defined(VIPLE_VR_DUAL_MV)
         CudaMotion::Picture mv = motion_->begin(j);
 #endif
-        auto one = [&](int index) {
+        auto encode_strong_eye = [&](int index, bool force_idr, bool with_motion) -> EncodedFrame {
           linux_vr_dual_device_t::Eye &e = dev.eye[index];
-          const auto t0 = std::chrono::steady_clock::now();
           if (pattern && !e.enc.fill_nv12(static_cast<uint64_t>(frame_nr))) {
-            e.out = EncodedFrame {};
-            e.out.error = "fill_nv12 failed: " + e.enc.last_error();
-          } else {
+            EncodedFrame out;
+            out.error = "fill_nv12 failed: " + e.enc.last_error();
+            return out;
+          }
 #if defined(VIPLE_VR_DUAL_MV)
-            e.out = e.enc.encode_copied(static_cast<uint64_t>(frame_nr), want_idr, want_intra, [&, index] {
+          if (with_motion) {
+            return e.enc.encode_copied(static_cast<uint64_t>(frame_nr), force_idr, want_intra, [&, index] {
               motion_->launch(mv, index);
             });
-#else
-            e.out = e.enc.encode_copied(static_cast<uint64_t>(frame_nr), want_idr, want_intra);
-#endif
           }
-          j.times.encode_ms[index] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+#endif
+          return e.enc.encode_copied(static_cast<uint64_t>(frame_nr), force_idr, want_intra);
         };
-        dev.enc_right.start([&] {
-          one(1);
-        });
-        one(0);
+        auto left_body = [&] {
+          const auto t0 = std::chrono::steady_clock::now();
+          dev.eye[0].out = encode_strong_eye(0, want_idr, true);
+          j.times.encode_ms[0] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        };
+        auto right_body = [&] {
+          if (!dev.offload_active) {
+            const auto t0 = std::chrono::steady_clock::now();
+            dev.eye[1].out = encode_strong_eye(1, want_idr, true);
+            j.times.encode_ms[1] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            return;
+          }
+          const auto fail = [&](vr::encode_offload::failure_e kind, const std::string &why) {
+            j.offload_failed = true;
+            j.offload_fail_kind = static_cast<int>(kind);
+            j.offload_error = why;
+          };
+          if (pattern) {
+            const auto t0 = std::chrono::steady_clock::now();
+            if (!dev.weak.fill_nv12(static_cast<uint64_t>(frame_nr))) {
+              fail(vr::encode_offload::failure_e::weak_encode, "fill_nv12 failed on second GPU: " + dev.weak.last_error());
+              return;
+            }
+#if defined(VIPLE_VR_DUAL_MV)
+            dev.eye[1].out = dev.weak.encode_copied(static_cast<uint64_t>(frame_nr), want_idr, want_intra, [&] {
+              motion_->launch(mv, 1);
+            });
+#else
+            dev.eye[1].out = dev.weak.encode_copied(static_cast<uint64_t>(frame_nr), want_idr, want_intra);
+#endif
+            j.times.encode_ms[1] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            j.offload_weak_encode_ms = j.times.encode_ms[1];
+            if (!dev.eye[1].out.ok || dev.eye[1].out.bitstream.empty()) {
+              fail(vr::encode_offload::failure_e::weak_encode, dev.eye[1].out.error.empty() ? "second GPU encode failed" : dev.eye[1].out.error);
+              return;
+            }
+            j.offload_used = true;
+            return;
+          }
+          ++dev.offload_frames;
+          if (dev.offload_fail_after > 0 && dev.offload_frames == static_cast<uint64_t>(dev.offload_fail_after)) {
+            BOOST_LOG(warning) << "[VIPLE-VR-OFFLOAD] f=" << frame_nr << " development fault injection: encode_offload_fail_after="
+                               << dev.offload_fail_after << " treats offload frame " << dev.offload_frames << " as a second-GPU failure";
+            fail(vr::encode_offload::failure_e::weak_encode, "development fault injection (encode_offload_fail_after)");
+            return;
+          }
+          const int slot = dev.offload_ring.acquire(static_cast<uint64_t>(frame_nr));
+          if (slot < 0) {
+            fail(vr::encode_offload::failure_e::copy_to_staging, "staging ring has no free slot");
+            return;
+          }
+          char *stage = static_cast<char *>(dev.offload_host) + static_cast<size_t>(slot) * dev.offload_slot_bytes;
+          double copy_ms = 0.0;
+          double upload_ms = 0.0;
+          std::string error;
+          bool ok = false;
+          {
+            std::lock_guard conv_lock(dev.offload_conv_mu);
+            ok = dev.eye[1].enc.offload_read_front_to_host(stage, dev.offload_stage_pitch, dev.offload_stage_width, dev.offload_stage_rows, &copy_ms, &error);
+          }
+          j.offload_copy_ms = copy_ms;
+          if (!ok) {
+            dev.offload_ring.mark_failed(slot);
+            fail(vr::encode_offload::failure_e::copy_to_staging, error.empty() ? "copy to staging failed" : error);
+            return;
+          }
+          if (!dev.offload_ring.mark_filled(slot) || !dev.offload_ring.begin_move(slot)) {
+            dev.offload_ring.mark_failed(slot);
+            fail(vr::encode_offload::failure_e::copy_to_staging, "staging ring state error");
+            return;
+          }
+          ok = dev.weak.offload_write_host_to_front(stage, dev.offload_stage_pitch, dev.offload_stage_width, dev.offload_stage_rows, &upload_ms, &error);
+          j.offload_upload_ms = upload_ms;
+          if (!ok) {
+            dev.offload_ring.mark_failed(slot);
+            fail(vr::encode_offload::failure_e::copy_to_weak, error.empty() ? "copy to second GPU failed" : error);
+            return;
+          }
+          dev.offload_ring.finish_move(slot);
+          const auto t0 = std::chrono::steady_clock::now();
+#if defined(VIPLE_VR_DUAL_MV)
+          dev.eye[1].out = dev.weak.encode_copied(static_cast<uint64_t>(frame_nr), want_idr, want_intra, [&] {
+            motion_->launch(mv, 1);
+          });
+#else
+          dev.eye[1].out = dev.weak.encode_copied(static_cast<uint64_t>(frame_nr), want_idr, want_intra);
+#endif
+          j.times.encode_ms[1] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+          j.offload_weak_encode_ms = j.times.encode_ms[1];
+          if (!dev.eye[1].out.ok || dev.eye[1].out.bitstream.empty()) {
+            fail(vr::encode_offload::failure_e::weak_encode, dev.eye[1].out.error.empty() ? "second GPU encode failed" : dev.eye[1].out.error);
+            return;
+          }
+          j.offload_bytes = static_cast<uint64_t>(dev.offload_stage_width) * dev.offload_stage_rows * 2u;  // 去、回各一份
+          j.offload_used = true;
+        };
+        dev.enc_right.start(right_body);
+        left_body();
         dev.enc_right.wait();
+#if defined(VIPLE_VR_DUAL_MV)
+        bool mv_abandoned = false;
+#endif
+        // §VR-ENC-OFFLOAD：第二張卡任何一步失敗，這張當場改在強卡編右眼，兩眼一起用 IDR 接上，場次不中斷。
+        if (j.offload_failed && dev.offload_active) {
+          const std::string why = j.offload_error.empty() ? vr::encode_offload::failure_name(static_cast<vr::encode_offload::failure_e>(j.offload_fail_kind)) : j.offload_error;
+          BOOST_LOG(warning) << "[VIPLE-VR-OFFLOAD] f=" << frame_nr << " second GPU failed (" << why << "); switching the right eye back to the strong GPU with an IDR";
+#if defined(VIPLE_VR_DUAL_MV)
+          motion_->abandon(mv);
+          mv_abandoned = true;
+#endif
+          EncoderRequest req = dev.base;
+          req.cuda_device = dev.eye[1].device_index;
+          req.bitrate_kbps = std::max<uint32_t>(dev.eye[1].kbps, 1);
+          dev.offload_ring.reset_encoder();
+          dev.free_offload_host();
+          dev.weak.close();
+          dev.weak_device_index = -1;
+          dev.offload_dead = true;
+          ++dev.offload_fallback_count;
+          bool promoted = false;
+          {
+            std::lock_guard conv_lock(dev.offload_conv_mu);
+            promoted = dev.eye[1].enc.promote_to_encoder(req);
+          }
+          dev.offload_active = false;
+          if (!promoted) {
+            BOOST_LOG(error) << "[VIPLE-VR-OFFLOAD] promoting the right converter to an encoder failed: " << dev.eye[1].enc.last_error();
+            job_failed_.store(true);
+            return;
+          }
+#if defined(VIPLE_VR_DUAL_MV)
+          motion_->rebind_eye(1, MotionEye {&dev.eye[1].enc, MotionView::Whole});
+          enable_eye_motion(dev, MotionEye {&dev.eye[1].enc, MotionView::Whole}, 1, "offload-fallback");
+#endif
+          dev.eye[1].tune_guard.reset();
+          const auto t1 = std::chrono::steady_clock::now();
+          if (pattern && !dev.eye[1].enc.fill_nv12(static_cast<uint64_t>(frame_nr))) {
+            dev.eye[1].out = EncodedFrame {};
+            dev.eye[1].out.error = "fill_nv12 failed: " + dev.eye[1].enc.last_error();
+          } else {
+            dev.eye[1].out = dev.eye[1].enc.encode_copied(static_cast<uint64_t>(frame_nr), true, want_intra);
+          }
+          j.times.encode_ms[1] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count();
+          // 兩眼要同時是 IDR 才接得起來：左眼已經編好的那張丟掉，改用 IDR 再編一次
+          const auto t0 = std::chrono::steady_clock::now();
+          dev.eye[0].out = encode_strong_eye(0, true, false);
+          j.times.encode_ms[0] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+          BOOST_LOG(info) << "[VIPLE-VR-OFFLOAD] f=" << frame_nr << " fallback frame encoded on strong GPU " << dev.eye[1].device_index
+                          << " with IDR on both eyes";
+        }
         EncodedFrame &left = dev.eye[0].out;
         EncodedFrame &right = dev.eye[1].out;
         // 任一邊失敗整幀算失敗：不送出；下一次 encode_one 回 -1、兩眼一起從 IDR 開始，並讓上層重建。
@@ -1941,7 +2409,9 @@ namespace platf::linux_vr {
                            << " left=" << (left.ok ? "ok" : left.error)
                            << " right=" << (right.ok ? "ok" : right.error);
 #if defined(VIPLE_VR_DUAL_MV)
-          motion_->abandon(mv);
+          if (!mv_abandoned) {
+            motion_->abandon(mv);
+          }
 #endif
           job_failed_.store(true);
           return;
@@ -1968,7 +2438,9 @@ namespace platf::linux_vr {
           BOOST_LOG(error) << "[VIPLE-VR-DUAL] the two eyes disagree f=" << frame_nr
                            << " picture=" << pic[0] << "/" << pic[1] << " bytes=" << bytes[0] << "/" << bytes[1];
 #if defined(VIPLE_VR_DUAL_MV)
-          motion_->abandon(mv);
+          if (!mv_abandoned) {
+            motion_->abandon(mv);
+          }
 #endif
           job_failed_.store(true);
           return;
@@ -1981,7 +2453,8 @@ namespace platf::linux_vr {
           // §VR-CUDA-TUNE：兩張卡各記各的。管線開著時轉換跟編碼同時做，只算編碼；沒開時是接著做的，兩段都算
           const EncodedFrame *const out[2] = {&left, &right};
           for (int i = 0; i < 2; ++i) {
-            dev.eye[i].tune_guard.note(out[i]->process_ms + (dev.pipelined() ? 0.0 : t.convert_ms[i]), j.hz);
+            ::nvenc::cuda_tune::speed_guard_t &guard = i == 0 ? dev.eye[0].tune_guard : dev.right_tune_guard();
+            guard.note(out[i]->process_ms + (dev.pipelined() ? 0.0 : t.convert_ms[i]), j.hz);
           }
         }
         t.encode_wall_ms = std::chrono::duration<double, std::milli>(enc_end - enc_start).count();
@@ -2028,7 +2501,7 @@ namespace platf::linux_vr {
                        << t.convert_ms[0] << ',' << t.convert_ms[1] << ',' << t.convert_wall_ms << ','
                        << t.encode_ms[0] << ',' << t.encode_ms[1] << ',' << t.encode_wall_ms << ','
                        << t.pair_skew_ms << ',' << t.submit_to_done_ms << ',' << t.ready_to_done_ms << ','
-                       << dev.eye[0].device_index << ',' << dev.eye[1].device_index << ',' << dual_mode_name(j.mode) << '\n';
+                       << dev.eye[0].device_index << ',' << dev.right_device_index() << ',' << dual_mode_name(j.mode) << '\n';
         }
 
         auto packet = std::make_unique<video::packet_raw_generic>(std::move(joined.data), frame_nr, idr);
@@ -2043,7 +2516,7 @@ namespace platf::linux_vr {
           stamp_gaze_tiles(packet->vr_meta, j.pic_org, pattern);  // §VR-DUAL-TILES
         }
 #if defined(VIPLE_VR_DUAL_MV)
-        if (j.vr_meta) {
+        if (j.vr_meta && !mv_abandoned) {
           motion_->attach(mv, packet->vr_meta);
         }
 #endif
@@ -2052,34 +2525,103 @@ namespace platf::linux_vr {
         host_stall::publish_encode(j.stall, frame_nr, host_stall::to_ns(enc_start), host_stall::to_ns(enc_end));
         j.packets->raise(std::move(packet));
 #if defined(VIPLE_VR_DUAL_MV)
-        motion_->finish(mv, j);  // 影像已經送出，這裡才等 GPU、合併、壓縮
+        if (!mv_abandoned) {
+          motion_->finish(mv, j);  // 影像已經送出，這裡才等 GPU、合併、壓縮
+          j.offload_mv_ms = motion_->last_gpu_ms[1];
+        }
 #endif
+        note_offload(j, t);
+      }
+
+      /// §VR-ENC-OFFLOAD：每 10 秒一行；只有真的走過 offload / 退回過才印。欄位是 p50/p95 毫秒。
+      void note_offload(const DualJob &j, const DualTimes &t) {
+        if (!device_ || (!device_->offload_requested && !device_->offload_active && !device_->offload_dead)) {
+          return;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (!off_win_started_) {
+          off_win_started_ = true;
+          off_win_start_ = now;
+        }
+        if (j.offload_used || j.offload_failed) {
+          ++off_frames_;
+          if (j.offload_used) {
+            off_conv_.add(t.convert_ms[1]);
+            off_copy_.add(j.offload_copy_ms);
+            off_upload_.add(j.offload_upload_ms);
+            off_weak_.add(j.offload_weak_encode_ms);
+            if (j.offload_mv_ms >= 0.0) {
+              off_mv_.add(j.offload_mv_ms);
+            }
+            off_bytes_ += j.offload_bytes;
+          }
+        }
+        const bool fallback_changed = off_logged_fallbacks_ != device_->offload_fallback_count;
+        if (now - off_win_start_ < std::chrono::seconds(10) || (off_frames_ == 0 && !fallback_changed)) {
+          return;
+        }
+        auto show = [](const vr::encode_offload::samples_t &s) {
+          if (s.size() == 0) {
+            return std::string("-");
+          }
+          char buf[48];
+          std::snprintf(buf, sizeof(buf), "%.2f/%.2f", s.p50(), s.p95());
+          return std::string(buf);
+        };
+        const double secs = std::max(0.001, std::chrono::duration<double>(now - off_win_start_).count());
+        char moved[48];
+        std::snprintf(moved, sizeof(moved), "%.3f", static_cast<double>(off_bytes_) / secs / 1e9);
+        BOOST_LOG(info) << "[VIPLE-VR-OFFLOAD] 10s: frames=" << off_frames_
+                        << " strong_convert_ms=" << show(off_conv_)
+                        << " copy_to_staging_ms=" << show(off_copy_)
+                        << " copy_to_weak_ms=" << show(off_upload_)
+                        << " weak_encode_ms=" << show(off_weak_)
+                        << " mv_ms=" << show(off_mv_)
+                        << " p50/p95 moved_GB_s=" << moved
+                        << " fallbacks=" << device_->offload_fallback_count
+                        << " mv_card=" << (device_->offload_active ? (device_->offload_mv_weak ? "second" : "strong") : std::string("strong"));
+        off_conv_.clear();
+        off_copy_.clear();
+        off_upload_.clear();
+        off_weak_.clear();
+        off_mv_.clear();
+        off_frames_ = 0;
+        off_bytes_ = 0;
+        off_logged_fallbacks_ = device_->offload_fallback_count;
+        off_win_start_ = now;
       }
 
       /// §VR-CUDA-TUNE：使用者的 NVENC 設定在哪張卡上持續編不完一幀，那隻眼就換到更快的一級（只退不升、不改成單顯卡）；
       /// 兩眼最多差一級，差太多時另一隻眼跟著退。在 wait_encode() 之後、編下一張之前呼叫。任一隻眼換了回 true（要 IDR）
       bool relax_tune_if_slow(int64_t frame_nr) {
-        auto &eye = device_->eye;
+        linux_vr_dual_device_t &dev = *device_;
+        auto &eye = dev.eye;
+        auto enc = [&](int i) -> NvencCuda & {
+          return i == 0 ? eye[0].enc : dev.right_encoder();
+        };
+        auto guard = [&](int i) -> ::nvenc::cuda_tune::speed_guard_t & {
+          return i == 0 ? eye[0].tune_guard : dev.right_tune_guard();
+        };
         bool slow[2];
         for (int i = 0; i < 2; ++i) {
-          slow[i] = eye[i].tune_guard.want(eye[i].enc.tune_level(), eye[i].enc.tune_last_level()) > eye[i].enc.tune_level();
+          slow[i] = guard(i).want(enc(i).tune_level(), enc(i).tune_last_level()) > enc(i).tune_level();
         }
         const auto levels = [&] {
-          return std::array<int, 2> {eye[0].enc.tune_level(), eye[1].enc.tune_level()};
+          return std::array<int, 2> {enc(0).tune_level(), enc(1).tune_level()};
         };
         const auto lasts = [&] {
-          return std::array<int, 2> {eye[0].enc.tune_last_level(), eye[1].enc.tune_last_level()};
+          return std::array<int, 2> {enc(0).tune_last_level(), enc(1).tune_last_level()};
         };
         if (!slow[0] && !slow[1] && ::nvenc::cuda_tune::pair_levels(levels(), levels(), lasts()) == levels()) {
           return false;
         }
-        const std::string before = "L: " + tune_status(eye[0].enc, eye[0].tune_guard) + " | R: " + tune_status(eye[1].enc, eye[1].tune_guard);
+        const std::string before = "L: " + tune_status(enc(0), guard(0)) + " | R: " + tune_status(enc(1), guard(1));
         bool changed = false;
         const auto relax = [&](int i, int to, const char *why) {
-          if (eye[i].enc.relax_tune(to)) {
+          if (enc(i).relax_tune(to)) {
             changed = true;
             BOOST_LOG(warning) << "[VIPLE-VR-ENCCFG] f=" << frame_nr << " eye " << i << ": " << why << " (" << before << "); stepped down to level "
-                               << eye[i].enc.tune_level() << " " << ::nvenc::cuda_tune::describe(eye[i].enc.params().tune) << ", next frame is an IDR on both eyes";
+                               << enc(i).tune_level() << " " << ::nvenc::cuda_tune::describe(enc(i).params().tune) << ", next frame is an IDR on both eyes";
           } else {
             BOOST_LOG(warning) << "[VIPLE-VR-ENCCFG] f=" << frame_nr << " eye " << i << ": " << why << " (" << before
                                << ") but the driver refused faster settings mid-session; keeping these, the next session starts faster";
@@ -2088,7 +2630,7 @@ namespace platf::linux_vr {
         // 先換慢的那隻眼，再照實際換到的級數決定另一隻要不要跟：慢的那隻被驅動拒絕時，不白白降低另一隻的畫質
         for (int i = 0; i < 2; ++i) {
           if (slow[i]) {
-            relax(i, eye[i].tune_guard.want(eye[i].enc.tune_level(), eye[i].enc.tune_last_level()), "encoding does not fit in one frame");
+            relax(i, guard(i).want(enc(i).tune_level(), enc(i).tune_last_level()), "encoding does not fit in one frame");
           }
         }
         const std::array<int, 2> now = levels();
@@ -2099,8 +2641,8 @@ namespace platf::linux_vr {
           }
         }
         // 一隻眼換了設定，另一隻眼的時間也可能跟著變（共用同一張卡、等待互相影響）：兩邊都重新量
-        eye[0].tune_guard.reset();
-        eye[1].tune_guard.reset();
+        guard(0).reset();
+        guard(1).reset();
         return changed;
       }
 
@@ -2109,7 +2651,7 @@ namespace platf::linux_vr {
         if (!device_ || device_->base.codec == VideoCodec::Av1) {
           return false;
         }
-        return device_->eye[0].enc.params().enable_intra_refresh && device_->eye[1].enc.params().enable_intra_refresh;
+        return device_->eye[0].enc.params().enable_intra_refresh && device_->right_encoder().params().enable_intra_refresh;
       }
 
       // 每 300 幀印一次這段期間的平均與最大值。
@@ -2150,16 +2692,16 @@ namespace platf::linux_vr {
         };
         BOOST_LOG(info) << "[VIPLE-VR-DUAL] f=" << frame_nr << " mode=" << dual_mode_name(mode)
                         << " pattern=" << (pattern ? 1 : 0)
-                        << " gpu=" << device_->eye[0].device_index << "/" << device_->eye[1].device_index
+                        << " gpu=" << device_->eye[0].device_index << "/" << device_->right_device_index()
                         << " avg/max ms: convert L=" << show(conv_[0]) << " R=" << show(conv_[1]) << " both=" << show(conv_wall_)
                         << " encode L=" << show(enc_[0]) << " R=" << show(enc_[1]) << " both=" << show(enc_wall_)
                         << " pair_skew=" << show(skew_)
                         << " submit_to_done=" << show(submit_) << " ready_to_done=" << show(ready_)
                         << " pipe=" << (async ? 1 : 0) << " pipe_wait=" << show(wait_)  // §VR-DUAL-PIPE（放在 bytes 前，srvsum.py 的比對不變）
                         << " bytes L=" << bytes_[0] << " R=" << bytes_[1];
-        if (const auto &eye = device_->eye; frames_ > 1 && (tune_active(eye[0].enc) || tune_active(eye[1].enc))) {
-          BOOST_LOG(info) << "[VIPLE-VR-ENCCFG] f=" << frame_nr << " L: " << tune_status(eye[0].enc, eye[0].tune_guard)
-                          << " | R: " << tune_status(eye[1].enc, eye[1].tune_guard);
+        if (frames_ > 1 && (tune_active(device_->eye[0].enc) || tune_active(device_->right_encoder()))) {
+          BOOST_LOG(info) << "[VIPLE-VR-ENCCFG] f=" << frame_nr << " L: " << tune_status(device_->eye[0].enc, device_->eye[0].tune_guard)
+                          << " | R: " << tune_status(device_->right_encoder(), device_->right_tune_guard());
         }
         conv_[0] = conv_[1] = conv_wall_ = enc_[0] = enc_[1] = enc_wall_ = skew_ = submit_ = ready_ = wait_ = Acc {};
         bytes_[0] = bytes_[1] = 0;
@@ -2209,6 +2751,13 @@ namespace platf::linux_vr {
         uint64_t n = 0;
       };
 
+      // §VR-ENC-OFFLOAD：10 秒一行的統計（只在 run_job／enc_lane 這一條上用，一次一張）
+      vr::encode_offload::samples_t off_conv_, off_copy_, off_upload_, off_weak_, off_mv_;
+      uint64_t off_frames_ = 0;
+      uint64_t off_bytes_ = 0;
+      int off_logged_fallbacks_ = 0;
+      std::chrono::steady_clock::time_point off_win_start_ {};
+      bool off_win_started_ = false;
       std::unique_ptr<linux_vr_dual_device_t> device_;
       bool force_idr_ = false;
       uint32_t intra_frames_ = 0;
@@ -2712,13 +3261,92 @@ namespace platf::linux_vr {
         }
         for (int i = 0; i < 2; ++i) {
           device->eye[i].kbps = static_cast<uint32_t>(nvenc::dual_eye_kbps(total_kbps, i == 0));
-          if (!device->open_eye(i, want[i])) {
-            open_failed_eye_ = i;
-            open_failed_device_ = want[i];
-            return nullptr;
+        }
+        const bool offload_want = !both_on_first && dual_test_.offload.enabled && config.vrEncodeOffload &&
+                                  config.dynamicRange == 0 && config.chromaSamplingType == 0;
+        device->offload_mv_weak = dual_test_.offload.mv_weak;
+        device->offload_fail_after = dual_test_.offload.fail_after;
+        if (offload_want) {
+          device->offload_requested = true;
+          const int strong = want[0];
+          int weak_dev = want[1] != strong ? want[1] : -1;
+          if (weak_dev < 0 && count >= 2) {
+            weak_dev = strong == 0 ? 1 : 0;
+          }
+          if (count < 2 || weak_dev < 0) {
+            BOOST_LOG(warning) << "[VIPLE-VR-OFFLOAD] encode_offload is on but only " << count << " CUDA device(s) are available; both eyes encode on the strong GPU";
+            device->offload_requested = false;
+            device->offload_dead = true;
+            for (int i = 0; i < 2; ++i) {
+              if (!device->open_eye(i, want[i])) {
+                open_failed_eye_ = i;
+                open_failed_device_ = want[i];
+                return nullptr;
+              }
+            }
+          } else {
+            device->offload_other_hint = weak_dev;
+            std::string why;
+            bool ok = device->open_eye(0, strong);
+            if (!ok) {
+              open_failed_eye_ = 0;
+              open_failed_device_ = strong;
+              return nullptr;
+            }
+            if (ok && !device->open_convert_eye(1, strong)) {
+              ok = false;
+              why = "right converter open failed on device " + std::to_string(strong) + ": " + device->eye[1].enc.last_error();
+            }
+            if (ok && !device->open_weak_eye(weak_dev)) {
+              ok = false;
+              why = "second GPU encoder open failed on device " + std::to_string(weak_dev) + ": " + device->weak.last_error();
+            }
+            if (ok) {
+              device->offload_active = true;
+              if (!device->setup_offload_staging()) {
+                ok = false;
+                why = "staging memory allocation failed";
+                device->offload_active = false;
+              }
+            }
+            if (!ok) {
+              BOOST_LOG(warning) << "[VIPLE-VR-OFFLOAD] could not start offload (" << why << "); falling back to the strong GPU for both eyes in this session";
+              device->offload_active = false;
+              device->offload_dead = true;
+              device->offload_fallback_count = 1;
+              device->free_offload_host();
+              device->weak.close();
+              device->weak_device_index = -1;
+              if (device->eye[1].enc.is_convert_open() || device->eye[1].enc.convert_only()) {
+                device->eye[1].enc.close();
+              }
+              device->eye[1].device_index = -1;
+              if (!device->open_eye(1, strong)) {
+                open_failed_eye_ = 1;
+                open_failed_device_ = strong;
+                return nullptr;
+              }
+            }
+          }
+        } else {
+          if (!both_on_first && dual_test_.offload.enabled && config.vrEncodeOffload) {
+            const char *why = config.dynamicRange != 0 ? "10-bit (P010) is not supported by the NV12 offload path" :
+                              config.chromaSamplingType != 0 ? "4:4:4 chroma is not supported by the NV12 offload path" :
+                                                               "offload conditions are not met";
+            BOOST_LOG(warning) << "[VIPLE-VR-OFFLOAD] falling back to strong-GPU encoding for both eyes: " << why;
+            device->offload_requested = true;
+            device->offload_dead = true;
+            device->offload_fallback_count = 1;
+          }
+          for (int i = 0; i < 2; ++i) {
+            if (!device->open_eye(i, want[i])) {
+              open_failed_eye_ = i;
+              open_failed_device_ = want[i];
+              return nullptr;
+            }
           }
         }
-        g_intra.store(device->eye[0].enc.params().enable_intra_refresh && device->eye[1].enc.params().enable_intra_refresh);
+        g_intra.store(device->eye[0].enc.params().enable_intra_refresh && device->right_encoder().params().enable_intra_refresh);
         if (!dual_test_.dump.empty()) {
           std::error_code ec;
           std::filesystem::create_directories(dual_test_.dump, ec);
@@ -2733,7 +3361,7 @@ namespace platf::linux_vr {
         }
         BOOST_LOG(info) << "[VIPLE-VR-DUAL] two encoders ready: " << request.width << "x" << request.height << " per eye, "
                         << device->eye[0].kbps << "+" << device->eye[1].kbps << " kbps, devices "
-                        << device->eye[0].device_index << "/" << device->eye[1].device_index << " of " << count;
+                        << device->eye[0].device_index << "/" << device->right_device_index() << " of " << count;
         return device;
       }
 
@@ -3826,6 +4454,10 @@ namespace platf::linux_vr {
 
   bool dual_test_assume_tiles() {
     return read_dual_test().assume_dual_tiles;
+  }
+
+  bool dual_test_encode_offload() {
+    return read_dual_test().offload.enabled;
   }
 
   std::string dual_test_layer_extra() {

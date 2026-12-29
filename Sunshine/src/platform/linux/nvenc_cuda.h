@@ -244,6 +244,25 @@ namespace platf::linux_vr {
     // request.codec＝Av1 而這張卡的 NVENC 沒有 AV1 時失敗（last_error 寫明）。
     bool open(const EncoderRequest &request, const std::string &ptx_path);
 
+    // §VR-ENC-OFFLOAD：只在強卡匯入擷取環把來源轉成 NV12，不開 NVENC session（強卡的轉換器）。
+    // 之後可用 promote_to_encoder() 在同一個 context、同一塊 NV12 上接上 NVENC（退回強卡編碼時用，不搬目前那張）。
+    bool open_convert_only(const EncoderRequest &request, const std::string &ptx_path);
+    bool promote_to_encoder(const EncoderRequest &request);
+    bool is_convert_open() const;
+    bool convert_only() const;
+    size_t nv12_pitch() const;
+
+    // §VR-ENC-OFFLOAD：兩張卡都讀得到的 page-locked 中繼（cuMemHostAlloc 帶 PORTABLE）。
+    // 呼叫時用這個物件的 context（必須已開）；free 也要在 context 開著時呼叫。
+    bool alloc_portable_host(size_t bytes, void **out, std::string *error);
+    void free_portable_host(void *ptr);
+
+    // §VR-ENC-OFFLOAD：把前面那塊 NV12（front）用 cuMemcpy2DAsync 搬到釘住的 host 中繼，同步完才回。
+    // 存取的列是 width bytes × rows 列（rows＝height×3/2，Y 與 UV 平面連續），pitch 用 dst_pitch。
+    bool offload_read_front_to_host(void *dst_host, size_t dst_pitch, uint32_t width, uint32_t rows, double *ms, std::string *error);
+    // 從 host 中繼用 cuMemcpy2DAsync 寫進前面那塊 NV12（front），同步完才回（第二張卡的編碼器用）。
+    bool offload_write_host_to_front(const void *src_host, size_t src_pitch, uint32_t width, uint32_t rows, double *ms, std::string *error);
+
     // 已載入的 CUDA 裝置數。失敗回 0。不會建立 context。
     static int device_count();
 
@@ -393,6 +412,8 @@ namespace platf::linux_vr {
   private:
     struct Impl;
     Impl *impl_;
+    bool open_impl(const EncoderRequest &request, const std::string &ptx_path, bool convert_only);
+    bool init_nvenc(const EncoderRequest &request, bool preserve_front);
   };
 
 }  // namespace platf::linux_vr

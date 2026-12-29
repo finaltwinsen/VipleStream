@@ -48,6 +48,9 @@ namespace platf::linux_vr {
   /// 設定後面（後面的蓋過前面的）。用來在不重建 server 的情況下試一款新遊戲該用哪些設定；沒有這個檔或這一行回空字串
   std::string dual_test_layer_extra();
 
+  /// §VR-ENC-OFFLOAD：dual-test.conf 的 `encode_offload = 1`（弱卡接手右眼編碼與向量）。沒有這個檔或這個鍵回 false。
+  bool dual_test_encode_offload();
+
   /// §DUAL-RULES：一卡一眼場次的第二張卡開不起編碼器（重試用完）。串流不斷：兩個編碼器先都開在第一張卡，編排器看到這個
   /// 在遊戲接上之後（或還沒送出啟動時）改一張卡重開。有的話回 true、*why 放原因；旗標留著，到 reset（新的一場 start()）為止
   bool dual_encoder_failure(std::string *why);

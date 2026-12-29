@@ -47,6 +47,9 @@
 #ifndef CUDA_EXTERNAL_MEMORY_DEDICATED
   #define CUDA_EXTERNAL_MEMORY_DEDICATED 0x1
 #endif
+#ifndef CU_MEMHOSTALLOC_PORTABLE
+  #define CU_MEMHOSTALLOC_PORTABLE 0x01u
+#endif
 
 // 建置用的 ffnvcodec 有兩份，較舊的那份沒有 tcuMemsetD2D8Async。符號本身在 libcuda.so.1。
 typedef CUresult CUDAAPI viple_tcuMemsetD2D8Async(CUdeviceptr dstDevice, size_t dstPitch, unsigned char uc, size_t Width, size_t Height, CUstream hStream);
@@ -736,6 +739,8 @@ namespace platf::linux_vr {
     uint32_t src_height = 0;
     CUcontext ctx = nullptr;
     CUstream stream = nullptr;
+    CUstream xfer_stream = nullptr;  ///< §VR-ENC-OFFLOAD：強卡→釘住中繼的 2D 複製，不跟轉換的 stream 排隊
+    bool convert_only = false;       ///< §VR-ENC-OFFLOAD：只用來轉 NV12，沒有 NVENC session
     CUmodule module = nullptr;
     CUfunction kernel = nullptr;
     CUfunction kernel_rect = nullptr;  ///< §VR-DUAL-EYE：bgra_to_nv12_rect（有 _v2 時取 _v2），第一次用到才取
@@ -762,6 +767,7 @@ namespace platf::linux_vr {
     CUdeviceptr nv12_alt = 0;
     NV_ENC_REGISTER_RESOURCE registered_alt {};
     bool registered_alt_live = false;
+    bool alt_registered = false;  ///< alt 已向 NVENC 註冊（convert_only 時只有配置、未註冊）
     int front = 0;
     int back = 0;
 
@@ -1383,6 +1389,14 @@ namespace platf::linux_vr {
   }
 
   bool NvencCuda::open(const EncoderRequest &request, const std::string &ptx_path) {
+    return open_impl(request, ptx_path, false);
+  }
+
+  bool NvencCuda::open_convert_only(const EncoderRequest &request, const std::string &ptx_path) {
+    return open_impl(request, ptx_path, true);
+  }
+
+  bool NvencCuda::open_impl(const EncoderRequest &request, const std::string &ptx_path, bool convert_only) {
     impl_->params = assemble_hevc_params(request);
     if (!impl_->params.ok) {
       impl_->set_error(impl_->params.error != nullptr ? impl_->params.error : "assemble_hevc_params failed");
@@ -1403,7 +1417,7 @@ namespace platf::linux_vr {
       impl_->set_error(cu.error.empty() ? "libcuda.so.1 is not loaded" : cu.error);
       return false;
     }
-    if (!nv.ready) {
+    if (!convert_only && !nv.ready) {
       impl_->set_error(nv.error.empty() ? "libnvidia-encode.so.1 is not loaded" : nv.error);
       return false;
     }
@@ -1421,8 +1435,6 @@ namespace platf::linux_vr {
       impl_->set_error("cuDeviceGet failed");
       return false;
     }
-    char device_name[128] = {};
-    cu.cuDeviceGetName(device_name, sizeof(device_name), device);
     impl_->max_pitch = 0;
     if (cu.cuDeviceGetAttribute != nullptr) {
       int max_pitch_val = 0;
@@ -1502,6 +1514,68 @@ namespace platf::linux_vr {
       }
     }
 
+    impl_->convert_only = convert_only;
+    if (convert_only) {
+      if (!impl_->fill_current(0)) {
+        return fail("fill_nv12 failed");
+      }
+      impl_->pop();
+      BOOST_LOG(info) << "[VIPLE-VR-OFFLOAD] convert-only ready device=" << request.cuda_device << " " << request.width << 'x' << request.height;
+      return true;
+    }
+    if (!init_nvenc(request, false)) {
+      CUcontext dumped = nullptr;
+      cu.cuCtxPopCurrent(&dumped);
+      close();
+      return false;
+    }
+    impl_->pop();
+    return true;
+  }
+
+  bool NvencCuda::init_nvenc(const EncoderRequest &request, bool preserve_front) {
+    NvencApi &nv = nvenc_api();
+    CudaApi &cu = cuda_api();
+    char device_name[128] = {};
+    CUdevice dev = 0;
+    if (cu.cuDeviceGet(&dev, impl_->device_index) == CUDA_SUCCESS) {
+      cu.cuDeviceGetName(device_name, sizeof(device_name), dev);
+    }
+    auto fail_nvenc = [&](const std::string &text) {
+      impl_->set_error(text);
+      if (impl_->encoder != nullptr && nv.ready) {
+        if (impl_->registered_live && nv.fn.nvEncUnregisterResource != nullptr) {
+          nv.fn.nvEncUnregisterResource(impl_->encoder, impl_->registered.registeredResource);
+        }
+        if (impl_->alt_registered && nv.fn.nvEncUnregisterResource != nullptr) {
+          nv.fn.nvEncUnregisterResource(impl_->encoder, impl_->registered_alt.registeredResource);
+        }
+        if (impl_->bitstream_live && nv.fn.nvEncDestroyBitstreamBuffer != nullptr) {
+          nv.fn.nvEncDestroyBitstreamBuffer(impl_->encoder, impl_->bitstream.bitstreamBuffer);
+        }
+        if (nv.fn.nvEncDestroyEncoder != nullptr) {
+          nv.fn.nvEncDestroyEncoder(impl_->encoder);
+        }
+      }
+      impl_->registered_live = false;
+      impl_->alt_registered = false;
+      impl_->registered_alt_live = impl_->nv12_alt != 0;
+      impl_->bitstream_live = false;
+      impl_->encoder = nullptr;
+      impl_->registered = {};
+      impl_->registered_alt = {};
+      impl_->bitstream = {};
+      impl_->stored_cfg = {};
+      impl_->stored_init = {};
+      impl_->level_pinned = false;
+      impl_->reconfigures = 0;
+      impl_->periph_qp = {};
+      impl_->rfi_range.reset();
+      impl_->tune_levels = {::nvenc::cuda_tune::tune_t {}};
+      impl_->tune_level = impl_->tune_last = 0;
+      impl_->tune_key.clear();
+      return false;
+    };
     NVENCSTATUS open_status = NV_ENC_SUCCESS;
     auto open_session = [&]() {
       if (impl_->encoder != nullptr) {
@@ -1522,13 +1596,13 @@ namespace platf::linux_vr {
     };
     if (!open_session()) {
       impl_->encoder = nullptr;
-      return fail(open_failed("nvEncOpenEncodeSessionEx failed"));
+      return fail_nvenc(open_failed("nvEncOpenEncodeSessionEx failed"));
     }
 
     // §VR-WIN-AV1：這張卡（照擷取環的 UUID 選的那張）的 NVENC 沒有 AV1 就明確失敗，不交給 nvEncInitializeEncoder 回一個籠統的錯
     const GUID encode_guid = codec_guid(impl_->params.codec);
     if (impl_->params.codec == VideoCodec::Av1 && session_has_codec(nv, impl_->encoder, encode_guid) == 0) {
-      return fail(std::string("NVENC on ") + device_name + " has no AV1 encoder");
+      return fail_nvenc(std::string("NVENC on ") + device_name + " has no AV1 encoder");
     }
 
     auto cap_value = [&](NV_ENC_CAPS cap) {
@@ -1626,7 +1700,7 @@ namespace platf::linux_vr {
                            << " cfg=" << ::nvenc::cuda_tune::describe(attempts[attempt].tune);
         if (!open_session()) {
           impl_->encoder = nullptr;
-          return fail(open_failed("nvEncOpenEncodeSessionEx failed on retry"));
+          return fail_nvenc(open_failed("nvEncOpenEncodeSessionEx failed on retry"));
         }
       }
       NV_ENC_CONFIG cfg {};
@@ -1635,7 +1709,7 @@ namespace platf::linux_vr {
         if (attempt < first_built_in) {
           continue;  // §VR-CUDA-TUNE：使用者選的 preset 拿不到，往下試內建值
         }
-        return fail("nvEncGetEncodePresetConfigEx failed");
+        return fail_nvenc("nvEncGetEncodePresetConfigEx failed");
       }
       // §VR-FOVEA-QP。cfg 會抄進 stored_cfg，改碼率時照樣帶著
       ::nvenc::periph_qp_map_t periph = ::nvenc::make_periph_qp_map(attempts[attempt].width, attempts[attempt].height, attempts[attempt].codec == VideoCodec::Av1 ? 2 : 1, attempts[attempt].periph_qp_delta, attempts[attempt].periph_rows);
@@ -1670,7 +1744,7 @@ namespace platf::linux_vr {
       BOOST_LOG(warning) << "[VIPLE-VR-LINUX] nvEncInitializeEncoder failed " << (detail != nullptr ? detail : "");
     }
     if (!initialized) {
-      return fail("nvEncInitializeEncoder failed");
+      return fail_nvenc("nvEncInitializeEncoder failed");
     }
     // §REVIEW-1204 U002#2：中途改碼率不可讓參數集變（見 pin_level_for_reconfigure）。context 這時還在目前執行緒上
     impl_->pin_level_for_reconfigure();
@@ -1678,7 +1752,7 @@ namespace platf::linux_vr {
     impl_->bitstream = {};
     impl_->bitstream.version = NV_ENC_CREATE_BITSTREAM_BUFFER_VER;
     if (nv.fn.nvEncCreateBitstreamBuffer(impl_->encoder, &impl_->bitstream) != NV_ENC_SUCCESS) {
-      return fail("nvEncCreateBitstreamBuffer failed");
+      return fail_nvenc("nvEncCreateBitstreamBuffer failed");
     }
     impl_->bitstream_live = true;
 
@@ -1692,14 +1766,31 @@ namespace platf::linux_vr {
     impl_->registered.bufferFormat = NV_ENC_BUFFER_FORMAT_NV12;
     impl_->registered.bufferUsage = NV_ENC_INPUT_IMAGE;
     if (nv.fn.nvEncRegisterResource(impl_->encoder, &impl_->registered) != NV_ENC_SUCCESS) {
-      return fail("nvEncRegisterResource failed");
+      return fail_nvenc("nvEncRegisterResource failed");
     }
     impl_->registered_live = true;
 
-    if (!impl_->fill_current(0)) {
-      return fail("fill_nv12 failed");
+    // §VR-ENC-OFFLOAD：convert-only 時期已經配好的第二塊 NV12，就地補註冊（不重新配置，front／back 不變）
+    if (impl_->nv12_alt != 0) {
+      impl_->registered_alt = {};
+      impl_->registered_alt.version = NV_ENC_REGISTER_RESOURCE_VER;
+      impl_->registered_alt.resourceType = NV_ENC_INPUT_RESOURCE_TYPE_CUDADEVICEPTR;
+      impl_->registered_alt.width = request.width;
+      impl_->registered_alt.height = request.height;
+      impl_->registered_alt.pitch = static_cast<uint32_t>(impl_->pitch);
+      impl_->registered_alt.resourceToRegister = reinterpret_cast<void *>(impl_->nv12_alt);
+      impl_->registered_alt.bufferFormat = NV_ENC_BUFFER_FORMAT_NV12;
+      impl_->registered_alt.bufferUsage = NV_ENC_INPUT_IMAGE;
+      if (nv.fn.nvEncRegisterResource(impl_->encoder, &impl_->registered_alt) != NV_ENC_SUCCESS) {
+        impl_->registered_alt = {};
+        return fail_nvenc("nvEncRegisterResource (second NV12) failed");
+      }
+      impl_->alt_registered = true;
+      impl_->registered_alt_live = true;
     }
-    impl_->pop();
+    if (!preserve_front && !impl_->fill_current(0)) {
+      return fail_nvenc("fill_nv12 failed");
+    }
     if (const auto &p = impl_->periph_qp; p.enabled()) {
       BOOST_LOG(info) << "[VIPLE-VR-ENC] periphery qp delta=+" << p.delta << " rows=" << p.periph_rows << '/' << p.blocks_h
                       << " block=" << p.block << " map=" << p.blocks_w << 'x' << p.blocks_h << " avgShift=" << p.avg_x100 / 100.0
@@ -1740,7 +1831,6 @@ namespace platf::linux_vr {
                       << impl_->params.max_num_ref_frames
                       << " level=" << (impl_->level_pinned ? "pinned" : "auto");
     }
-    return true;
   }
 
   bool NvencCuda::import_ring(os_handle_t fds[3], const uint64_t sizes[3], uint32_t src_width, uint32_t src_height) {
@@ -1941,7 +2031,8 @@ namespace platf::linux_vr {
   }
 
   bool NvencCuda::enable_double_nv12() {
-    if (impl_->encoder == nullptr || !impl_->registered_live || impl_->nv12 == 0) {
+    const bool conv_only = impl_->convert_only;
+    if (impl_->nv12 == 0 || (!conv_only && (impl_->encoder == nullptr || !impl_->registered_live))) {
       impl_->set_error("enable_double_nv12 before open");
       return false;
     }
@@ -1968,7 +2059,7 @@ namespace platf::linux_vr {
       impl_->nv12_alt = alt;
       if (!impl_->fill_buffer(alt)) {
         failed = "clearing the second NV12 failed";
-      } else {
+      } else if (!conv_only) {
         impl_->registered_alt = {};
         impl_->registered_alt.version = NV_ENC_REGISTER_RESOURCE_VER;
         impl_->registered_alt.resourceType = NV_ENC_INPUT_RESOURCE_TYPE_CUDADEVICEPTR;
@@ -1981,6 +2072,8 @@ namespace platf::linux_vr {
         if (nv.fn.nvEncRegisterResource(impl_->encoder, &impl_->registered_alt) != NV_ENC_SUCCESS) {
           impl_->registered_alt = {};
           failed = "nvEncRegisterResource (second NV12) failed";
+        } else {
+          impl_->alt_registered = true;
         }
       }
     }
@@ -1989,6 +2082,7 @@ namespace platf::linux_vr {
         cu.cuMemFree(alt);
       }
       impl_->nv12_alt = 0;
+      impl_->alt_registered = false;
       impl_->pop();
       impl_->set_error("enable_double_nv12: " + failed);
       return false;
@@ -2862,7 +2956,7 @@ namespace platf::linux_vr {
       if (impl_->registered_live && nv.fn.nvEncUnregisterResource != nullptr) {
         nv.fn.nvEncUnregisterResource(impl_->encoder, impl_->registered.registeredResource);
       }
-      if (impl_->registered_alt_live && nv.fn.nvEncUnregisterResource != nullptr) {
+      if (impl_->alt_registered && nv.fn.nvEncUnregisterResource != nullptr) {
         nv.fn.nvEncUnregisterResource(impl_->encoder, impl_->registered_alt.registeredResource);
       }
       if (impl_->bitstream_live && nv.fn.nvEncDestroyBitstreamBuffer != nullptr) {
@@ -2895,6 +2989,7 @@ namespace platf::linux_vr {
     }
     // §VR-DUAL-PIPE
     impl_->registered_alt_live = false;
+    impl_->alt_registered = false;
     impl_->registered_alt = {};
     if (impl_->nv12_alt != 0 && cu.cuMemFree != nullptr) {
       cu.cuMemFree(impl_->nv12_alt);
@@ -2917,6 +3012,10 @@ namespace platf::linux_vr {
     impl_->kernel_tile = nullptr;
     impl_->tile_w = impl_->tile_h = impl_->tile_render_w = impl_->tile_render_h = 0;
     impl_->tile_packed = false;
+    if (impl_->xfer_stream != nullptr && cu.cuStreamDestroy != nullptr) {
+      cu.cuStreamDestroy(impl_->xfer_stream);
+      impl_->xfer_stream = nullptr;
+    }
     if (impl_->stream != nullptr && cu.cuStreamDestroy != nullptr) {
       cu.cuStreamDestroy(impl_->stream);
       impl_->stream = nullptr;
@@ -2938,7 +3037,223 @@ namespace platf::linux_vr {
       impl_->ctx = nullptr;
     }
     impl_->device_index = -1;
+    impl_->convert_only = false;
     impl_->ptx.clear();
+  }
+
+  bool NvencCuda::is_convert_open() const {
+    return impl_ != nullptr && impl_->convert_only && impl_->ctx != nullptr && impl_->module != nullptr && impl_->nv12 != 0;
+  }
+
+  bool NvencCuda::convert_only() const {
+    return impl_ != nullptr && impl_->convert_only;
+  }
+
+  size_t NvencCuda::nv12_pitch() const {
+    return impl_ != nullptr ? impl_->pitch : 0;
+  }
+
+  bool NvencCuda::promote_to_encoder(const EncoderRequest &request) {
+    if (impl_ == nullptr || !impl_->convert_only || impl_->ctx == nullptr || impl_->encoder != nullptr) {
+      if (impl_ != nullptr) {
+        impl_->set_error("promote_to_encoder: not a convert-only encoder");
+      }
+      return false;
+    }
+    if (request.pixel != PixelInput::Nv12) {
+      impl_->set_error("promote_to_encoder: only NV12 is supported");
+      return false;
+    }
+    HevcParams params = assemble_hevc_params(request);
+    if (!params.ok) {
+      impl_->set_error(params.error != nullptr ? params.error : "assemble_hevc_params failed");
+      return false;
+    }
+    if (request.width != impl_->params.width || request.height != impl_->params.height) {
+      impl_->set_error("promote_to_encoder: size differs from the converted NV12");
+      return false;
+    }
+    NvencApi &nv = nvenc_api();
+    if (!nv.ready) {
+      impl_->set_error(nv.error.empty() ? "libnvidia-encode.so.1 is not loaded" : nv.error);
+      return false;
+    }
+    if (!impl_->kernel_v2 && params.full_range) {
+      params.full_range = false;
+    }
+    impl_->params = params;
+    if (!impl_->push()) {
+      return false;
+    }
+    const bool ok = init_nvenc(request, true);
+    if (ok) {
+      impl_->convert_only = false;
+    }
+    impl_->pop();
+    return ok;
+  }
+
+  bool NvencCuda::alloc_portable_host(size_t bytes, void **out, std::string *error) {
+    if (out == nullptr) {
+      return false;
+    }
+    *out = nullptr;
+    if (bytes == 0) {
+      if (error) {
+        *error = "empty staging size";
+      }
+      return false;
+    }
+    CudaApi &cu = cuda_api();
+    if (!cu.ready || cu.cuMemHostAlloc == nullptr || cu.cuMemFreeHost == nullptr) {
+      if (error) {
+        *error = "cuMemHostAlloc is unavailable";
+      }
+      impl_->store_error("cuMemHostAlloc is unavailable");
+      return false;
+    }
+    if (impl_->ctx == nullptr) {
+      if (error) {
+        *error = "alloc_portable_host before open";
+      }
+      impl_->store_error("alloc_portable_host before open");
+      return false;
+    }
+    if (!impl_->push()) {
+      if (error) {
+        *error = impl_->error;
+      }
+      return false;
+    }
+    void *ptr = nullptr;
+    const CUresult result = cu.cuMemHostAlloc(&ptr, bytes, CU_MEMHOSTALLOC_PORTABLE);
+    impl_->pop();
+    if (result != CUDA_SUCCESS || ptr == nullptr) {
+      if (error) {
+        *error = "cuMemHostAlloc(PORTABLE) failed (" + std::to_string(static_cast<int>(result)) + ")";
+      }
+      impl_->store_error("cuMemHostAlloc(PORTABLE) failed (" + std::to_string(static_cast<int>(result)) + ")");
+      return false;
+    }
+    *out = ptr;
+    return true;
+  }
+
+  void NvencCuda::free_portable_host(void *ptr) {
+    if (ptr == nullptr) {
+      return;
+    }
+    CudaApi &cu = cuda_api();
+    if (cu.cuMemFreeHost == nullptr) {
+      return;
+    }
+    const bool pushed = impl_ != nullptr && impl_->ctx != nullptr && cu.cuCtxPushCurrent != nullptr && cu.cuCtxPushCurrent(impl_->ctx) == CUDA_SUCCESS;
+    cu.cuMemFreeHost(ptr);
+    if (pushed) {
+      CUcontext dumped = nullptr;
+      cu.cuCtxPopCurrent(&dumped);
+    }
+  }
+
+  bool NvencCuda::offload_read_front_to_host(void *dst_host, size_t dst_pitch, uint32_t width, uint32_t rows, double *ms, std::string *error) {
+    auto fail = [&](const std::string &text) {
+      if (ms) {
+        *ms = 0.0;
+      }
+      if (error) {
+        *error = text;
+      }
+      impl_->store_error(text);
+      return false;
+    };
+    if (impl_->ctx == nullptr || impl_->nv12 == 0) {
+      return fail("offload_read_front_to_host before open");
+    }
+    if (dst_host == nullptr || width == 0 || rows == 0 || dst_pitch < width) {
+      return fail("offload_read_front_to_host: bad layout");
+    }
+    CudaApi &cu = cuda_api();
+    if (cu.cuMemcpy2DAsync == nullptr || cu.cuStreamCreate == nullptr || cu.cuStreamSynchronize == nullptr) {
+      return fail("cuMemcpy2DAsync_v2 is unavailable");
+    }
+    if (!impl_->push()) {
+      return fail(impl_->error.empty() ? "cuCtxPushCurrent failed" : impl_->error);
+    }
+    if (impl_->xfer_stream == nullptr && cu.cuStreamCreate(&impl_->xfer_stream, CU_STREAM_NON_BLOCKING) != CUDA_SUCCESS) {
+      impl_->xfer_stream = nullptr;
+      impl_->pop();
+      return fail("cuStreamCreate failed for the staging copy");
+    }
+    CUDA_MEMCPY2D copy {};
+    copy.srcMemoryType = CU_MEMORYTYPE_DEVICE;
+    copy.srcDevice = impl_->nv12_at(impl_->front);
+    copy.srcPitch = impl_->pitch;
+    copy.dstMemoryType = CU_MEMORYTYPE_HOST;
+    copy.dstHost = dst_host;
+    copy.dstPitch = dst_pitch;
+    copy.WidthInBytes = width;
+    copy.Height = rows;
+    const auto t0 = std::chrono::steady_clock::now();
+    CUresult result = cu.cuMemcpy2DAsync(&copy, impl_->xfer_stream);
+    if (result == CUDA_SUCCESS) {
+      result = cu.cuStreamSynchronize(impl_->xfer_stream);
+    }
+    if (ms) {
+      *ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    }
+    impl_->pop();
+    if (result != CUDA_SUCCESS) {
+      return fail("cuMemcpy2DAsync device->host failed (" + std::to_string(static_cast<int>(result)) + ")");
+    }
+    return true;
+  }
+
+  bool NvencCuda::offload_write_host_to_front(const void *src_host, size_t src_pitch, uint32_t width, uint32_t rows, double *ms, std::string *error) {
+    auto fail = [&](const std::string &text) {
+      if (ms) {
+        *ms = 0.0;
+      }
+      if (error) {
+        *error = text;
+      }
+      impl_->store_error(text);
+      return false;
+    };
+    if (impl_->ctx == nullptr || impl_->nv12 == 0) {
+      return fail("offload_write_host_to_front before open");
+    }
+    if (src_host == nullptr || width == 0 || rows == 0 || src_pitch < width) {
+      return fail("offload_write_host_to_front: bad layout");
+    }
+    CudaApi &cu = cuda_api();
+    if (cu.cuMemcpy2DAsync == nullptr || impl_->stream == nullptr || cu.cuStreamSynchronize == nullptr) {
+      return fail("cuMemcpy2DAsync_v2 is unavailable");
+    }
+    if (!impl_->push()) {
+      return fail(impl_->error.empty() ? "cuCtxPushCurrent failed" : impl_->error);
+    }
+    CUDA_MEMCPY2D copy {};
+    copy.srcMemoryType = CU_MEMORYTYPE_HOST;
+    copy.srcHost = src_host;
+    copy.srcPitch = src_pitch;
+    copy.dstMemoryType = CU_MEMORYTYPE_DEVICE;
+    copy.dstDevice = impl_->nv12_at(impl_->front);
+    copy.dstPitch = impl_->pitch;
+    copy.WidthInBytes = width;
+    copy.Height = rows;
+    const auto t0 = std::chrono::steady_clock::now();
+    CUresult result = cu.cuMemcpy2DAsync(&copy, impl_->stream);
+    if (result == CUDA_SUCCESS) {
+      result = cu.cuStreamSynchronize(impl_->stream);
+    }
+    if (ms) {
+      *ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    }
+    impl_->pop();
+    if (result != CUDA_SUCCESS) {
+      return fail("cuMemcpy2DAsync host->device failed (" + std::to_string(static_cast<int>(result)) + ")");
+    }
+    return true;
   }
 
   bool NvencCuda::is_open() const {
