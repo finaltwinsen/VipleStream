@@ -107,3 +107,16 @@ TEST(QuicDupPolicyTest, PathCap) {
   EXPECT_EQ(path_cap(400, 300, true, false), 400);
   EXPECT_GE(path_cap(240, 240, false, true), 1500);
 }
+
+// 開場只放寬最通暢的那條；自動碼率看最通暢那條的排隊時間
+TEST(QuicDupPolicyTest, OpeningCapAndLeastQueueing) {
+  using namespace quic_dup_policy;
+  EXPECT_EQ(path_cap(240, 240, true, false, true), 960);
+  EXPECT_EQ(path_cap(240, 240, false, false, true), 240);
+  EXPECT_EQ(path_cap(240, 240, true, false), 240);
+  const std::vector<std::pair<std::uint64_t, std::uint64_t>> paths {{155000, 55000}, {2000, 1000}};
+  EXPECT_EQ(least_queueing_us(paths), 1000);
+  const std::vector<std::pair<std::uint64_t, std::uint64_t>> only_slow {{90000, 100000}};
+  EXPECT_EQ(least_queueing_us(only_slow), 0);
+  EXPECT_EQ(least_queueing_us({}), -1);
+}

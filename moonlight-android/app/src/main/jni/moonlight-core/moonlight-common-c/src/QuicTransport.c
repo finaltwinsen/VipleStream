@@ -51,6 +51,8 @@
 #define PATH_RECHECK_INTERVAL_US 30000000 // 30s between interface re-enumeration
 #define ICMP_PROBE_TIMEOUT_MS    200      // ICMP probe timeout for reachability check
 #define RECOVERY_POLL_INTERVAL_S 10       // §Q.path-recovery: seconds between recovery checks
+#define RECOVERY_POLL_DUP_S 5             // §Q-DUP：每條路同時送時，斷掉的那條要快點補回來，這段時間沒有保護
+#define RECOVERY_INITIAL_DELAY_DUP_S 10
 #define RECOVERY_INITIAL_DELAY_S 30       // §Q.path-recovery: let Phase B finish before first check
 
 // §Q-PATH-BUDGET：每條連線最多建幾條新路徑。picoquic 處理「MAX_PATH_ID 已被確認」時少跳過 frame type，
@@ -3749,7 +3751,7 @@ static void quicTryRecoverPaths(int* rejectedIfs, int* rejectedCount) {
         if (*rejectedCount == 0) {
             lastRejectPurge = nowR;  // 快取空 → 滑動基準
         } else if (lastRejectPurge != 0 &&
-                   (nowR - lastRejectPurge) > 30000000) {
+                   (nowR - lastRejectPurge) > (g_ctx.dupMode ? 4000000u : 30000000u)) {
             Limelog("[VIPLE-MPQUIC] §Q-REJECT-CACHE-TTL: purging %d rejected "
                     "interface(s) for periodic re-probe\n", *rejectedCount);
             *rejectedCount = 0;
@@ -4087,16 +4089,19 @@ static void quicRecoveryThreadProc(void* context) {
     int rejectedIfs[QUIC_MAX_SUBFLOWS];
     int rejectedCount = 0;
 
-    for (int i = 0; i < RECOVERY_INITIAL_DELAY_S && ctx->recoveryRunning; i++)
+    const int initialDelayS = ctx->dupMode ? RECOVERY_INITIAL_DELAY_DUP_S : RECOVERY_INITIAL_DELAY_S;
+    const int pollS = ctx->dupMode ? RECOVERY_POLL_DUP_S : RECOVERY_POLL_INTERVAL_S;
+
+    for (int i = 0; i < initialDelayS && ctx->recoveryRunning; i++)
         PltSleepMs(1000);
 
     Limelog("[VIPLE-MPQUIC] §Q.path-recovery: thread started "
-            "(poll every %d s)\n", RECOVERY_POLL_INTERVAL_S);
+            "(poll every %d s)\n", pollS);
 
     while (ctx->recoveryRunning) {
         quicTryRecoverPaths(rejectedIfs, &rejectedCount);
 
-        for (int i = 0; i < RECOVERY_POLL_INTERVAL_S && ctx->recoveryRunning; i++)
+        for (int i = 0; i < pollS && ctx->recoveryRunning; i++)
             PltSleepMs(1000);
     }
 

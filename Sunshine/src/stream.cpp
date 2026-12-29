@@ -5042,6 +5042,17 @@ namespace stream {
     // heartbeat 一筆都沒印）。0 是合法值，照收。
     // 尚未連上時 peer 為 null，前面已擋掉。
     uint32_t rtt = peer->roundTripTime;
+    // §Q-DUP：影像在每條路各送一份，控制連線可能正走在慢或塞住的那條。改看最通暢那條的排隊時間（線路真的塞滿時
+    // 每一條都會變大，照樣會降碼率）
+#ifdef VIPLE_MPQUIC
+    if (session->config.quicDup && quic_server::g_listener) {
+      const auto quicSession = quic_session_for(session, peer_snapshot(session, socket_e::video).address());
+      const int64_t queueingUs = quicSession ? quicSession->dupQueueingUs() : -1;
+      if (queueingUs >= 0) {
+        rtt = (uint32_t) (queueingUs / 1000);
+      }
+    }
+#endif
     session->video.abrRttLastMs = rtt;
     session->video.abrRttSampled = true;
     session->video.abrRttTakeover = false;  // §ABR-TAKEOVER-HOLD：新連線已有第一筆樣本，改看這筆，不再凍結接手前的等級

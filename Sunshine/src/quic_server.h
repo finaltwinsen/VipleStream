@@ -98,6 +98,10 @@ namespace quic_server {
     // §Q-DUP：這場協商了「每條可用路徑各送一份」時設 true（由 stream.cpp 的場次設定帶進來，/resume 換設定時跟著更新或清掉）。
     // 任何執行緒可呼叫，只寫 atomic；true 的那一刻印一次 on。
     void setDupMode(bool on);
+    /// §Q-DUP：最通暢那條路徑的排隊時間（微秒）；沒開或沒有合格路徑是 -1
+    int64_t dupQueueingUs() const {
+      return _dupMode.load(std::memory_order_acquire) ? _dupQueueingUs.load(std::memory_order_relaxed) : -1;
+    }
     bool dupMode() const {
       return _dupMode.load(std::memory_order_acquire);
     }
@@ -564,6 +568,8 @@ namespace quic_server {
     // §Q-DUP：逐路徑複本的深度與累計（只有 IO 執行緒會碰，key 都是 unique_path_id，
     // picoquic 刪路徑壓縮陣列時 index 會漂移、id 不會）。counter 是整場累計，給 10 秒彙總行用。
     std::atomic<bool> _dupMode{false};
+    std::atomic<int64_t> _dupQueueingUs{-1};  // 最通暢那條的排隊時間（給自動碼率），沒有合格路徑是 -1
+    uint64_t _dupOpenedUs = 0;                 // 複製集第一次有路徑的時刻
     struct DupPathState {
       uint64_t id = 0;
       int64_t depthVideo = 0;   // 這條路徑佇列裡的影像複本（drain 開頭實數，本批排入時遞增）

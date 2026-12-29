@@ -69,10 +69,15 @@ namespace quic_dup_policy {
   /// 對方解不出來又要一張，永遠好不了
   constexpr std::int64_t KEY_CAP_FACTOR = 8;
 
+  /// 開場這段時間最通暢的那條再放寬：對方還不知道哪條快，收據會從慢的那條繞回來，快的那條被誤判掉包而暫時送不動，
+  /// 這時照一般上限會兩條同時丟，畫面一開始就破、碼率跟著被砍
+  constexpr std::uint64_t OPENING_US = 2000000;
+  constexpr std::int64_t OPENING_CAP_FACTOR = 4;
+
   /// 這一份在這條路徑的上限。最通暢的那條用單一路徑的門檻（starved），其他的用較緊的複本上限：
   /// 複本是多出來的保險，丟了沒關係；最通暢的那條丟了畫面就破
-  [[nodiscard]] inline std::int64_t path_cap(std::int64_t copy_cap, std::int64_t starved, bool clearest, bool key_frame) {
-    const std::int64_t base = clearest ? std::max(copy_cap, starved) : copy_cap;
+  [[nodiscard]] inline std::int64_t path_cap(std::int64_t copy_cap, std::int64_t starved, bool clearest, bool key_frame, bool opening = false) {
+    const std::int64_t base = clearest ? std::max(copy_cap, starved) * (opening ? OPENING_CAP_FACTOR : 1) : copy_cap;
     return key_frame ? base * KEY_CAP_FACTOR : base;
   }
 
@@ -122,6 +127,19 @@ namespace quic_dup_policy {
     std::uint64_t _total = 0;
     std::uint64_t _last_us = 0;
   };
+
+  /**
+   * 自動碼率看的「線路塞了多久」：各合格路徑的 RTT 比自己最低值多出來的量，取最小的那條（微秒）。
+   * 控制連線可能正走在慢或塞住的那條，拿它的 RTT 來砍碼率，就是讓慢路拖累快路。沒有路徑回 -1。
+   */
+  [[nodiscard]] inline std::int64_t least_queueing_us(std::span<const std::pair<std::uint64_t, std::uint64_t>> smoothed_and_min) {
+    std::int64_t best = -1;
+    for (const auto &[smoothed, lowest] : smoothed_and_min) {
+      const std::int64_t extra = smoothed > lowest ? (std::int64_t) (smoothed - lowest) : 0;
+      best = best < 0 ? extra : std::min(best, extra);
+    }
+    return best;
+  }
 
   /// §Q-STALE 在 dup 時改看最通暢的那條：用最小的逐路徑深度代表「最通暢的路徑還堆多少」；沒有路徑回 0
   [[nodiscard]] inline std::int64_t min_depth(const std::int64_t *depths, std::size_t count) {

@@ -823,6 +823,15 @@ namespace quic_server {
       for (int idx : dupEligibleIdx) {
         dupEligibleIds.push_back(_cnx->path[idx]->unique_path_id);
       }
+      std::vector<std::pair<uint64_t, uint64_t>> dupRtts;
+      dupRtts.reserve(dupEligibleIdx.size());
+      for (int idx : dupEligibleIdx) {
+        dupRtts.emplace_back(_cnx->path[idx]->smoothed_rtt, _cnx->path[idx]->rtt_min);
+      }
+      _dupQueueingUs.store(quic_dup_policy::least_queueing_us(dupRtts), std::memory_order_relaxed);
+      if (_dupOpenedUs == 0 && !dupEligibleIds.empty()) {
+        _dupOpenedUs = picoquic_current_time();
+      }
       for (uint64_t prevId : _dupPrevEligibleIds) {
         if (std::find(dupEligibleIds.begin(), dupEligibleIds.end(), prevId) != dupEligibleIds.end()) {
           dupStillCarrying = true;
@@ -2168,7 +2177,8 @@ namespace quic_server {
             purgeFlowFromPath(pp, FLOW_VIDEO);
             depth = 0;
           }
-          const int64_t dupCap = isVid ? quic_dup_policy::path_cap(copyCap, staleStarvedDepth, depth <= clearestDepth, dg.keyFrame)
+          const int64_t dupCap = isVid ? quic_dup_policy::path_cap(copyCap, staleStarvedDepth, depth <= clearestDepth, dg.keyFrame,
+                                                                    nowDup < _dupOpenedUs + quic_dup_policy::OPENING_US)
                                        : copyCap;
           if (quic_dup_policy::expired(nowDup, dg.enqueuedUs, dg.keyFrame)) {
             st.expiredDrops++;
