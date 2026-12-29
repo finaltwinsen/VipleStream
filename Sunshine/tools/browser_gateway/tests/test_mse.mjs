@@ -85,9 +85,9 @@ function hevcSps({ maxSubMinus1 = 1, chroma = 1, w = 1920, h = 1080 } = {}) {
   r.u(0x60000000, 32); // compat flags
   for (const b of [0xb0, 0, 0, 0, 0, 0]) r.u(b, 8); // constraint indicator
   r.u(156, 8); // level 5.1
-  for (let i = 0; i < 8; i++) r.u(0, 1); // sub_layer_profile_present
-  for (let i = 0; i < 8; i++) r.u(0, 1); // sub_layer_level_present
-  for (let i = maxSubMinus1; i < 8; i++) r.u(0, 2); // reserved
+  for (let i = 0; i < maxSubMinus1; i++) r.u(1, 2); // 每層交錯：沒有 profile、有 level
+  if (maxSubMinus1 > 0) for (let i = maxSubMinus1; i < 8; i++) r.u(0, 2); // reserved，只有一層時沒有
+  for (let i = 0; i < maxSubMinus1; i++) r.u(93, 8); // sub_layer_level_idc
   r.ue(0); // sps id
   r.ue(chroma);
   if (chroma === 3) r.u(0, 1);
@@ -153,18 +153,29 @@ await test('HEVC SPS 解析與 codec 字串、hvcC 欄位', () => {
   assert.equal(init[at + 1], 0x01); // profile_space=0 tier=0 profile=1
   assert.equal(init[at + 12], 156); // level
   assert.deepEqual([...init.subarray(at + 13, at + 15)], [0xf0, 0x00]);
-  assert.equal(init[at + 15], 0xfd); // chroma 4:2:0
-  assert.equal(init[at + 16], 0xf8);
+  assert.equal(init[at + 15], 0xfc); // parallelismType；漏掉的話瀏覽器整段不收
+  assert.equal(init[at + 16], 0xfd); // chroma 4:2:0
   assert.equal(init[at + 17], 0xf8);
-  assert.equal(init[at + 20] & 3, 3); // lengthSizeMinusOne
-  assert.equal(init[at + 21], 3); // VPS／SPS／PPS 三組
-  let p = at + 22;
+  assert.equal(init[at + 18], 0xf8);
+  assert.deepEqual([...init.subarray(at + 19, at + 21)], [0, 0]); // avgFrameRate
+  assert.equal(init[at + 21], (2 << 3) | 4 | 3); // numTemporalLayers、temporalIdNested、lengthSizeMinusOne
+  assert.equal(init[at + 22], 3); // VPS／SPS／PPS 三組
+  let p = at + 23;
   for (const want of [32, 33, 34]) {
     assert.equal(init[p] & 0x3f, want);
     assert.equal(u16be(init, p + 1), 1);
     p += 5 + u16be(init, p + 3); // 型別＋數量＋長度前綴
   }
   assert.equal(findBox(init, 'hvc1').type, 'hvc1');
+  assert.equal(p, hvcC.end, 'hvcC 剛好用完，沒有多或少');
+});
+
+// 自己組的 SPS 會跟解析器錯在同一個地方：這一份是 NVENC 真的編出來的（1920x1080，一層）
+await test('HEVC SPS：真的編碼器輸出', () => {
+  const sps = Uint8Array.from('42010101600000030090000003000003007ba003c0801107cb96674a421191bf50c04040000003004000000f1801779440002dc6c0000f424040'.match(/../g).map((x) => parseInt(x, 16)));
+  const p = parseHevcSps(sps);
+  assert.deepEqual([p.w, p.h, p.chroma, p.lumaDepth, p.chromaDepth, p.maxSubLayers], [1920, 1088, 1, 8, 8, 1]);
+  assert.equal(hevcCodecString(sps), 'hev1.1.6.L123.90');
 });
 
 await test('fragment：moof 裡的序號、64 位元時間、時長、關鍵旗標與 mdat 內容', () => {
@@ -746,6 +757,8 @@ await test('接線：session 引用 mse.js、worker 轉傳 mseFrame、30 秒行�
   assert.match(worker, /k: 'mseFrame'/);
   assert.match(worker, /direct=mse/);
   assert.match(worker, /tapEncoded = mse/);
+  const video = fs.readFileSync(new URL('../../../src_assets/common/assets/browser/video.js', import.meta.url), 'utf8');
+  assert.match(video, /attach\(canvas, blend\) \{\s+this\.tapEncoded = false/); // 退回畫布後影格要回來解碼
 });
 
 console.log(`mse: ${done} tests passed`);

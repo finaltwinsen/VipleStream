@@ -252,6 +252,7 @@ export class VideoPipe {
 
   /** 換設定重新連線時會再叫一次，畫布是新的 */
   attach(canvas, blend) {
+    this.tapEncoded = false; // 直接播失敗退回畫布：影格要回來這裡解碼，不然會一直黑畫面
     this.#drop();
     this.ticks = 0;
     this.blender?.dispose();

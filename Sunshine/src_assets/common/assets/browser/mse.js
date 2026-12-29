@@ -179,13 +179,13 @@ function readPtl(r, maxSubLayers) {
   const level = r.u(8);
   const subProfile = [];
   const subLevel = [];
-  for (let i = 0; i < 8; i++) subProfile.push(r.u(1));
-  for (let i = 0; i < 8; i++) subLevel.push(r.u(1));
-  for (let i = maxSubLayers; i < 8; i++) r.u(2);
+  // 兩種旗標逐層交錯；只有一層時（maxSubLayers＝0，最常見）完全沒有這一段
+  for (let i = 0; i < maxSubLayers; i++) { subProfile.push(r.u(1)); subLevel.push(r.u(1)); }
+  if (maxSubLayers > 0) for (let i = maxSubLayers; i < 8; i++) r.u(2);
   for (let i = 0; i < maxSubLayers; i++) {
-    if (subProfile[i]) { r.u(2); r.u(1); r.u(5); r.u(32); for (let j = 0; j < 6; j++) r.u(8); }
+    if (subProfile[i]) { r.u(8); r.u(32); for (let j = 0; j < 6; j++) r.u(8); }
+    if (subLevel[i]) r.u(8);
   }
-  for (let i = 0; i < maxSubLayers; i++) if (subLevel[i]) r.u(8);
   const bytes = [first, (compat >>> 24) & 255, (compat >>> 16) & 255, (compat >>> 8) & 255, compat & 255, ...constraint, level];
   return { bytes, space: first >> 6, tier: (first >> 5) & 1, profile: first & 31, compat, level };
 }
@@ -210,7 +210,7 @@ export function parseHevcSps(sps) {
     const h = r.ue();
     if (r.u(1)) { r.ue(); r.ue(); r.ue(); r.ue(); }
     const lumaDepth = r.ue() + 8;
-    const chromaDepth = chroma ? r.ue() + 8 : lumaDepth;
+    const chromaDepth = r.ue() + 8;
     return { ptlBytes: ptl.bytes, maxSubLayers: maxSubMinus1 + 1, chroma, lumaDepth, chromaDepth, w, h };
   } catch {
     return null;
@@ -301,7 +301,7 @@ export function hvcConfig(params) {
   const luma = Math.min(7, Math.max(0, (parsed?.lumaDepth ?? 8) - 8));
   const chromaDepth = Math.min(7, Math.max(0, (parsed?.chromaDepth ?? 8) - 8));
   const layers = Math.min(7, Math.max(1, parsed?.maxSubLayers ?? 1));
-  const temporal = ((layers - 1) << 3) | (1 << 2) | 3; // constantFrameRate=0、temporalIdNested=1、lengthSizeMinusOne=3（4 位元組長度）
+  const temporal = (layers << 3) | (1 << 2) | 3; // constantFrameRate=0、numTemporalLayers、temporalIdNested=1、lengthSizeMinusOne=3（4 位元組長度）
   const arrays = [];
   for (const [type, nal] of [[32, vps], [33, sps], [34, pps]]) {
     if (!nal?.length) continue;
@@ -309,7 +309,7 @@ export function hvcConfig(params) {
   }
   return box('hvcC',
     [1, ptl[0], ptl[1], ptl[2], ptl[3], ptl[4], ptl[5], ptl[6], ptl[7], ptl[8], ptl[9], ptl[10], ptl[11],
-      0xf0, 0x00, 0xfc | (chroma & 3), 0xf8 | luma, 0xf8 | chromaDepth, 0, 0, temporal, arrays.length / 2],
+      0xf0, 0x00, 0xfc, 0xfc | (chroma & 3), 0xf8 | luma, 0xf8 | chromaDepth, 0, 0, temporal, arrays.length / 2],
     ...arrays);
 }
 
