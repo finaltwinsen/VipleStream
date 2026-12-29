@@ -872,6 +872,15 @@ namespace quic_server {
              dupTransition.reason == quic_dup_policy::reason_e::primary_stalled)) {
           // 救援：存活路徑在 LIGHT 時只收過關鍵幀，缺的非關鍵幀補不回來，要一張新的完整畫面才解得開，
           // 這是唯一的額外副作用——不進 failover cnx queue、不開 reinject 視窗、不清其他路徑的佇列。
+          // IDR 路由（確認過）：狀態機在本輪 drain 開頭先更新成 FULL，stream 的 IDR loop 下一幀就編碼 IDR，
+          // 經 sendDatagramScheduled 標 dup 入列；下一輪 drain 的 dupHandled 分支在 FULL 時把同一份排到
+          // 這一輪全部合格路徑，存活路徑一定有一份——已離開複製集的死路根本不在名單（它佇列裡的舊複本
+          // 也已在集合變動時 purge），停住但仍合格的死路那份只是多餘複本，per-path 佇列各自排程、
+          // 不會擋住存活路徑那份；關鍵幀不吃過期、開頭會先清該路徑舊影像（depth 達 copyCap 時）。
+          // 聲音在 LIGHT 與 FULL 都送每條合格路徑，救援不改聲音路由，purge 也只清離開那條自己的佇列。
+          // 預期停頓：停住判定（300–700ms，primary_gone 為離開複製集當下）＋下一幀編碼（≤1 幀）＋
+          // 存活路徑佇列（上限約 150ms 份、滿了完整畫面開頭先清舊影像）＋單程時間；
+          // 第一張 IDR 若遺失，light loop 每 500ms 重送（2 秒窗內數次）。
           _pathSwitchIdrKind.store(2, std::memory_order_release);
         }
       }
