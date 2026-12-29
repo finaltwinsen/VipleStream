@@ -2287,6 +2287,13 @@ int quicSendDatagram(unsigned char flowType,
 // 只取 picoquicMutex 一次；queue 只是把 frame 排進 picoquic 的路徑佇列（記憶體操作），
 // 不做網路 I/O、不等待，輸入執行緒不會因此卡住。呼叫端不可同時持有 enetMutex
 // （鎖序：先放 enetMutex 再進這裡，見 ControlStream.c 的 §Q-DUP-INPUT 送出點）。
+// 叫醒 IO 執行緒：對照 quicSendOnPath——它排進佇列後也沒有額外的喚醒動作，
+// 靠的是 picoquic_queue_misc_or_dg_frame 入列時 picoquic_reinsert_by_wake_time
+// 把連線以「現在」插回喚醒清單，加上 IO 迴圈本來就是 1 ms 的 select 輪詢
+// (見 quicIoThreadFunc)，下一輪 prepare_next_packet 就會把排好的 frame 送出。
+// 這裡每一份複本都走同一個 picoquic_queue_datagram_frame_on_path（連線層
+// fallback 走 picoquic_queue_datagram_frame），入列時同樣會 reinsert，
+// 所以不需要在這裡另外叫醒、不另外加鎖或事件。
 int quicSendDatagramAllPaths(unsigned char flowType,
                              const unsigned char* data, int dataLen) {
     unsigned char frame[2048];
