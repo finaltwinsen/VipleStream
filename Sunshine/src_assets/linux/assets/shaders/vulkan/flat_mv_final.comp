@@ -1,5 +1,6 @@
 #version 450
 // §FLAT-FRUC-SRV：對應 cs_final。L1 拋物線次像素；允許時再加周圍八個半格候選（雙線性取樣、偏好整格的門檻）。
+// §FLAT-MV-DARK：非零向量須比零向量的視窗代價低過 13% 才採用（與 Windows flat_mv_cs.hlsl 同一條），避免雜訊小位移贏過原地。
 // roundEven＝HLSL round。
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
@@ -149,6 +150,19 @@ void tryHalf(float c, vec2 off, vec2 ci, float baseC, inout float bestC, inout v
   }
 }
 
+// §FLAT-MV-DARK：真的有移動時最佳向量的 SAD 會比零向量低一截；雜訊造成的隨機小位移只會略低，
+// 甚至偶爾矇過絕對懲罰。非零整數位移還要贏過零向量 13% 才採用，否則回到零向量。
+// cMin 重用拋物線已算過的中心與四鄰代價；零向量代價只在 d 非零時多算一次。
+vec2 zeroGate(ivec2 lo, ivec2 m, ivec2 d, float cMin, vec2 v) {
+  if (any(notEqual(d, ivec2(0)))) {
+    float zeroC = winCost(lo, 8, ivec2(0, 0), m);
+    if (cMin > zeroC * (1.0 - 0.13)) {
+      return vec2(0.0);
+    }
+  }
+  return v;
+}
+
 void main() {
   ivec2 id = ivec2(gl_GlobalInvocationID.xy);
   if (id.x >= int(pc.gridSize.x) || id.y >= int(pc.gridSize.y)) {
@@ -160,10 +174,15 @@ void main() {
   vec2 v = texelFetch(coarseIn, id, 0).rg;
   ivec2 d = ivec2(roundEven(v / 2.0));
   float c0 = winCost(lo, 8, d, m);
-  float fx = v.x + 2.0 * para(winCost(lo, 8, d + ivec2(-1, 0), m), c0, winCost(lo, 8, d + ivec2(1, 0), m));
-  float fy = v.y + 2.0 * para(winCost(lo, 8, d + ivec2(0, -1), m), c0, winCost(lo, 8, d + ivec2(0, 1), m));
+  float cmx = winCost(lo, 8, d + ivec2(-1, 0), m);
+  float cpx = winCost(lo, 8, d + ivec2(1, 0), m);
+  float cmy = winCost(lo, 8, d + ivec2(0, -1), m);
+  float cpy = winCost(lo, 8, d + ivec2(0, 1), m);
+  float cMin = min(c0, min(min(cmx, cpx), min(cmy, cpy)));
+  float fx = v.x + 2.0 * para(cmx, c0, cpx);
+  float fy = v.y + 2.0 * para(cmy, c0, cpy);
   if ((pc.flags & 4u) == 0u) {
-    imageStore(vecOut, id, vec4(fx, fy, 0.0, 0.0));
+    imageStore(vecOut, id, vec4(zeroGate(lo, m, d, cMin, vec2(fx, fy)), 0.0, 0.0));
     return;
   }
   // §FLAT-MV-HALFPEL：以目前整數原始像素結果為中心，試周圍八個半格候選。
@@ -188,5 +207,5 @@ void main() {
     tryHalf(cb.z, vec2(qstep, -qstep), ciF, baseC, bestC, bestV);
     tryHalf(cb.w, vec2(-qstep, -qstep), ciF, baseC, bestC, bestV);
   }
-  imageStore(vecOut, id, vec4(bestV, 0.0, 0.0));
+  imageStore(vecOut, id, vec4(zeroGate(lo, m, d, cMin, bestV), 0.0, 0.0));
 }
