@@ -675,8 +675,16 @@ namespace platf {
     // macOS 的擷取、以及不覆寫的來源維持現況。編碼執行緒呼叫，不可在這裡阻塞。
     virtual void set_client_frame_rate(int /*fps*/) {}
 
+    // §VIEW-PHASE 第二輪：主機螢幕更新率（×100，0＝拿不到）。只有擷取執行緒經
+    // view_phase_step() 呼叫這裡，後端不需為此新增查詢——Windows 用 DXGI 已知的 mode
+    // 更新率，Linux 各後端用現成的（KMS vblank 量測、X11 的 mode、Wayland wl_mode、
+    // Portal 已知／估計的更新週期），沒有的後端回 0＝不調。on_report 用的是上一張的值。
+    virtual std::uint32_t host_refresh_x100() {
+      return 0;
+    }
+
     // §VIEW-PHASE：觀看端每約 1 秒回報 pacer 等垂直同步的 p05／p50（0x5515，先經控制執行緒、
-    // 再由編碼執行緒轉交）。這裡只上鎖轉交給政策狀態機；實際套用在各擷取後端的 sleep 目標上，
+    // 再由編碼執行緒轉交）。這裡只上鎖轉交給政策狀態機；實際套用在各擷取後端移動節拍原點上，
     // 沒呼叫 view_phase_step() 的後端（VR 等事件驅動來源）永遠不調節拍，行為不變。
     void on_view_phase_report(const view_phase::report_t &report, std::uint64_t source_id) {
       std::lock_guard<std::mutex> lock(view_phase_mtx_);
@@ -684,17 +692,29 @@ namespace platf {
       view_phase_.on_report(report, source_id, view_phase_now_ms());
     }
 
-    /// 擷取端每張呼叫一次：回傳加在這張 sleep 目標上的微調（µs，正＝往後移）。
+    /// §VIEW-PHASE 第二輪：換幀率、擷取重新開始時呼叫，控制器乾淨重來（pending 丟棄、
+    /// 忘掉來源；原點的相位停在現在的位置）。
+    void view_phase_reset() {
+      std::lock_guard<std::mutex> lock(view_phase_mtx_);
+      view_phase_.reset();
+    }
+
+    /// 擷取端每張呼叫一次：回傳「這一張把節拍原點移多少」（µs，正＝往後移），
+    /// 呼叫端直接把原點往那個方向移；不動時回 0。
     /// 順便每 30 秒印一行彙總（只在收過回報之後；沒協商到的場次不印、不影響節拍）。
     std::int64_t view_phase_step() {
       std::lock_guard<std::mutex> lock(view_phase_mtx_);
       const auto now_ms = view_phase_now_ms();
+      const auto host_x100 = host_refresh_x100();
+      view_phase_.set_host_refresh_x100(host_x100);
       const auto adjust = view_phase_.advance_frame(now_ms);
       if (view_phase_ever_ && (view_phase_last_log_ms_ == 0 || now_ms - view_phase_last_log_ms_ >= 30000)) {
         view_phase_last_log_ms_ = now_ms;
-        BOOST_LOG(info) << "[VIPLE-VIEW-PHASE] wait p05/p50=" << std::fixed << std::setprecision(2)
-                        << view_phase_.last_wait_p05_us() / 1000.0 << '/' << view_phase_.last_wait_p50_us() / 1000.0 << "ms"
-                        << std::defaultfloat << " adjust=" << adjust << "us state=" << view_phase::state_name(view_phase_.state());
+        BOOST_LOG(info) << "[VIPLE-VIEW-PHASE] host=" << std::fixed << std::setprecision(2)
+                        << host_x100 / 100.0 << "Hz wait p05/p50=" << view_phase_.last_wait_p05_us() / 1000.0 << '/' << view_phase_.last_wait_p50_us() / 1000.0 << "ms"
+                        << std::defaultfloat << " step=" << adjust << "us pending=" << view_phase_.pending_us()
+                        << "us state=" << view_phase::state_name(view_phase_.state())
+                        << " inactive reason=" << view_phase::inactive_name(view_phase_.inactive_reason());
       }
       return adjust;
     }

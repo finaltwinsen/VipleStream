@@ -129,6 +129,7 @@ namespace wl {
     std::string description;
     // §REVIEW-1215 R010：沒有收到 mode／position 事件時也要是 0，不能留六個不定值。
     platf::touch_port_t viewport {};
+    std::int32_t refresh_mhz = 0;  ///< §VIEW-PHASE 第二輪：wl_mode 送來的更新率（mHz），0＝還沒收到
     wl_output_listener wl_listener;
     zxdg_output_v1_listener xdg_listener;
   };
@@ -226,6 +227,7 @@ namespace wl {
     std::string description;
     // §REVIEW-1215 R010：沒有收到 mode／position 事件時也要是 0，不能留六個不定值。
     platf::touch_port_t viewport {};
+    std::int32_t refresh_mhz = 0;  ///< §VIEW-PHASE 第二輪：wl_mode 送來的更新率（mHz），0＝還沒收到
   };
 
   inline std::vector<std::unique_ptr<monitor_t>> monitors(const char *display_name = nullptr) {

@@ -177,6 +177,9 @@ namespace platf::dxgi {
     // §REVIEW-1118B：編碼執行緒通知新的整數目標幀率。只寫 atomic，不碰節拍群組（那是擷取執行緒的）。
     void set_client_frame_rate(int fps) override;
 
+    // §VIEW-PHASE 第二輪：DXGI ModeDesc 已知的顯示器更新率（duplication init 時存的）
+    std::uint32_t host_refresh_x100() override;
+
     factory1_t factory;
     adapter_t adapter;
     output_t output;

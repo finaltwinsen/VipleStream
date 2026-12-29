@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <numeric>
@@ -44,6 +45,14 @@ namespace platf::kms_vblank {
     /// 還要不要向驅動問更新時刻。驅動明說不支援、或連續好幾次都問不到，就不再問
     bool wanted() const {
       return error_ == 0;
+    }
+
+    /// 目前視窗估的更新率 ×100（樣本不足或驅動給不出更新時刻時 0）
+    std::uint32_t refresh_x100() const {
+      if (error_ != 0 || samples_ == 0 || last_.seq <= first_.seq || last_.ns <= first_.ns) {
+        return 0;
+      }
+      return static_cast<std::uint32_t>(std::llround(static_cast<double>(last_.seq - first_.seq) * 1e11 / static_cast<double>(last_.ns - first_.ns)));
     }
 
     void note_error(int err) {

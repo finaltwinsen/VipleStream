@@ -210,6 +210,7 @@ namespace wl {
     }
     viewport.width = width;
     viewport.height = height;
+    refresh_mhz = refresh;  // §VIEW-PHASE 第二輪：mode 事件本來就帶更新率，順手留下來
 
     BOOST_LOG(info) << "[wayland] Resolution: "sv << width << 'x' << height;
   }

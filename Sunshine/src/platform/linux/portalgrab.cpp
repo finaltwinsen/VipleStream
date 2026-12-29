@@ -1685,7 +1685,23 @@ namespace portal {
 
     // §FPS-CHANGE-LINUX：編碼執行緒呼叫，擷取下一次排程就照新的間隔
     void set_client_frame_rate(int fps) override {
+      view_phase_reset();  // §VIEW-PHASE 第二輪：換幀率，控制器乾淨重來
       delay.set_fps(fps);
+    }
+
+    // §VIEW-PHASE 第二輪：主機更新率用現成的——KWin 虛擬螢幕的 hz，沒有就用 pacer
+    // 已在估的畫面到達週期換算；都沒有回 0＝不調。不新增查詢。
+    std::uint32_t host_refresh_x100() override {
+#ifdef SUNSHINE_BUILD_KWIN_VDISPLAY
+      if (vinfo && vinfo->hz > 0.0) {
+        return static_cast<std::uint32_t>(vinfo->hz * 100.0 + 0.5);
+      }
+#endif
+      const auto period = pipewire.refresh_period();
+      if (period.count() <= 0) {
+        return 0;
+      }
+      return static_cast<std::uint32_t>(100000000000LL / period.count());
     }
 
     int init(platf::mem_type_e hwdevice_type, const std::string &display_name, const ::video::config_t &config) {
@@ -1887,6 +1903,7 @@ namespace portal {
     }
 
     platf::capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) override {
+      view_phase_reset();  // §VIEW-PHASE 第二輪：擷取（重新）開始，控制器乾淨重來
 #ifdef SUNSHINE_BUILD_KWIN_VDISPLAY
       if (vpending && !vinfo) {
         if (auto st = wait_virtual_display(push_captured_image_cb, pull_free_image_cb); st != platf::capture_e::ok) {
@@ -1912,6 +1929,7 @@ namespace portal {
       bool vgot_frame = false;
 #endif
 
+      std::int64_t vp_offset_us = 0;  // §VIEW-PHASE 第二輪：累計偏移（套用時對齊進一個更新週期，見迴圈內）
       while (true) {
         // Check if PipeWire signaled a state change or error
         if (stream_stopped.load() || shared_state->stream_dead.exchange(false)) {
@@ -1939,10 +1957,21 @@ namespace portal {
         // §REVIEW-1224 P2-1（§PORTAL-PACE）：對準合成器送畫面的時刻取張；對不上整數倍時照原本的計時器。
         // delay 與更新週期每次重讀，串流中途改幀率（set_client_frame_rate）或螢幕換更新率都跟得上
         const auto now = std::chrono::steady_clock::now();
-        // §VIEW-PHASE：微調只加在這一次的取張目標上（pacer 的對齊與長期上限不動）；
-        // 負微調讓目標落在過去時就直接取（snapshot 本來就等下一張新畫面，不會重複）。
-        const auto next_frame = pacer.next(now, delay.get(), pipewire.refresh_period()) +
-                                std::chrono::microseconds(view_phase_step());
+        // §VIEW-PHASE 第二輪：pacer 每張從畫面到達格線重算 slot，沒有像 next_frame 那樣的
+        // 持久原點可直接移；把每張 delta 累成偏移、對齊進一個更新週期（估不出週期就一個
+        // 串流間隔）再加到這次目標上，相位效果與直接移原點相同，但偏移不會隨時間長大到把
+        // 目標推遠。pacer 的對齊與長期上限不動。
+        const auto refresh_period = pipewire.refresh_period();
+        vp_offset_us += view_phase_step();
+        const auto vp_wrap_us = std::chrono::duration_cast<std::chrono::microseconds>(refresh_period.count() > 0 ? refresh_period : delay.get()).count();
+        if (vp_wrap_us > 0) {
+          vp_offset_us %= vp_wrap_us;
+          if (vp_offset_us < 0) {
+            vp_offset_us += vp_wrap_us;
+          }
+        }
+        const auto next_frame = pacer.next(now, delay.get(), refresh_period) +
+                                std::chrono::microseconds(vp_offset_us);
         if (next_frame > now) {
           std::this_thread::sleep_until(next_frame);
           sleep_overshoot_logger.first_point(next_frame);

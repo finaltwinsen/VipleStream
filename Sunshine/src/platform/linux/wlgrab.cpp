@@ -34,7 +34,13 @@ namespace wl {
   public:
     // §FPS-CHANGE-LINUX：編碼執行緒呼叫，擷取下一次排程就照新的間隔
     void set_client_frame_rate(int fps) override {
+      view_phase_reset();  // §VIEW-PHASE 第二輪：換幀率，控制器乾淨重來
       delay.set_fps(fps);
+    }
+
+    // §VIEW-PHASE 第二輪：更新率是 wl_mode 事件送來的現成值（init 時留存），0＝沒收到＝不調
+    std::uint32_t host_refresh_x100() override {
+      return host_refresh_mhz_ / 10;
     }
 
     int init(platf::mem_type_e hwdevice_type, const std::string &display_name, const ::video::config_t &config) {
@@ -105,6 +111,8 @@ namespace wl {
         return -1;
       }
 
+      host_refresh_mhz_ = monitor->refresh_mhz > 0 ? static_cast<std::uint32_t>(monitor->refresh_mhz) : 0;  // §VIEW-PHASE 第二輪
+
       this->env_width = ::wl::env_width;
       this->env_height = ::wl::env_height;
 
@@ -166,6 +174,7 @@ namespace wl {
     platf::mem_type_e mem_type;
 
     platf::capture_delay_t delay;
+    std::uint32_t host_refresh_mhz_ = 0;  // §VIEW-PHASE 第二輪：選定螢幕的 wl_mode 更新率
 
     wl::display_t display;
     interface_t interface;
@@ -177,6 +186,7 @@ namespace wl {
   class wlr_ram_t: public wlr_t {
   public:
     platf::capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) override {
+      view_phase_reset();  // §VIEW-PHASE 第二輪：擷取（重新）開始，控制器乾淨重來
       auto next_frame = std::chrono::steady_clock::now();
 
       sleep_overshoot_logger.reset();
@@ -184,12 +194,12 @@ namespace wl {
       while (true) {
         auto now = std::chrono::steady_clock::now();
 
-        // §VIEW-PHASE：微調只加在這一次的 sleep 目標上，下一張的排程照舊累加，
+        // §VIEW-PHASE：這一張先把節拍原點移 delta 再睡，之後照常累加，
         // 觀看端沒協商到時 view_phase_step() 恆為 0，行為與以前逐項相同。
-        const auto vp_target = next_frame + std::chrono::microseconds(view_phase_step());
-        if (vp_target > now) {
-          std::this_thread::sleep_for(vp_target - now);
-          sleep_overshoot_logger.first_point(vp_target);
+        next_frame += std::chrono::microseconds(view_phase_step());
+        if (next_frame > now) {
+          std::this_thread::sleep_for(next_frame - now);
+          sleep_overshoot_logger.first_point(next_frame);
           sleep_overshoot_logger.second_point_now_and_log();
         }
 
@@ -318,6 +328,7 @@ namespace wl {
   class wlr_vram_t: public wlr_t {
   public:
     platf::capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) override {
+      view_phase_reset();  // §VIEW-PHASE 第二輪：擷取（重新）開始，控制器乾淨重來
       auto next_frame = std::chrono::steady_clock::now();
 
       sleep_overshoot_logger.reset();
@@ -325,12 +336,12 @@ namespace wl {
       while (true) {
         auto now = std::chrono::steady_clock::now();
 
-        // §VIEW-PHASE：微調只加在這一次的 sleep 目標上，下一張的排程照舊累加，
+        // §VIEW-PHASE：這一張先把節拍原點移 delta 再睡，之後照常累加，
         // 觀看端沒協商到時 view_phase_step() 恆為 0，行為與以前逐項相同。
-        const auto vp_target = next_frame + std::chrono::microseconds(view_phase_step());
-        if (vp_target > now) {
-          std::this_thread::sleep_for(vp_target - now);
-          sleep_overshoot_logger.first_point(vp_target);
+        next_frame += std::chrono::microseconds(view_phase_step());
+        if (next_frame > now) {
+          std::this_thread::sleep_for(next_frame - now);
+          sleep_overshoot_logger.first_point(next_frame);
           sleep_overshoot_logger.second_point_now_and_log();
         }
 

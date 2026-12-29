@@ -894,6 +894,7 @@ namespace cuda {
       }
 
       platf::capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) override {
+        view_phase_reset();  // §VIEW-PHASE 第二輪：擷取（重新）開始，控制器乾淨重來
         auto next_frame = std::chrono::steady_clock::now();
 
         {
@@ -917,12 +918,12 @@ namespace cuda {
 
         while (true) {
           auto now = std::chrono::steady_clock::now();
-          // §VIEW-PHASE：微調只加在這一次的 sleep 目標上，下一張的排程照舊累加，
+          // §VIEW-PHASE：這一張先把節拍原點移 delta 再睡，之後照常累加，
           // 觀看端沒協商到時 view_phase_step() 恆為 0，行為與以前逐項相同。
-          const auto vp_target = next_frame + std::chrono::microseconds(view_phase_step());
-          if (vp_target > now) {
-            std::this_thread::sleep_for(vp_target - now);
-            sleep_overshoot_logger.first_point(vp_target);
+          next_frame += std::chrono::microseconds(view_phase_step());
+          if (next_frame > now) {
+            std::this_thread::sleep_for(next_frame - now);
+            sleep_overshoot_logger.first_point(next_frame);
             sleep_overshoot_logger.second_point_now_and_log();
           }
 
@@ -1102,6 +1103,7 @@ namespace cuda {
 
       // §FPS-CHANGE-LINUX：編碼執行緒呼叫，擷取下一次排程就照新的間隔
       void set_client_frame_rate(int fps) override {
+        view_phase_reset();  // §VIEW-PHASE 第二輪：換幀率，控制器乾淨重來
         delay.set_fps(fps);
       }
 

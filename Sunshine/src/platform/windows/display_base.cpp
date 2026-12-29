@@ -225,7 +225,17 @@ namespace platf::dxgi {
     client_frame_rate_live.store(fps, std::memory_order_relaxed);
   }
 
+  std::uint32_t display_base_t::host_refresh_x100() {
+    // §VIEW-PHASE 第二輪：duplication init 已從 DXGI_OUTDUPL_DESC 取得目前那個顯示器的
+    // 更新率並存成 rational；拿不到（0）就回 0＝不調。
+    if (display_refresh_rate.Denominator == 0 || display_refresh_rate.Numerator == 0) {
+      return 0;
+    }
+    return static_cast<std::uint32_t>(((static_cast<std::uint64_t>(display_refresh_rate.Numerator) * 100) + display_refresh_rate.Denominator / 2) / display_refresh_rate.Denominator);
+  }
+
   capture_e display_base_t::capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) {
+    view_phase_reset();  // §VIEW-PHASE 第二輪：擷取（重新）開始，控制器乾淨重來
     auto adjust_client_frame_rate = [&]() -> DXGI_RATIONAL {
       // Use exactly the requested rate if the client sent an X100 value
       if (client_frame_rate_strict.Numerator > 0) {
@@ -256,6 +266,9 @@ namespace platf::dxgi {
 
     DXGI_RATIONAL client_frame_rate_adjusted = adjust_client_frame_rate();
     std::optional<std::chrono::steady_clock::time_point> frame_pacing_group_start;
+    // §VIEW-PHASE 第二輪：最近一次有效的節拍格原點（frame_pacing_group_start 被清掉後仍留著），
+    // 追蹤中重新定錨時用它把錨點對齊回舊格子。
+    std::optional<std::chrono::steady_clock::time_point> pacing_grid_shadow;
     uint32_t frame_pacing_group_frames = 0;
     // §REVIEW-1118B：0 與 atomic 初值相同。沒有 IDX_FPS_CHANGE 時迴圈裡只多一次整數比較。
     int pacing_fps_applied = 0;
@@ -310,6 +323,8 @@ namespace platf::dxgi {
             client_frame_rate_adjusted = adjust_client_frame_rate();
             frame_pacing_group_start = std::nullopt;
             frame_pacing_group_frames = 0;
+            view_phase_reset();  // §VIEW-PHASE 第二輪：換幀率，控制器乾淨重來（不對齊舊格子）
+            pacing_grid_shadow = std::nullopt;
             BOOST_LOG(info) << "[VIPLE-FPS-CHANGE] capture pacing " << old_num << '/' << old_den << " -> "
                             << client_frame_rate_adjusted.Numerator << '/' << client_frame_rate_adjusted.Denominator
                             << " (requested " << live_fps << " fps)";
@@ -325,13 +340,14 @@ namespace platf::dxgi {
       if (frame_pacing_group_start) {
         const uint32_t seconds = (uint64_t) frame_pacing_group_frames * client_frame_rate_adjusted.Denominator / client_frame_rate_adjusted.Numerator;
         const uint32_t remainder = (uint64_t) frame_pacing_group_frames * client_frame_rate_adjusted.Denominator % client_frame_rate_adjusted.Numerator;
-        // §VIEW-PHASE：微調只加在這一次的 sleep 目標上；錨點與張數不動，下一張的目標照舊從錨點算，
-        // 所以每張的間隔只被改動「這次微調與上次微調的差」（≤100 µs），不會累積也不會跳格。
-        // 觀看端沒協商到時恆為 0，節拍與以前逐項相同。
+        // §VIEW-PHASE 第二輪：這一張先把錨點（節拍原點）移 delta（控制器只輸出增量，
+        // ≤100 µs），再從錨點算這次的 sleep 目標；累計移量就留在錨點上、不設限、也不繞回。
+        // 觀看端沒協商到、或主機更新率不到串流的 1.8 倍時 delta 恆 0，節拍與以前逐項相同。
+        *frame_pacing_group_start += std::chrono::microseconds(view_phase_step());
+        pacing_grid_shadow = *frame_pacing_group_start;
         const auto sleep_target = *frame_pacing_group_start +
                                   std::chrono::nanoseconds(1s) * seconds +
-                                  std::chrono::nanoseconds(1s) * remainder / client_frame_rate_adjusted.Numerator +
-                                  std::chrono::microseconds(view_phase_step());
+                                  std::chrono::nanoseconds(1s) * remainder / client_frame_rate_adjusted.Numerator;
         const auto sleep_period = sleep_target - std::chrono::steady_clock::now();
 
         if (sleep_period <= 0ns) {
@@ -357,8 +373,9 @@ namespace platf::dxgi {
             // 做法：看最近一段的最小年齡（最小值＝節拍相對於畫面出現時間的固定落差，不含偶發的晚到），超過目標就把
             // 節拍往前拉回去。拉過頭也沒關係：節拍到了畫面還沒來，下面會改成等畫面（年齡約 0）並重新定錨。
             // §VIEW-PHASE 優先：view_phase 正在 track 時不拉錨點——拉錨點會把觀看端相位需要的
-            // 延遲抵消掉，兩個控制器搶同一個相位會互鬥。停用只在 track 期間，fade/idle 時
-            // capture_phase_lock 照舊（微調已平滑收回 0，錨點接手時不會跳）。
+            // 延遲抵消掉，兩個控制器搶同一個相位會互鬥。停用只在 track 期間，idle 時
+            // capture_phase_lock 照舊（這時 delta 恆 0、錨點由它接手不會跳；主機更新率不到
+            // 1.8 倍時永遠 idle，拉錨點照常在）。
             if (config::stream.capture_phase_lock && !view_phase_tracking() && img_out->frame_timestamp && snapshot_steady_now) {
               const auto age = *snapshot_steady_now - *img_out->frame_timestamp;
               if (age >= 0ns && age < phase_min_age) {
@@ -412,12 +429,26 @@ namespace platf::dxgi {
           // 錨點會往前移（最多約一個 refresh），桌面節拍的相位就變了（不變式 5）。所以錨點改用
           // frame_timestamp_from_qpc() 在同一個位置取樣的 steady_clock 當下 —— 與舊值相差僅數 µs，
           // 也不含 snapshot 其後的 Map／複製時間（RAM 後端可達數 ms）。沒有 timestamp 的影像照舊警告並用 now。
-          frame_pacing_group_start = img_out->frame_timestamp ? snapshot_steady_now.value_or(std::chrono::steady_clock::now()) : std::optional<std::chrono::steady_clock::time_point> {};
+          auto anchor = img_out->frame_timestamp ? snapshot_steady_now.value_or(std::chrono::steady_clock::now()) : std::optional<std::chrono::steady_clock::time_point> {};
 
-          if (!frame_pacing_group_start) {
+          if (!anchor) {
             BOOST_LOG(warning) << "snapshot() provided image without timestamp";
-            frame_pacing_group_start = std::chrono::steady_clock::now();
+            anchor = std::chrono::steady_clock::now();
           }
+
+          // §VIEW-PHASE 第二輪：追蹤期間重新定錨要對齊舊格子——取舊格子上不早於現在的那個點
+          // 當錨點，相位才不會因為漏張／逾時／沒有新畫面重新起算（靜態桌面 30 秒可達數十次）而亂掉。
+          // 沒在追蹤時照舊用上面取到的時刻。
+          if (pacing_grid_shadow && view_phase_tracking() && client_frame_rate_adjusted.Numerator > 0 && client_frame_rate_adjusted.Denominator > 0) {
+            const auto interval_us = static_cast<std::int64_t>(1000000) * client_frame_rate_adjusted.Denominator / client_frame_rate_adjusted.Numerator;
+            const auto aligned_us = view_phase::next_grid_point_us(
+              std::chrono::duration_cast<std::chrono::microseconds>(pacing_grid_shadow->time_since_epoch()).count(),
+              interval_us,
+              std::chrono::duration_cast<std::chrono::microseconds>(anchor->time_since_epoch()).count());
+            anchor = std::chrono::steady_clock::time_point(std::chrono::microseconds(aligned_us));
+          }
+          frame_pacing_group_start = *anchor;
+          pacing_grid_shadow = *anchor;
 
           frame_pacing_group_frames = 1;
         } else if (status == platf::capture_e::timeout) {
