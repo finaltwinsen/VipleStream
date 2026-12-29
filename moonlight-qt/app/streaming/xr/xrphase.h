@@ -344,17 +344,16 @@ inline uint32_t phaseMedianUs(RankScan& rank, const std::vector<uint32_t>& phase
 //   mode 2 驗證候選點：先退到 lastGood 之前 T/6，等 1 秒後看這一秒 p50 是否仍在低的水準
 //          （基準 p50＋退後的量＋T/2 以內）。不是就依序退到 T/8、T/12 重試，最多 3 個候選點；
 //          都超過時選實測最低的那一點停住，不再立刻重找（避免震盪）。
-//   mode 1 維持：跟原本一樣，連續 3 秒高過基準 T/2 才重新搜尋；relock 選項的混合比例規則不變。
+//   mode 1 維持：連續 3 秒高過基準 T/2 才重新搜尋。
 // 為什麼不能只比 p50 是否變高：一個顯示週期（例如 144 Hz 的 6.94 ms）的跳動也有可能是鎖定前後的影片晚一格，
 // 那不是樣本相位造成的，拿它當邊界會鎖到任意相位。候選點退 T/6 而不是固定 2 ms，是因為樣本間隔 T 在
 // 144 Hz（4× 取樣）只有 1.736 ms，固定 2 ms 會繞過 T 回到邊界另一側（等效只退 0.264 ms）；T/6、T/8、T/12
 // 都在一個週期內，退後的量也比舊版略大，晚到比例不會變差；太大的退後量會跨過 host 取樣點另一側，
 // 所以第一次驗證不過就往回退少一點。
-enum class TrackLockEventKind { None, MixedRelock, AboveRelock, CandidateFailed, Locked, LockFailed };
+enum class TrackLockEventKind { None, AboveRelock, CandidateFailed, Locked, LockFailed };
 
 struct TrackLockEvent {
     TrackLockEventKind kind = TrackLockEventKind::None;
-    double frac = 0.0;              // MixedRelock：最近一秒用到前一筆樣本的比例
     int64_t phaseNs = 0;            // 鎖定／失敗時最後的相位；CandidateFailed 是目前試的相位
     uint32_t baseMtpUs = 0;         // 邊界前（lastGood）的低水位 p50
     uint32_t edgeMtpUs = 0;         // 偵測到樣本邊界那一秒的 p50
@@ -385,8 +384,6 @@ struct TrackPhaseLockState {
     uint32_t backoffs = 0;
     double lateSum = 0.0;
     uint32_t lateN = 0;
-    int mixRun = 0;
-    double prevSum = 0.0;
     uint32_t baseMtpUs = 0;
     uint32_t edgeMtpUs = 0;
     int candIdx = 0;
@@ -448,7 +445,7 @@ inline uint32_t trackPctUs(std::vector<uint32_t> v, double p)
 
 // 每秒一次。回傳的事件給呼叫端印 log；狀態全部在 st 裡，測試可以拿同一支函式跑模擬。
 inline TrackLockStepResult trackPhaseLockStep(TrackPhaseLockState& st, const std::vector<uint32_t>& mtpUs, uint64_t periodNs,
-                                              int trackMul, bool relock)
+                                              int trackMul)
 {
     TrackLockStepResult out;
     if (mtpUs.empty() || periodNs == 0 || trackMul <= 0) {
@@ -468,15 +465,6 @@ inline TrackLockStepResult trackPhaseLockStep(TrackPhaseLockState& st, const std
     }
     st.lateSum += static_cast<double>(lateN) / static_cast<double>(mtpUs.size());
     st.lateN++;
-    double prevFrac = 0.0;
-    if (relock) {
-        size_t prevN = 0;
-        for (const uint32_t v : mtpUs) {
-            prevN += (v > lo + jumpUs && v <= lo + 3 * jumpUs) ? 1 : 0;
-        }
-        prevFrac = static_cast<double>(prevN) / static_cast<double>(mtpUs.size());
-        st.prevSum += prevFrac;
-    }
     if (st.warm < 20) {
         // 串流剛開始時 host 的虛擬 vsync 還在往顯示的節拍收斂，這時看到的跳動不是樣本相位造成的。
         st.warm++;
@@ -496,7 +484,6 @@ inline TrackLockStepResult trackPhaseLockStep(TrackPhaseLockState& st, const std
             st.mode = 2;
             st.settle = 1;
             st.clean = 0;
-            st.mixRun = 0;
         }
         else if (jumped) {
             // 大於樣本邊界的跳動（約一個顯示週期）是影片晚一格，不是樣本相位造成的：不鎖、相位先不動，等它回來。
@@ -529,7 +516,6 @@ inline TrackLockStepResult trackPhaseLockStep(TrackPhaseLockState& st, const std
             st.mode = 1;
             st.clean = 0;
             st.settle = 0;
-            st.mixRun = 0;
             st.locks++;
             out.event.kind = TrackLockEventKind::Locked;
             out.event.phaseNs = st.phaseNs;
@@ -572,7 +558,6 @@ inline TrackLockStepResult trackPhaseLockStep(TrackPhaseLockState& st, const std
         st.mode = 1;
         st.clean = 0;
         st.settle = 0;
-        st.mixRun = 0;
         st.locks++;
         out.event.kind = TrackLockEventKind::LockFailed;
         out.event.phaseNs = st.phaseNs;
@@ -589,19 +574,6 @@ inline TrackLockStepResult trackPhaseLockStep(TrackPhaseLockState& st, const std
         return out;
     }
     // mode 1：維持
-    if (relock) {
-        st.mixRun = prevFrac >= 0.15 ? st.mixRun + 1 : 0;
-        if (st.mixRun >= 5) {
-            out.event.kind = TrackLockEventKind::MixedRelock;
-            out.event.frac = prevFrac;
-            st.mode = 0;
-            st.prevMtpUs = 0;
-            st.clean = 0;
-            st.mixRun = 0;
-            st.backoffs++;
-            return out;
-        }
-    }
     if (p50 > st.prevMtpUs + jumpUs) {
         if (++st.clean >= 3) {
             out.event.kind = TrackLockEventKind::AboveRelock;

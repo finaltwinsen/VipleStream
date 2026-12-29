@@ -83,7 +83,6 @@
 #define SER_VRRATEAUTO "vrrateauto"
 #define SER_VR10BIT "vr10bit"
 #define SER_VRTRACKLOCK "vrtracklock"
-#define SER_VRTRACKRELOCK "vrtrackrelock"
 #define SER_VRLATCHRELATCH "vrlatchrelatch"
 #define SER_VRLATCHABSEC "vrlatchabsec"
 #define SER_VRLATCHWAITMS "vrlatchwaitms"
@@ -110,6 +109,7 @@
 // 設定版本 4 起不用的鍵：存檔時移除。舊版寫回來的話 defaultver 也會是舊的，下次載入重新搬移一次
 static const char* const k_RemovedKeys[] = {
     "frucQuality",
+    "vrtrackrelock",
     "vkfrucEnableNvOf",
     SER_VKFRUCPASSIVE,
     "vkfrucEdgeMvThreshold",
@@ -313,7 +313,6 @@ void StreamingPreferences::reload()
     vrRateAuto = settings.value(SER_VRRATEAUTO, true).toBool();
     vr10Bit = settings.value(SER_VR10BIT, false).toBool();
     vrTrackLock = settings.value(SER_VRTRACKLOCK, true).toBool();
-    vrTrackRelock = settings.value(SER_VRTRACKRELOCK, false).toBool();
     vrLatchRelatch = settings.value(SER_VRLATCHRELATCH, false).toBool();
     {
         // 0＝不切換；其他值要在 20～600 秒內（視窗是 10 s 一個，太短比不出東西），超出範圍當成 0
@@ -692,7 +691,6 @@ QVariantMap StreamingPreferences::settingsMap() const
     kv.insert(SER_VRRATEAUTO, vrRateAuto);
     kv.insert(SER_VR10BIT, vr10Bit);
     kv.insert(SER_VRTRACKLOCK, vrTrackLock);
-    kv.insert(SER_VRTRACKRELOCK, vrTrackRelock);
     kv.insert(SER_VRLATCHRELATCH, vrLatchRelatch);
     kv.insert(SER_VRLATCHABSEC, vrLatchAbSec);
     kv.insert(SER_VRLATCHWAITMS, vrLatchWaitMs);

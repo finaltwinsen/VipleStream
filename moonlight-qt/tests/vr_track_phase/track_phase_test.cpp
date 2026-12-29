@@ -192,7 +192,7 @@ LockRecord runNewSession(const SimConfig& c, int maxSec = 120, int* eventCount =
     for (int sec = 0; sec < maxSec; sec++) {
         double lateFrac = 0.0;
         const std::vector<uint32_t> mtp = simWindow(c, st.phaseNs, sec * 1000.0, rng, &lateFrac);
-        const TrackLockStepResult res = trackPhaseLockStep(st, mtp, static_cast<uint64_t>(periodNs), c.mul, false);
+        const TrackLockStepResult res = trackPhaseLockStep(st, mtp, static_cast<uint64_t>(periodNs), c.mul);
         if (res.event.kind == TrackLockEventKind::Locked) {
             events++;
             if (!rec.got) {
@@ -264,16 +264,16 @@ void testEmptyAndInvalidInput()
     st.lateSum = 1.5;
     st.lateN = 7;
     st.bigRun = 0;
-    auto r = trackPhaseLockStep(st, {}, 6944444, 4, true);
+    auto r = trackPhaseLockStep(st, {}, 6944444, 4);
     CHECK(!r.applyPhase && r.event.kind == TrackLockEventKind::None, "empty window does nothing");
     CHECK(st.mode == 0 && st.phaseNs == 1234 && st.lastGoodNs == 1000 && st.prevMtpUs == 47300,
           "empty window keeps phase state");
     CHECK(st.lateN == 7 && st.lateSum == 1.5 && st.warm == 20, "empty window keeps counters");
-    r = trackPhaseLockStep(st, flatMtp(47300), 0, 4, false);
+    r = trackPhaseLockStep(st, flatMtp(47300), 0, 4);
     CHECK(!r.applyPhase && st.phaseNs == 1234 && st.prevMtpUs == 47300 && st.lateN == 7, "zero period does nothing");
-    r = trackPhaseLockStep(st, flatMtp(47300), 6944444, 0, false);
+    r = trackPhaseLockStep(st, flatMtp(47300), 6944444, 0);
     CHECK(!r.applyPhase && st.phaseNs == 1234 && st.prevMtpUs == 47300 && st.lateN == 7, "zero trackMul does nothing");
-    r = trackPhaseLockStep(st, flatMtp(47300), 2, 4, false);
+    r = trackPhaseLockStep(st, flatMtp(47300), 2, 4);
     CHECK(!r.applyPhase && st.phaseNs == 1234 && st.prevMtpUs == 47300 && st.lateN == 7, "sub-sample period does nothing");
     CHECK(trackWrapNs(5, 0) == 0 && trackWrapNs(-5, 0) == 0, "wrap with zero period returns zero");
     const std::vector<uint32_t> one = {41000};
@@ -289,19 +289,19 @@ void testStateMachine()
     {
         TrackPhaseLockState st;
         st.warm = 20;
-        auto r = trackPhaseLockStep(st, flatMtp(47300), periodNs, 4, false);
+        auto r = trackPhaseLockStep(st, flatMtp(47300), periodNs, 4);
         CHECK(r.applyPhase && r.event.kind == TrackLockEventKind::None && st.mode == 0 && st.phaseNs == 250000, "search steps 0.25 ms");
         // 這時 lastGood=0、phase=0.25 ms；再送低水位後 boundary（跳 T 左右）
-        r = trackPhaseLockStep(st, flatMtp(47300), periodNs, 4, false);
+        r = trackPhaseLockStep(st, flatMtp(47300), periodNs, 4);
         CHECK(st.phaseNs == 500000 && st.lastGoodNs == 250000, "second search step");
         const uint32_t prevBase = st.prevMtpUs;
         const int64_t lastGood = st.lastGoodNs;
-        r = trackPhaseLockStep(st, flatMtp(prevBase + static_cast<uint32_t>(T / 1000)), periodNs, 4, false);
+        r = trackPhaseLockStep(st, flatMtp(prevBase + static_cast<uint32_t>(T / 1000)), periodNs, 4);
         CHECK(st.mode == 2 && st.settle == 1 && r.event.kind == TrackLockEventKind::None, "sample edge starts candidate 0");
         CHECK(st.phaseNs == trackWrapNs(lastGood - T / 6, T), "candidate 0 is lastGood - T/6");
         // 等一秒，再量到低水位
-        (void)trackPhaseLockStep(st, flatMtp(48000), periodNs, 4, false);
-        r = trackPhaseLockStep(st, flatMtp(47800), periodNs, 4, false);
+        (void)trackPhaseLockStep(st, flatMtp(48000), periodNs, 4);
+        r = trackPhaseLockStep(st, flatMtp(47800), periodNs, 4);
         CHECK(r.event.kind == TrackLockEventKind::Locked && st.mode == 1 && st.locks == 1, "candidate 0 verified low");
         CHECK(r.event.candMtpUs[0] == 47800 && r.event.candMtpUs[1] == 0xffffffffu, "locked event carries candidate MTPs");
         CHECK(r.event.candPhaseNs[0] == st.phaseNs && r.event.candTried == 1, "lock log basis phase/count");
@@ -315,21 +315,21 @@ void testStateMachine()
         st.lastGoodNs = 0;
         st.prevMtpUs = 47300;
         // 大跳動（P）不可以觸發鎖定，相位與基準都不動
-        auto r = trackPhaseLockStep(st, flatMtp(55700), periodNs, 4, false);
+        auto r = trackPhaseLockStep(st, flatMtp(55700), periodNs, 4);
         CHECK(st.mode == 0 && st.phaseNs == 0 && st.prevMtpUs == 47300 && r.event.kind == TrackLockEventKind::None, "frame-late jump ignored");
         // 接下來低水位回來，繼續搜尋一步
-        r = trackPhaseLockStep(st, flatMtp(47300), periodNs, 4, false);
+        r = trackPhaseLockStep(st, flatMtp(47300), periodNs, 4);
         CHECK(st.mode == 0 && st.phaseNs == 250000 && st.lastGoodNs == 0, "search resumes after frame-late jump");
         // 直接由搜尋觸發邊界（lastGood=0），候選 0 量到高
         st.prevMtpUs = 47300;
-        (void)trackPhaseLockStep(st, flatMtp(47300 + static_cast<uint32_t>(T / 1000)), periodNs, 4, false);
+        (void)trackPhaseLockStep(st, flatMtp(47300 + static_cast<uint32_t>(T / 1000)), periodNs, 4);
         CHECK(st.mode == 2 && st.candIdx == 0, "candidate 0 trial");
-        (void)trackPhaseLockStep(st, flatMtp(48000), periodNs, 4, false);  // settle
-        r = trackPhaseLockStep(st, flatMtp(49600), periodNs, 4, false);
+        (void)trackPhaseLockStep(st, flatMtp(48000), periodNs, 4);  // settle
+        r = trackPhaseLockStep(st, flatMtp(49600), periodNs, 4);
         CHECK(r.event.kind == TrackLockEventKind::CandidateFailed && st.candIdx == 1 && st.mode == 2, "candidate 0 rejected -> candidate 1");
         CHECK(r.event.candTried == 1 && st.candMtpUs[0] == 49600, "candidate 0 MTP kept");
-        (void)trackPhaseLockStep(st, flatMtp(48000), periodNs, 4, false);  // settle
-        r = trackPhaseLockStep(st, flatMtp(47600), periodNs, 4, false);
+        (void)trackPhaseLockStep(st, flatMtp(48000), periodNs, 4);  // settle
+        r = trackPhaseLockStep(st, flatMtp(47600), periodNs, 4);
         CHECK(r.event.kind == TrackLockEventKind::Locked && r.event.candIdx == 1 && r.event.candTried == 2 && st.mode == 1,
               "candidate 1 verified low");
         CHECK(r.event.candMtpUs[0] == 49600 && r.event.candMtpUs[1] == 47600 && r.event.candMtpUs[2] == 0xffffffffu,
@@ -343,13 +343,13 @@ void testStateMachine()
         st.phaseNs = 0;
         st.lastGoodNs = 0;
         st.prevMtpUs = 47300;
-        (void)trackPhaseLockStep(st, flatMtp(47300 + static_cast<uint32_t>(T / 1000)), periodNs, 4, false);
+        (void)trackPhaseLockStep(st, flatMtp(47300 + static_cast<uint32_t>(T / 1000)), periodNs, 4);
         int fails = 0;
         int lockedOrFail = 0;
         uint32_t seen[3] = {};
         for (int i = 0; i < 3; i++) {
-            (void)trackPhaseLockStep(st, flatMtp(51000), periodNs, 4, false);  // settle
-            const auto r = trackPhaseLockStep(st, flatMtp(51000 + static_cast<uint32_t>(i * 100)), periodNs, 4, false);
+            (void)trackPhaseLockStep(st, flatMtp(51000), periodNs, 4);  // settle
+            const auto r = trackPhaseLockStep(st, flatMtp(51000 + static_cast<uint32_t>(i * 100)), periodNs, 4);
             if (r.event.kind == TrackLockEventKind::CandidateFailed) {
                 fails++;
             }
@@ -366,7 +366,7 @@ void testStateMachine()
         CHECK(seen[0] == 51000 && seen[1] == 51100 && seen[2] == 51200, "candidate MTPs recorded");
         // 維持中同一水準（不超過最低＋T/2）不會連續重找
         for (int i = 0; i < 4; i++) {
-            const auto r = trackPhaseLockStep(st, flatMtp(51000), periodNs, 4, false);
+            const auto r = trackPhaseLockStep(st, flatMtp(51000), periodNs, 4);
             CHECK(r.event.kind == TrackLockEventKind::None && st.mode == 1, "holds without oscillating");
         }
     }
@@ -378,19 +378,19 @@ void testStateMachine()
         st.lastGoodNs = 250000;
         st.prevMtpUs = 47300;
         for (int i = 0; i < 2; i++) {
-            const auto r = trackPhaseLockStep(st, flatMtp(55700), periodNs, 4, false);
+            const auto r = trackPhaseLockStep(st, flatMtp(55700), periodNs, 4);
             CHECK(st.mode == 0 && st.phaseNs == 500000 && st.prevMtpUs == 47300 && r.event.kind == TrackLockEventKind::None,
                   "short frame-late burst does not move the search baseline");
         }
-        trackPhaseLockStep(st, flatMtp(47100), periodNs, 4, false);  // 回來了：重新計數、照常往後掃
+        trackPhaseLockStep(st, flatMtp(47100), periodNs, 4);  // 回來了：重新計數、照常往後掃
         CHECK(st.bigRun == 0 && st.phaseNs == 750000 && st.prevMtpUs == 47100, "search resumes after a short burst");
         for (int i = 0; i < 3; i++) {
-            const auto r = trackPhaseLockStep(st, flatMtp(55700), periodNs, 4, false);
+            const auto r = trackPhaseLockStep(st, flatMtp(55700), periodNs, 4);
             CHECK(st.mode == 0 && r.event.kind == TrackLockEventKind::None, "a whole frame late never counts as a sample edge");
         }
         CHECK(st.prevMtpUs == 55700, "a lasting frame-late level becomes the new baseline");
-        trackPhaseLockStep(st, flatMtp(55500), periodNs, 4, false);
-        trackPhaseLockStep(st, flatMtp(57100), periodNs, 4, false);  // 高了約一個 T：這才是樣本邊界
+        trackPhaseLockStep(st, flatMtp(55500), periodNs, 4);
+        trackPhaseLockStep(st, flatMtp(57100), periodNs, 4);  // 高了約一個 T：這才是樣本邊界
         CHECK(st.mode == 2, "the sample edge is still found at the late level");
     }
     // 4b) T 放得下 2 ms 的更新率照舊退 2 ms（90 Hz：T＝2.78 ms）；120、144 Hz 退 T/6
@@ -404,11 +404,11 @@ void testStateMachine()
         st.mode = 1;
         st.phaseNs = 1000000;
         st.prevMtpUs = 48000;
-        auto r = trackPhaseLockStep(st, flatMtp(50000), periodNs, 4, false);
+        auto r = trackPhaseLockStep(st, flatMtp(50000), periodNs, 4);
         CHECK(r.event.kind == TrackLockEventKind::None && st.clean == 1, "hold clean 1");
-        r = trackPhaseLockStep(st, flatMtp(50000), periodNs, 4, false);
+        r = trackPhaseLockStep(st, flatMtp(50000), periodNs, 4);
         CHECK(r.event.kind == TrackLockEventKind::None && st.clean == 2, "hold clean 2");
-        r = trackPhaseLockStep(st, flatMtp(50000), periodNs, 4, false);
+        r = trackPhaseLockStep(st, flatMtp(50000), periodNs, 4);
         CHECK(r.event.kind == TrackLockEventKind::AboveRelock && st.mode == 0 && st.backoffs == 1, "hold relocks on 3rd high second");
     }
 }

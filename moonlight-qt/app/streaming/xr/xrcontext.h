@@ -165,9 +165,6 @@ public:
         uint32_t pcvrLatchDelayUs = 0;
         // 2026-10-08（§VR-TRACK-LOCK）：追蹤樣本的送出時刻鎖到顯示的節拍，相位依 MTP 自動找（見 pcvrTrackPhaseStep）
         bool pcvrTrackLock = false;
-        // 2026-10-08（§VR-TRACK-RELOCK）：鎖定之後有一部分的幀開始用到前一筆樣本（host 的相位移動了，樣本離邊界太近；
-        // 中位數不會跳，原本的維持模式看不出來）就重新搜尋。只在 pcvrTrackLock 開著時有作用
-        bool pcvrTrackRelock = false;
         // 2026-10-08（§VR-SYNTH）：PCVR 半速串流時，沒有新影像的那一格顯示合成影像（見 XrVideo::renderSynth）
         bool pcvrSynth = false;
         // §FLAT-SYNTH（2026-12-27）：頭盔虛擬螢幕（平面桌面）用主機向量補幀。非 PCVR／非播放器才成立（見 xrcontext.cpp）。
@@ -1175,9 +1172,6 @@ private:
         uint32_t trkBackoffs = 0;        // 維持中重新搜尋的次數
         double trkLateSum = 0.0;         // 10 s 視窗：每秒晚到比例的總和／秒數
         uint32_t trkLateN = 0;
-        // §VR-TRACK-RELOCK：維持時連續幾秒有 15% 以上的幀用到前一筆樣本；10 s 視窗的比例總和（秒數同 trkLateN）
-        int trkMixRun = 0;
-        double trkPrevSum = 0.0;
         uint64_t lastLatchedSeq = 0;
         bool haveLatch = false;
         uint32_t lastFrameId = 0;

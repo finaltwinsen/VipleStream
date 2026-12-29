@@ -6197,7 +6197,6 @@ bool Session::createXrContext(bool isRebuild, QString* error)
                     xo.pcvrBufferAuto ? " auto(1-2)" : "", xo.pcvrSynth ? 0 : xo.pcvrBufferFrames);
     }
     xo.pcvrTrackLock = m_XrPcvr && m_Preferences->vrTrackLock;  // §VR-TRACK-LOCK
-    xo.pcvrTrackRelock = xo.pcvrTrackLock && m_Preferences->effectiveTrackRelock();  // §VR-TRACK-RELOCK（--vr-track-relock 優先）
     xo.pcvrLatchDelayUs = m_XrPcvr ? static_cast<uint32_t>(m_Preferences->vrLatchDelayMs * 1000.0) : 0u;  // §VR-LATE-LATCH
     xo.pcvrLatchRelatch = m_XrPcvr && m_Preferences->effectiveLatchRelatch();  // §VR-LATCH-RELATCH（--vr-latch-relatch 優先）
     xo.pcvrLatchAbSec = m_XrPcvr ? m_Preferences->effectiveLatchAbSec() : 0;   // §VR-LATCH A/B（--vr-latch-ab 優先）
@@ -6232,10 +6231,10 @@ bool Session::createXrContext(bool isRebuild, QString* error)
         // predictAhead 是猜不準的）。halfRate 是設定值，實際有沒有減半看 [VIPLE-VR-SESSION] half-rate 那一行
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-VR-LDIAG] client cfg: latchDelay=%.1f ms trackLock=%d halfRate=%d synth=%d fovea=%d overscan=%.1f jitter=%s"
-                    " trackRelock=%d latchRelatch=%d latchWait=%.2f ms abSec=%d flight=%.2f ms",
+                    " latchRelatch=%d latchWait=%.2f ms abSec=%d flight=%.2f ms",
                     xo.pcvrLatchDelayUs / 1000.0, xo.pcvrTrackLock ? 1 : 0, m_Preferences->vrHalfRate ? 1 : 0, xo.pcvrSynth ? 1 : 0,
                     m_Preferences->vrFoveation, static_cast<double>(xo.pcvrOverscanDeg),
-                    xo.testJitter.isEmpty() ? "off" : qUtf8Printable(xo.testJitter), xo.pcvrTrackRelock ? 1 : 0,
+                    xo.testJitter.isEmpty() ? "off" : qUtf8Printable(xo.testJitter),
                     // 補幀開著時 relatch 與等待都不作用：印實際會用的值（等待另外受「延後＋等待 ≤ 6 ms」限制，
                     // 而且 Windows 上不作用，見 XrContext::pcvrLatchWaitSupported；生效的上限在 10 s 行的 wait=）。
                     // 設了 §VR-LATCH-FLIGHT 時等待也不作用，同樣印 0

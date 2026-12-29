@@ -902,9 +902,7 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
                           "even while charging - to check how it looks. Not saved.");
     parser.addToggleOption("vr-10bit", "PCVR: ask the host for 10-bit HEVC (Main10, SDR) instead of 8-bit");
     parser.addToggleOption("vr-track-lock", "PCVR: lock the tracking samples to the display refresh and tune their phase from the measured latency");
-    parser.addChoiceOption("vr-track-relock", "PCVR with --vr-track-lock: whether to search for the tracking phase again when part of the frames "
-                           "start using the previous sample at the locked phase (this run only, the saved setting is not changed)",
-                           {"on", "off"});
+    parser.addObsoleteOption("vr-track-relock", true);  // §VR-TRACK-RELOCK 2026-12-30 覆測後移除：收下不作用，舊捷徑照常啟動
     parser.addToggleOption("vr-half-rate", "PCVR: run the game and the stream at half the headset refresh rate (the headset still displays at full rate)");
     parser.addToggleOption("vr-rate-auto", "PCVR at full rate: drop to half rate automatically while the network is unstable and go back when it recovers (default on)");
     parser.addChoiceOption("vr-dual-gpu", "PCVR: dual-GPU VR acceleration (auto = use both GPUs when the host has two suitable "
@@ -1571,10 +1569,7 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
     }
     preferences->vr10Bit = parser.getToggleOptionValue("vr-10bit", preferences->vr10Bit);
     preferences->vrTrackLock = parser.getToggleOptionValue("vr-track-lock", preferences->vrTrackLock);
-    if (parser.isSet("vr-track-relock")) {
-        // §VR-TRACK-RELOCK：只覆寫這一次（不改 vrTrackRelock，session 開始時存檔的仍是原本的設定）
-        preferences->cliTrackRelock = parser.getChoiceOptionValue("vr-track-relock").compare("on", Qt::CaseInsensitive) == 0 ? 1 : 0;
-    }
+    parser.warnIfObsolete("vr-track-relock");
     preferences->vrSynth = parser.getToggleOptionValue("vr-synth", preferences->vrSynth);
     if (parser.isSet("vr-game-mv")) {
         // §VR-GAME-MV：只覆寫這一次（不寫入設定檔）

@@ -7041,9 +7041,8 @@ void XrContext::pcvrTrackPhaseStep(std::vector<uint32_t>& mtpUs, uint64_t period
     // 10 s 區塊會把累計的比例清掉（MTP10 行印完歸零），這裡承接 frame thread 的欄位。
     st.lateSum = t.trkLateSum;
     st.lateN = t.trkLateN;
-    st.prevSum = t.trkPrevSum;
     const xrphase::TrackLockStepResult res =
-        xrphase::trackPhaseLockStep(st, mtpUs, periodNs, VIPLE_VR_TRACKING_RATE_MUL, m_Options.pcvrTrackRelock);
+        xrphase::trackPhaseLockStep(st, mtpUs, periodNs, VIPLE_VR_TRACKING_RATE_MUL);
     t.trkMode = st.mode == 0 ? 0 : 1;  // MTP10 的 trk 欄位只有 search／hold 兩種
     t.trkPhaseNs = st.phaseNs;
     t.trkLastGoodNs = st.lastGoodNs;
@@ -7055,8 +7054,6 @@ void XrContext::pcvrTrackPhaseStep(std::vector<uint32_t>& mtpUs, uint64_t period
     t.trkBackoffs = st.backoffs;
     t.trkLateSum = st.lateSum;
     t.trkLateN = st.lateN;
-    t.trkPrevSum = st.prevSum;
-    t.trkMixRun = st.mixRun;
     if (res.applyPhase) {
         VrTrackingSender::setPhaseNs(t.trkPhaseNs);
     }
@@ -7064,11 +7061,6 @@ void XrContext::pcvrTrackPhaseStep(std::vector<uint32_t>& mtpUs, uint64_t period
     const int64_t sampleNs = static_cast<int64_t>(periodNs) / VIPLE_VR_TRACKING_RATE_MUL;
     auto mtpMs = [](uint32_t us) { return us == 0xffffffffu ? -1.0 : static_cast<double>(us) / 1000.0; };
     switch (ev.kind) {
-    case xrphase::TrackLockEventKind::MixedRelock:
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VR-POSE] tracking phase: %.0f%% of frames use the previous sample at the locked phase - searching again",
-                    ev.frac * 100.0);
-        break;
     case xrphase::TrackLockEventKind::AboveRelock:
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-VR-POSE] tracking phase: MTP %.1f ms is above the locked level %.1f ms - searching again",
@@ -7318,15 +7310,11 @@ void XrContext::pcvrTimingTick(uint64_t nowNs, uint64_t periodNs)
                              : "",
                          // §VR-TRACK-LOCK：相位、這 10 s 用到前一筆樣本的比例、重新搜尋的次數
                          m_Options.pcvrTrackLock
-                             ? qUtf8Printable(QString(" | trk %1 phase=%2 ms late=%3% researches=%4%5")
+                             ? qUtf8Printable(QString(" | trk %1 phase=%2 ms late=%3% researches=%4")
                                                   .arg(t.trkMode == 0 ? "search" : "hold")
                                                   .arg(t.trkPhaseNs / 1e6, 0, 'f', 2)
                                                   .arg(t.trkLateN ? 100.0 * t.trkLateSum / t.trkLateN : 0.0, 0, 'f', 1)
-                                                  .arg(t.trkBackoffs)
-                                                  // §VR-TRACK-RELOCK：這 10 s 用到前一筆樣本的幀（不含晚一格顯示的）
-                                                  .arg(m_Options.pcvrTrackRelock
-                                                           ? QString(" prev=%1%").arg(t.trkLateN ? 100.0 * t.trkPrevSum / t.trkLateN : 0.0, 0, 'f', 1)
-                                                           : QString()))
+                                                  .arg(t.trkBackoffs))
                              : "",
                          // §VR-LATCH A/B：這個視窗是哪一邊
                          m_Options.pcvrLatchAbSec > 0 ? (t.abOn ? " ab=1" : " ab=0") : "",
@@ -7386,7 +7374,6 @@ void XrContext::pcvrTimingTick(uint64_t nowNs, uint64_t periodNs)
         t.latchSkip10s = 0;
         t.rrSeen10s = 0;
         t.trkLateSum = 0.0;
-        t.trkPrevSum = 0.0;
         t.trkLateN = 0;
         t.mtp10sUs.clear();
         t.segS2dUs.clear();
