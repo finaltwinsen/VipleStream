@@ -629,6 +629,8 @@ int LiStartConnection(PSERVER_INFORMATION serverInfo, PSTREAM_CONFIGURATION stre
         Limelog("[VIPLE-MPQUIC] Initializing QUIC transport...\n");
         if (quicTransportInit() == 0) {
             quicSetCongestionAlgo(StreamConfig.quicCongestion);
+            // §Q-DUP：協商成立（host 回 <VipleStreamQuicDup>1）才會是 1；其餘照舊單路。
+            quicSetDupMode(StreamConfig.quicDup);
             QUIC_CONNECT_PARAMS qparams;
             memset(&qparams, 0, sizeof(qparams));
             memcpy(&qparams.remoteAddr, &RemoteAddr, AddrLen);
