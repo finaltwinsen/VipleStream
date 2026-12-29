@@ -2437,7 +2437,12 @@ namespace proc {
       std::string name;
       std::string image;
       std::string install_dir;
+      std::vector<locnames_policy::alias_t> loc_names;  // §LOCNAMES
     };
+
+    /// §LOCNAMES：[VIPLE-LOCNAMES] 上次印的 (有名稱的遊戲數, 遊戲總數)，數量沒變不重印（snapshot 會被背景檢查反覆呼叫）
+    std::mutex g_locnames_log_mtx;
+    std::optional<std::pair<std::size_t, std::size_t>> g_locnames_logged;
 
     /// §VR-LINUX-STEAM：同一份掃描結果給 VR 清單、一般清單與清單指紋共用（parse() 與背景檢查都走這裡，不各掃各的）
     struct linux_steam_snapshot_t {
@@ -2465,6 +2470,16 @@ namespace proc {
       }
       s.root_found = true;
       s.scanned = platf::linux_vr::scan_steam_apps(root);
+      // §LOCNAMES：掃描器只回統計（這個檔案不依賴 Boost），數量有變才在這裡印一行（不印遊戲名）
+      if (const auto loc = platf::linux_vr::last_locnames_stats(); loc.valid) {
+        std::lock_guard lk(g_locnames_log_mtx);
+        const std::pair<std::size_t, std::size_t> counts {loc.games_with_names, loc.games_total};
+        if (!g_locnames_logged || *g_locnames_logged != counts) {
+          BOOST_LOG(info) << "[VIPLE-LOCNAMES] " << loc.games_with_names << " of " << loc.games_total
+                          << " Steam games have localized names (parse " << loc.parse_ms << " ms)";
+          g_locnames_logged = counts;
+        }
+      }
       s.steam_exe_found = !platf::linux_vr::find_in_path("steam", std::getenv("PATH")).empty();
       if (s.vr_enabled) {
         const auto vr_ids = platf::linux_vr::vr_manifest_app_ids(root);
@@ -2491,7 +2506,7 @@ namespace proc {
             ev.store_vr = ::vr::storecats::store_vr(a.app_id, true);
           }
           if (::vr::list_fresh::linux_vr_decide(ev) == ::vr::list_fresh::linux_vr_decision_e::include) {
-            s.vr_games.push_back({a.app_id, a.name, a.image, a.install_dir.string()});
+            s.vr_games.push_back({a.app_id, a.name, a.image, a.install_dir.string(), a.loc_names});
           }
         }
       }
@@ -2735,6 +2750,7 @@ namespace proc {
             ctx.source = "steam";
             ctx.steam_app_id = sa.app_id;
             ctx.steam_owners = sa.owners;
+            ctx.loc_names = sa.loc_names;  // §LOCNAMES
             ctx.vr_class = true;
             ctx.auto_detach = true;
             ctx.wait_all = false;
@@ -2769,6 +2785,7 @@ namespace proc {
           ctx.steam_owners           = sa.owners;
           ctx.steam_last_played      = sa.last_played;
           ctx.steam_playtime_minutes = sa.playtime_minutes;
+          ctx.loc_names            = sa.loc_names;  // §LOCNAMES（不清單指紋、不改 app id：見 ctx_t）
           if (const auto vr_it = vr_ids.find(sa.app_id); vr_apps && vr_it != vr_ids.end()) {
             ctx.vr_launch_url = "steam://launch/" + sa.app_id + "/" + vr_it->second;  // "VR" 或 "openxr"
           }
@@ -2930,6 +2947,7 @@ namespace proc {
             gctx.image_path = g.image;
             gctx.source = "steam";
             gctx.steam_app_id = g.app_id;
+            gctx.loc_names = g.loc_names;  // §LOCNAMES
             gctx.steam_install_dir = g.install_dir;
             gctx.vr_class = true;
             gctx.vr_launch_url = "steam://rungameid/" + g.app_id;
@@ -2967,6 +2985,7 @@ namespace proc {
             fctx.image_path = sa.image;
             fctx.source = "steam";
             fctx.steam_app_id = sa.app_id;
+            fctx.loc_names = sa.loc_names;  // §LOCNAMES
             fctx.auto_detach = true;
             fctx.wait_all = false;
             fctx.elevated = false;

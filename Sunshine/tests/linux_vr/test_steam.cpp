@@ -5,10 +5,17 @@
  */
 #include "src/platform/linux/vr_linux_steam.h"
 
+#include "src/vr/steam_appinfo.h"  // §LOCNAMES：合成 appinfo 測試檔用魔術數字常數
+
+#include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <gtest/gtest.h>
 #include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
 
 #include <unistd.h>
 
@@ -41,6 +48,119 @@ namespace {
   std::string acf(const std::string &appid, const std::string &name, const std::string &dir, const std::string &flags) {
     return "\"AppState\"\n{\n\t\"appid\"\t\t\"" + appid + "\"\n\t\"Universe\"\t\t\"1\"\n\t\"name\"\t\t\"" + name + "\"\n\t\"StateFlags\"\t\t\"" + flags +
            "\"\n\t\"installdir\"\t\t\"" + dir + "\"\n\t\"UserConfig\"\n\t{\n\t\t\"language\"\t\t\"english\"\n\t}\n}\n";
+  }
+
+  // §LOCNAMES：合成一份 v28 appinfo.vdf（單一款、給 name_localized 用）
+  void put_u32(std::string &out, uint32_t v) {
+    out.push_back(static_cast<char>(v & 0xFFu));
+    out.push_back(static_cast<char>((v >> 8) & 0xFFu));
+    out.push_back(static_cast<char>((v >> 16) & 0xFFu));
+    out.push_back(static_cast<char>((v >> 24) & 0xFFu));
+  }
+
+  std::string appinfo_v28(uint32_t appid, const std::vector<std::pair<std::string, std::string>> &localized) {
+    std::string buf;
+    const auto cstr = [&](std::string_view s) {
+      buf.append(s);
+      buf.push_back('\0');
+    };
+    const auto begin = [&](std::string_view k) {
+      buf.push_back('\x00');
+      cstr(k);
+    };
+    const auto str = [&](std::string_view k, std::string_view v) {
+      buf.push_back('\x01');
+      cstr(k);
+      cstr(v);
+    };
+    begin("appinfo");
+    buf.push_back('\x02');
+    cstr("appid");
+    put_u32(buf, appid);
+    begin("common");
+    begin("name_localized");
+    for (const auto &[lang, name] : localized) {
+      str(lang, name);
+    }
+    buf.push_back('\x08');  // name_localized
+    buf.push_back('\x08');  // common
+    buf.push_back('\x08');  // appinfo
+    buf.push_back('\x08');  // root
+    std::string out;
+    put_u32(out, vr::steam_appinfo::kMagicV28);
+    put_u32(out, 1);
+    put_u32(out, appid);
+    put_u32(out, static_cast<uint32_t>(60 + buf.size()));
+    out.append(60, '\0');
+    out += buf;
+    put_u32(out, 0);  // EOF sentinel
+    return out;
+  }
+
+  // §LOCNAMES：合成一小片 v30 分片（單一款，鍵是分片字串表索引）
+  std::string appinfo_v30_one(uint32_t appid, const std::vector<std::pair<std::string, std::string>> &localized) {
+    std::vector<std::string> strings;
+    std::unordered_map<std::string, uint32_t> str_idx;
+    std::string buf;
+    const auto idx = [&](std::string_view s) {
+      const std::string key(s);
+      const auto [it, inserted] = str_idx.emplace(key, static_cast<uint32_t>(strings.size()));
+      if (inserted) {
+        strings.push_back(key);
+      }
+      return it->second;
+    };
+    const auto begin = [&](std::string_view k) {
+      buf.push_back('\x00');
+      put_u32(buf, idx(k));
+    };
+    const auto str = [&](std::string_view k, std::string_view v) {
+      buf.push_back('\x01');
+      put_u32(buf, idx(k));
+      buf.append(v);
+      buf.push_back('\0');
+    };
+    begin("appinfo");
+    buf.push_back('\x02');
+    put_u32(buf, idx("appid"));
+    put_u32(buf, appid);
+    begin("common");
+    str("name", "Eleven Table Tennis");
+    begin("name_localized");
+    for (const auto &[lang, name] : localized) {
+      str(lang, name);
+    }
+    buf.push_back('\x08');
+    buf.push_back('\x08');
+    buf.push_back('\x08');
+    buf.push_back('\x08');
+
+    std::string strtab;
+    for (const auto &s : strings) {
+      strtab += s;
+      strtab.push_back('\0');
+    }
+    std::string data(20, '\x5a');
+    data += buf;
+    std::string index;
+    put_u32(index, appid);
+    put_u32(index, 0);
+    put_u32(index, static_cast<uint32_t>(data.size()));
+    put_u32(index, 64);
+    index.append(64, '\0');
+    std::string out;
+    put_u32(out, vr::steam_appinfo::kMagicV30);
+    put_u32(out, 1);
+    put_u32(out, 0x3f);
+    put_u32(out, 256);
+    put_u32(out, 1);
+    put_u32(out, static_cast<uint32_t>(index.size()));
+    put_u32(out, static_cast<uint32_t>(strings.size()));
+    put_u32(out, static_cast<uint32_t>(strtab.size()));
+    put_u32(out, static_cast<uint32_t>(data.size()));
+    put_u32(out, 0x11223344u);
+    put_u32(out, 0x55667788u);
+    return out + index + strtab + data;
   }
 }  // namespace
 
@@ -298,4 +418,78 @@ TEST(LinuxSteam, LibraryCacheLocalizedAndNewest) {
   put(lc / "2" / "library_capsule.jpg", "x");
   EXPECT_EQ(find_librarycache_image(lc, "2", {"library_600x900", "library_capsule"}), (lc / "2" / "library_capsule.jpg").string());
   EXPECT_TRUE(find_librarycache_image(lc, "3", {"library_600x900"}).empty());
+}
+
+TEST(LinuxSteam, LocalizedNamesSignatureCacheAndKeepLastOnFailure) {  // §LOCNAMES
+  TempDir t;
+  const fs::path root = t.root / "Steam";
+  put(root / "steamapps" / "appmanifest_488310.acf", acf("488310", "Eleven Table Tennis", "E", "4"));
+  const fs::path appinfo = root / "appcache" / "appinfo.vdf";
+  put(appinfo, appinfo_v28(488310, {{"tchinese", "十一桌球"}, {"schinese", "十一桌球简"}}));
+
+  const auto apps = scan_steam_apps(root);
+  ASSERT_EQ(apps.size(), 1u);
+  ASSERT_EQ(apps[0].loc_names.size(), 2u);
+  EXPECT_EQ(apps[0].loc_names[0].lang, "tchinese");
+  EXPECT_EQ(apps[0].loc_names[0].name, "十一桌球");
+  EXPECT_EQ(apps[0].loc_names[1].lang, "schinese");
+  const auto stats = last_locnames_stats();
+  ASSERT_TRUE(stats.valid);
+  EXPECT_EQ(stats.games_total, 1u);
+  EXPECT_EQ(stats.games_with_names, 1u);
+
+  // 檔案沒變：再掃一次結果相同（簽名命中，不重解析）
+  const auto again = scan_steam_apps(root);
+  ASSERT_EQ(again.size(), 1u);
+  EXPECT_EQ(again[0].loc_names.size(), 2u);
+  EXPECT_EQ(last_locnames_stats().parse_ms, 0);
+
+  // Steam 寫到一半（截斷檔）解析失敗：保留上次結果
+  put(appinfo, appinfo_v28(488310, {{"tchinese", "十一桌球"}}).substr(0, 20));
+  const auto kept = scan_steam_apps(root);
+  ASSERT_EQ(kept.size(), 1u);
+  ASSERT_EQ(kept[0].loc_names.size(), 2u);
+  EXPECT_EQ(kept[0].loc_names[0].name, "十一桌球");
+
+  // 換上新內容（大小不同）：重新解析採用新結果
+  put(appinfo, appinfo_v28(488310, {{"tchinese", "新名字"}}));
+  const auto updated = scan_steam_apps(root);
+  ASSERT_EQ(updated.size(), 1u);
+  ASSERT_EQ(updated[0].loc_names.size(), 1u);
+  EXPECT_EQ(updated[0].loc_names[0].name, "新名字");
+
+  // 大小相同、只改內容與 mtime：mtime 在簽名裡，要採用新內容
+  const auto mtime_before = fs::last_write_time(appinfo);
+  put(appinfo, appinfo_v28(488310, {{"tchinese", "新名稱"}}));  // 同樣 3 個中文字，檔案一樣大
+  fs::last_write_time(appinfo, mtime_before + std::chrono::seconds {10});
+  const auto mtimed = scan_steam_apps(root);
+  ASSERT_EQ(mtimed.size(), 1u);
+  ASSERT_EQ(mtimed[0].loc_names.size(), 1u);
+  EXPECT_EQ(mtimed[0].loc_names[0].name, "新名稱");
+
+  // 檔案不見了：視為沒有別名的新結果（掃描本身照常，不影響遊戲清單）
+  std::error_code ec;
+  fs::remove(appinfo, ec);
+  const auto gone = scan_steam_apps(root);
+  ASSERT_EQ(gone.size(), 1u);
+  EXPECT_TRUE(gone[0].loc_names.empty());
+  EXPECT_EQ(last_locnames_stats().games_with_names, 0u);
+}
+
+TEST(LinuxSteam, LocalizedNamesFromV30Shards) {  // §LOCNAMES：沒有單檔時讀分片目錄
+  TempDir t;
+  const fs::path root = t.root / "Steam";
+  put(root / "steamapps" / "appmanifest_488310.acf", acf("488310", "Eleven Table Tennis", "E", "4"));
+  put(root / "appcache" / "appinfo" / "appinfo_3f.vdf", appinfo_v30_one(488310, {{"tchinese", "十一桌球"}, {"english", "Eleven TT"}}));
+  const auto apps = scan_steam_apps(root);
+  ASSERT_EQ(apps.size(), 1u);
+  ASSERT_EQ(apps[0].loc_names.size(), 2u);
+  EXPECT_EQ(apps[0].loc_names[0].lang, "tchinese");
+  EXPECT_EQ(apps[0].loc_names[1].name, "Eleven TT");
+
+  // 壞掉的分片（截斷）保留上次結果
+  put(root / "appcache" / "appinfo" / "appinfo_3f.vdf", appinfo_v30_one(488310, {{"tchinese", "十一桌球"}}).substr(0, 30));
+  const auto kept = scan_steam_apps(root);
+  ASSERT_EQ(kept.size(), 1u);
+  EXPECT_EQ(kept[0].loc_names.size(), 2u);
 }

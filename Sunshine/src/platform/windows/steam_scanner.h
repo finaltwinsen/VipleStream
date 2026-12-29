@@ -20,6 +20,8 @@
   #include <string>
   #include <vector>
 
+  #include "src/locnames_policy.h"  // §LOCNAMES：loc_names 共用型別
+
 namespace viple::steam {
 
   struct Profile {
@@ -58,6 +60,10 @@ namespace viple::steam {
     // client UI exposes a profile filter.
     int64_t                  last_played      = 0;  ///< unix timestamp, 0 = never
     int64_t                  playtime_minutes = 0;  ///< all-time total across all owners
+
+    // §LOCNAMES：appinfo.vdf 的 common/name_localized 原始解析結果（照檔案順序；輸出前由 locnames_policy 整理）。
+    // 掃描時以檔案簽名快取，Steam 寫檔中途或解析失敗時保留上次結果。
+    std::vector<locnames_policy::alias_t> loc_names;
   };
 
   struct Result {

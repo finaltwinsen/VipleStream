@@ -24,6 +24,9 @@
 #include <string_view>
 #include <vector>
 
+// local includes
+#include "src/locnames_policy.h"  // §LOCNAMES：loc_names 共用型別
+
 namespace platf::linux_vr {
 
   struct steam_app_t {
@@ -33,6 +36,9 @@ namespace platf::linux_vr {
     uint32_t state_flags = 0;
     std::string buildid;  ///< §VR-COMPAT：appmanifest 的 buildid（相容性紀錄以它分 build；沒有＝空）
     std::string image;  ///< librarycache 的直式封面（沒有就橫幅），都沒有＝空
+    /// §LOCNAMES：appinfo.vdf 的 common/name_localized 原始解析結果（照檔案順序；輸出前由 locnames_policy 整理）。
+    /// 掃描時以檔案簽名快取，Steam 寫檔中途或解析失敗時保留上次結果。
+    std::vector<locnames_policy::alias_t> loc_names;
   };
 
   /// Steam 根目錄的候選（照順序、未檢查存在）。xdg_data_home 空或不是絕對路徑時跳過那一項
@@ -68,6 +74,17 @@ namespace platf::linux_vr {
 
   /// 掃整個 Steam（root 空＝回空）：只回完整安裝的，同一個 appid 只留第一個收藏庫的
   std::vector<steam_app_t> scan_steam_apps(const std::filesystem::path &steam_root);
+
+  /// §LOCNAMES：最近一次 scan_steam_apps() 附加各語言名稱的統計（給 [VIPLE-LOCNAMES] log，process.cpp 印）。
+  /// games_with_names 是整理後（locnames_policy）至少剩一個別名的遊戲數；parse_ms 是讀＋解析 appinfo 的時間（簽名快取命中時 0）。
+  /// valid 為 false 表示還沒掃過。
+  struct locnames_stats_t {
+    std::size_t games_total = 0;
+    std::size_t games_with_names = 0;
+    int64_t parse_ms = 0;
+    bool valid = false;
+  };
+  locnames_stats_t last_locnames_stats();
 
   /// §VR-LINUX-STEAM：Linux 一般 Steam 遊戲清單的挑選結果與略過數（給 log 用）
   struct flat_steam_selection_t {

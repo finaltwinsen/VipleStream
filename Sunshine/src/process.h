@@ -21,6 +21,7 @@
 
 // local includes
 #include "config.h"
+#include "locnames_policy.h"  // §LOCNAMES
 #include "platform/common.h"
 #include "rtsp.h"
 #include "utility.h"
@@ -99,6 +100,9 @@ namespace proc {
     // Client uses these to offer Recently-Played / Most-Played sort modes.
     int64_t steam_last_played      = 0;
     int64_t steam_playtime_minutes = 0;
+    // §LOCNAMES：這款的各語言名稱（原始解析結果，手動項目恆空）。只在 /applist 帶 locnames=1 時輸出，
+    // 且刻意不進清單重建的指紋（steam_list_inputs／linux_steam_signature）：別名變了不重建清單、不改 app id。
+    std::vector<locnames_policy::alias_t> loc_names;
     // VipleStream 2.0 §VR M1b V5（S1-16、§D.12）：只在 vr_pcvr=enabled 時設定
     bool vr_class = false;  ///< 「SteamVR Home」：只在 /applist?vr=1 出現，一般 /launch 回 VR_NEEDS_VR_CLIENT
     std::string vr_launch_url;  ///< steamapps.vrmanifest 裡的 VR 遊戲：`steam://launch/<id>/VR`；§VR-SHORTCUT 不在清單裡的則是 `steam://rungameid/<id>`
