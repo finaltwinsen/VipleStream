@@ -163,33 +163,6 @@ VkFrucRenderer::VkFrucRenderer(int pass, CompositeMode compositeMode, bool swUpl
     // VR 不補：每張畫面對應一個頭部姿勢（0x81）。
     m_FrucMode = (FlatMv::planned() || FlatMv::expected()) && !(LiGetVrFlags() & VIPLE_VR_SF_ENABLED);
     m_DualMode = m_FrucMode;
-    // §J.3.e.2.i.8 Phase 1.5c — when running in ONLY mode (Pacer driven by
-    // synth AVFrame from native decode, no FFmpeg avcodec_send_packet),
-    // force FRUC + dual mode OFF.  Phase 2.5's graphics-queue image→buffer
-    // copy of m_SwUploadImage races against the previous frame's fragment-
-    // shader sample on cross-cmd-buf submissions when ONLY's high
-    // submission rate (= network packet rate) is reached → DEVICE_LOST in
-    // ~3 frames on NV 596.84 (v1.3.278 testing).  Until Phase 2.5
-    // architectural fix moves the copy to the decode queue, ONLY mode is
-    // exclusive of FRUC.  User can still get FRUC via PARALLEL mode (slower
-    // FFmpeg-bound but FRUC works).  Allow override for forensics via
-    // VIPLE_VKFRUC_ONLY_FORCE_FRUC=1 (testing-only — expect crash).
-    // §J.3.e.2.i.8 Phase 1.7e — env name renamed to *_DANGEROUS so a stale
-    // `setx VIPLE_VKFRUC_NATIVE_DECODE_ONLY=1` from prior debug sessions
-    // doesn't silently flip into the known-broken NVDEC-fault path.
-    static const bool s_onlyMode =
-        qEnvironmentVariableIntValue("VIPLE_VKFRUC_NATIVE_DECODE_ONLY_DANGEROUS") != 0;
-    static const bool s_onlyForceFruc =
-        qEnvironmentVariableIntValue("VIPLE_VKFRUC_ONLY_FORCE_FRUC") != 0;
-    if (s_onlyMode && (m_FrucMode || m_DualMode) && !s_onlyForceFruc) {
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VKFRUC] §J.3.e.2.i.8 Phase 1.5c — ONLY mode active, "
-                    "auto-disabling FRUC + dual-present (Phase 2.5 image→buffer "
-                    "copy collides with high-rate submissions → DEVICE_LOST). "
-                    "Set VIPLE_VKFRUC_ONLY_FORCE_FRUC=1 to override (debug).");
-        m_FrucMode = false;
-        m_DualMode = false;
-    }
     // §J.3.e.2.i.7 HW path：§J.3.f (2026-05-04) 後 HW 是預設，m_SwMode
     // 只在 VIPLE_VKFRUC_SW=1（dev debug）或呼叫端指定時才 true。
     // §B2 2026-05-06 — TRIPLE 60→180。低於 90 fps 時 uiFps/3 < 30，退回兩倍；跟 session 向主機要的幀率同一條規則。
@@ -1125,12 +1098,6 @@ void VkFrucRenderer::teardown()
     // set layout, so they go first; sampler-conversion holds the
     // immutable sampler used in descriptor set layout, so layouts go
     // before the sampler.
-    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VKFRUC-TEARDOWN] destroyNvVideoParser (t+%lldms)", (long long)tdMs());
-    destroyNvVideoParser();         // §J.3.e.2.i.8 native VK decode parser
-    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VKFRUC-TEARDOWN] destroyDecodeCommandResources (t+%lldms)", (long long)tdMs());
-    destroyDecodeCommandResources(); // §J.3.e.2.i.8 Phase 1.3c decode cmd
-    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VKFRUC-TEARDOWN] destroyVideoSession (t+%lldms)", (long long)tdMs());
-    destroyVideoSession();          // §J.3.e.2.i.8 native VK decode
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VKFRUC-TEARDOWN] destroyOverlayResources (t+%lldms)", (long long)tdMs());
     destroyOverlayResources();      // §J.3.e.2.i overlay
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VKFRUC-TEARDOWN] destroyInterpGraphicsPipeline (t+%lldms)", (long long)tdMs());
@@ -2122,12 +2089,6 @@ bool VkFrucRenderer::createSwapchain()
     // doesn't block — we acquire 2 per frame, present 2 per frame, with FIFO
     // only ~3 in flight at a time leaves no headroom for source-rate jitter.
     //
-    // §J.3.e.2.i.8 Phase 1.5c — ONLY mode (synth-frame Pacer drive at network
-    // packet rate, ~60-90fps) needs deeper swapchain to absorb submission /
-    // present rate variance.  3 images @ IMMEDIATE present caused
-    // vkAcquireNextImageKHR to fail with NOT_READY after ~60 frames in
-    // v1.3.279 testing (no spare images while previous presents in flight).
-    // Bump to minImageCount + 4 → typically 5-6 images with maxImageCount cap.
     uint32_t imageCount = caps.minImageCount + 1;
     if (m_DualMode) {
         // (std::max) parens defeat Windows.h max() macro pollution.
@@ -2139,13 +2100,6 @@ bool VkFrucRenderer::createSwapchain()
         // need minImageCount + 3 (typically 5) to keep vkAcquireNextImageKHR
         // from blocking when previous frame's 3 presents still in flight.
         uint32_t want = caps.minImageCount + 3;  // = 5 typically
-        if (want > imageCount) imageCount = want;
-    }
-    // §J.3.e.2.i.8 Phase 1.7e — see ctor comment; env renamed to *_DANGEROUS.
-    static const bool s_onlyModeForSwapDepth =
-        qEnvironmentVariableIntValue("VIPLE_VKFRUC_NATIVE_DECODE_ONLY_DANGEROUS") != 0;
-    if (s_onlyModeForSwapDepth) {
-        uint32_t want = caps.minImageCount + 4;  // = ~6 typically
         if (want > imageCount) imageCount = want;
     }
     if (caps.maxImageCount > 0 && imageCount > caps.maxImageCount)
@@ -2196,12 +2150,6 @@ bool VkFrucRenderer::createSwapchain()
     //     second present overwrite the first almost instantly, killing
     //     the interp+real alternation.  FIFO locks 2 presents to 2
     //     consecutive vsync slots → 60 Hz panel sees true 60fps display.
-    //   • ONLY mode:                   MAILBOX → FIFO (avoid IMMEDIATE — at
-    //     synth-frame submission rate of 60-90fps, IMMEDIATE backlogs the
-    //     swapchain since each present is queued without replacing.  MAILBOX
-    //     keeps the latest frame and discards older ones, so acquire never
-    //     starves.  Falls back to FIFO if MAILBOX unsupported on this
-    //     surface — also fine, lower latency penalty than IMMEDIATE backlog.)
     //   • VIPLE_VK_FRUC_VSYNC=1 forces FIFO regardless (legacy).
     uint32_t modeCount = 0;
     pfnGetSurfModes(m_PhysicalDevice, m_Surface, &modeCount, nullptr);
@@ -2214,16 +2162,7 @@ bool VkFrucRenderer::createSwapchain()
     modes.resize(modeCount);
     VkPresentModeKHR pmode = VK_PRESENT_MODE_FIFO_KHR;  // always supported per spec
     bool wantVsync = m_DualMode || qEnvironmentVariableIntValue("VIPLE_VK_FRUC_VSYNC");
-    // §J.3.e.2.i.8 Phase 1.7e — see ctor comment; env renamed to *_DANGEROUS.
-    static const bool s_onlyModeForPresent =
-        qEnvironmentVariableIntValue("VIPLE_VKFRUC_NATIVE_DECODE_ONLY_DANGEROUS") != 0;
-    if (s_onlyModeForPresent && !wantVsync) {
-        // ONLY mode: prefer MAILBOX (no backlog) over IMMEDIATE (backlogs at
-        // high submit rate → swapchain over-acquire).  FIFO as fallback.
-        for (auto m : modes) {
-            if (m == VK_PRESENT_MODE_MAILBOX_KHR) { pmode = m; break; }
-        }
-    } else if (!wantVsync) {
+    if (!wantVsync) {
         for (auto m : modes) {
             if (m == VK_PRESENT_MODE_IMMEDIATE_KHR) { pmode = m; break; }
             if (m == VK_PRESENT_MODE_MAILBOX_KHR && pmode == VK_PRESENT_MODE_FIFO_KHR) {
@@ -2663,66 +2602,6 @@ bool VkFrucRenderer::initialize(PDECODER_PARAMETERS params)
                     "(software upload mode active)");
     }
 
-    // §J.3.e.2.i.8 — native VK_KHR_video_decode setup is INDEPENDENT of the
-    // FFmpeg-Vulkan bridge path (m_SwMode flag).  SW mode does FFmpeg→staging
-    // upload for the *display* path, while native decode replaces the *decode*
-    // step entirely (NAL bytes → vkCmdDecodeVideoKHR).  These two pipelines
-    // don't share VkImages.
-    //
-    // Until v1.3.221 this whole block lived inside `if (!m_SwMode)`.  v1.3.221
-    // lifted it out so SW display pipeline could also reach native decode.
-    //
-    // v1.4.140 §J.3.e.2.i.55b — REAL fix for AMD APU concurrent-session crash:
-    // 之前 vsci.maxCodedExtent 寫死 {4096, 4096}, AMD APU video decode HW
-    // 用 maxCodedExtent 配 internal context (VRAM / SRAM blocks). 我們 4K
-    // 加上 FFmpeg vulkan hwaccel 它自己也創一個 ≈226 MB 4K session, 加起來
-    // 超過 AMD APU video decode IP 的 context budget → vkBindVideoSessionMemoryKHR
-    // 那刻 driver crash (process abort 無 stack, kernel log: segfault at 0).
-    // 修法: 把 maxCodedExtent 收成實際 stream 尺寸 (round up 到 codec
-    // pictureGranularity, 通常 16x16 / 128x128). 1080p stream → 1920×1088,
-    // session memory ~10× 小, 跟 FFmpeg 並存能 fit AMD APU context budget.
-    //
-    // v1.4.161 §R2-ι-3: lazy createVideoSession.
-    // 預設 VIPLE_VKFRUC_NATIVE_DECODE 沒設, native decode path 不會被啟用,
-    // 但若 session 已建, 即便 dormant 仍會跟 ffmpeg's vulkan hwaccel session
-    // 在 AMD APU 上競爭 device context budget → vkBindVideoSessionMemoryKHR
-    // 在 ffmpeg 端 access violation (§J.3.e.2.i.55b 同類別 bug, 之前用
-    // maxCodedExtent fix 緩解, 但 dormant session 仍佔位).
-    // 改成只在 env=1 時建 session, 預設保持 m_VideoSession = VK_NULL_HANDLE,
-    // ffmpeg av1_vulkan / hevc_vulkan / h264_vulkan 獨佔 device, 不再 crash.
-    static const bool wantNativeSession =
-        qEnvironmentVariableIntValue("VIPLE_VKFRUC_NATIVE_DECODE") != 0;
-    if (!wantNativeSession) {
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VKFRUC] §R2-ι: native VkVideoSession skipped "
-                    "(VIPLE_VKFRUC_NATIVE_DECODE not set; ffmpeg vulkan hwaccel "
-                    "獨佔 device — avoids AMD APU concurrent-session crash).");
-        // m_VideoSession 保持 VK_NULL_HANDLE, acceptsNativeDecode() 自然回 false.
-        // parser / DPB pool / cmd buffers 也不需要建 (它們只在 native decode
-        // path active 時有用), 但為簡化 revert 範圍, 暫不動那些 — session 是
-        // 真 crash 點, session 不建就不會碰到 driver bug.
-    } else if (!createVideoSession(m_VideoFormat, params->width, params->height)) {
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VKFRUC] §J.3.e.2.i.8 createVideoSession failed — Phase 1 native decode 路徑 skip");
-        destroyVideoSession();
-    } else if (!createVideoSessionParameters(m_VideoFormat)) {
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VKFRUC] §J.3.e.2.i.8 createVideoSessionParameters failed");
-        destroyVideoSession();
-    } else if (!createDecodeCommandResources()) {
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VKFRUC] §J.3.e.2.i.8 createDecodeCommandResources failed");
-        destroyDecodeCommandResources();
-        destroyVideoSession();
-    } else if (!createNvVideoParser()) {
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VKFRUC] §J.3.e.2.i.8 createNvVideoParser failed — fallback to legacy NAL type counter");
-    } else {
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VKFRUC] §J.3.e.2.i.8 native decode chain READY "
-                    "— session+params+cmd+parser+DPB-pool. VIPLE_VKFRUC_NATIVE_DECODE=1, "
-                    "awaiting NAL packets.");
-    }
     if (!createYcbcrSamplerAndLayouts()) {
         m_InitFailureReason = InitFailureReason::NoSoftwareSupport;
         teardown();
@@ -10203,54 +10082,19 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
     const bool triplePresentThisFrame = plannedTripleThisFrame && !skipInterpThisFrame;
     const bool interpPresentThisFrame = dualPresentThisFrame &&
         (!skipInterpThisFrame || plannedTripleThisFrame);
-    // §J.3.e.2.i.8 Phase 1.5 — gate logic:
-    //   isSynthFrame   = data[0] is null (Phase 1.5 ffmpeg.cpp path)
-    //   useNativeDecode = native chain has produced a sample-able m_SwUploadImage
-    // Combinations:
-    //   synth + native ready       → render native (Phase 1.5 default)
-    //   synth + native NOT ready   → drop frame (Pacer delivers next)
-    //   real ffmpeg + native ready → render native (parallel mode — prioritize native data)
-    //   real ffmpeg + native NOT   → render via staging upload (Phase 0/1 SW path)
-    bool isSynthFrame = (frame->data[0] == nullptr);
-    bool useNativeDecodeEarly = (m_NewestDecodedSlot.load(std::memory_order_acquire) >= 0)
-                              && (m_DpbSharedImage != VK_NULL_HANDLE)
-                              && m_SwImageLayoutInited;
 
-    // §J.3.e.2.i.8 Phase 1.5 attempt — earlier we tried CPU-side WaitForFences
-    // on m_DecodeFence here, but Pacer-thread WaitForFences races
-    // submitDecodeFrame's ResetFences → VUID-vkResetFences-pFences-01123.
-    // Removed; sync to next decode is via decode submit's WaitForFences on
-    // m_LastGraphicsFence (graphics queue's own per-slot fence).
-
-    if (isSynthFrame && !useNativeDecodeEarly) {
-        // Synthetic frame but native decode chain not ready yet (slot not
-        // published / DPB not allocated / first decode not yet completed).
-        // Drop this frame quietly — Pacer will deliver the next one.
-        if (firstFrame) {
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-VKFRUC-SW] synth frame dropped — native decode not ready "
-                        "(newestSlot=%d dpbImg=%p layoutInited=%d)",
-                        m_NewestDecodedSlot.load(),
-                        (void*)m_DpbSharedImage, (int)m_SwImageLayoutInited);
-        }
+    if (frame->format != AV_PIX_FMT_YUV420P && frame->format != AV_PIX_FMT_NV12) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-VKFRUC-SW] unexpected pixfmt %d (want YUV420P=%d or NV12=%d)",
+                    frame->format, (int)AV_PIX_FMT_YUV420P, (int)AV_PIX_FMT_NV12);
         return;
     }
-    if (!isSynthFrame) {
-        if (frame->format != AV_PIX_FMT_YUV420P && frame->format != AV_PIX_FMT_NV12) {
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-VKFRUC-SW] unexpected pixfmt %d (want YUV420P=%d or NV12=%d)",
-                        frame->format, (int)AV_PIX_FMT_YUV420P, (int)AV_PIX_FMT_NV12);
-            return;
-        }
-        if (frame->width != m_SwImageWidth || frame->height != m_SwImageHeight) {
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-VKFRUC-SW] resolution mismatch %dx%d vs allocated %dx%d",
-                        frame->width, frame->height, m_SwImageWidth, m_SwImageHeight);
-            return;
-        }
+    if (frame->width != m_SwImageWidth || frame->height != m_SwImageHeight) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-VKFRUC-SW] resolution mismatch %dx%d vs allocated %dx%d",
+                    frame->width, frame->height, m_SwImageWidth, m_SwImageHeight);
+        return;
     }
-    // Synth frames: dimensions trusted from m_SwImageWidth/Height (set at
-    // createSwUploadResources time using actual stream params).
 
     // ---- 1a. Slot rotation + fence wait BEFORE memcpy ----
     // Async upload pipelining: writing the staging buffer for this slot
@@ -10260,10 +10104,7 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
     // parallel with the GPU upload of slot N±1 from the previous frame.
     uint32_t slot = m_CurrentSlot;
     m_CurrentSlot = (m_CurrentSlot + 1) % kFrucFramesInFlight;
-    // §J.3.e.2.i.8 Phase 1.5c-final — early-out if previous call detected
-    // device-lost.  ONLY mode at high submission rate triggers GPU TDR
-    // / driver hang after 24-57 sec on NV 596.84.  Without this gate we'd
-    // cascade through hundreds of VUID errors per second.
+    // 先前已偵測到 device lost 就不要再送任何 Vulkan 指令，避免錯誤一直洗版。
     if (m_DeviceLost.load(std::memory_order_acquire)) {
         return;
     }
@@ -10271,7 +10112,7 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
         VkResult wfRes = m_RtPfn.WaitForFences(m_Device, 1, &m_SlotInFlightFence[slot], VK_TRUE, UINT64_MAX);
         if (wfRes != VK_SUCCESS) {
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                         "[VIPLE-VKFRUC-SW] §J.3.e.2.i.8 1.5c — WaitForFences slot=%u rc=%d (device lost) — disabling native path",
+                         "[VIPLE-VKFRUC-SW] §J.3.e.2.i.8 1.5c — WaitForFences slot=%u rc=%d (device lost) — giving up this frame",
                          slot, (int)wfRes);
             m_DeviceLost.store(true, std::memory_order_release);
             return;
@@ -10320,76 +10161,71 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
     const VkDeviceSize stagingSlotOffset =
         m_FrucMode ? 0 : (VkDeviceSize)slot * m_SwStagingPerSlot;
     auto _profT1aY = std::chrono::steady_clock::now();
-    if (!useNativeDecodeEarly) {
-        uint8_t* dst = (uint8_t*)m_SwStagingMapped + stagingSlotOffset;
-        // Y plane: same layout for both YUV420P and NV12, just stride-fix
-        // copy.  Tested manual SSE2 non-temporal stores (Round 14) and they
-        // *regressed* — modern libc memcpy is already hand-tuned with
-        // prefetching + NT-store cadence + alignment handling that beats a
-        // naive 64-byte _mm_stream_si128 loop.  Empirical at 4K AV1: NT-store
-        // raised mem_Y mean 770→920µs and dropped AV1 throughput 76→62fps.
-        // Conclusion: trust the compiler's memcpy here; revisit only if a
-        // future profile shows libc memcpy NOT using NT-stores on this path.
-        for (int y = 0; y < H; y++) {
-            memcpy(dst + y * W, frame->data[0] + y * frame->linesize[0], W);
+    uint8_t* dst = (uint8_t*)m_SwStagingMapped + stagingSlotOffset;
+    // Y plane: same layout for both YUV420P and NV12, just stride-fix
+    // copy.  Tested manual SSE2 non-temporal stores (Round 14) and they
+    // *regressed* — modern libc memcpy is already hand-tuned with
+    // prefetching + NT-store cadence + alignment handling that beats a
+    // naive 64-byte _mm_stream_si128 loop.  Empirical at 4K AV1: NT-store
+    // raised mem_Y mean 770→920µs and dropped AV1 throughput 76→62fps.
+    // Conclusion: trust the compiler's memcpy here; revisit only if a
+    // future profile shows libc memcpy NOT using NT-stores on this path.
+    for (int y = 0; y < H; y++) {
+        memcpy(dst + y * W, frame->data[0] + y * frame->linesize[0], W);
+    }
+    _profT1aY = std::chrono::steady_clock::now();
+    // UV plane:
+    //   NV12 input → already interleaved, plain memcpy each row (W bytes, H/2 rows)
+    //   YUV420P input → 3 planes (Y, U, V); interleave U+V to get NV12 UV layout
+    uint8_t* uvDst = dst + W * H;
+    if (frame->format == AV_PIX_FMT_NV12) {
+        if (frame->data[1] == nullptr) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-VKFRUC-SW] NV12 frame missing data[1]");
+            return;
         }
-        _profT1aY = std::chrono::steady_clock::now();
-        // UV plane:
-        //   NV12 input → already interleaved, plain memcpy each row (W bytes, H/2 rows)
-        //   YUV420P input → 3 planes (Y, U, V); interleave U+V to get NV12 UV layout
-        uint8_t* uvDst = dst + W * H;
-        if (frame->format == AV_PIX_FMT_NV12) {
-            if (frame->data[1] == nullptr) {
-                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                            "[VIPLE-VKFRUC-SW] NV12 frame missing data[1]");
-                return;
-            }
-            for (int y = 0; y < H / 2; y++) {
-                memcpy(uvDst + y * W, frame->data[1] + y * frame->linesize[1], W);
-            }
-        } else {
-            // YUV420P: data[1]=U plane (W/2 × H/2), data[2]=V plane (W/2 × H/2)
-            if (frame->data[1] == nullptr || frame->data[2] == nullptr) {
-                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                            "[VIPLE-VKFRUC-SW] YUV420P frame missing U/V plane");
-                return;
-            }
-            // U+V byte-by-byte interleave is the dominant memcpy cost at 4K
-            // (~1.24ms vs Y plane ~760us, profiled with [VIPLE-VKFRUC-SW-PROF]
-            // mem_Y / mem_UV split).  SSE2 _mm_unpacklo/hi_epi8 interleaves
-            // 16 bytes of U with 16 bytes of V into 32 bytes UV in one
-            // instruction pair → ~3-5× faster on the inner loop, mostly
-            // memory-bandwidth limited at the 32-byte stores.  All x86
-            // moonlight-qt build targets carry SSE2; arm builds (none today)
-            // would need a NEON path or fall back to the scalar loop.
-            const int halfW = W / 2;
-            for (int y = 0; y < H / 2; y++) {
-                const uint8_t* uRow = frame->data[1] + y * frame->linesize[1];
-                const uint8_t* vRow = frame->data[2] + y * frame->linesize[2];
-                uint8_t* dstRow = uvDst + y * W;
-                int x = 0;
+        for (int y = 0; y < H / 2; y++) {
+            memcpy(uvDst + y * W, frame->data[1] + y * frame->linesize[1], W);
+        }
+    } else {
+        // YUV420P: data[1]=U plane (W/2 × H/2), data[2]=V plane (W/2 × H/2)
+        if (frame->data[1] == nullptr || frame->data[2] == nullptr) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-VKFRUC-SW] YUV420P frame missing U/V plane");
+            return;
+        }
+        // U+V byte-by-byte interleave is the dominant memcpy cost at 4K
+        // (~1.24ms vs Y plane ~760us, profiled with [VIPLE-VKFRUC-SW-PROF]
+        // mem_Y / mem_UV split).  SSE2 _mm_unpacklo/hi_epi8 interleaves
+        // 16 bytes of U with 16 bytes of V into 32 bytes UV in one
+        // instruction pair → ~3-5× faster on the inner loop, mostly
+        // memory-bandwidth limited at the 32-byte stores.  All x86
+        // moonlight-qt build targets carry SSE2; arm builds (none today)
+        // would need a NEON path or fall back to the scalar loop.
+        const int halfW = W / 2;
+        for (int y = 0; y < H / 2; y++) {
+            const uint8_t* uRow = frame->data[1] + y * frame->linesize[1];
+            const uint8_t* vRow = frame->data[2] + y * frame->linesize[2];
+            uint8_t* dstRow = uvDst + y * W;
+            int x = 0;
 #if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
-                for (; x + 16 <= halfW; x += 16) {
-                    __m128i u = _mm_loadu_si128(reinterpret_cast<const __m128i*>(uRow + x));
-                    __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(vRow + x));
-                    __m128i lo = _mm_unpacklo_epi8(u, v);
-                    __m128i hi = _mm_unpackhi_epi8(u, v);
-                    _mm_storeu_si128(reinterpret_cast<__m128i*>(dstRow + 2 * x),       lo);
-                    _mm_storeu_si128(reinterpret_cast<__m128i*>(dstRow + 2 * x + 16),  hi);
-                }
+            for (; x + 16 <= halfW; x += 16) {
+                __m128i u = _mm_loadu_si128(reinterpret_cast<const __m128i*>(uRow + x));
+                __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(vRow + x));
+                __m128i lo = _mm_unpacklo_epi8(u, v);
+                __m128i hi = _mm_unpackhi_epi8(u, v);
+                _mm_storeu_si128(reinterpret_cast<__m128i*>(dstRow + 2 * x),       lo);
+                _mm_storeu_si128(reinterpret_cast<__m128i*>(dstRow + 2 * x + 16),  hi);
+            }
 #endif
-                // Scalar tail (handles the final < 16 bytes per row, plus the
-                // entire row when SSE2 isn't available).
-                for (; x < halfW; x++) {
-                    dstRow[2 * x + 0] = uRow[x];  // U
-                    dstRow[2 * x + 1] = vRow[x];  // V
-                }
+            // Scalar tail (handles the final < 16 bytes per row, plus the
+            // entire row when SSE2 isn't available).
+            for (; x < halfW; x++) {
+                dstRow[2 * x + 0] = uRow[x];  // U
+                dstRow[2 * x + 1] = vRow[x];  // V
             }
         }
     }
-    // §J.3.e.2.i.8 Phase 1.5 — when useNativeDecodeEarly, the staging memcpy
-    // is skipped entirely.  Decode-queue cmd buffer in submitDecodeFrame
-    // already copied DPB layer → m_SwUploadImage in SHADER_READ_ONLY layout.
     _profT1 = std::chrono::steady_clock::now();
     // (Y vs UV memcpy split timing is captured below in the stats block.)
     double yMemUs  = std::chrono::duration_cast<std::chrono::duration<double, std::micro>>(_profT1aY - _profT2).count();
@@ -10446,192 +10282,57 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
     cbbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     m_RtPfn.BeginCommandBuffer(cmd, &cbbi);
 
-    // §J.3.e.2.i.8 Phase 1.4 — when native decode produced a fresh slot,
-    // the decode-queue cmd buffer (in submitDecodeFrame) already copied DPB→
-    // m_SwUploadImage and left it in SHADER_READ_ONLY layout.  Skip the
-    // staging upload + layout transitions entirely; just sample.
-    int nativeSlot = m_NewestDecodedSlot.load(std::memory_order_acquire);
-    // Reuse useNativeDecodeEarly's semantics — keeps the early-return path
-    // (synth frame dropped if !ready) consistent with the late barrier gating.
-    bool useNativeDecode = useNativeDecodeEarly;
-    {
-        static std::atomic<uint64_t> s_renderCount{0};
-        uint64_t r = s_renderCount.fetch_add(1) + 1;
-        if (r == 1 || (r % 120) == 0) {
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-VKFRUC-SW] §J.3.e.2.i.8 renderFrameSw#%llu — nativeSlot=%d "
-                        "useNative=%d", (unsigned long long)r, nativeSlot, (int)useNativeDecode);
-        }
-    }
+    // 4a. Barrier upload image → TRANSFER_DST_OPTIMAL (oldLayout depends
+    // on whether this is the first frame).
+    VkImageLayout oldImgLayout = m_SwImageLayoutInited
+        ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+        : VK_IMAGE_LAYOUT_UNDEFINED;
+    VkImageMemoryBarrier toDstBar = {};
+    toDstBar.sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    toDstBar.srcAccessMask       = m_SwImageLayoutInited ? VK_ACCESS_SHADER_READ_BIT : (VkAccessFlags)0;
+    toDstBar.dstAccessMask       = VK_ACCESS_TRANSFER_WRITE_BIT;
+    toDstBar.oldLayout           = oldImgLayout;
+    toDstBar.newLayout           = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    toDstBar.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toDstBar.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toDstBar.image               = m_SwUploadImage;
+    toDstBar.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    toDstBar.subresourceRange.levelCount = 1;
+    toDstBar.subresourceRange.layerCount = 1;
+    m_RtPfn.CmdPipelineBarrier(cmd,
+        m_SwImageLayoutInited ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+                              : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT,
+        0, 0, nullptr, 0, nullptr, 1, &toDstBar);
 
-    if (!useNativeDecode) {
-        // 4a. Barrier upload image → TRANSFER_DST_OPTIMAL (oldLayout depends
-        // on whether this is the first frame).
-        VkImageLayout oldImgLayout = m_SwImageLayoutInited
-            ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-            : VK_IMAGE_LAYOUT_UNDEFINED;
-        VkImageMemoryBarrier toDstBar = {};
-        toDstBar.sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-        toDstBar.srcAccessMask       = m_SwImageLayoutInited ? VK_ACCESS_SHADER_READ_BIT : (VkAccessFlags)0;
-        toDstBar.dstAccessMask       = VK_ACCESS_TRANSFER_WRITE_BIT;
-        toDstBar.oldLayout           = oldImgLayout;
-        toDstBar.newLayout           = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        toDstBar.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        toDstBar.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        toDstBar.image               = m_SwUploadImage;
-        toDstBar.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-        toDstBar.subresourceRange.levelCount = 1;
-        toDstBar.subresourceRange.layerCount = 1;
-        m_RtPfn.CmdPipelineBarrier(cmd,
-            m_SwImageLayoutInited ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
-                                  : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-            VK_PIPELINE_STAGE_TRANSFER_BIT,
-            0, 0, nullptr, 0, nullptr, 1, &toDstBar);
+    // 4b. Staging buffer → image, two regions per plane.
+    // bufferOffset starts at this slot's region within the unified staging
+    // buffer (0 when m_FrucMode is on — see memcpy comment above).
+    VkBufferImageCopy regions[2] = {};
+    regions[0].bufferOffset      = stagingSlotOffset + 0;
+    regions[0].bufferRowLength   = (uint32_t)W;
+    regions[0].imageSubresource.aspectMask = VK_IMAGE_ASPECT_PLANE_0_BIT;
+    regions[0].imageSubresource.layerCount = 1;
+    regions[0].imageExtent       = { (uint32_t)W, (uint32_t)H, 1 };
+    regions[1].bufferOffset      = stagingSlotOffset + (VkDeviceSize)W * H;
+    regions[1].bufferRowLength   = (uint32_t)W / 2;
+    regions[1].imageSubresource.aspectMask = VK_IMAGE_ASPECT_PLANE_1_BIT;
+    regions[1].imageSubresource.layerCount = 1;
+    regions[1].imageExtent       = { (uint32_t)W / 2, (uint32_t)H / 2, 1 };
+    m_RtPfn.CmdCopyBufferToImage(cmd, m_SwStagingBuffer, m_SwUploadImage,
+                                  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                  2, regions);
 
-        // 4b. Staging buffer → image, two regions per plane.
-        // bufferOffset starts at this slot's region within the unified staging
-        // buffer (0 when m_FrucMode is on — see memcpy comment above).
-        VkBufferImageCopy regions[2] = {};
-        regions[0].bufferOffset      = stagingSlotOffset + 0;
-        regions[0].bufferRowLength   = (uint32_t)W;
-        regions[0].imageSubresource.aspectMask = VK_IMAGE_ASPECT_PLANE_0_BIT;
-        regions[0].imageSubresource.layerCount = 1;
-        regions[0].imageExtent       = { (uint32_t)W, (uint32_t)H, 1 };
-        regions[1].bufferOffset      = stagingSlotOffset + (VkDeviceSize)W * H;
-        regions[1].bufferRowLength   = (uint32_t)W / 2;
-        regions[1].imageSubresource.aspectMask = VK_IMAGE_ASPECT_PLANE_1_BIT;
-        regions[1].imageSubresource.layerCount = 1;
-        regions[1].imageExtent       = { (uint32_t)W / 2, (uint32_t)H / 2, 1 };
-        m_RtPfn.CmdCopyBufferToImage(cmd, m_SwStagingBuffer, m_SwUploadImage,
-                                      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                                      2, regions);
-
-        // 4c. Barrier upload image → SHADER_READ_ONLY_OPTIMAL.
-        VkImageMemoryBarrier toShaderBar = toDstBar;
-        toShaderBar.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-        toShaderBar.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-        toShaderBar.oldLayout     = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        toShaderBar.newLayout     = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        m_RtPfn.CmdPipelineBarrier(cmd,
-            VK_PIPELINE_STAGE_TRANSFER_BIT,
-            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-            0, 0, nullptr, 0, nullptr, 1, &toShaderBar);
-    }
-    // §J.3.e.2.i.8 Phase 1.4 — when useNativeDecode, decode-queue cmd buffer
-    // already wrote into m_SwUploadImage and left it in SHADER_READ_ONLY,
-    // so this whole 4a-4c upload block is skipped.
-
-    // §J.3.e.2.i.8 Phase 2.5 — when native decode is active AND FRUC is on,
-    // mirror m_SwUploadImage → m_SwFrucNv12Buf (gpu-only) so FRUC's NV12→RGB
-    // compute reads exactly the same content the real-frame fragment shader
-    // samples.  Without this, FRUC reads m_SwStagingBuffer (FFmpeg's parallel
-    // SW decode output) and the real frame samples m_SwUploadImage (native
-    // decode output) → source asymmetry → 3-4 Hz blur/sharp flicker.
-    //
-    // Layout flow:
-    //   m_SwUploadImage: SHADER_READ_ONLY (decode QF wrote, our timeline-sem
-    //   wait at TRANSFER stage gates this transition) → TRANSFER_SRC →
-    //   copy → SHADER_READ_ONLY (so the later fragment-shader passes still
-    //   see it sampled).
-    //   m_SwFrucNv12Buf: TRANSFER_WRITE → SHADER_READ (compute), barrier
-    //   inserted before runFrucComputeChain dispatches Stage 0.
-    //
-    // Skip on the very first frame (m_SwImageLayoutInited=false) — there's
-    // nothing valid to copy from yet, FRUC just sees stale prevRGB once.
-    if (useNativeDecode && m_FrucMode && m_FrucReady && !passThrough() && m_SwImageLayoutInited) {
-        // §J.3.e.2.i.8 Phase 2.5 v2 (2026-05-05) — pre-copy barrier on
-        // m_SwFrucNv12Buf to drain prior frame's compute SHADER_READ before
-        // this frame's TRANSFER_WRITE.  Closes the residual cross-frame WAW
-        // race v1.3.275~277 acknowledged: with kFrucFramesInFlight=2 and a
-        // single shared NV12 mirror buffer, slot 0's compute may still be
-        // reading the buffer when slot 1's vkCmdCopyImageToBuffer
-        // overwrites it.  v1.3.276 measured "occasional blur" from this
-        // race over 2940+ frames; v1.3.276→277 tried per-slot buffer →
-        // reliable VK_ERROR_DEVICE_LOST after ~1380 frames on NV 596.84
-        // (driver-side descriptor set / buffer state-tracking issue).
-        // Single-buffer + barrier sidesteps the NV bug entirely while
-        // serialising the WAW at the command stream level — pipeline
-        // barriers respect submission order across cmd buffers on the
-        // same queue.  Folded into the same vkCmdPipelineBarrier call as
-        // the m_SwUploadImage SHADER_READ → TRANSFER_SRC layout transition
-        // so we don't pay an extra barrier dispatch.
-        VkImageMemoryBarrier toSrcBar = {};
-        toSrcBar.sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-        toSrcBar.srcAccessMask       = VK_ACCESS_SHADER_READ_BIT;
-        toSrcBar.dstAccessMask       = VK_ACCESS_TRANSFER_READ_BIT;
-        toSrcBar.oldLayout           = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        toSrcBar.newLayout           = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-        toSrcBar.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        toSrcBar.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        toSrcBar.image               = m_SwUploadImage;
-        toSrcBar.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-        toSrcBar.subresourceRange.levelCount = 1;
-        toSrcBar.subresourceRange.layerCount = 1;
-        VkBufferMemoryBarrier preCopyBar = {};
-        preCopyBar.sType         = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
-        preCopyBar.srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
-        preCopyBar.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-        preCopyBar.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        preCopyBar.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        preCopyBar.buffer = m_SwFrucNv12Buf;
-        preCopyBar.offset = 0;
-        preCopyBar.size   = VK_WHOLE_SIZE;
-        m_RtPfn.CmdPipelineBarrier(cmd,
-            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
-                | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-            VK_PIPELINE_STAGE_TRANSFER_BIT,
-            0, 0, nullptr, 1, &preCopyBar, 1, &toSrcBar);
-
-        // Image → buffer copy.  Two regions for NV12 multi-plane image:
-        //   region 0: PLANE_0 (Y) → buffer offset 0,        size W×H
-        //   region 1: PLANE_1 (UV) → buffer offset W×H,     size (W/2)×(H/2)×2
-        // Layout in m_SwFrucNv12Buf matches m_SwStagingBuffer (Y at 0,
-        // UV-interleaved at W×H), so the existing NV12→RGB shader reads either
-        // buffer identically.
-        VkBufferImageCopy regs[2] = {};
-        const int W = m_SwImageWidth;
-        const int H = m_SwImageHeight;
-        regs[0].bufferOffset      = 0;
-        regs[0].bufferRowLength   = (uint32_t)W;
-        regs[0].imageSubresource.aspectMask = VK_IMAGE_ASPECT_PLANE_0_BIT;
-        regs[0].imageSubresource.layerCount = 1;
-        regs[0].imageExtent       = { (uint32_t)W, (uint32_t)H, 1 };
-        regs[1].bufferOffset      = (VkDeviceSize)W * H;
-        regs[1].bufferRowLength   = (uint32_t)W / 2;
-        regs[1].imageSubresource.aspectMask = VK_IMAGE_ASPECT_PLANE_1_BIT;
-        regs[1].imageSubresource.layerCount = 1;
-        regs[1].imageExtent       = { (uint32_t)W / 2, (uint32_t)H / 2, 1 };
-        m_RtPfn.CmdCopyImageToBuffer(cmd, m_SwUploadImage,
-            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-            m_SwFrucNv12Buf, 2, regs);
-
-        // m_SwUploadImage TRANSFER_SRC → SHADER_READ_ONLY (so later fragment
-        // shader passes can sample it for the real-frame render pass).
-        VkImageMemoryBarrier toShaderBar = toSrcBar;
-        toShaderBar.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-        toShaderBar.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-        toShaderBar.oldLayout     = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-        toShaderBar.newLayout     = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        m_RtPfn.CmdPipelineBarrier(cmd,
-            VK_PIPELINE_STAGE_TRANSFER_BIT,
-            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-            0, 0, nullptr, 0, nullptr, 1, &toShaderBar);
-
-        // m_SwFrucNv12Buf TRANSFER_WRITE → COMPUTE_SHADER_READ.
-        VkBufferMemoryBarrier bufBar = {};
-        bufBar.sType         = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
-        bufBar.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-        bufBar.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-        bufBar.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        bufBar.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        bufBar.buffer = m_SwFrucNv12Buf;
-        bufBar.offset = 0;
-        bufBar.size   = VK_WHOLE_SIZE;
-        m_RtPfn.CmdPipelineBarrier(cmd,
-            VK_PIPELINE_STAGE_TRANSFER_BIT,
-            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-            0, 0, nullptr, 1, &bufBar, 0, nullptr);
-    }
+    // 4c. Barrier upload image → SHADER_READ_ONLY_OPTIMAL.
+    VkImageMemoryBarrier toShaderBar = toDstBar;
+    toShaderBar.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    toShaderBar.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    toShaderBar.oldLayout     = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    toShaderBar.newLayout     = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    m_RtPfn.CmdPipelineBarrier(cmd,
+        VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+        0, 0, nullptr, 0, nullptr, 1, &toShaderBar);
 
     // §J.3.e.2.i overlay：drain stash → memcpy 到 staging（可能 alloc 新
     // image 若尺寸變了），然後 uploadPendingOverlay 在 cmd buffer 內把
@@ -10655,10 +10356,9 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
 
     bool frucCurrRgbFresh = false;  // §VKFIX：這個 cmd 有沒有寫好 m_FrucRgbBuf[curr]
     if (m_FrucMode && m_FrucReady && !passThrough()) {
-        // §J.3.e.2.i.8 Phase 2.5 — useNativeDecode gates FRUC's NV12 source.
         m_ChainTripleHint = triplePresentThisFrame ? 1 : 0;
         frucCurrRgbFresh = runFrucComputeChain(cmd, (uint32_t)m_SwImageWidth, (uint32_t)m_SwImageHeight,
-                                               useNativeDecode, rgbRoles, slot);
+                                               false, rgbRoles, slot);
         m_ChainTripleHint = -1;
         if (firstFrame) {
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
@@ -10678,15 +10378,14 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
     // 一銳一軟交替。改成週期開頭決定一次：
     //   - compute chain 這幀寫好了 m_FrucRgbBuf[curr] → 兩張都走 compute；
     //   - 補幀暫停（chain 沒跑、單張 present）→ 自己補做 NV12→RGB（Stage 0）再走
-    //     compute，開關補幀時清晰度不變；native decode（env 才開）時沒有 NV12 鏡像，
-    //     退回 fragment；
+    //     compute，開關補幀時清晰度不變；
     //   - compute 不可用、縮放比超限、檔位 <=0 → 兩張都走 fragment。
     const int swSrcW = (int)m_SwImageWidth;
     const int swSrcH = (int)m_SwImageHeight;
     bool fastCycleSw = fastUpscaleUsable(swSrcW, swSrcH);
     bool swNeedStage0Only = false;
     if (fastCycleSw && !frucCurrRgbFresh) {
-        swNeedStage0Only = !dualPresentThisFrame && !useNativeDecode
+        swNeedStage0Only = !dualPresentThisFrame
                         && m_FrucMode && m_FrucReady
                         && m_FrucNv12RgbPipeline != VK_NULL_HANDLE
                         && m_FrucNv12RgbDescSet[0][rgbRoles.curr] != VK_NULL_HANDLE;
@@ -10869,31 +10568,10 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
     m_SwImageLayoutInited = true;  // image is now in SHADER_READ_ONLY for next frame's barrier
 
     // ---- 5. Submit + present ----
-    // §J.3.e.2.i.8 Phase 1.5b — when sampling native-decoded m_SwUploadImage,
-    // wait on decode's timeline value before fragment-shader sample.  Skip
-    // the timeline wait if no decode has signaled yet (timelineWaitValue == 0).
-    //
-    // §J.3.e.2.i.8 Phase 2.5 — wait stage moved to TRANSFER_BIT when both
-    // native decode + FRUC are active, because we now also do an image→buffer
-    // copy (m_SwUploadImage → m_SwFrucNv12Buf) at TRANSFER stage before the
-    // FRUC compute reads m_SwFrucNv12Buf.  TRANSFER fires earlier in the cmd
-    // buf than fragment-shader sampling, so a wait at TRANSFER blocks the
-    // copy until decode has finished writing the image — and the in-cmd-buf
-    // image layout barriers chain that dependency forward to the later
-    // fragment-shader sample, so the real-frame render still sees up-to-date
-    // pixels.  Without FRUC, no transfer needs to wait → keep FRAGMENT_SHADER.
-    uint64_t timelineWaitValue = useNativeDecode ? m_LastDecodeValue.load(std::memory_order_acquire) : 0;
-    const VkPipelineStageFlags timelineWaitStage =
-        (useNativeDecode && m_FrucMode && m_FrucReady && !passThrough())
-            ? VK_PIPELINE_STAGE_TRANSFER_BIT
-            : VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
     VkResult vr;
-    // §J.3.e.2.i.8 Phase 1.5c — always allocate gfx timeline signal value (so
-    // decode side can always vkWaitSemaphores on the latest published value).
-    uint64_t gfxSignalVal = m_GfxTimelineNext.fetch_add(1, std::memory_order_acq_rel);
     if (interpPresentThisFrame) {
         // Dual: wait both acquire sems (pass 0 = interp, pass 1 = real),
-        // signal both per-IMAGE renderDone sems + m_GfxTimelineSem (gfx→decode sync).
+        // signal both per-IMAGE renderDone sems.
         // §J.3.e.2.i.8 Phase 1.5c-final — renderDone sems indexed by swapchain
         // image idx (not slot), so reuse is gated by Vulkan's swapchain image
         // re-acquire rule (image idx X re-acquired only after present consumed
@@ -10913,11 +10591,6 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
             waitMasks[wIdx] = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
             waitVals[wIdx]  = 0; wIdx++;
         }
-        if (timelineWaitValue > 0) {
-            waitSems[wIdx]  = m_TimelineSem;
-            waitMasks[wIdx] = timelineWaitStage;
-            waitVals[wIdx]  = timelineWaitValue; wIdx++;
-        }
         VkSemaphore signalSems[4] = {};
         uint64_t    signalVals[4] = {};
         uint32_t sIdx = 0;
@@ -10925,10 +10598,6 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
         signalSems[sIdx] = m_SwapchainRenderDoneSem[imgIdxB]; signalVals[sIdx] = 0; sIdx++;
         if (triplePresentThisFrame) {
             signalSems[sIdx] = m_SwapchainRenderDoneSem[imgIdxC]; signalVals[sIdx] = 0; sIdx++;
-        }
-        // §FRUC-VALIDATE：SW dump 模式（無 native decode）下 m_GfxTimelineSem 為 null 時不 signal。
-        if (m_GfxTimelineSem != VK_NULL_HANDLE) {
-            signalSems[sIdx] = m_GfxTimelineSem; signalVals[sIdx] = gfxSignalVal; sIdx++;
         }
         VkTimelineSemaphoreSubmitInfo tssi = { VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO };
         tssi.waitSemaphoreValueCount   = wIdx;
@@ -10952,15 +10621,11 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
         }
         if (vr != VK_SUCCESS) {
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                         "[VIPLE-VKFRUC-SW] %s: vkQueueSubmit failed (%d) — disabling native path",
+                         "[VIPLE-VKFRUC-SW] %s: vkQueueSubmit failed (%d) — giving up this frame",
                          triplePresentThisFrame ? "triple" : "dual", (int)vr);
             if (vr == VK_ERROR_DEVICE_LOST) m_DeviceLost.store(true, std::memory_order_release);
             return;
         }
-        // §J.3.e.2.i.8 Phase 1.5c — publish gfx timeline value so decode-thread
-        // submitDecodeFrame can vkWaitSemaphores on it before recording its next
-        // m_SwUploadImage write.  Replaces racey m_LastGraphicsFence pattern.
-        m_LastGraphicsValue.store(gfxSignalVal, std::memory_order_release);
 
         // §J.3.e.2.i.8 Phase 1.5c-final — present per-image renderDone sems.
         VkPresentInfoKHR piA = {};
@@ -11015,25 +10680,22 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
     } else {
         // Single-present (legacy SW path, m_DualMode off)
         // §J.3.e.2.i.8 Phase 1.5c-final — renderDone sem per-image (imgIdx).
-        VkSemaphore singleWaitSems[2] = { m_SlotAcquireSem[slot][0], m_TimelineSem };
-        VkSemaphore singleSignalSems[2] = { m_SwapchainRenderDoneSem[imgIdx], m_GfxTimelineSem };
-        VkPipelineStageFlags singleWaitMasks[2] = {
-            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-            timelineWaitStage,  // §J.3.e.2.i.8 Phase 2.5 — see comment above.
-        };
-        uint64_t singleWaitVals[2]   = { 0, timelineWaitValue };
-        uint64_t singleSignalVals[2] = { 0, gfxSignalVal };
-        // §FRUC-VALIDATE：同 dual-present，SW dump 模式 m_GfxTimelineSem 為 null 時不 signal。
-        const uint32_t singleSigCount = (m_GfxTimelineSem != VK_NULL_HANDLE) ? 2u : 1u;
+        VkSemaphore singleWaitSems[1] = { m_SlotAcquireSem[slot][0] };
+        VkSemaphore singleSignalSems[1] = { m_SwapchainRenderDoneSem[imgIdx] };
+        VkPipelineStageFlags singleWaitMasks[1] = {
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT };
+        uint64_t singleWaitVals[1]   = { 0 };
+        uint64_t singleSignalVals[1] = { 0 };
+        const uint32_t singleSigCount = 1;
         VkTimelineSemaphoreSubmitInfo singleTssi = { VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO };
-        singleTssi.waitSemaphoreValueCount   = 2;
+        singleTssi.waitSemaphoreValueCount   = 1;
         singleTssi.pWaitSemaphoreValues      = singleWaitVals;
         singleTssi.signalSemaphoreValueCount = singleSigCount;
         singleTssi.pSignalSemaphoreValues    = singleSignalVals;
         VkSubmitInfo si = {};
         si.sType                = VK_STRUCTURE_TYPE_SUBMIT_INFO;
         si.pNext                = &singleTssi;  // always attach (gfx sem always signals)
-        si.waitSemaphoreCount   = (timelineWaitValue > 0) ? 2 : 1;
+        si.waitSemaphoreCount   = 1;
         si.pWaitSemaphores      = singleWaitSems;
         si.pWaitDstStageMask    = singleWaitMasks;
         si.commandBufferCount   = 1;
@@ -11048,12 +10710,10 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
         _profT3 = std::chrono::steady_clock::now();
         if (vr != VK_SUCCESS) {
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                         "[VIPLE-VKFRUC-SW] vkQueueSubmit failed (%d) — disabling native path", (int)vr);
+                         "[VIPLE-VKFRUC-SW] vkQueueSubmit failed (%d) — giving up this frame", (int)vr);
             if (vr == VK_ERROR_DEVICE_LOST) m_DeviceLost.store(true, std::memory_order_release);
             return;
         }
-        // §J.3.e.2.i.8 Phase 1.5c — see dual-mode comment above.
-        m_LastGraphicsValue.store(gfxSignalVal, std::memory_order_release);
 
         // §J.3.e.2.i.8 Phase 1.5c-final — present per-image renderDone sem.
         VkPresentInfoKHR pi = {};
