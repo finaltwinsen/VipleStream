@@ -349,6 +349,8 @@ typedef struct _QUIC_TRANSPORT_CTX {
         uint64_t nextTryUs;    // UINT64_MAX＝停到網卡或位址改變
     } deadIfs[QUIC_MAX_DEAD_IFS];
     int deadIfCount;
+    int peakLivePaths;      // 這一場同時能用的路最多有幾條（只有 recovery thread 用）
+    uint64_t rejectWatchSinceUs;
 
     // §Q-MP-FAILBACK: failover 時記錄被升級的 standby subflow slot index。
     // -1 = 沒有 failover 進行中。當原 primary（slot 0）恢復時，用此
@@ -1122,6 +1124,8 @@ int quicConnect(const QUIC_CONNECT_PARAMS* params) {
     g_ctx.nextPicoquicPathId = 0;
     g_ctx.pathBudgetLogged = false;
     g_ctx.deadIfCount = 0;
+    g_ctx.peakLivePaths = 0;
+    g_ctx.rejectWatchSinceUs = 0;
     memset(g_ctx.punchIfs, 0, sizeof(g_ctx.punchIfs));  // §Q-PUNCH：每條連線重新計數
     g_ctx.punchIfFingerprint = 0;
     g_ctx.punchPendingAttempt = 0;
@@ -3868,7 +3872,9 @@ static void quicCheckPathHealth(void) {
         // quicMaybeRegainStandby 的 dwell + liveness 決定。這裡同時是
         // 「inactive 但旗標為 false」漏網來源（如 IO 迴圈封包驅動復活）
         // 的防禦網。
-        if (!sf->active && sf->lastRecvTime > 0 &&
+        // 停用之後要真的又收到東西才算。§MP-FAST-STALL 約 1 秒就停用，這裡看的是 3 秒：
+        // 只看新不新的話，每一輪檢查都會停用、馬上又啟用，一直翻到滿 3 秒為止。
+        if (!sf->active && sf->lastRecvTime > sf->lastInactiveAtUs &&
             (now - sf->lastRecvTime) < stallThreshold) {
             sf->active = true;
             sf->consecutiveTimeouts = 0;
@@ -4348,10 +4354,22 @@ static void quicTryRecoverPaths(int* rejectedIfs, int* rejectedCount) {
     {
         static uint64_t lastRejectPurge = 0;
         uint64_t nowR = picoquic_current_time();
+        // §Q-DUP 的 4 秒是為了讓斷掉的路快點回來。能用的路都還在時，剩下的是本來就到不了主機的網卡
+        // （虛擬交換器、擷取用的迴路網卡），每 4 秒試一次沒有意義，還會把 log 洗掉
+        int live = 0;
+        for (int i = 0; i < g_ctx.subflowCount; i++)
+            live += g_ctx.subflows[i].active && !g_ctx.subflows[i].picoquicDeleted;
+        if (live > g_ctx.peakLivePaths)
+            g_ctx.peakLivePaths = live;
+        if (g_ctx.rejectWatchSinceUs == 0)
+            g_ctx.rejectWatchSinceUs = nowR;
+        // 剛開場的 30 秒也算：閒置的 VPN 要叫幾次才會醒
+        bool pathMissing = g_ctx.dupMode && (live < g_ctx.peakLivePaths ||
+                                             nowR - g_ctx.rejectWatchSinceUs < 30000000u);
         if (*rejectedCount == 0) {
             lastRejectPurge = nowR;  // 快取空 → 滑動基準
         } else if (lastRejectPurge != 0 &&
-                   (nowR - lastRejectPurge) > (g_ctx.dupMode ? 4000000u : 30000000u)) {
+                   (nowR - lastRejectPurge) > (pathMissing ? 4000000u : 30000000u)) {
             Limelog("[VIPLE-MPQUIC] §Q-REJECT-CACHE-TTL: purging %d rejected "
                     "interface(s) for periodic re-probe\n", *rejectedCount);
             *rejectedCount = 0;
@@ -5747,7 +5765,7 @@ static int quicJitterComputeMaxWait(QUIC_TRANSPORT_CTX* ctx) {
         QUIC_SUBFLOW* sf = &ctx->subflows[i];
         if (!sf->active || sf->picoquicDeleted || sf->rttMs <= 0.0f ||
             sf->lastRecvTime == 0 || now < sf->lastRecvTime ||
-            now - sf->lastRecvTime >= 2000000)
+            now - sf->lastRecvTime >= 1000000) // 跟 §MP-FAST-STALL 一樣：停了 1 秒的路，等它的複本只是白等
             continue;
         if (sending == 0 || sf->rttMs < minRttMs)
             minRttMs = sf->rttMs;

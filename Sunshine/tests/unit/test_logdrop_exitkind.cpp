@@ -134,6 +134,20 @@ TEST(LogdropExitKind, StartupHangStillUploaded) {
   EXPECT_EQ(run("startup", "", &killed, -1).kind, kind_e::stop_requested);
 }
 
+TEST(LogdropExitKind, SessionEndIsNotACrash) {
+  // 登出或關機時被系統直接結束：啟動中、執行中都不是當機，不上傳
+  const auto end = svc(4242, "self-exit", "", true, kSessionEndExit);
+  for (const char *phase : {"startup", "running"}) {
+    const auto v = run(phase, "", &end);
+    EXPECT_EQ(v.kind, kind_e::stop_requested) << phase;
+    EXPECT_EQ(v.cause, "session-end") << phase;
+    EXPECT_EQ(trigger_of(v.kind), "") << phase;
+  }
+  // 記錄講的是別的行程時不採用
+  const auto other = svc(99, "self-exit", "", true, kSessionEndExit);
+  EXPECT_EQ(run("running", "", &other).kind, kind_e::crash);
+}
+
 TEST(LogdropExitKind, StartupSelfExit) {
   // 沒人要它停、結束碼是存取違規：真當機，照舊
   const auto av = svc(4242, "self-exit", "", true, 0xC0000005u);

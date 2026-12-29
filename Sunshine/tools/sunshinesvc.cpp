@@ -534,6 +534,9 @@ VOID WINAPI ServiceMain(DWORD dwArgc, LPTSTR *lpszArgv) {
             if (have_exit_code && exit_code == ERROR_SHUTDOWN_IN_PROGRESS) {
               // Sunshine is asking for us to shut down, so gracefully stop ourselves.
               SetEvent(stop_event);
+            } else if (have_exit_code && exit_code == 0x40010004) {
+              // 登出或關機時被系統直接結束（DBG_TERMINATE_PROCESS）：那個工作階段正在收掉，馬上重開只會再被結束一次
+              WaitForSingleObject(stop_event, 8000);
             }
             still_running = false;
             break;

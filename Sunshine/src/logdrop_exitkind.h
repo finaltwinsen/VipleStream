@@ -37,6 +37,8 @@ namespace logdrop_exitkind {
 
   /// Windows：預設的 Ctrl-C 處理結束行程時的結束碼（STATUS_CONTROL_C_EXIT）
   inline constexpr std::uint32_t kCtrlCExit = 0xC000013Au;
+  /// DBG_TERMINATE_PROCESS：登出或關機時 Windows 結束那個工作階段的行程用的結束碼
+  inline constexpr std::uint32_t kSessionEndExit = 0x40010004u;
 
   /// 包裝程式的記錄。reason：stop（停服務）、shutdown（系統關機前）、session-change（主控台工作階段換了，重啟 server）、
   /// self-exit（子行程自己結束）。how：ctrl-c（送了 Ctrl-C，20 秒內結束）、helper-failed（Ctrl-C 送不出去，立刻強制終止）、
@@ -340,6 +342,11 @@ namespace logdrop_exitkind {
   inline verdict_t classify(const input_t &in) {
     const bool slow = in.ran_s >= kSlowStartupSec;
     const svc_record_t *svc = svc_matches(in) ? in.svc : nullptr;
+
+    // 使用者登出或關機時，Windows 會直接結束那個工作階段裡的行程，來不及收尾。不是當機，不必上傳
+    if (svc != nullptr && svc->reason == "self-exit" && svc->has_code && svc->code == kSessionEndExit) {
+      return {kind_e::stop_requested, "session-end"};
+    }
 
     if (in.phase == "stopping") {
       if (in.http_init_failed_in_log || !how_has(in.how, kHowInStartup) || how_has(in.how, "http-init-failed") || !how_requested(in.how)) {
