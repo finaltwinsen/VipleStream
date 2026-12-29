@@ -1487,7 +1487,6 @@ bool VkFrucRenderer::pickPhysicalDeviceAndQueue()
     for (uint32_t qf = 0; qf < qfCount; qf++) {
         if (qfs[qf].queueFlags & VK_QUEUE_VIDEO_DECODE_BIT_KHR) {
             m_DecodeQueueFamily = qf;
-            m_DecodeQueueCount  = qfs[qf].queueCount;
             break;
         }
     }

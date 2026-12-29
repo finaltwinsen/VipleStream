@@ -212,7 +212,6 @@ private:
     // already under frame budget).
     uint32_t m_QueueFamily       = UINT32_MAX;  // graphics + present (universal)
     uint32_t m_DecodeQueueFamily = UINT32_MAX;  // VK_QUEUE_VIDEO_DECODE_BIT_KHR (separate on NV)
-    uint32_t m_DecodeQueueCount  = 0;
     VkQueue  m_GraphicsQueue     = VK_NULL_HANDLE;
     // §K.linux K.3 build fix: hoisted kFrucFramesInFlight here so that the
     // m_VAAPISlotImport[kFrucFramesInFlight] declaration further down (gated
