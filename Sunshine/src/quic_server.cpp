@@ -4503,7 +4503,8 @@ namespace quic_server {
           if (wouldBlock) {
             // §Q-SOCK-NONBLOCK：送出緩衝滿（多半是某張網卡卡住）——丟這一包
             static uint64_t wouldBlockDrops = 0;
-            if ((++wouldBlockDrops & (wouldBlockDrops - 1)) == 0) {  // 1,2,4,8… 次才印
+            ++wouldBlockDrops;
+            if ((wouldBlockDrops & (wouldBlockDrops - 1)) == 0) {  // 1,2,4,8… 次才印
               BOOST_LOG(warning) << "[VIPLE-MPQUIC] §Q-SOCK-NONBLOCK: sendto would block — dropped "
                                  << wouldBlockDrops << " packet(s) so far (waited for the buffer " << wouldBlockRetries << " times)";
             }
