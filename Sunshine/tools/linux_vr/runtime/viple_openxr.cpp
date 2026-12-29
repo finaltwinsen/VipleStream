@@ -89,6 +89,7 @@
 #include "viple_xr_pace.h"
 #include "viple_xr_track.h"
 #include "viple_xr_head.h"
+#include "../dualgpu/viple_layer_vrs_map.h"  // §ASYM-VRS-GAZE：tan→NDC 的純函式（和 layer 共用）
 #if defined(_WIN32)
   #include "viple_xr_dxvk_interop.h"
 #endif
@@ -940,6 +941,29 @@ namespace {
     Track r = g_track_last.t;
     hands_fresh(r);
     return r;
+  }
+
+  // §ASYM-VRS-GAZE：給同一個行程的雙卡 layer 取 B 那隻眼的視線 NDC 中心（x 右正、y 下正）。
+  // 回傳 true＝有效；*arrival_ns 是主機收到的時刻（給 layer 判斷 250 ms）。對調兩眼時 B 畫的是左眼。
+  bool gaze_ndc(float *x, float *y, int64_t *arrival_ns) {
+    if (x) *x = 0.0f;
+    if (y) *y = 0.0f;
+    if (arrival_ns) *arrival_ns = 0;
+    const Track trk = read_track();
+    if (!trk.ok || !trk.cfg) return false;
+    const viple_xr::TrackGaze &g = trk.s.gaze;
+    if (g.writes != trk.s.writes || (g.flags & viple_xr::kGazeValid) == 0) return false;
+    std::atomic_thread_fence(std::memory_order_acquire);
+    const bool swap = vswap::enabled((vswap::decision_e) g_swap_eyes_state.load(std::memory_order_acquire));
+    const int eye = swap ? 0 : 1;  // 對調時 B 畫左眼（第 0 眼），否則畫右眼（第 1 眼）
+    if (!std::isfinite(g.tx[eye]) || !std::isfinite(g.ty[eye])) return false;
+    float nx = 0.0f, ny = 0.0f;
+    if (!vrsmap::tan_to_ndc(g.tx[eye], g.ty[eye], trk.s.fov_tan[eye][0], trk.s.fov_tan[eye][1], trk.s.fov_tan[eye][2], trk.s.fov_tan[eye][3], &nx, &ny))
+      return false;
+    if (x) *x = nx;
+    if (y) *y = ny;
+    if (arrival_ns) *arrival_ns = g.arrival_ns;
+    return g.arrival_ns > 0;
   }
 
   // 世界座標（STAGE）裡的一個姿態與它的速度。速度照 OpenXR 的定義：都在世界座標軸上。
@@ -3381,6 +3405,12 @@ extern "C" VIPLE_XR_EXPORT void viple_vr_layer_report(uint32_t state, const char
 // xrCreateSession 決定好才會是 on／off；還沒場次時 unknown，layer 那邊照 decide 不會對調。
 extern "C" VIPLE_XR_EXPORT uint32_t viple_vr_swap_eyes_state(void) {
   return g_swap_eyes_state.load(std::memory_order_acquire);
+}
+
+// §ASYM-VRS-GAZE：雙卡 layer 每幀來問一次 B 那隻眼的視線 NDC 中心（x 右正、y 下正）。
+// 回傳 1＝有效（*arrival_ns 是主機收到的時刻）；0＝沒有資料、旗標無效或視角不合法，layer 照失效狀態機處理。
+extern "C" VIPLE_XR_EXPORT uint32_t viple_vr_gaze_ndc(float *x, float *y, int64_t *arrival_ns) {
+  return gaze_ndc(x, y, arrival_ns) ? 1u : 0u;
 }
 
 extern "C" VIPLE_XR_EXPORT XRAPI_ATTR XrResult XRAPI_CALL xrNegotiateLoaderRuntimeInterface(const XrNegotiateLoaderInfo *li, XrNegotiateRuntimeRequest *rr) {

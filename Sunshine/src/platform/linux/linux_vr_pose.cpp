@@ -295,6 +295,37 @@ namespace platf::linux_vr {
     // §VR-RT-PACE：給 runtime 的虛擬 vsync 指令。持有 g_track_mu；每次寫追蹤都一起寫（兩份共享區才不會留著上一場的）
     viple_xr::PaceCmd g_pace {};
 
+    // §ASYM-VRS-GAZE：最新一筆視線（本機給 display 用，也寫進 TrackShm 讓 runtime 匯出給 layer）
+    std::mutex g_gaze_mu;
+    gaze_sample_t g_gaze;  // 持有 g_gaze_mu
+
+    gaze_sample_t gaze_snapshot() {
+      std::lock_guard lk(g_gaze_mu);
+      return g_gaze;
+    }
+
+    // 視線樣本能不能用：頭盔有送、信心 > 0、樣本不舊、角度有限且不超過 ±85°（tan 不會爆掉）
+    bool gaze_tan(const gaze_sample_t &g, float &tx, float &ty) {
+      if (!g.present || g.conf == 0 || g.age_ms >= 250 || g.arrival_ns <= 0) return false;
+      if (!std::isfinite(g.yaw) || !std::isfinite(g.pitch)) return false;
+      if (std::fabs(g.yaw) > 1.48f || std::fabs(g.pitch) > 1.48f) return false;
+      tx = std::tan(g.yaw);
+      ty = std::tan(g.pitch);
+      return std::isfinite(tx) && std::isfinite(ty);
+    }
+
+    // 呼叫端持有 g_track_mu；s.writes 已經更新到這一筆
+    void write_gaze_fields(viple_xr::TrackShm &s, const gaze_sample_t &g) {
+      float tx = 0.0f, ty = 0.0f;
+      const bool valid = gaze_tan(g, tx, ty);
+      s.gaze.tx[0] = s.gaze.tx[1] = valid ? tx : 0.0f;
+      s.gaze.ty[0] = s.gaze.ty[1] = valid ? ty : 0.0f;
+      s.gaze.flags = valid ? viple_xr::kGazeValid : 0u;
+      s.gaze.pad = 0;
+      s.gaze.arrival_ns = g.arrival_ns;
+      s.gaze.writes = s.writes;
+    }
+
     // 呼叫端持有 g_track_mu
     template<typename F>
     void track_write(viple_xr::TrackShm *t, F &&fill) {
@@ -539,6 +570,10 @@ namespace platf::linux_vr {
     g_open.store(open, std::memory_order_release);
     BOOST_LOG(info) << "[VIPLE-VR-LINUX] tracking " << (open ? "open" : "closed");
     {
+      std::lock_guard lk(g_gaze_mu);
+      g_gaze = gaze_sample_t {};  // 新的一場／結束：上一場的視線不沿用
+    }
+    {
       std::lock_guard lk(g_track_mu);
       if (open) {
         g_lead_pub.reset();  // 新的一場：加速度、扳機狀態不沿用
@@ -555,6 +590,7 @@ namespace platf::linux_vr {
         // §VR-HEAD-SMOOTH：關閉／換場時跟其他欄位一樣清乾淨，不把上一場的加速度留給 runtime
         s.head_acc = viple_xr::HeadAcc {};
         s.head_ang_acc = viple_xr::HeadAngAcc {};
+        s.gaze = viple_xr::TrackGaze {};
         if (open) {
           // 新的一場：上一場的姿態與按鍵不沿用（runtime 另外看 arrival_ns 是否過期）
           s.arrival_ns = 0;
@@ -588,6 +624,7 @@ namespace platf::linux_vr {
         return;  // NaN 不進 runtime
       }
     }
+    const gaze_sample_t gaze = gaze_snapshot();
     std::lock_guard lk(g_track_mu);
     static uint64_t writes = 0;  // 持有 g_track_mu
     // §DUAL-CTRL-LAG-1214：runtime 的 xrWaitFrame 只往前預測一個週期，畫面卻要約 50 ms 後才在頭盔顯示（雙卡實測手比畫面晚
@@ -634,6 +671,7 @@ namespace platf::linux_vr {
       s.flags = sample.flags;
       std::memcpy(s.pose, pose, sizeof(pose));
       std::memcpy(s.input, input, sizeof(input));
+      write_gaze_fields(s, gaze);
     });
     if (!wrote) {
       return;
@@ -649,14 +687,16 @@ namespace platf::linux_vr {
     return g_cfg_wanted.load(std::memory_order_acquire);
   }
 
-  namespace {
-    std::mutex g_gaze_mu;
-    gaze_sample_t g_gaze;  // 持有 g_gaze_mu
-  }  // namespace
-
   void publish_gaze(const gaze_sample_t &gaze) {
-    std::lock_guard lk(g_gaze_mu);
-    g_gaze = gaze;
+    {
+      std::lock_guard lk(g_gaze_mu);
+      g_gaze = gaze;
+    }
+    if (!tracking_is_open()) return;
+    std::lock_guard lk(g_track_mu);
+    track_write_all([&](viple_xr::TrackShm &s) {
+      write_gaze_fields(s, gaze);
+    });
   }
 
   bool latest_gaze(gaze_sample_t &out) {

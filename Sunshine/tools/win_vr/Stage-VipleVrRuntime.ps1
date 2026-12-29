@@ -497,7 +497,7 @@ if (Test-Path -LiteralPath $rtSrcDll) {
     $pe = Get-PeInfo $rtDstDll
     if (-not $pe.IsX64) { Fail 'viple_openxr.dll 不是 x64' }
     if ($pe.HasDebugSect) { Fail 'viple_openxr.dll 剝除後仍含 .debug_* 段' }
-    $wantRtExp = @('viple_vr_layer_info', 'viple_vr_layer_report', 'viple_vr_swap_eyes_state', 'xrNegotiateLoaderRuntimeInterface' | Sort-Object -CaseSensitive)
+    $wantRtExp = @('viple_vr_gaze_ndc', 'viple_vr_layer_info', 'viple_vr_layer_report', 'viple_vr_swap_eyes_state', 'xrNegotiateLoaderRuntimeInterface' | Sort-Object -CaseSensitive)
     $gotRtExp = @($pe.Exports | Sort-Object -CaseSensitive)
     if (($gotRtExp -join ',') -ne ($wantRtExp -join ',')) {
         Fail "viple_openxr.dll 匯出不符：預期 $($wantRtExp -join ',')，實際 $($gotRtExp -join ',')"
