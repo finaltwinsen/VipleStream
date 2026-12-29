@@ -114,6 +114,9 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
   （不開 GPL／nonfree／version3，建置腳本會檢查），獨立子行程、不連結進 server；靜態連結 SVT-AV1（BSD-3-Clause-Clear＋AOM 專利授權）、
   dav1d（BSD-2）、Windows 另有 libvpl（MIT）。安裝資料夾附 `LICENSE.txt`（LGPL 全文與各相依授權）與 `SOURCE.txt`（未修改的上游
   release 網址、SHA256、configure 參數），建置腳本 `Sunshine/tools/media_ffmpeg/` 入 git，使用者可以換成自己建的 FFmpeg。
+- **OpenCC 繁簡對照表**（`opencc-t2s-characters`，Apache-2.0）：`docs/specs/app_filter_t2s.tsv` 取自上游 OpenCC 的
+  `TSCharacters.txt`（1896 筆單字對照，上游版本未記錄，檔案 SHA256 見 inventory），由 `docs/specs/generate_app_filter_t2s.py`
+  產生三端程式裡的對照（含瀏覽器相容版 `compat.js` 裡標記之間的區塊）；散布編入三端的產生檔時保留此列名與 Apache-2.0 授權。
 - **LGPL**：Qt（LGPL-3.0，動態連結；要讓使用者能替換、附授權與原始碼取得方式）、libplacebo、FFmpeg client DLL（LGPL，configure 沒有
   `--enable-gpl`／`--enable-nonfree`）、h264bitstream（LGPL-2.1，靜態連結進 GPL 程式沒有問題）。
 - **與 GPL 程式一起散布的專有元件**：Nsight Aftermath、NvFBC／NVAPI 標頭（MIT 風格，沒問題）。
@@ -283,6 +286,7 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
 | 2 | `minhook` | system | 1.3.4 | S-W | MSYS2 套件 | 在 server 程序內掛 hook，不處理外部輸入 |
 | 2 | `ncnn-source` | fetch | 20250503 @305837f | C-L HS | release 原始碼 zip＋SHA256 | **2026-12-21 已移除**（§NO-RIFE） |
 | 2 | `nsis` | tool | 建置機 winget 安裝的版本（沒有鎖版） | build C-W S-W | winget | 安裝程式外殼（以管理員權限在使用者機器上執行，但不處理網路輸入） |
+| 2 | `opencc-t2s-characters` | vendored | TSCharacters.txt 節錄 1896 筆（上游版本未記錄） | C-W C-L And HS S-W S-L | `docs/specs/app_filter_t2s.tsv`（SHA256 `3b06517d…444`） | 純對照表資料，不解析網路輸入，編入三端後只做本機字元轉換（app 搜尋的繁簡正規化） |
 | 2 | `opencomposite` | runtime | cff07db | S-W | 本機從原始碼建置 | 載入到遊戲程序內處理本機 OpenVR 呼叫 |
 | 2 | `qt-build-exes` | tool | jom 1.1.4.0；vswhere 3.1.7 | build | blob-match 上游 moonlight-qt | Windows 建置工具 |
 | 2 | `qt-libs-vulkan-headers` | vendored | 約 v1.4.321 @4fcc684 | build | blob-match | 只是標頭（Windows client 編譯用） |

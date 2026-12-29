@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# app 選單過濾器的測試：判斷規則（app/backend/appfilter.h）讀三個平台共用的測試資料，
+# app 選單過濾器的測試：判斷規則（app/backend/appfilter.h）讀三個平台共用的測試資料，另驗 <AliasName> 解析與清單快取，
 # AppFilterBar.qml（左右移動與選取）用 qmltestrunner 驗。建置方式照 tests/host_outdated/build.sh：
 # 只要 g++ 與 Qt 6 Core；產物放 repo 的 temp（不入 git）；QML 用 offscreen 跑，不開視窗
 #   bash moonlight-qt/tests/app_filter/build.sh [輸出目錄]
@@ -38,7 +38,7 @@ else
 fi
 
 # shellcheck disable=SC2086
-g++ -std=c++17 -O1 -Wall -Wextra -I"$HERE/../../app" $FLAGS "$HERE/app_filter_test.cpp" -o "$OUT/app_filter_test" $LIBS
+g++ -std=c++17 -O1 -Wall -Wextra -I"$HERE/../../app" $FLAGS "$HERE/app_filter_test.cpp" "$HERE/../../app/backend/nvapp.cpp" -o "$OUT/app_filter_test" $LIBS
 "$OUT/app_filter_test" "$HERE/../../../docs/specs/app_filter_cases.tsv"
 
 if [ ! -x "$RUNNER" ]; then

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QSettings>
+#include <QStringList>
 
 class NvApp
 {
@@ -31,7 +32,9 @@ public:
                 playtimeMinutes == other.playtimeMinutes &&
                 isVr == other.isVr &&
                 // §VR-UNIFY：server 開始送 <VrKind> 時清單要看得出差異，否則會沿用舊的排序與標記
-                vrKind == other.vrKind;
+                vrKind == other.vrKind &&
+                // 各語言名稱變了搜尋結果會跟著變，清單更新要看得出差異才會重算
+                aliases == other.aliases;
     }
 
     bool operator!=(const NvApp& other) const
@@ -86,6 +89,10 @@ public:
         Optional,
     };
     Kind vrKind = Kind::Unset;
+
+    // 主機送的各語言名稱（<AliasName lang="…">），只供搜尋比對，顯示名仍是 name。
+    // 舊主機不送、或舊存檔沒有這個欄位時是空的，搜尋照舊只比對名稱。
+    QStringList aliases;
 
     // 給 QML 的字串：only／optional／flat。Unset 且 isVr → optional，否則 flat。
     QString effectiveVrKind() const

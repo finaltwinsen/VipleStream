@@ -1,6 +1,8 @@
 // app 清單的過濾規則：純邏輯，規則見 docs/specs/app_filter.md。
 // 相容版 compat.js 有一份 ES5 的同一套規則，改這裡就要一起改。
 
+import { convertTraditionalToSimplified } from './app-filter-t2s.js';
+
 export const RECENT_MAX_AGE = 2592000; // 30 天（秒）
 export const FILTER_MIN_APPS = 12; // 沒被隱藏的項目達這麼多才顯示過濾列
 export const FILTER_DEBOUNCE_MS = 150;
@@ -15,6 +17,7 @@ export function normalize(text) {
   s = s.replace(REMOVE_CHARS, '');
   if (typeof s.normalize === 'function') s = s.normalize('NFKD');
   s = s.replace(COMBINING, '');
+  s = convertTraditionalToSimplified(s);
   s = s.toLowerCase().replace(/\u03C2/g, '\u03C3');
   s = s.replace(PUNCT, ' ');
   return s.replace(/\s+/g, ' ').replace(/^\s+|\s+$/g, '');
@@ -102,19 +105,86 @@ export function matchesTab(app, tab, now) {
 export function matchesQuery(query, name) {
   const q = normalize(query);
   if (!q) return true;
-  const n = normalize(name);
-  const compact = n.replace(/ /g, '');
-  const terms = q.split(' ');
-  for (let i = 0; i < terms.length; i++) {
-    const term = terms[i];
-    const hay = term.length >= 4 ? compact : n;
-    if (hay.indexOf(term) === -1) return false;
+  return matchesNormalizedFields([normalize(name)], q);
+}
+
+/** 多欄位比對：查詢的每個詞要在同一個欄位全部命中；normalizedQuery 已正規化 */
+function matchesNormalizedFields(fields, normalizedQuery) {
+  if (!normalizedQuery) return true;
+  const terms = normalizedQuery.split(' ');
+  for (let f = 0; f < fields.length; f++) {
+    const fieldText = fields[f];
+    const compact = fieldText.replace(/ /g, '');
+    let all = true;
+    for (let i = 0; i < terms.length; i++) {
+      const term = terms[i];
+      const hay = term.length >= 4 ? compact : fieldText;
+      if (hay.indexOf(term) === -1) {
+        all = false;
+        break;
+      }
+    }
+    if (all) return true;
+  }
+  return false;
+}
+
+function stringAliases(aliases) {
+  const out = [];
+  if (!Array.isArray(aliases)) return out;
+  for (let i = 0; i < aliases.length; i++) {
+    if (typeof aliases[i] === 'string') out.push(aliases[i]);
+  }
+  return out;
+}
+
+/** 名稱＋別名各自正規化後比對（aliases 只有字串，沒有就照舊只比對名稱） */
+export function matchesFields(query, name, aliases) {
+  const q = normalize(query);
+  if (!q) return true;
+  const fields = [normalize(name)];
+  for (const alias of stringAliases(aliases)) fields.push(normalize(alias));
+  return matchesNormalizedFields(fields, q);
+}
+
+// 每款的正規化結果快取：清單載入時先算好（prepareApps），打字時只比對快取、不重做正規化；
+// app 物件的 title 或 aliases 變了才重算（WeakMap 沒有的舊瀏覽器退回每次現算，結果相同）
+const fieldsCache = typeof WeakMap === 'function' ? new WeakMap() : null;
+
+function sameAliases(a, b) {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
   }
   return true;
 }
 
+function fieldsOf(app) {
+  const title = app && app.title !== null && app.title !== undefined ? String(app.title) : '';
+  const aliases = stringAliases(app ? app.aliases : undefined);
+  if (fieldsCache && app && (typeof app === 'object' || typeof app === 'function')) {
+    const hit = fieldsCache.get(app);
+    if (hit && hit.title === title && sameAliases(hit.aliases, aliases)) return hit.fields;
+    const fields = [normalize(title)];
+    for (const alias of aliases) fields.push(normalize(alias));
+    fieldsCache.set(app, { title, aliases: aliases.slice(), fields });
+    return fields;
+  }
+  const fields = [normalize(title)];
+  for (const alias of aliases) fields.push(normalize(alias));
+  return fields;
+}
+
+/** 清單載入時先把每款的正規化結果快取起來（app.js 與相容版載入清單時呼叫） */
+export function prepareApps(apps) {
+  if (!apps) return;
+  for (let i = 0; i < apps.length; i++) fieldsOf(apps[i]);
+}
+
 export function matchesSearch(app, query) {
-  return matchesQuery(query, app ? app.title : '');
+  const q = normalize(query);
+  if (!q) return true;
+  return matchesNormalizedFields(fieldsOf(app || {}), q);
 }
 
 function argOpts(opts) {
@@ -182,10 +252,11 @@ export function filterApps(apps, options) {
   const query = opts.query || '';
   const now = nowOf(opts);
   const list = visibleApps(apps, opts);
+  const normalizedQuery = normalize(query);
   const out = [];
   for (let i = 0; i < list.length; i++) {
     const app = list[i];
-    if (matchesTab(app, tab, now) && matchesQuery(query, app ? app.title : '')) out.push(app);
+    if (matchesTab(app, tab, now) && matchesNormalizedFields(fieldsOf(app || {}), normalizedQuery)) out.push(app);
   }
   if (tab === 'recent') {
     out.sort((a, b) => {

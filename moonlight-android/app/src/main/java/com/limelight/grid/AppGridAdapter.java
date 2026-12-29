@@ -21,8 +21,10 @@ import com.limelight.preferences.PreferenceConfiguration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 @SuppressWarnings("unchecked")
@@ -51,6 +53,9 @@ public class AppGridAdapter extends GenericGridAdapter<AppView.AppObject> {
     // 目前的分頁與搜尋字；itemList 都是從 allApps 依這兩個條件重建出來的
     private AppListFilter.Tab filterTab = AppListFilter.Tab.ALL;
     private String filterQuery = "";
+
+    // 每款的搜尋正規化結果快取（名稱／別名變了才重算，打字時不對每款重做正規化）；只在 dataLock 內存取
+    private final Map<AppView.AppObject, AppListFilter.SearchFields> searchFieldsCache = new HashMap<>();
 
     public AppGridAdapter(Context context, PreferenceConfiguration prefs, ComputerDetails computer, String uniqueId, boolean showHiddenApps) {
         super(context, getLayoutIdForPreferences(prefs));
@@ -144,16 +149,24 @@ public class AppGridAdapter extends GenericGridAdapter<AppView.AppObject> {
         }
     }
 
-    private static AppListFilter.Item toFilterItem(AppView.AppObject app) {
+    private AppListFilter.Item toFilterItem(AppView.AppObject app) {
+        List<String> aliases = app.app.getAliases();
+        AppListFilter.SearchFields fields = searchFieldsCache.get(app);
+        if (fields == null || !fields.sameSource(app.app.getAppName(), aliases)) {
+            fields = AppListFilter.SearchFields.of(app.app.getAppName(), aliases);
+            searchFieldsCache.put(app, fields);
+        }
         return new AppListFilter.Item(
                 app.app.getAppName(),
+                aliases,
                 app.app.isVr(),
                 app.app.getVrKind(),
                 app.app.getSource(),
                 app.app.getLastPlayed(),
                 app.app.getPlaytimeMinutes(),
                 app.isRunning,
-                app.isHidden);
+                app.isHidden,
+                fields);
     }
 
     /**
@@ -166,13 +179,15 @@ public class AppGridAdapter extends GenericGridAdapter<AppView.AppObject> {
         Set<AppView.AppObject> oldVisible = new HashSet<>(itemList);
         ArrayList<AppView.AppObject> rebuilt = new ArrayList<>();
         long nowSeconds = System.currentTimeMillis() / 1000L;
+        // 搜尋字每次重建只正規化一次；每款欄位的正規化走快取（見 searchFieldsCache）
+        String normalizedFilterQuery = AppListFilter.normalize(filterQuery);
 
         for (AppView.AppObject app : allApps) {
             boolean keep = false;
             if (!fullRecompute && oldVisible.contains(app)) {
                 keep = true;
             } else if ((showHiddenApps || !app.isHidden)
-                    && AppListFilter.matches(toFilterItem(app), filterTab, filterQuery,
+                    && AppListFilter.matchesPrepared(toFilterItem(app), filterTab, normalizedFilterQuery,
                             nowSeconds, showHiddenApps)) {
                 keep = true;
             }
@@ -378,6 +393,7 @@ public class AppGridAdapter extends GenericGridAdapter<AppView.AppObject> {
     public void removeApp(AppView.AppObject app) {
         synchronized (dataLock) {
             allApps.remove(app);
+            searchFieldsCache.remove(app);
             rebuildItemListLocked(false);
         }
     }
@@ -387,6 +403,7 @@ public class AppGridAdapter extends GenericGridAdapter<AppView.AppObject> {
         synchronized (dataLock) {
             super.clear();
             allApps.clear();
+            searchFieldsCache.clear();
         }
     }
 

@@ -431,7 +431,19 @@ bool AppModel::passesFilter(const NvApp& app, int runningId, const QString& norm
     if (!tabPasses) {
         return false;
     }
-    return AppFilter::matchesNormalized(AppFilter::normalize(app.name), normalizedQuery);
+    // 名稱與每個別名各自比對（同一個欄位命中全部詞才算），正規化結果走快取
+    return AppFilter::matchesNormalizedFields(searchFieldsFor(app).normalizedFields, normalizedQuery);
+}
+
+AppFilter::CachedSearchFields AppModel::searchFieldsFor(const NvApp& app) const
+{
+    const auto it = m_SearchCache.constFind(app.id);
+    if (it != m_SearchCache.constEnd() && it.value().name == app.name && it.value().aliases == app.aliases) {
+        return it.value();
+    }
+    AppFilter::CachedSearchFields entry = AppFilter::makeCachedSearchFields(app.name, app.aliases);
+    m_SearchCache.insert(app.id, entry);
+    return entry;
 }
 
 bool AppModel::showVideoShortcut() const
@@ -695,6 +707,22 @@ void AppModel::updateAppList(QVector<NvApp> newList, int runningId)
         runningId = m_CurrentGameId;
     }
     m_AllApps = newList;
+
+    // 搜尋正規化快取只留目前清單裡的 app id（主機移除的遊戲不留殘影）
+    {
+        QSet<int> presentIds;
+        presentIds.reserve(newList.size());
+        for (const NvApp& app : newList) {
+            presentIds.insert(app.id);
+        }
+        for (auto it = m_SearchCache.begin(); it != m_SearchCache.end();) {
+            if (presentIds.contains(it.key())) {
+                ++it;
+            } else {
+                it = m_SearchCache.erase(it);
+            }
+        }
+    }
 
     // 分頁與數量先用套過隱藏的項目算（要趁 m_VisibleApps 還沒改，用它判斷「目前看得到」才準）
     refreshFilterMeta(poolApps(newList));

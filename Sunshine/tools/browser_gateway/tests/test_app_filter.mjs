@@ -1,4 +1,4 @@
-// app 清單過濾規則：docs/specs/app_filter_cases.tsv 全部 68 筆，對新版 app-filter.js 與相容版 compat.js 各跑一次。
+// app 清單過濾規則：docs/specs/app_filter_cases.tsv 全部 84 筆，對新版 app-filter.js 與相容版 compat.js 各跑一次。
 //   node test_app_filter.mjs
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -50,7 +50,7 @@ assert.ok(compat, 'vipleCompatRules 要提供純函式');
 const rows = fs.readFileSync(tsvPath, 'utf8').split(/\r?\n/)
   .filter((line) => line && !line.startsWith('#'))
   .map((line) => line.split('\t').map((cell) => (cell === '<e>' ? '' : cell)));
-assert.equal(rows.length, 68, 'TSV 要有 68 筆');
+assert.equal(rows.length, 84, 'TSV 要有 84 筆');
 
 const parseAgo = (ago) => (ago === '' || ago === '-' ? 0 : NOW - Number(ago));
 const makeItem = (fields) => ({
@@ -70,6 +70,9 @@ for (const rules of [modern, compat]) {
       assert.equal(rules.normalize(cols[1]), cols[2], `${label} norm ${JSON.stringify(cols[1])}`);
     } else if (kind === 'match') {
       assert.equal(rules.matchesQuery(cols[1], cols[2]), cols[3] === '1', `${label} match ${JSON.stringify(cols[1])} vs ${JSON.stringify(cols[2])}`);
+    } else if (kind === 'matcha') {
+      const aliases = cols[3] ? cols[3].split(';') : [];
+      assert.equal(rules.matchesFields(cols[1], cols[2], aliases), cols[4] === '1', `${label} matcha ${JSON.stringify(cols[1])} vs ${JSON.stringify(cols[2])} aliases=${JSON.stringify(aliases)}`);
     } else if (kind === 'tab') {
       const app = makeItem([cols[2], cols[3], cols[4], cols[5], cols[6]]);
       assert.equal(rules.matchesTab(app, cols[1], NOW), cols[7] === '1', `${label} tab ${cols[1]} ${cols.join('|')}`);
@@ -81,6 +84,27 @@ for (const rules of [modern, compat]) {
       throw new Error('unknown TSV kind: ' + kind);
     }
     if (rules === modern) done++;
+  }
+}
+
+// 繁簡對照同步：normalize(每個繁體字) 必須等於 docs/specs/app_filter_t2s.tsv 的簡體字（新版與相容版各驗一次）
+{
+  const t2sPath = path.join(path.dirname(tsvPath), 'app_filter_t2s.tsv');
+  const t2sRows = fs.readFileSync(t2sPath, 'utf8').split(/\r?\n/)
+    .filter((line) => line && !line.startsWith('#'))
+    .map((line) => line.split('\t'));
+  assert.equal(t2sRows.length, 1896, '對照表要有 1896 筆');
+  for (const rules of [modern, compat]) {
+    const label = rules === modern ? 'app-filter' : 'compat';
+    let mismatches = 0;
+    let first = '';
+    for (const [from, to] of t2sRows) {
+      if (rules.normalize(from) !== to) {
+        mismatches++;
+        if (!first) first = `${JSON.stringify(from)} -> ${JSON.stringify(to)} (got ${JSON.stringify(rules.normalize(from))})`;
+      }
+    }
+    assert.equal(mismatches, 0, `${label} t2s mismatches: ${first}`);
   }
 }
 
@@ -106,6 +130,22 @@ for (const rules of [modern, compat]) {
   assert.equal(rules.filterBarVisible(11, false), false);
   assert.equal(rules.filterBarVisible(12, false), true);
   assert.equal(rules.filterBarVisible(3, true), true, '出現過就不收');
+
+  // 別名來自 /api/apps 的 aliases：只比對、不改顯示名與排序；快取會驗證 title/aliases 變了才重算
+  assert.equal(typeof rules.matchesFields, 'function', '要有 matchesFields');
+  assert.equal(typeof rules.prepareApps, 'function', '要有 prepareApps');
+  const aliasApp = { id: 9, title: 'Portal 2', aliases: ['傳送門'] };
+  rules.prepareApps([aliasApp]);
+  assert.deepEqual(plain(rules.filterApps([aliasApp], { tab: 'all', query: '傳送', now: NOW }).map((a) => a.id)), [9], '簡體查詢命中繁體別名');
+  assert.equal(rules.matchesSearch(aliasApp, 'portal'), true, '主名稱照舊命中');
+  assert.equal(rules.matchesSearch(aliasApp, 'portal 傳送'), false, '跨欄位不湊');
+  aliasApp.aliases = ['其他遊戲'];
+  assert.deepEqual(plain(rules.filterApps([aliasApp], { tab: 'all', query: '傳送', now: NOW }).map((a) => a.id)), [], '別名變了快取要重算');
+  aliasApp.aliases = ['傳送門'];
+  rules.prepareApps([aliasApp]);
+  assert.deepEqual(plain(rules.filterApps([aliasApp], { tab: 'all', query: '傳送', now: NOW }).map((a) => a.id)), [9], 'prepareApps 後重新快取');
+  const noAliasApp = { id: 10, title: 'Portal 2' };
+  assert.deepEqual(plain(rules.filterApps([noAliasApp], { tab: 'all', query: '傳送', now: NOW }).map((a) => a.id)), [], '沒有 aliases 的 app 照舊只比對名稱');
 }
 
-console.log(`ok   app-filter 與 compat 各跑完 68 筆（app-filter 共 ${done} 筆）`);
+console.log(`ok   app-filter 與 compat 各跑完 ${done} 筆 TSV 案例（含 matcha 與 t2s 同步核對）`);

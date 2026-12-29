@@ -6,7 +6,7 @@ norm	ＤＯＯＭ　Eternal	doom eternal
 norm	Half-Life: Alyx	half life alyx
 norm	  A   B 	a b
 norm	…!?·	<e>
-norm	《法師之塔》	法師之塔
+norm	《法師之塔》	法师之塔
 norm	ΟΔΥΣΣΕΥΣ	οδυσσευσ
 norm	İstanbul	istanbul
 norm	NieR:Automata™	nier automata
@@ -14,6 +14,10 @@ norm	Tom Clancy’s Rainbow Six® Siege	tom clancys rainbow six siege
 norm	Ⅱ	ii
 norm	A​B	ab
 norm	Ōkami – HD	okami hd
+norm	龍	龙
+norm	發髮	发发
+norm	巫師狂獵	巫师狂猎
+norm	サクラ	サクラ
 # match	搜尋字	名稱	要不要出現
 match	pokemon	Pokémon™	1
 match	POKÉMON	pokemon	1
@@ -32,6 +36,19 @@ match	<e>	Portal 2	1
 match	remnant	Portal 2	0
 match	ii	Remnant Ⅱ	1
 match	lyx	Half-Life: Alyx	1
+# matcha	搜尋字	名稱	別名（; 分隔，<e>＝沒有別名）	要不要出現
+matcha	狂獵	The Witcher 3: Wild Hunt	巫師3：狂獵 — 重製版	1
+matcha	巫师	The Witcher 3: Wild Hunt	巫師3：狂獵 — 重製版	1
+matcha	巫師	The Witcher 3	巫师3：狂猎 — 重制版	1
+matcha	龍	Dragon Quest	勇者鬥惡龍	1
+matcha	portal 傳送	Portal 2	傳送門	0
+matcha	狂獵 巫師	The Witcher 3	巫師3：狂獵 — 重製版	1
+matcha	巫師狂獵	The Witcher 3	巫師3：狂獵 — 重製版	0
+matcha	wild hunt	巫師3	The Witcher 3: Wild Hunt	1
+matcha	ドラゴンクエスト	Dragon Quest III	ドラゴンクエストIII	1
+matcha	龍が如く	Like a Dragon	龍が如く	1
+matcha	doom	ＤＯＯＭ	<e>	1
+matcha	half life	Half-Life: Alyx	半衰期	1
 # tab	分頁	IsVr	VrKind	Source	幾秒前玩過（-＝沒有）	Playtime	要不要出現
 tab	all	0	<e>	steam-auto	-	0	1
 tab	all	1	only	steam-auto	-	0	1

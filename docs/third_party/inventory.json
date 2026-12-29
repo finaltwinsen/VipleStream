@@ -2474,6 +2474,36 @@
       }
     },
     {
+      "id": "opencc-t2s-characters",
+      "name": "OpenCC 繁簡對照表（TSCharacters.txt 節錄）",
+      "kind": "vendored-source",
+      "paths": [
+        "docs/specs/app_filter_t2s.tsv"
+      ],
+      "upstream": {
+        "url": "https://github.com/BYVoid/OpenCC"
+      },
+      "version": "TSCharacters.txt 節錄 1896 筆（上游版本未記錄）",
+      "match": {
+        "status": "data table excerpt, generated into client code by docs/specs/generate_app_filter_t2s.py"
+      },
+      "provenance": "docs/specs/app_filter_t2s.tsv（SHA256 3b06517d9cf95af5e714e15add5e1491bec3cb55356c793ff01d1ac98d483444，1896 筆繁體到簡體單字對照；產生的程式檔見 generate_app_filter_t2s.py，上游 release／commit 未記錄）",
+      "license": "Apache-2.0",
+      "runs_on": [
+        "client-win",
+        "client-linux",
+        "android",
+        "headset",
+        "server-win",
+        "server-linux"
+      ],
+      "tier": 2,
+      "tier_reason": "純對照表資料，不解析網路輸入，編入三端後只做本機字元轉換",
+      "osv": {
+        "queries": []
+      }
+    },
+    {
       "id": "opencomposite",
       "name": "OpenComposite（OpenOVR，Windows VR 隨附檔）",
       "kind": "shipped-runtime-binary",

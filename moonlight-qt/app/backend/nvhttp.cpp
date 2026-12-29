@@ -1,4 +1,5 @@
 #include "nvcomputer.h"
+#include "applistparse.h"
 #include "launchconnectretry.h"
 #include "hosthttprules.h"
 #include "pinnedcert.h"
@@ -410,86 +411,15 @@ NvHTTP::getNetworkInterfaceList(QString serverInfo)
 QVector<NvApp>
 NvHTTP::getAppList(bool vr)
 {
-    // VipleStream 2.0 §VR M1b V5（§D.12）：vr=1 時 host 在標準清單之外加上 VR 專用 app（例：SteamVR Home）
+    // locnames=1：請主機在 <App> 裡多送各語言名稱（<AliasName>，只供搜尋）；與 vr=1 可併存，
+    // 舊主機不認得這個參數時照舊回應。解析（含 <AliasName>）在 applistparse.h，行為與原本相同。
     QString appxml = openConnectionToString(m_BaseUrlHttps,
                                             "applist",
-                                            vr ? "vr=1" : nullptr,
+                                            AppListParse::appListQuery(vr),
                                             REQUEST_TIMEOUT_MS,
                                             NvLogLevel::NVLL_ERROR);
     verifyResponseStatus(appxml);
-
-    QXmlStreamReader xmlReader(appxml);
-    QVector<NvApp> apps;
-    while (!xmlReader.atEnd()) {
-        while (xmlReader.readNextStartElement()) {
-            auto name = xmlReader.name();
-            if (name == QString("App")) {
-                // We must have a valid app before advancing to the next one
-                if (!apps.isEmpty() && !apps.last().isInitialized()) {
-                    qWarning() << "Invalid applist XML";
-                    throw std::runtime_error("Invalid applist XML");
-                }
-                apps.append(NvApp());
-            }
-            else if (name == QString("AppTitle") && !apps.isEmpty()) {
-                apps.last().name = xmlReader.readElementText();
-            }
-            else if (name == QString("ID") && !apps.isEmpty()) {
-                apps.last().id = xmlReader.readElementText().toInt();
-            }
-            else if (name == QString("IsHdrSupported") && !apps.isEmpty()) {
-                apps.last().hdrSupported = xmlReader.readElementText() == "1";
-            }
-            else if (name == QString("IsAppCollectorGame") && !apps.isEmpty()) {
-                apps.last().isAppCollectorGame = xmlReader.readElementText() == "1";
-            }
-            // VipleStream H Phase 2: provenance + Steam metadata tags
-            // emitted by our Sunshine fork. Upstream GFE never sends
-            // these so the else-if chain naturally ignores them on
-            // non-VipleStream hosts; older Moonlight builds will also
-            // ignore these tags silently (unknown XML elements fall
-            // through the while loop).
-            else if (name == QString("Source") && !apps.isEmpty()) {
-                apps.last().source = xmlReader.readElementText();
-            }
-            else if (name == QString("SteamAppId") && !apps.isEmpty()) {
-                apps.last().steamAppId = xmlReader.readElementText();
-            }
-            else if (name == QString("SteamOwners") && !apps.isEmpty()) {
-                apps.last().steamOwners = xmlReader.readElementText();
-            }
-            else if (name == QString("LastPlayed") && !apps.isEmpty()) {
-                apps.last().lastPlayed = xmlReader.readElementText().toLongLong();
-            }
-            else if (name == QString("Playtime") && !apps.isEmpty()) {
-                apps.last().playtimeMinutes = xmlReader.readElementText().toLongLong();
-            }
-            // VipleStream 2.0 §VR-LAUNCHER：VR app 標記（vr 類 app 與 Steam VR 遊戲）
-            else if (name == QString("IsVr") && !apps.isEmpty()) {
-                apps.last().isVr = xmlReader.readElementText() == "1";
-            }
-            // §VR-UNIFY：<VrKind>only|optional。沒有這個元素就留 Unset（舊 server：IsVr 在使用端當成 optional）。
-            // 認不得的值也留 Unset，並把文字讀掉，避免後面的標籤被這個元素吃掉。
-            else if (name == QString("VrKind") && !apps.isEmpty()) {
-                const QString kind = xmlReader.readElementText();
-                if (kind == QLatin1String("only")) {
-                    apps.last().vrKind = NvApp::Kind::Only;
-                } else if (kind == QLatin1String("optional")) {
-                    apps.last().vrKind = NvApp::Kind::Optional;
-                }
-            }
-        }
-    }
-
-    // §REVIEW-1223 U1（上游 06b52b96）：最後一個 app 不完整、或格式中途就壞掉時整份不採用，留著原本的清單。
-    // 只看 NotWellFormedError：Qt 6.4 讀到正常文件的結尾也會回 PrematureEndOfDocumentError（上游 14fddddf）
-    if (xmlReader.error() == QXmlStreamReader::NotWellFormedError ||
-            (!apps.isEmpty() && !apps.last().isInitialized())) {
-        qWarning() << "Invalid applist XML";
-        throw std::runtime_error("Invalid applist XML");
-    }
-
-    return apps;
+    return AppListParse::parse(appxml);
 }
 
 void
