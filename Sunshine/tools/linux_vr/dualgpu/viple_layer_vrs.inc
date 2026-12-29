@@ -67,7 +67,7 @@ const char *vrs_name(int m) { return m == 1 ? "2x1" : m == 2 ? "2x2" : m == 3 ? 
 // 弱卡的多重取樣上限（開發用，預設關）：VIPLE_MIRROR_ASYM_MSAA = off｜4｜2
 //   - GTX 1660 Ti 在 8 倍時貴得不成比例（2026-12-30 逐層計時：Arizona 兩個 8 倍的場景層占一張的 75%，是強卡的 6 倍）。
 //   - 只改第二張卡：超過上限的影像、pipeline 與動態倍數全部壓到上限，彼此一致；resolve 與後面的繪圖不用改。
-//   - 著色器自己讀第 N 個取樣點、而 N 超過上限時結果沒有定義：用之前要看過畫面。
+//   - 著色器自己讀第 N 個取樣點、而 N 超過上限時會讀到 0：第二張卡的著色器改成編號繞回有效範圍（viple_layer_spirv_ms.h）。
 //   - 原生 Vulkan（傳統 render pass 另外宣告倍數）不支援，維持原倍數。
 std::atomic<uint32_t> g_asym_ms {0};
 uint32_t asym_ms_cap() { return g_asym_ms.load(std::memory_order_relaxed); }
@@ -79,6 +79,69 @@ void asym_ms_init() {
   g_asym_ms.store(on ? cap : 0, std::memory_order_relaxed);
   if (cap) logfmt("[VIPLE-VR-DUAL] asym-msaa: second GPU %s (at most %u samples)", on ? "limited" : "not limited, native Vulkan engine", cap);
   else if (e && e[0] && std::strcmp(e, "off") != 0 && std::strcmp(e, "0") != 0) logfmt("[VIPLE-VR-DUAL] asym-msaa: unknown VIPLE_MIRROR_ASYM_MSAA=%s (off|4|2), staying off", e);
+}
+
+// 會丟棄像素的 fragment shader module（第二張卡的 handle）。鎖在 g.mu 之內
+std::unordered_set<uint64_t> g_asym_disc;
+std::mutex g_asym_disc_mu;
+
+VkResult asym_module(const VkShaderModuleCreateInfo *ci, VkShaderModule *out) {
+  std::vector<uint32_t> fixed;
+  VkShaderModuleCreateInfo c2 = *ci;
+  if (asym_ms_cap() && vrsspv::ms_wrap(ci->pCode, ci->codeSize / 4, asym_ms_cap(), fixed)) c2.pCode = fixed.data(), c2.codeSize = fixed.size() * 4;
+  const VkResult r = g.B.create_shader(g.dev_b, &c2, nullptr, out);
+  if (r == VK_SUCCESS && vrs_ok()) {
+    const bool disc = vrsspv::discards(ci->pCode, ci->codeSize / 4);
+    std::lock_guard lk(g_asym_disc_mu);
+    if (disc) g_asym_disc.insert(K(*out));
+    else g_asym_disc.erase(K(*out));
+  }
+  return r;
+}
+void asym_module_gone(uint64_t b) {
+  if (!vrs_ok()) return;
+  std::lock_guard lk(g_asym_disc_mu);
+  g_asym_disc.erase(b);
+}
+
+// 階段直接帶 SPIR-V（DXVK 的 pipeline library 都這樣）：要改寫就換成自己的一份。module 的那種在 asym_module 處理過了
+void asym_stage(VkPipelineShaderStageCreateInfo &s, std::vector<std::unique_ptr<AsymStage>> &store) {
+  if (!asym_ms_cap() || s.module || !s.pNext) return;
+  auto *head = (const VkBaseInStructure *) s.pNext;
+  for (auto *n = head; n; n = n->pNext) {
+    if (n->sType != VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO) continue;
+    auto *m = (const VkShaderModuleCreateInfo *) n;
+    auto a = std::make_unique<AsymStage>();
+    if (!vrsspv::ms_wrap(m->pCode, m->codeSize / 4, asym_ms_cap(), a->code)) return;
+    if (n != head) {  // 前面還有別的節點：不重接，照原樣（會讀到超出的取樣點）
+      static std::atomic<int> logs {0};
+      if (logs++ < 4) logfmt("[VIPLE-VR-DUAL] asym-msaa: a shader that reads samples by number was not adjusted (extension chain starts with %d)", (int) head->sType);
+      return;
+    }
+    a->ci = *m;
+    a->ci.pCode = a->code.data();
+    a->ci.codeSize = a->code.size() * 4;
+    s.pNext = &a->ci;
+    store.push_back(std::move(a));
+    static std::atomic<int> fixed {0};
+    if (const int k = ++fixed; k == 1 || k == 10 || k == 100) logfmt("[VIPLE-VR-DUAL] asym-msaa: %d shaders that read samples by number adjusted for the second GPU", k);
+    return;
+  }
+}
+
+// 這條 pipeline 的 fragment shader 會不會丟棄像素
+bool asym_discards(const VkGraphicsPipelineCreateInfo &bi) {
+  for (uint32_t i = 0; bi.pStages && i < bi.stageCount; i++) {
+    const auto &s = bi.pStages[i];
+    if (s.stage != VK_SHADER_STAGE_FRAGMENT_BIT) continue;
+    if (s.module) {
+      std::lock_guard lk(g_asym_disc_mu);
+      return g_asym_disc.count(K(s.module)) != 0;
+    }
+    for (auto *n = (const VkBaseInStructure *) s.pNext; n; n = n->pNext)
+      if (n->sType == VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO) return vrsspv::discards(((const VkShaderModuleCreateInfo *) n)->pCode, ((const VkShaderModuleCreateInfo *) n)->codeSize / 4);
+  }
+  return false;
 }
 
 int vrs_mode() {
@@ -212,7 +275,8 @@ void vrs_pipe(VkGraphicsPipelineCreateInfo &bi, std::vector<std::vector<uint8_t>
   *s = {VK_STRUCTURE_TYPE_PIPELINE_FRAGMENT_SHADING_RATE_STATE_CREATE_INFO_KHR};
   s->fragmentSize = {1, 1};
   s->combinerOps[0] = VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR;
-  s->combinerOps[1] = VK_FRAGMENT_SHADING_RATE_COMBINER_OP_REPLACE_KHR;
+  // 會丟棄像素的不理會附件、維持 1x1：粗著色時一次丟一整塊，Moss II 的葉子與角色會變半透明
+  s->combinerOps[1] = asym_discards(bi) ? VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR : VK_FRAGMENT_SHADING_RATE_COMBINER_OP_REPLACE_KHR;
   if (store.size() >= 2) ((VkBaseOutStructure *) store[store.size() - 2].data())->pNext = (VkBaseOutStructure *) s;
   bi.pNext = store[0].data();
 }

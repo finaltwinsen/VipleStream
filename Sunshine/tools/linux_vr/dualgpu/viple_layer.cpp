@@ -69,6 +69,7 @@
 #include "viple_layer_timing.h"  // §VR-ARRIVAL-JITTER：分段計時累積器與相位集中度
 #include "viple_layer_wait_stats.h"  // 每一幀第二張卡錄製佇列的等待統計
 #include "viple_layer_thread_wait.h"  // §THREAD-WAIT：每條執行緒各在等什麼（純邏輯）
+#include "viple_layer_spirv_ms.h"  // 弱卡降取樣數／密度時要看或改的 SPIR-V
 #include "viple_layer_vrs_map.h"  // 異色瞳不對稱：密度附件的格子離眼睛中心多遠
 #include "viple_layer_wcread.h"  // §WC-READ：讀顯示卡記憶體的映射
 #include "viple_layer_upload_par.h"  // §UPLOAD-PAR：第二張卡 CPU 上傳的輔助執行緒與範圍切割
@@ -1589,6 +1590,13 @@ namespace {
   void asym_ms_init();
   uint32_t asym_ms_cap();
   VkSampleCountFlagBits asym_ms(VkSampleCountFlagBits n);
+  struct AsymStage {  // pipeline 的階段直接帶著 SPIR-V 時，改寫後的那一份（活到建完 pipeline）
+    std::vector<uint32_t> code;
+    VkShaderModuleCreateInfo ci {};
+  };
+  void asym_stage(VkPipelineShaderStageCreateInfo &s, std::vector<std::unique_ptr<AsymStage>> &store);
+  VkResult asym_module(const VkShaderModuleCreateInfo *ci, VkShaderModule *out);
+  void asym_module_gone(uint64_t b);
   void vrs_enable_b(VkDeviceCreateInfo &ci, VkPhysicalDeviceFragmentShadingRateFeaturesKHR &f);
   void vrs_pipe(VkGraphicsPipelineCreateInfo &bi, std::vector<std::vector<uint8_t>> &store);
   void vrs_attach(Cb *c, const VkRenderingInfo *info, VkRenderingInfo &bi, VkRenderingFragmentShadingRateAttachmentInfoKHR &fsr);
@@ -4456,7 +4464,7 @@ namespace {
     }
     if (r == VK_SUCCESS && g.B.create_shader) {
       VkShaderModule bh = VK_NULL_HANDLE;
-      if (g.B.create_shader(g.dev_b, ci, nullptr, &bh) == VK_SUCCESS) g.shaders[K(*out)] = K(bh);
+      if (asym_module(ci, &bh) == VK_SUCCESS) g.shaders[K(*out)] = K(bh);
       else miss("vkCreateShaderModule");
     }
     return r;
@@ -4466,6 +4474,7 @@ namespace {
     std::lock_guard lk(g.mu);
     hit("vkDestroyShaderModule");
     auto it = g.shaders.find(K(h));
+    if (it != g.shaders.end()) asym_module_gone(it->second);
     if (it != g.shaders.end() && g.B.destroy_shader) g.B.destroy_shader(g.dev_b, as_h<VkShaderModule>(it->second), nullptr);
     g.shaders.erase(K(h));
     g.cs_mod.erase(K(h));
@@ -4603,6 +4612,7 @@ namespace {
       bool ok = false;
       VkGraphicsPipelineCreateInfo bi {};
       VkPipelineMultisampleStateCreateInfo ms {};
+      std::vector<std::unique_ptr<AsymStage>> stages;
       std::vector<VkPipelineShaderStageCreateInfo> st;
       std::vector<std::vector<uint8_t>> pstore;
       VkPipeline bp = VK_NULL_HANDLE;
@@ -4624,6 +4634,7 @@ namespace {
         o.st.assign(ci[i].pStages, ci[i].pStages + ci[i].stageCount);
         for (auto &s : o.st)
           if (s.module && !(s.module = tr_u(g.shaders, s.module, "vkCreateGraphicsPipelines.shader"))) o.ok = false;
+        for (auto &s : o.st) asym_stage(s, o.stages);
         o.bi = ci[i];
         o.bi.pStages = o.st.data();
         o.bi.layout = tr_u(g.playouts, ci[i].layout, "vkCreateGraphicsPipelines.layout");
@@ -4670,6 +4681,7 @@ namespace {
     struct One {
       bool ok = false;
       VkComputePipelineCreateInfo bi {};
+      std::vector<std::unique_ptr<AsymStage>> stages;
       std::vector<std::vector<uint8_t>> pstore;
       VkPipeline bp = VK_NULL_HANDLE;
       VkResult r = VK_SUCCESS;
@@ -4682,6 +4694,7 @@ namespace {
         One &o = v[i];
         o.bi = ci[i];
         o.bi.stage.module = ci[i].stage.module ? tr_u(g.shaders, ci[i].stage.module, "vkCreateComputePipelines.shader") : VK_NULL_HANDLE;
+        asym_stage(o.bi.stage, o.stages);
         o.bi.layout = tr_u(g.playouts, ci[i].layout, "vkCreateComputePipelines.layout");
         o.bi.basePipelineHandle = VK_NULL_HANDLE;
         o.bi.basePipelineIndex = -1;
