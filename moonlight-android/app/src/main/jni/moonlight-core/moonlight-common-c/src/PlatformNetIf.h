@@ -33,7 +33,7 @@ typedef struct _LC_NET_INTERFACE {
     // §MP-ONLINK：本機位址的子網路前綴長度（0 = 未知，例如 Android JNI 未填）
     int prefixLen;
     // §CELL-BIND：Android 的 Network handle（Java 端 Network.getNetworkHandle()）。0 = 沒有
-    //（桌面端恆 0；Android API < 31 也給 0，socket 走系統預設網路，行為跟綁定前相同）。
+    //（桌面端與 VPN 恆 0：socket 走系統預設的路由）。
     uint64_t netHandle;
     // §CELL-BIND：這條網路計量（沒有 NET_CAPABILITY_NOT_METERED）。桌面端恆 false。
     bool metered;
@@ -47,6 +47,12 @@ int lcEnumNetInterfaces(PLC_NET_INTERFACE out, int maxCount);
 
 // Get a human-readable description for a network interface type.
 const char* lcNetIfTypeName(int type);
+
+#ifdef __ANDROID__
+// Android-only: inject network interface list from Java JNI layer.
+// Must be called before lcEnumNetInterfaces() to populate the list.
+void lcSetNetInterfacesFromJni(PLC_NET_INTERFACE interfaces, int count);
+#endif
 
 #ifdef __cplusplus
 }
