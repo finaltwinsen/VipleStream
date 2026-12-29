@@ -794,13 +794,18 @@ namespace quic_server {
     bool dupLightNow = false;       // §Q-DUP LIGHT：這一輪的狀態（狀態機在下面 dup 區塊裡更新）
     uint64_t dupPrimaryId = 0;      // §Q-DUP LIGHT：主載路徑 id（dupHasPrimary 為假時無意義）
     bool dupHasPrimary = false;
+    std::vector<char> dupStandbyByIdx;  // §CELL-BIND：path 陣列 index → 這條是不是 standby（latch 後）
+    bool dupOnlyStandby = false;        // §CELL-BIND：合格路徑只剩 standby（接手全部影像）
     if (!dupMode) {
       _dupLight.reset();       // §Q-DUP LIGHT：dup 關掉就回 FULL，下次協商不帶舊狀態
       _dupGroupSnap = {};
     }
-    if (!dupMode && !_dupPrevEligibleIds.empty()) {
+    if (!dupMode) {
       _dupPrevEligibleIds.clear();
       _dupPromotedIds.clear();
+      _dupSeenAvailIds.clear();   // §CELL-BIND：latch 狀態不跨場次
+      _dupStandbyIds.clear();
+      _dupStatusSeq.clear();
     }
     if (dupMode) {
       std::vector<quic_dup_policy::path_t> pinfos;
@@ -814,17 +819,74 @@ namespace quic_server {
         candidate.verified = p->first_tuple != nullptr && p->first_tuple->challenge_verified;
         candidate.demoted = p->path_is_demoted;
         // 新路徑一加入就會被設成備援（§MP-PRIMARY），而複製模式可能在那之後才開：第一次看到時改成可用，
-        // 不然第二條永遠進不了複製集。只改一次，之後對方自己標備援就照對方的
-        if (p->path_is_backup && (i == 0 || candidate.verified) && !p->path_is_demoted &&
-            std::find(_dupPromotedIds.begin(), _dupPromotedIds.end(), p->unique_path_id) == _dupPromotedIds.end()) {
-          _dupPromotedIds.push_back(p->unique_path_id);
-          picoquic_set_path_status(_cnx, p->unique_path_id, picoquic_path_status_available);
-          BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-DUP: path id=" << p->unique_path_id << " made available";
+        // 不然第二條永遠進不了複製集。只改一次，之後對方自己標備援就照對方的。
+        // §CELL-BIND 例外：dup 場次裡對方把計量路徑標 backup 是有意的（只收關鍵幀與聲音，規則在
+        // quic_dup_policy）。判別法：host 升回過 available 的路徑（_dupPromotedIds）或 drain 看過它
+        // available（_dupSeenAvailIds）之後又被標 backup，只可能來自對方事後送的 PATH_BACKUP 訊框
+        //（picoquic frames.c 解碼時直接翻 path_is_backup），latch 成 standby。latch 後 picoquic 端保持
+        // available：backup 路徑不在 picoquic 排程器的 candidate 裡（paths.c picoquic_is_path_candidate），
+        // 排進它佇列的關鍵幀／聲音送不出去；內容多寡改由下方 dup 路由控制。對方升回 available 時靠
+        // status_sequence_to_receive_next 辨認（host 自己升回 available 不動這個序號），解 latch。
+        {
+          const uint64_t pid = p->unique_path_id;
+          bool peerFrame = false;
+          auto seqIt = std::find_if(_dupStatusSeq.begin(), _dupStatusSeq.end(),
+                                    [pid](const std::pair<uint64_t, uint64_t> &kv) { return kv.first == pid; });
+          if (seqIt == _dupStatusSeq.end()) {
+            _dupStatusSeq.emplace_back(pid, p->status_sequence_to_receive_next);
+          } else {
+            peerFrame = p->status_sequence_to_receive_next != seqIt->second;
+            seqIt->second = p->status_sequence_to_receive_next;
+          }
+          const bool usable = (i == 0 || candidate.verified) && !p->path_is_demoted;
+          const bool latched = std::find(_dupStandbyIds.begin(), _dupStandbyIds.end(), pid) != _dupStandbyIds.end();
+          if (usable && latched && peerFrame && !p->path_is_backup) {
+            std::erase(_dupStandbyIds, pid);  // 對方明確升回 available（訊框序號有推進、旗標為 available）
+            BOOST_LOG(info) << "[VIPLE-MPQUIC] §CELL-BIND: path id=" << pid << " peer available again, standby latch cleared";
+          }
+          if (p->path_is_backup && usable) {
+            const bool seenAvail = std::find(_dupSeenAvailIds.begin(), _dupSeenAvailIds.end(), pid) != _dupSeenAvailIds.end();
+            const bool promoted = std::find(_dupPromotedIds.begin(), _dupPromotedIds.end(), pid) != _dupPromotedIds.end();
+            // 序號動過＝對方已經送過狀態訊框，第一次看到就是備援也算對方有意（一般路徑隨後會送 available 解除）
+            if (seenAvail || promoted || p->status_sequence_to_receive_next != 0) {
+              if (!latched) {
+                _dupStandbyIds.push_back(pid);
+                BOOST_LOG(info) << "[VIPLE-MPQUIC] §CELL-BIND: path id=" << pid << " peer standby latched (key frames and audio only)";
+              }
+              picoquic_set_path_status(_cnx, pid, picoquic_path_status_available);
+            } else {
+              _dupPromotedIds.push_back(pid);
+              picoquic_set_path_status(_cnx, pid, picoquic_path_status_available);
+              BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-DUP: path id=" << pid << " made available";
+            }
+          } else if (usable && !p->path_is_backup) {
+            if (std::find(_dupSeenAvailIds.begin(), _dupSeenAvailIds.end(), pid) == _dupSeenAvailIds.end()) {
+              _dupSeenAvailIds.push_back(pid);
+            }
+          }
+          candidate.standby = std::find(_dupStandbyIds.begin(), _dupStandbyIds.end(), pid) != _dupStandbyIds.end();
         }
         candidate.backup = p->path_is_backup;
         candidate.cwin = p->cwin;
         pinfos.push_back(candidate);
       }
+      // §CELL-BIND：路徑被 picoquic 刪掉後把 latch 相關紀錄一起收掉（id 不重用，不清會一直長）
+      {
+        const auto alive = [&](uint64_t pid) {
+          return std::any_of(pinfos.begin(), pinfos.end(), [pid](const quic_dup_policy::path_t &c) { return c.id == pid; });
+        };
+        std::erase_if(_dupStatusSeq, [&](const std::pair<uint64_t, uint64_t> &kv) { return !alive(kv.first); });
+        std::erase_if(_dupSeenAvailIds, [&](uint64_t pid) { return !alive(pid); });
+        std::erase_if(_dupStandbyIds, [&](uint64_t pid) { return !alive(pid); });
+        std::erase_if(_dupPromotedIds, [&](uint64_t pid) { return !alive(pid); });
+      }
+      dupStandbyByIdx.assign((size_t) std::max(0, _cnx->nb_paths), 0);
+      for (const auto &candidate : pinfos) {
+        if (candidate.standby && candidate.index >= 0 && candidate.index < (int) dupStandbyByIdx.size()) {
+          dupStandbyByIdx[(size_t) candidate.index] = 1;
+        }
+      }
+      dupOnlyStandby = quic_dup_policy::only_standby_left(pinfos);
       dupEligibleIdx = quic_dup_policy::eligible_indices(pinfos);
       dupEligibleIds.reserve(dupEligibleIdx.size());
       for (int idx : dupEligibleIdx) {
@@ -845,10 +907,12 @@ namespace quic_server {
         s.rtt_min_us = p->rtt_min;  // §Q-DUP LIGHT：逐路徑門檻用（抖動不當塞車）
         s.bytes_in_transit = p->bytes_in_transit;  // §Q-DUP LIGHT：停住判定用（>0 才算有資料在途中）
         s.progress_bytes = p->delivered;
+        s.standby = idx >= 0 && idx < (int) dupStandbyByIdx.size() && dupStandbyByIdx[(size_t) idx] != 0;  // §CELL-BIND
         dupSamples.push_back(s);
       }
       // §Q-DUP LIGHT：狀態機只吃上面抄來的樣本與 allDropped 累計；改變時印一行，救援回 FULL 時額外要一張 IDR（見下）。
       const auto dupTransition = _dupLight.update(dupNowUs, dupSamples, _dupAllDropped, _dupOpenedUs);
+      dupOnlyStandby = dupOnlyStandby || _dupLight.standby_carry();  // §CELL-BIND：代班中 standby 也拿全部影像
       dupLightNow = _dupLight.in_light();
       dupHasPrimary = _dupLight.has_primary();
       dupPrimaryId = _dupLight.primary_id();
@@ -968,6 +1032,7 @@ namespace quic_server {
             }
           }
           const bool elig = std::find(dupEligibleIds.begin(), dupEligibleIds.end(), id) != dupEligibleIds.end();
+          const bool standbyLog = std::find(_dupStandbyIds.begin(), _dupStandbyIds.end(), id) != _dupStandbyIds.end();  // §CELL-BIND
           BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-DUP 10s: path " << id
                           << " copies=" << st.copies
                           << " capDrop=" << st.capDrops
@@ -977,6 +1042,7 @@ namespace quic_server {
                           << " eligible=" << (elig ? 1 : 0)
                           << " allDropped=" << _dupAllDropped
                           << " lightSkip=" << st.lightSkips
+                          << " standby=" << (standbyLog ? 1 : 0) << " standbySkip=" << st.standbySkips
                           << " state=" << (dupLightNow ? "light" : "full")
                           << " primary=" << (dupHasPrimary ? std::to_string(dupPrimaryId) : "-");
         }
@@ -1029,8 +1095,15 @@ namespace quic_server {
           // 慢路徑堆的深度算到快路徑頭上、整批丟掉。改用最通暢那條的逐路徑深度（上限在上面已實數）。
           std::int64_t depths[32] = {};
           std::size_t depthCount = 0;
-          for (uint64_t id : dupEligibleIds) {
-            const auto it = _dupPaths.find(id);
+          for (int idx : dupEligibleIdx) {
+            // §CELL-BIND：standby 只載關鍵幀，深度本來就低，算進最小值會以為佇列空（和 LIGHT 只看主載同理）
+            if (!dupOnlyStandby && idx >= 0 && idx < (int) dupStandbyByIdx.size() && dupStandbyByIdx[(size_t) idx] != 0) {
+              continue;
+            }
+            if (idx < 0 || idx >= _cnx->nb_paths || _cnx->path[idx] == nullptr) {
+              continue;
+            }
+            const auto it = _dupPaths.find(_cnx->path[idx]->unique_path_id);
             if (it != _dupPaths.end() && depthCount < 32) {
               depths[depthCount++] = it->second.depthVideo;
             }
@@ -1942,6 +2015,10 @@ namespace quic_server {
         // 不能因為慢路徑塞滿就把整份影像判過時丟掉（逐路徑上限在下面排複本時各自判）。
         videoPathHeadroom = INT64_MIN;
         for (int idx : dupEligibleIdx) {
+          // §CELL-BIND：standby 只載關鍵幀，headroom 本來就大，算進最大值會以為主載沒塞（和 LIGHT 只看主載同理）
+          if (!dupOnlyStandby && idx >= 0 && idx < (int) dupStandbyByIdx.size() && dupStandbyByIdx[(size_t) idx] != 0) {
+            continue;
+          }
           if (idx >= 0 && idx < _cnx->nb_paths && _cnx->path[idx] != nullptr) {
             const int64_t hr = (int64_t) _cnx->path[idx]->cwin
                              - (int64_t) _cnx->path[idx]->bytes_in_transit;
@@ -2231,8 +2308,16 @@ namespace quic_server {
         const int64_t copyCap = isVid ? quic_dup_policy::cap_for_rate(_videoBacklog.per_second())
                                       : quic_dup_policy::AUDIO_CAP;
         int64_t clearestDepth = INT64_MAX;
-        for (uint64_t id : dupEligibleIds) {
-          const auto &ps = _dupPaths[id];
+        for (int idx : dupEligibleIdx) {
+          // §CELL-BIND：standby 只載關鍵幀／聲音，深度本來就低，算進「最通暢」會讓載全量的路徑
+          // 拿不到 starved 上限；只剩 standby 時照舊看全部。
+          if (!dupOnlyStandby && idx >= 0 && idx < (int) dupStandbyByIdx.size() && dupStandbyByIdx[(size_t) idx] != 0) {
+            continue;
+          }
+          if (idx < 0 || idx >= _cnx->nb_paths || _cnx->path[idx] == nullptr) {
+            continue;
+          }
+          const auto &ps = _dupPaths[_cnx->path[idx]->unique_path_id];
           clearestDepth = std::min(clearestDepth, isVid ? ps.depthVideo : ps.depthAudio);
         }
         const uint64_t nowDup = picoquic_current_time();
@@ -2262,11 +2347,30 @@ namespace quic_server {
             groupAnyKey = _dupGroupSnap.anyKey;
           }
         }
-        const bool sendAllCopies = !isVid || !effLight || dg.keyFrame || groupAnyKey;
         std::vector<int> routeIdx;
         std::uint64_t routePrimaryId = effPrimaryId;
-        if (sendAllCopies) {
+        // §CELL-BIND：standby（計量）路徑只收關鍵幀與聲音。FULL 的非關鍵幀也不排給它
+        //（standbySkip 不算丟，routeIdx 不含它就不計 attempted）；只剩 standby 時
+        //（dupOnlyStandby，含接手救援後）照常全送。聲音、關鍵幀與含關鍵幀群組不受此限。
+        // LIGHT 的主載由狀態機選，那邊保證不會選 standby（除非只剩 standby）。
+        const auto isStandbyIdx = [&](int idx) {
+          return idx >= 0 && idx < (int) dupStandbyByIdx.size() && dupStandbyByIdx[(size_t) idx] != 0;
+        };
+        if (!isVid || dg.keyFrame || groupAnyKey || dupOnlyStandby) {
           routeIdx = dupEligibleIdx;
+        } else if (!effLight) {
+          for (int idx : dupEligibleIdx) {
+            if (isStandbyIdx(idx)) {
+              if (idx >= 0 && idx < _cnx->nb_paths && _cnx->path[idx] != nullptr) {
+                _dupPaths[_cnx->path[idx]->unique_path_id].standbySkips++;
+              }
+            } else {
+              routeIdx.push_back(idx);
+            }
+          }
+          if (routeIdx.empty()) {
+            routeIdx = dupEligibleIdx;  // 保底：不可整段沒送（理論上已被 dupOnlyStandby 涵蓋）
+          }
         } else {
           // 只排主載一條。快照的主載已不在複製集時（群組跨越主載消失的空窗）退回現在的主載，
           // 都找不到才全送——寧可多送一份，也不可整段因為找不到主載而沒送。
@@ -2295,7 +2399,12 @@ namespace quic_server {
             routeIdx = dupEligibleIdx;
           }
         }
-        const bool soleCarrier = isVid && !sendAllCopies && routeIdx.size() == 1;
+        if (routeIdx.size() == 1 && routeIdx[0] >= 0 && routeIdx[0] < _cnx->nb_paths &&
+            _cnx->path[routeIdx[0]] != nullptr) {
+          routePrimaryId = _cnx->path[routeIdx[0]]->unique_path_id;  // 唯一載體上限判定用（soleCarrier）
+        }
+        // §CELL-BIND：FULL 只剩一條非 standby（或只剩一條 standby 接手）時它也是唯一載體，照樣套 starved 上限
+        const bool soleCarrier = isVid && routeIdx.size() == 1;
         int queuedOk = 0;
         int queueErr = 0;
         qret = -1;

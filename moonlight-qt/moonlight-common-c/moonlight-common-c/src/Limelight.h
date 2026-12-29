@@ -143,6 +143,9 @@ typedef struct _STREAM_CONFIGURATION {
     // 輸入類訊息除了 ENet，也用 QUIC datagram 在每條可用路徑各送一份（同一份已加密 bytes）。
     // 0（預設，舊 host 或舊協商）＝輸入照舊只走 ENet（或既有 fallback），行為不變。
     int quicDupInput;
+    // §CELL-CAP：計量（行動）路徑每場收＋送的位元組上限。0（預設）＝不限。
+    // 只有 Android 從設定傳進來；桌面端介面不標 metered，這個值不會被用到。
+    uint64_t quicMeteredCapBytes;
     int quicCongestion; // QUIC_CC_NEWRENO=0, QUIC_CC_BBR=1, QUIC_CC_CUBIC=2
 
     // Alt peer addresses for multipath — server 的所有可用 IP。
@@ -588,6 +591,10 @@ typedef void(*ConnListenerScHidFeatureRequest)(uint8_t reportId, uint8_t op, uin
 // （恢復狀態機），這裡仍會收到，供 client 統計。
 typedef void(*ConnListenerVrMessage)(const uint8_t* tlv, int length);
 
+// §CELL-CAP：短暫提示訊息（Android 對應 NvConnectionListener.displayTransientMessage 的 Toast；
+// Qt 端沒接的話由 FakeCallbacks 的空函式吃掉）。只能加在 struct 尾端（Qt 以位置初始化）。
+typedef void(*ConnListenerDisplayTransientMessage)(const char* message);
+
 typedef struct _CONNECTION_LISTENER_CALLBACKS {
     ConnListenerStageStarting stageStarting;
     ConnListenerStageComplete stageComplete;
@@ -604,6 +611,7 @@ typedef struct _CONNECTION_LISTENER_CALLBACKS {
     ConnListenerSetAdaptiveTriggers setAdaptiveTriggers;
     ConnListenerScHidFeatureRequest scHidFeatureRequest;  // §SC-HID feature tunnel
     ConnListenerVrMessage vrMessage;  // §VR：只能加在尾端（Qt 以位置初始化這個 struct）
+    ConnListenerDisplayTransientMessage displayTransientMessage;  // §CELL-CAP：尾端新欄位（同上）
 } CONNECTION_LISTENER_CALLBACKS, *PCONNECTION_LISTENER_CALLBACKS;
 
 // Use this function to zero the connection callbacks when allocated on the stack or heap

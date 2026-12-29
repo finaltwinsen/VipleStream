@@ -32,6 +32,11 @@ typedef struct _LC_NET_INTERFACE {
     bool preferred;
     // §MP-ONLINK：本機位址的子網路前綴長度（0 = 未知，例如 Android JNI 未填）
     int prefixLen;
+    // §CELL-BIND：Android 的 Network handle（Java 端 Network.getNetworkHandle()）。0 = 沒有
+    //（桌面端恆 0；Android API < 31 也給 0，socket 走系統預設網路，行為跟綁定前相同）。
+    uint64_t netHandle;
+    // §CELL-BIND：這條網路計量（沒有 NET_CAPABILITY_NOT_METERED）。桌面端恆 false。
+    bool metered;
 } LC_NET_INTERFACE, *PLC_NET_INTERFACE;
 
 // Enumerate all usable network interfaces on this host.

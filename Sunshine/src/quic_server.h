@@ -578,6 +578,7 @@ namespace quic_server {
       uint64_t capDrops = 0;    // 這條路徑深度到上限、跳過的複本累計
       uint64_t expiredDrops = 0;  // 這條路徑因過期跳過的複本累計
       uint64_t lightSkips = 0;    // §Q-DUP LIGHT：非關鍵幀在這條（非主載）故意不送的累計（不是丟，log 用）
+      uint64_t standbySkips = 0;  // §CELL-BIND：非關鍵幀在這條 standby（計量）路徑故意不送的累計（不是丟，log 用）
     };
     std::unordered_map<uint64_t, DupPathState> _dupPaths;
     std::vector<uint64_t> _dupPrevEligibleIds;  // 上一輪 drain 的複製集（判「還有另一條在送」與集合變動）
@@ -585,6 +586,9 @@ namespace quic_server {
     uint64_t _dupLogUs = 0;                      // §Q-DUP 10s 行的節流
     uint64_t _dupCountUs = 0;                    // 上次實數逐路徑佇列的時刻
     std::vector<uint64_t> _dupPromotedIds;       // 已經從備援改成可用的路徑：每條只改一次，之後對方標備援就照對方的
+    std::vector<uint64_t> _dupSeenAvailIds;      // §CELL-BIND：drain 看過 available 的路徑（之後又被標 backup = 對方有意，latch 用）
+    std::vector<uint64_t> _dupStandbyIds;        // §CELL-BIND：對方標 backup 的計量路徑（latch 後 picoquic 端保持 available，只收關鍵幀與聲音）
+    std::vector<std::pair<uint64_t, uint64_t>> _dupStatusSeq;  // §CELL-BIND：每條路徑上次看到的 status_sequence_to_receive_next（分辨對方訊框與 host 自己升回 available）
     quic_dup_policy::delivered_total_t _dupDelivered;
     quic_dup_policy::light_mode_t _dupLight;  // §Q-DUP LIGHT 狀態機（只有 IO 執行緒會碰；dup 關著時在 drain 裡 reset）
     // §Q-DUP LIGHT：FEC 群組開始時的決定快照（LIGHT 與否、主載是誰、群組裡是否出現過關鍵幀）。

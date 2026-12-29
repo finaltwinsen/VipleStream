@@ -634,6 +634,7 @@ int LiStartConnection(PSERVER_INFORMATION serverInfo, PSTREAM_CONFIGURATION stre
             // §Q-DUP-INPUT：host 另回 <VipleStreamQuicDupInput>1 才會是 1（代表 host 已去重）；
             // 沒這個元素（舊 host）輸入照舊單路，行為不變
             quicSetDupInputMode(StreamConfig.quicDupInput);
+            quicSetCellCapBytes(StreamConfig.quicMeteredCapBytes);  // §CELL-CAP
             QUIC_CONNECT_PARAMS qparams;
             memset(&qparams, 0, sizeof(qparams));
             memcpy(&qparams.remoteAddr, &RemoteAddr, AddrLen);
@@ -746,11 +747,12 @@ int LiStartConnection(PSERVER_INFORMATION serverInfo, PSTREAM_CONFIGURATION stre
                         interfaces[rp].type != LC_NETIF_TYPE_VIRTUAL &&
                         interfaces[rp].type != LC_NETIF_TYPE_UNKNOWN &&
                         interfaces[rp].family == serverFamily) {
-                        if (quicAddSubflow(interfaces[rp].index,
-                                           interfaces[rp].name,
-                                           interfaces[rp].type,
-                                           &interfaces[rp].addr,
-                                           interfaces[rp].addrLen) >= 0) {
+                        if (quicAddSubflowEx2(interfaces[rp].index,
+                                              interfaces[rp].name,
+                                              interfaces[rp].type,
+                                              &interfaces[rp].addr,
+                                              interfaces[rp].addrLen, NULL, 0,
+                                              interfaces[rp].netHandle, interfaces[rp].metered) >= 0) {  // §CELL-BIND
                             initialIfIdx = rp;
                             addedInitial = 1;
                             Limelog("[VIPLE-MPQUIC] Initial subflow bound on "
@@ -778,11 +780,12 @@ int LiStartConnection(PSERVER_INFORMATION serverInfo, PSTREAM_CONFIGURATION stre
                             continue;
                         if (interfaces[i].family != serverFamily)
                             continue;
-                        if (quicAddSubflow(interfaces[i].index,
-                                           interfaces[i].name,
-                                           interfaces[i].type,
-                                           &interfaces[i].addr,
-                                           interfaces[i].addrLen) >= 0) {
+                        if (quicAddSubflowEx2(interfaces[i].index,
+                                              interfaces[i].name,
+                                              interfaces[i].type,
+                                              &interfaces[i].addr,
+                                              interfaces[i].addrLen, NULL, 0,
+                                              interfaces[i].netHandle, interfaces[i].metered) >= 0) {  // §CELL-BIND
                             initialIfIdx = i;
                             addedInitial = 1;
                             Limelog("[VIPLE-MPQUIC] Initial subflow bound on "
@@ -881,12 +884,13 @@ int LiStartConnection(PSERVER_INFORMATION serverInfo, PSTREAM_CONFIGURATION stre
                             SOCKADDR_LEN olLen = 0;
                             const struct sockaddr_storage* ol =
                                 (onlink >= 0) ? quicGetAltPeer(onlink, &olLen) : NULL;
-                            int rc3 = quicAddSubflowEx(interfaces[i].index,
-                                                       interfaces[i].name,
-                                                       interfaces[i].type,
-                                                       &interfaces[i].addr,
-                                                       interfaces[i].addrLen,
-                                                       ol, olLen);
+                            int rc3 = quicAddSubflowEx2(interfaces[i].index,
+                                                        interfaces[i].name,
+                                                        interfaces[i].type,
+                                                        &interfaces[i].addr,
+                                                        interfaces[i].addrLen,
+                                                        ol, olLen,
+                                                        interfaces[i].netHandle, interfaces[i].metered);  // §CELL-BIND
                             Limelog("[VIPLE-MPQUIC] §MP-ONLINK: if %d '%s' /%d shares subnet with "
                                     "peer %d (-2=primary) — pairing only that peer (%s)\n",
                                     interfaces[i].index, interfaces[i].name,
@@ -896,22 +900,24 @@ int LiStartConnection(PSERVER_INFORMATION serverInfo, PSTREAM_CONFIGURATION stre
                                 added++;
                             continue;
                         }
-                        int rc = quicAddSubflow(interfaces[i].index,
-                                                interfaces[i].name,
-                                                interfaces[i].type,
-                                                &interfaces[i].addr,
-                                                interfaces[i].addrLen);
+                        int rc = quicAddSubflowEx2(interfaces[i].index,
+                                                   interfaces[i].name,
+                                                   interfaces[i].type,
+                                                   &interfaces[i].addr,
+                                                   interfaces[i].addrLen, NULL, 0,
+                                                   interfaces[i].netHandle, interfaces[i].metered);  // §CELL-BIND
                         if (rc >= 0) {
                             added++;
                         }
                         // §MP-ADV: 嘗試所有 alt peer（不只一個）
                         for (int ap = 0; ap < altPeerCount; ap++) {
-                            int rc2 = quicAddSubflowEx(interfaces[i].index,
-                                                       interfaces[i].name,
-                                                       interfaces[i].type,
-                                                       &interfaces[i].addr,
-                                                       interfaces[i].addrLen,
-                                                       &altPeers[ap], altPeerLens[ap]);
+                            int rc2 = quicAddSubflowEx2(interfaces[i].index,
+                                                        interfaces[i].name,
+                                                        interfaces[i].type,
+                                                        &interfaces[i].addr,
+                                                        interfaces[i].addrLen,
+                                                        &altPeers[ap], altPeerLens[ap],
+                                                        interfaces[i].netHandle, interfaces[i].metered);  // §CELL-BIND
                             if (rc2 >= 0) {
                                 Limelog("[VIPLE-MPQUIC] Subflow on if %d joined via alt peer[%d]\n",
                                         interfaces[i].index, ap);

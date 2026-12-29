@@ -97,6 +97,9 @@ public class PreferenceConfiguration {
     private static final boolean DEFAULT_ENABLE_MPQUIC = false;
     private static final String MPQUIC_SCHEDULER_PREF_STRING = "list_mpquic_scheduler";
     private static final String DEFAULT_MPQUIC_SCHEDULER = "0";
+    // §CELL-CAP：行動網路每場上限（MB 字串：200／500／1024，0＝不限），預設 500
+    private static final String METERED_CAP_PREF_STRING = "list_cellular_cap";
+    private static final String DEFAULT_METERED_CAP = "500";
     private static final String ENABLE_PIP_PREF_STRING = "checkbox_enable_pip";
     private static final String ENABLE_PERF_OVERLAY_STRING = "checkbox_enable_perf_overlay";
     private static final String BIND_ALL_USB_STRING = "checkbox_usb_bind_all";
@@ -229,7 +232,8 @@ public class PreferenceConfiguration {
     public boolean enableFruc;
     public boolean frucServerTriple;  // §FRUC-SRV-3X：三倍（只有 enableFruc 時才有意義）
     public boolean enableMpQuic;
-    public int mpQuicScheduler;  // §Q-DUP：0=一次走一條（預設）、3=每條路同時送；舊的 1/2/4 讀取時歸 0  // §I.C.7 — false = GLES (default), true = Vulkan (experimental)
+    public int mpQuicScheduler;  // §Q-DUP：0=一次走一條（預設）、3=每條路同時送；舊的 1/2/4 讀取時歸 0
+    public int meteredCapMb;  // §CELL-CAP：200／500（預設）／1024／0（不限）
     public boolean designBold; // false = Safe, true = Bold editorial
     public boolean enablePip;
     public boolean enablePerfOverlay;
@@ -823,6 +827,16 @@ public class PreferenceConfiguration {
             }
         } catch (Exception e) {
             config.mpQuicScheduler = Integer.parseInt(DEFAULT_MPQUIC_SCHEDULER);
+        }
+        try {
+            config.meteredCapMb = Integer.parseInt(prefs.getString(METERED_CAP_PREF_STRING, DEFAULT_METERED_CAP));
+            // §CELL-CAP：只認清單上的值，壞掉的值歸回預設 500
+            if (config.meteredCapMb != 200 && config.meteredCapMb != 500 &&
+                    config.meteredCapMb != 1024 && config.meteredCapMb != 0) {
+                config.meteredCapMb = 500;
+            }
+        } catch (Exception e) {
+            config.meteredCapMb = 500;
         }
         config.designBold = prefs.getBoolean(DESIGN_BOLD_PREF_STRING, DEFAULT_DESIGN_BOLD);
         config.enablePip = prefs.getBoolean(ENABLE_PIP_PREF_STRING, DEFAULT_ENABLE_PIP);

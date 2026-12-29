@@ -33,7 +33,8 @@ namespace quic_dup_policy {
     std::uint64_t id = 0;        ///< unique_path_id
     bool verified = false;       ///< challenge_verified
     bool demoted = false;        ///< path_is_demoted
-    bool backup = false;         ///< path_is_backup
+    bool backup = false;         ///< path_is_backup（未被 host latch 的備援，eligible 不收）
+    bool standby = false;        ///< §CELL-BIND：對方標 backup 的計量路徑，host 已 latch（picoquic 端局部升回 available，見 quic_server.cpp）
     std::uint64_t cwin = 0;
   };
 
@@ -41,6 +42,26 @@ namespace quic_dup_policy {
   /// index 0 是握手路徑，雙向已證明，不看 challenge_verified（和既有選路的 pathVerified 同一條規則）。
   [[nodiscard]] inline bool eligible(const path_t &p) {
     return (p.index == 0 || p.verified) && !p.demoted && !p.backup && p.cwin > 0;
+  }
+
+  /// standby（計量）路徑的合格判定：欄位規則與 eligible 相同，只是 backup 用 standby latch 表示
+  /// （對方有意把這條當備援，host 已在 picoquic 端把狀態升回 available 以便佇列送出，見 quic_server.cpp）。
+  [[nodiscard]] inline bool standby_eligible(const path_t &p) {
+    return p.standby && (p.index == 0 || p.verified) && !p.demoted && !p.backup && p.cwin > 0;
+  }
+
+  /// 只剩 standby 合格路徑（沒有任何非 standby 合格路徑）→ standby 照常全送、接手全部影像
+  [[nodiscard]] inline bool only_standby_left(std::span<const path_t> paths) {
+    bool any_standby = false;
+    for (const auto &p : paths) {
+      if (eligible(p) && !p.standby) {
+        return false;
+      }
+      if (standby_eligible(p)) {
+        any_standby = true;
+      }
+    }
+    return any_standby;
   }
 
   /// 合格路徑的 index 清單（順序照 path 陣列）
@@ -244,6 +265,7 @@ namespace quic_dup_policy {
     std::uint64_t rtt_min_us = 0;        ///< rtt_min（逐路徑門檻用）
     std::uint64_t bytes_in_transit = 0;  ///< bytes_in_transit（停住判定用：0＝沒有資料在途中）
     std::uint64_t progress_bytes = 0;  ///< 累計已送達位元組（path->delivered），停住判定用
+    bool standby = false;              ///< §CELL-BIND：這條是對方標 backup 的計量路徑（主載只在沒有別條時才選它）
   };
 
   /// 狀態改變的原因（給 log 與測試）
@@ -291,8 +313,25 @@ namespace quic_dup_policy {
     return mode == mode_e::full || all_paths || path_id == primary_id;
   }
 
+  /// §CELL-BIND：非關鍵幀在 standby（計量）路徑送不送。與 LIGHT 正交——FULL 時也一樣套用：
+  /// standby 路徑只收關鍵幀（含關鍵幀群組的 parity，由呼叫端的 all_paths 先判）與聲音；
+  /// 只剩 standby 路徑時照常全送（接手全部影像）。聲音不走這個函式（照舊每條合格路徑都送）。
+  [[nodiscard]] inline bool video_on_path(mode_e mode, bool all_paths, std::uint64_t path_id, std::uint64_t primary_id,
+                                          bool is_standby, bool only_standby) {
+    return video_on_path(mode, all_paths, path_id, primary_id) && (!is_standby || only_standby || all_paths);
+  }
+
   class light_mode_t {
   public:
+    /// standby 代班交還：非 standby 連續送達這麼久，中間的空檔不超過 CARRY_GAP_US
+    static constexpr std::uint64_t CARRY_RETURN_US = 2000000;
+    static constexpr std::uint64_t CARRY_GAP_US = 500000;
+
+    /// §CELL-BIND：standby 是否正在代班（呼叫端這時要把全部影像也排給它）
+    [[nodiscard]] bool standby_carry() const {
+      return _standby_carry;
+    }
+
     /// 重置成剛開場的 FULL（dup 關掉時呼叫端在 drain 裡呼叫；場次之間不帶狀態）
     void reset() {
       *this = light_mode_t{};
@@ -339,6 +378,7 @@ namespace quic_dup_policy {
         _progress_changed_us.clear();
         _forced_stable_since_us = 0;
         _rescue_until_us = 0;
+        _carry_ok_since_us = 0;
         _opened_us = now_us;
       }
       _last_us = now_us;
@@ -348,8 +388,19 @@ namespace quic_dup_policy {
       const std::uint64_t opened = opened_us != 0 ? opened_us : _opened_us;
       const bool opening = now_us >= opened && now_us - opened < OPENING_US;
 
+      // §CELL-BIND：least 只看非 standby 樣本（standby 只載關鍵幀與聲音，排隊本來就低，
+      // 算進去會讓自動碼率以為線路沒塞；只剩 standby 時才看它們）。
+      bool any_nonstandby = false;
+      for (const auto &s : samples) {
+        if (!s.standby) {
+          any_nonstandby = true;
+        }
+      }
       std::int64_t least = -1;
       for (const auto &s : samples) {
+        if (any_nonstandby && s.standby) {
+          continue;
+        }
         if (s.queueing_us >= 0) {
           least = least < 0 ? s.queueing_us : std::min(least, s.queueing_us);
         }
@@ -358,6 +409,15 @@ namespace quic_dup_policy {
       const bool primary_missing = _has_primary && primary_before == nullptr;
       const bool was_light = _mode == mode_e::light;
       const std::uint64_t old_primary_id = _has_primary ? _primary_id : 0;
+      // §CELL-BIND：主載還在樣本裡時以它的 standby 身份為準（同 id 的路徑可能中途被對方標成 standby）。
+      const bool turned_standby = primary_before != nullptr && !_primary_standby && primary_before->standby;
+      if (primary_before != nullptr) {
+        _primary_standby = primary_before->standby;
+      }
+      // 主載消失前的身分要在選新主載之前記下：新主載選完 _primary_standby 就變了。
+      const bool primary_was_nonstandby = _has_primary && !_primary_standby;
+      const bool all_standby = !samples.empty() && std::all_of(samples.begin(), samples.end(),
+                                                               [](const sample_t &s) { return s.standby; });
 
       const auto finish = [this, &tr, &samples, least](bool changed, mode_e to, reason_e reason) {
         tr.changed = changed;
@@ -375,7 +435,13 @@ namespace quic_dup_policy {
       if (samples.size() < 2) {
         // 一條以下 LIGHT 沒有意義（只剩主載在送，跟 FULL 一樣）。主載是消失的那條、只剩別條時是救援：
         // 回 FULL 一小段（存活的那條在 LIGHT 時只收過關鍵幀，畫面補不回來，要靠這一小段把影像送齊）。
-        const bool rescue = was_light && _has_primary && samples.size() == 1 && samples[0].id != old_primary_id;
+        // §CELL-BIND：主載（非 standby）消失、只剩一條 standby 也是救援——和 LIGHT 的 primary_gone
+        // 走同一條路（回 FULL 並由呼叫端要一張 IDR）：FULL 時 standby 也只收關鍵幀與聲音，
+        // 主載一斷，非關鍵幀就沒人送，接手路徑要一張 IDR 才補得回缺口。
+        const bool rescue = (was_light && _has_primary && samples.size() == 1 && samples[0].id != old_primary_id) ||
+                            (primary_was_nonstandby && samples.size() == 1 && samples[0].standby &&
+                             samples[0].id != old_primary_id);
+        _standby_carry = false;  // 只有一條時本來就全送
         _mode = mode_e::full;
         _full_was_probe = false;
         _full_since_us = now_us;
@@ -419,6 +485,28 @@ namespace quic_dup_policy {
         _progress_changed_us = std::move(changed);
       }
 
+      // standby 代班中：非 standby 的路徑重新連續送達一段時間才交還（這段時間兩邊都全送，交還時沒有缺口）
+      if (_standby_carry) {
+        bool progressing = false;
+        for (const auto &s : samples) {
+          if (!s.standby && now_us - _progress_changed_us[s.id] < CARRY_GAP_US) {
+            progressing = true;
+          }
+        }
+        if (!progressing) {
+          _carry_ok_since_us = 0;
+        } else if (_carry_ok_since_us == 0) {
+          _carry_ok_since_us = now_us;
+        } else if (now_us - _carry_ok_since_us >= CARRY_RETURN_US) {
+          _standby_carry = false;
+          _carry_ok_since_us = 0;
+          if (const sample_t *best = best_sample(samples, 0)) {
+            select_primary(*best, now_us);
+            primary_before = best;
+          }
+        }
+      }
+
       // 主載選路：排隊最少、其次 RTT 最低；已有主載時要遲滯（駐留時間＋明顯比較好才換），消失才馬上換。
       // LIGHT 時非強制換主載還要現主載排隊超過自己那條的門檻（載重／閒置不對稱，見 queueing_threshold_us）。
       if (primary_before == nullptr) {
@@ -434,7 +522,9 @@ namespace quic_dup_policy {
           _primary_progress_us = now_us;
         }
         const sample_t *cand = best_sample(samples, 0);
-        if (cand != nullptr && cand->id != _primary_id && now_us >= _primary_since_us &&
+        if (!_standby_carry && cand != nullptr && cand->id != _primary_id && primary_before->standby && !cand->standby) {
+          select_primary(*cand, now_us);  // 有非 standby 可用就馬上交還，不等遲滯
+        } else if (!_standby_carry && cand != nullptr && cand->id != _primary_id && now_us >= _primary_since_us &&
             now_us - _primary_since_us >= PRIMARY_MIN_DWELL_US && better(*cand, *primary_before) &&
             (_mode == mode_e::full || primary_before->queueing_us > queueing_threshold_us(primary_before->rtt_min_us))) {
           select_primary(*cand, now_us);
@@ -446,14 +536,21 @@ namespace quic_dup_policy {
       // （沒資料在途中時上面的計時會重來，靜止畫面沒聲音時不會誤判），且至少有一條別的合格路徑在這段時間
       // 有進步或沒有資料在途中。救援後的 IDR 走 FULL 全合格路徑（見 quic_server.cpp），不會只排在死路。
       // 這是斷線救援：存活路徑在 LIGHT 時只收過關鍵幀，繼續 LIGHT 只會讓缺口越拖越久。
-      const bool stalled = was_light && primary_before != nullptr && primary_before->id == _primary_id &&
+      // §CELL-BIND：FULL 時主載若是唯一的非 standby，別條只有關鍵幀，停住也一樣要救（不等對方判它失效）。
+      const bool sole_full = !_standby_carry && any_nonstandby && !_primary_standby && samples.size() ==
+                             1 + (std::size_t) std::count_if(samples.begin(), samples.end(), [](const sample_t &s) { return s.standby; });
+      const bool stalled = (was_light || sole_full) && primary_before != nullptr && primary_before->id == _primary_id &&
                            primary_before->bytes_in_transit > 0 && now_us >= _primary_progress_us &&
                            now_us - _primary_progress_us >= primary_stall_us(primary_before->smoothed_rtt_us) &&
                            other_path_active_or_idle(samples, _primary_id, _primary_progress_us);
-      if (was_light && (primary_missing || stalled)) {
+      // §CELL-BIND：FULL 時主載消失、樣本只剩 standby 路徑也是救援（同 primary_gone，呼叫端照樣要 IDR）。
+      const bool standby_takeover = all_standby && !_standby_carry && ((primary_missing && primary_was_nonstandby) || turned_standby);
+      if ((was_light && primary_missing) || stalled || standby_takeover) {
         if (stalled) {
           if (const sample_t *best = best_sample(samples, _primary_id)) {
             select_primary(*best, now_us);
+            _standby_carry = best->standby;  // 停住的那條還算合格：不標記的話 standby 仍只拿得到關鍵幀
+            _carry_ok_since_us = 0;
           }
         }
         _mode = mode_e::full;
@@ -489,6 +586,10 @@ namespace quic_dup_policy {
           bool any_known = false;
           all_congested = true;
           for (const auto &s : samples) {
+            // §CELL-BIND：standby 只載關鍵幀，排隊低不代表兩條都通暢；只看非 standby（和 least 同口徑）
+            if (any_nonstandby && s.standby) {
+              continue;
+            }
             if (s.queueing_us < 0) {
               continue;
             }
@@ -610,18 +711,25 @@ namespace quic_dup_policy {
       return queueing_us < 0 ? std::numeric_limits<std::int64_t>::max() / 4 : queueing_us;
     }
 
-    /// 排隊最少、其次 RTT 最低、再其次 id 最小（結果不隨陣列順序抖動）；exclude_id 不為 0 時跳過那條
+    /// 排隊最少、其次 RTT 最低、再其次 id 最小（結果不隨陣列順序抖動）；exclude_id 不為 0 時跳過那條。
+    /// §CELL-BIND：只要還有非 standby 樣本，主載永遠不選 standby（它只收精簡內容）；全是 standby
+    /// 才從 standby 裡選（接手全部影像）。
     static const sample_t *best_sample(std::span<const sample_t> samples, std::uint64_t exclude_id) {
       const sample_t *best = nullptr;
-      for (const auto &s : samples) {
-        if (exclude_id != 0 && s.id == exclude_id) {
-          continue;
-        }
-        if (best == nullptr || queueing_or_huge(s.queueing_us) < queueing_or_huge(best->queueing_us) ||
-            (queueing_or_huge(s.queueing_us) == queueing_or_huge(best->queueing_us) &&
-             (s.smoothed_rtt_us < best->smoothed_rtt_us ||
-              (s.smoothed_rtt_us == best->smoothed_rtt_us && s.id < best->id)))) {
-          best = &s;
+      for (int pass = 0; pass < 2 && best == nullptr; ++pass) {
+        for (const auto &s : samples) {
+          if (exclude_id != 0 && s.id == exclude_id) {
+            continue;
+          }
+          if (pass == 0 && s.standby) {
+            continue;
+          }
+          if (best == nullptr || queueing_or_huge(s.queueing_us) < queueing_or_huge(best->queueing_us) ||
+              (queueing_or_huge(s.queueing_us) == queueing_or_huge(best->queueing_us) &&
+               (s.smoothed_rtt_us < best->smoothed_rtt_us ||
+                (s.smoothed_rtt_us == best->smoothed_rtt_us && s.id < best->id)))) {
+            best = &s;
+          }
         }
       }
       return best;
@@ -645,6 +753,7 @@ namespace quic_dup_policy {
     void select_primary(const sample_t &s, std::uint64_t now_us) {
       _has_primary = true;
       _primary_id = s.id;
+      _primary_standby = s.standby;  // §CELL-BIND：接手的路徑若是 standby，下次消失判定要用
       _primary_since_us = now_us;
       _primary_progress = s.progress_bytes;
       _primary_progress_us = now_us;
@@ -653,6 +762,9 @@ namespace quic_dup_policy {
     mode_e _mode = mode_e::full;
     bool _has_primary = false;
     std::uint64_t _primary_id = 0;
+    bool _standby_carry = false;    ///< §CELL-BIND：非 standby 的主載停住，standby 正在代班全送
+    std::uint64_t _carry_ok_since_us = 0;
+    bool _primary_standby = false;  ///< §CELL-BIND：目前主載是不是 standby 路徑
     std::uint64_t _primary_since_us = 0;
     std::uint64_t _primary_progress = 0;
     std::uint64_t _primary_progress_us = 0;

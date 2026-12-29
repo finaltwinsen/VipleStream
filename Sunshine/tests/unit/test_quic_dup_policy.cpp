@@ -124,7 +124,8 @@ TEST(QuicDupPolicyTest, OpeningCapAndLeastQueueing) {
 namespace {
   quic_dup_policy::sample_t dup_sample(std::uint64_t id, std::int64_t queueing_us,
                                        std::uint64_t smoothed_rtt_us = 20000, std::uint64_t progress = 0,
-                                       std::uint64_t rtt_min_us = 0, std::uint64_t bytes_in_transit = 0) {
+                                       std::uint64_t rtt_min_us = 0, std::uint64_t bytes_in_transit = 0,
+                                       bool standby = false) {
     quic_dup_policy::sample_t s;
     s.id = id;
     s.queueing_us = queueing_us;
@@ -132,6 +133,7 @@ namespace {
     s.rtt_min_us = rtt_min_us;
     s.bytes_in_transit = bytes_in_transit;
     s.progress_bytes = progress;
+    s.standby = standby;  // §CELL-BIND
     return s;
   }
 
@@ -704,6 +706,135 @@ TEST(QuicDupLightTest, VideoOnPathRouting) {
   EXPECT_TRUE(video_on_path(mode_e::light, true, 9, 7));
 }
 
+// §CELL-BIND：standby（計量）路徑的合格判定與「只剩 standby」判斷
+TEST(QuicDupCellBindTest, StandbyEligibleAndOnlyStandbyLeft) {
+  using namespace quic_dup_policy;
+  auto standby_path = path_at(1);
+  standby_path.standby = true;
+  EXPECT_TRUE(standby_eligible(standby_path));
+  EXPECT_TRUE(eligible(standby_path));  // standby 還在 dup 複製集裡（backup 已由 host latch 清掉），內容多寡由路由判
+  auto standby_demoted = standby_path;
+  standby_demoted.demoted = true;
+  EXPECT_FALSE(standby_eligible(standby_demoted));
+  auto standby_backup = standby_path;
+  standby_backup.backup = true;  // latch 前的原始 backup 不算 standby 合格
+  EXPECT_FALSE(standby_eligible(standby_backup));
+
+  const path_t normal = path_at(0, false);
+  const path_t standby2 = [] {
+    auto p = path_at(2);
+    p.standby = true;
+    return p;
+  }();
+  const path_t only_standbys[] = {standby_path, standby2};
+  const path_t mixed[] = {normal, standby_path};
+  EXPECT_TRUE(only_standby_left(only_standbys));
+  EXPECT_FALSE(only_standby_left(mixed));  // 有一條非 standby 就不算只剩 standby
+  EXPECT_FALSE(only_standby_left({}));      // 什麼都沒有不是接手
+  const path_t demoted = [&] {
+    auto p = path_at(3);
+    p.demoted = true;
+    return p;
+  }();
+  const path_t demoted_only[] = {demoted};
+  EXPECT_FALSE(only_standby_left(demoted_only));  // 沒有任何 standby 合格路徑時不算
+}
+
+// §CELL-BIND：FULL 時 standby 也只收關鍵幀；只剩 standby 時照常全送（與 LIGHT 正交）
+TEST(QuicDupCellBindTest, VideoOnStandbyPathRouting) {
+  using namespace quic_dup_policy;
+  // FULL、非關鍵幀、standby 路徑、還有非 standby 路徑 → 不送
+  EXPECT_FALSE(video_on_path(mode_e::full, false, 9, 7, true, false));
+  // FULL、非 standby 路徑 → 照送
+  EXPECT_TRUE(video_on_path(mode_e::full, false, 7, 7, false, false));
+  // 關鍵幀（all_paths）→ standby 也送
+  EXPECT_TRUE(video_on_path(mode_e::full, true, 9, 7, true, false));
+  // 只剩 standby → 照常全送
+  EXPECT_TRUE(video_on_path(mode_e::full, false, 9, 9, true, true));
+  // LIGHT 非關鍵幀：standby 就算剛好是主載（舊快照），只要還有非 standby 合格路徑也不送（only_standby 為假）
+  EXPECT_FALSE(video_on_path(mode_e::light, false, 9, 9, true, false));
+  EXPECT_TRUE(video_on_path(mode_e::light, false, 9, 9, true, true));
+}
+
+// §CELL-BIND：standby 排隊再低也不當主載（只要有非 standby 合格路徑）；只剩 standby 才選它
+TEST(QuicDupCellBindTest, StandbyNeverPrimaryWhileNormalExists) {
+  using namespace quic_dup_policy;
+  {
+    light_mode_t m;
+    const std::vector<sample_t> samples {dup_sample(9, 0, 20000, 0, 0, 0, true), dup_sample(7, 50000, 20000)};
+    const auto tr = m.update(100000000, samples, 0, 90000000);
+    ASSERT_TRUE(tr.has_primary);
+    EXPECT_EQ(tr.primary_id, 7u);  // 排隊最低的是 standby(9)，但主載仍選非 standby 的 7
+  }
+  {
+    light_mode_t m;
+    const std::vector<sample_t> samples {dup_sample(9, 0, 20000, 0, 0, 0, true),
+                                        dup_sample(11, 1000, 20000, 0, 0, 0, true)};
+    const auto tr = m.update(100000000, samples, 0, 90000000);
+    ASSERT_TRUE(tr.has_primary);
+    EXPECT_EQ(tr.primary_id, 9u);  // 只剩 standby 才從裡面選最通暢的
+  }
+}
+
+// §CELL-BIND：FULL 時主載消失、只剩一條 standby → 和 LIGHT 救援同路（primary_gone，呼叫端據此要 IDR）
+TEST(QuicDupCellBindTest, StandbyTakeoverRescueSingleLeft) {
+  using namespace quic_dup_policy;
+  dup_rig_t rig;
+  const auto both = [](std::uint64_t at) {
+    return std::vector<sample_t> {dup_sample(7, 1000, 20000, at), dup_sample(9, 0, 20000, at, 0, 0, true)};
+  };
+  EXPECT_TRUE(rig.run(1, both).empty());  // FULL，不進 LIGHT（standby 排隊低也不算、主載 7 通暢）
+  ASSERT_EQ(rig.machine.primary_id(), 7u);
+  ASSERT_EQ(rig.machine.mode(), mode_e::full);
+
+  const std::vector<sample_t> only_standby {dup_sample(9, 0, 20000, rig.now, 0, 0, true)};
+  const auto tr = rig.step(only_standby);
+  ASSERT_TRUE(tr.changed);
+  EXPECT_EQ(tr.to, mode_e::full);
+  EXPECT_EQ(tr.reason, reason_e::primary_gone);  // 救援那條路：server 對這個 reason 要 IDR
+  EXPECT_EQ(tr.primary_id, 9u);                   // standby 接手全部影像
+
+  // 救援後的 5 秒內兩條一起塞也不進 LIGHT（和 LIGHT 救援同一段等待）
+  const auto after = [](std::uint64_t at) {
+    return std::vector<sample_t> {dup_sample(7, 40000, 20000, at), dup_sample(9, 40000, 20000, at, 0, 0, true)};
+  };
+  EXPECT_TRUE(rig.run(4, after).empty());
+}
+
+// §CELL-BIND：FULL 時主載消失、只剩兩條 standby → 一樣救援，主載換成最通暢的 standby
+TEST(QuicDupCellBindTest, StandbyTakeoverRescueTwoStandbyLeft) {
+  using namespace quic_dup_policy;
+  dup_rig_t rig;
+  const auto before = [](std::uint64_t at) {
+    return std::vector<sample_t> {dup_sample(7, 1000, 20000, at), dup_sample(9, 2000, 20000, at, 0, 0, true),
+                                  dup_sample(11, 3000, 20000, at, 0, 0, true)};
+  };
+  EXPECT_TRUE(rig.run(1, before).empty());
+  ASSERT_EQ(rig.machine.primary_id(), 7u);
+
+  const std::vector<sample_t> only_standbys {dup_sample(9, 2000, 20000, rig.now, 0, 0, true),
+                                             dup_sample(11, 3000, 20000, rig.now, 0, 0, true)};
+  const auto tr = rig.step(only_standbys);
+  ASSERT_TRUE(tr.changed);
+  EXPECT_EQ(tr.reason, reason_e::primary_gone);
+  EXPECT_EQ(tr.primary_id, 9u);
+}
+
+// §CELL-BIND：least 與進 LIGHT 只看非 standby——standby 通暢不擋兩條非 standby 一起塞進 LIGHT
+TEST(QuicDupCellBindTest, StandbyExcludedFromCongestionJudgement) {
+  using namespace quic_dup_policy;
+  dup_rig_t rig;
+  const auto samples_at = [](std::uint64_t at) {
+    return std::vector<sample_t> {dup_sample(100, 40000, 20000, at), dup_sample(101, 40000, 20000, at),
+                                  dup_sample(102, 0, 20000, at, 0, 0, true)};
+  };
+  const auto changed = rig.run(2, samples_at);
+  ASSERT_EQ(changed.size(), 1u);
+  EXPECT_EQ(changed[0].second.to, mode_e::light);
+  EXPECT_EQ(changed[0].second.least_queueing_us, 40000);  // 不是 standby 的 0
+  EXPECT_NE(changed[0].second.primary_id, 102u);          // 主載不是 standby
+}
+
 // LIGHT 下 delivered 口徑：主載送完整影像、別條只送關鍵幀時，每段只取進步最多那條（主載），不加倍也不歸零
 TEST(QuicDupLightTest, DeliveredInLightCountsPrimaryOnce) {
   using namespace quic_dup_policy;
@@ -714,4 +845,46 @@ TEST(QuicDupLightTest, DeliveredInLightCountsPrimaryOnce) {
   EXPECT_EQ(d.update({{7, 5010000}, {9, 5002000}}, now), 10000u);  // 別條只有關鍵幀的量，不相加
   now += 100000;
   EXPECT_EQ(d.update({{7, 5020000}, {9, 5004000}}, now), 20000u);
+}
+
+// §CELL-BIND：Wi-Fi 還算合格但已經停住（還沒被判失效）→ 行動網路馬上代班；Wi-Fi 連續恢復 2 秒才交還
+TEST(QuicDupCellBindTest, StalledSoleNonStandbyIsCarriedAndHandedBack) {
+  using namespace quic_dup_policy;
+  dup_rig_t rig;
+  const auto ok = [](std::uint64_t at) {
+    return std::vector<sample_t> {dup_sample(7, 1000, 20000, at, 0, 5000), dup_sample(9, 0, 50000, at, 0, 100, true)};
+  };
+  EXPECT_TRUE(rig.run(2, ok).empty());
+  const auto stuck = [](std::uint64_t at) {
+    return std::vector<sample_t> {dup_sample(7, 1000, 20000, 1, 0, 5000), dup_sample(9, 0, 50000, at, 0, 100, true)};
+  };
+  const std::uint64_t t0 = rig.now;
+  const auto changed = rig.run(3, stuck);
+  ASSERT_EQ(changed.size(), 1u);  // 只救一次，不重複要完整畫面
+  EXPECT_LE(changed[0].first - t0, 500000u);
+  EXPECT_EQ(changed[0].second.reason, reason_e::primary_stalled);
+  EXPECT_EQ(changed[0].second.primary_id, 9u);
+  EXPECT_TRUE(rig.machine.standby_carry());
+  EXPECT_TRUE(rig.run(1, ok).empty());
+  EXPECT_TRUE(rig.machine.standby_carry());
+  EXPECT_TRUE(rig.run(2, ok).empty());
+  EXPECT_FALSE(rig.machine.standby_carry());
+  EXPECT_EQ(rig.machine.primary_id(), 7u);
+}
+
+// §CELL-BIND：對方把 Wi-Fi 標成備援（判失效）→ 全部都是 standby，也要一張完整畫面；恢復後主載馬上回 Wi-Fi
+TEST(QuicDupCellBindTest, PrimaryMarkedStandbyByPeerIsRescuedOnce) {
+  using namespace quic_dup_policy;
+  dup_rig_t rig;
+  const auto mk = [](bool wifiStandby) {
+    return [wifiStandby](std::uint64_t at) {
+      return std::vector<sample_t> {dup_sample(7, 1000, 20000, at, 0, 0, wifiStandby), dup_sample(9, 5000, 50000, at, 0, 0, true)};
+    };
+  };
+  EXPECT_TRUE(rig.run(1, mk(false)).empty());
+  const auto changed = rig.run(2, mk(true));
+  ASSERT_EQ(changed.size(), 1u);
+  EXPECT_EQ(changed[0].second.reason, reason_e::primary_gone);
+  EXPECT_TRUE(rig.run(1, mk(false)).empty());
+  EXPECT_EQ(rig.machine.primary_id(), 7u);
 }

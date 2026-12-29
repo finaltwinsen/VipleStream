@@ -183,6 +183,18 @@ int quicAddSubflowEx(int interfaceIndex,
                      const struct sockaddr_storage* peerOverride,
                      SOCKADDR_LEN peerOverrideLen);
 
+// §CELL-BIND：同 quicAddSubflowEx，另外把 socket 綁到指定 Network（Android）並標記計量；
+// netHandle=0／metered=false 時與 quicAddSubflowEx 完全相同（桌面端走這條的 0／false）。
+int quicAddSubflowEx2(int interfaceIndex,
+                      const char* interfaceName,
+                      int interfaceType,
+                      const struct sockaddr_storage* localAddr,
+                      SOCKADDR_LEN localAddrLen,
+                      const struct sockaddr_storage* peerOverride,
+                      SOCKADDR_LEN peerOverrideLen,
+                      uint64_t netHandle,
+                      bool metered);
+
 // Remove a subflow by ID. Returns 0 on success, -1 if not found.
 int quicRemoveSubflow(int subflowId);
 
@@ -224,6 +236,11 @@ void quicSetDupInputMode(int on);
 
 // §Q-DUP-INPUT：目前輸入複製是否開啟（ControlStream 判斷要不要多送一份）
 bool quicDupInputEnabled(void);
+
+// §CELL-CAP：計量路徑每場位元組上限（收＋送，照 picoquic 的逐路徑 bytes_sent+bytes_received）。
+// 在 quicTransportInit() 之後、quicConnect() 之前呼叫（Connection.c 照 StreamConfig.quicMeteredCapBytes，
+// 每場）。0＝不限（預設，行為不變）。
+void quicSetCellCapBytes(uint64_t capBytes);
 
 // §Q-MISSED-ALT：開場的額外路徑都試過了；之後復原執行緒才重試探測逾時的位址。
 void quicSubflowSetupDone(void);

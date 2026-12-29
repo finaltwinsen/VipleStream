@@ -40,6 +40,11 @@
 // iphlpapi.lib 已在 PlatformNetIf.c 連結
 #endif
 
+#ifdef __ANDROID__
+// §CELL-BIND：android_setsocknetwork 把 socket 綁到指定 Network（API 23 起，libandroid 已連結）
+#include <android/multinetwork.h>
+#endif
+
 // ── Internal constants ──────────────────────────────────────
 
 #define PROBE_TIMEOUT_THRESHOLD  2     // consecutive stall checks → inactive
@@ -183,6 +188,11 @@ typedef struct _QUIC_SUBFLOW {
     uint64_t pqSpuriousLosses;
     char name[LC_NETIF_MAX_NAME];
     int type;
+    uint64_t netHandle;  // §CELL-BIND：建立時給的 Android Network handle（0＝沒綁）
+    bool metered;        // §CELL-BIND：建立時給的計量旗標（桌面端恆 false）
+    bool meteredStandby; // §CELL-BIND：dup 場次裡的計量路徑（標 backup，host 只送關鍵幀與聲音）
+    bool cellCapClosed;  // §CELL-CAP：已達用量上限被關掉，這場不再復活／重連
+    bool cellCapNotified;// §CELL-CAP：只剩這條活著時的「只提示一次」已提示過
 
     // Path health tracking
     int consecutiveTimeouts;
@@ -412,6 +422,13 @@ typedef struct _QUIC_TRANSPORT_CTX {
     uint64_t dupLogPrevDup;
     uint64_t dupLogPrevLateFill;
     uint64_t dupLogPrevTimedOut;
+    // §CELL-BIND：私有位址經行動網路的略過只記一行（復原執行緒每輪都會再試同一個組合）
+    bool cellPrivateSkipLogged;
+    // §CELL-CAP：計量路徑上限與本場已關閉的介面（quicSetCellCapBytes 每場重設）
+    uint64_t cellCapBytes;
+    bool cellHadNonMetered;  // 這場建過非計量路徑（§C3：整場只有計量路徑時不套用上限）
+    int cappedIfs[QUIC_MAX_SUBFLOWS];
+    int cappedIfCount;
 } QUIC_TRANSPORT_CTX;
 
 static QUIC_TRANSPORT_CTX g_ctx;
@@ -1346,6 +1363,34 @@ static int quicSelectPath(unsigned char flowType, int dataLen) {
 
 // ── Subflow management ──────────────────────────────────────
 
+// §CELL-BIND：Android 把 socket 綁到指定 Network。SO_BINDTODEVICE 在一般 app 沒有權限、
+// bind() 本機位址在 policy routing 下也不保證出口，Android 上只有 android_setsocknetwork
+//（multinetwork API 23）能保證這條 socket 從那個 Network 出去。netHandle=0 或非 Android
+// 直接放行（桌面行為不變）。失敗回 -1 並記 errno，呼叫端不可再用這條 socket（綁不到還硬送
+// 會從 Wi-Fi 出去，變成假的第二條路）。logSuccess 只給真的 subflow socket 用，
+// 每輪重試的探測 socket 成功不記（失敗照記，避免假陽性探測結果）。
+static int quicBindSocketToNetwork(SOCKET sock, uint64_t netHandle, const char* ifName, bool metered, bool logSuccess) {
+#ifdef __ANDROID__
+    if (netHandle == 0) {
+        return 0;
+    }
+    if (android_setsocknetwork(netHandle, (int)sock) != 0) {
+        int e = errno;
+        Limelog("[VIPLE-MPQUIC] §CELL-BIND: '%s' failed errno=%d\n", ifName != NULL ? ifName : "(probe)", e);
+        errno = e;
+        return -1;
+    }
+    if (logSuccess) {
+        Limelog("[VIPLE-MPQUIC] §CELL-BIND: '%s' bound to network metered=%d\n",
+                ifName != NULL ? ifName : "?", metered ? 1 : 0);
+    }
+    return 0;
+#else
+    (void)sock; (void)netHandle; (void)ifName; (void)metered; (void)logSuccess;
+    return 0;
+#endif
+}
+
 int quicAddSubflow(int interfaceIndex,
                    const char* interfaceName,
                    int interfaceType,
@@ -1372,7 +1417,9 @@ int quicAddSubflow(int interfaceIndex,
 static unsigned int quicIcmpProbeReachable(
     const struct sockaddr_storage* localAddr,
     const struct sockaddr_storage* peerAddr,
-    unsigned int timeoutMs) {
+    unsigned int timeoutMs,
+    uint64_t netHandle) {
+    (void)netHandle;  // 只有 Linux 分支用到；其餘分支 netHandle 恆 0（桌面）
 #ifdef LC_WINDOWS
     if (localAddr->ss_family != AF_INET || peerAddr->ss_family != AF_INET)
         return 1;  // 非 IPv4：不擋，回傳假 RTT=1ms
@@ -1458,6 +1505,10 @@ static unsigned int quicIcmpProbeReachable(
     }
     struct sockaddr_in src = *(const struct sockaddr_in*)localAddr;
     src.sin_port = 0;
+    if (quicBindSocketToNetwork(fd, netHandle, NULL, false, false) != 0) {
+        close(fd);
+        return 0;  // 綁不到指定網路，探測結果不可信（和建路徑失敗同一條路）
+    }
     if (bind(fd, (const struct sockaddr*)&src, sizeof(src)) != 0) {
         close(fd);
         return 1;
@@ -1525,7 +1576,8 @@ static unsigned int quicIcmpProbeReachable(
 static unsigned int quicTcpProbeReachable(
     const struct sockaddr_storage* localAddr,
     const struct sockaddr_storage* peerAddr,
-    unsigned int timeoutMs) {
+    unsigned int timeoutMs,
+    uint64_t netHandle) {
     if (localAddr->ss_family != peerAddr->ss_family ||
         (peerAddr->ss_family != AF_INET && peerAddr->ss_family != AF_INET6))
         return 0;
@@ -1546,6 +1598,10 @@ static unsigned int quicTcpProbeReachable(
     } else {
         ((struct sockaddr_in6*)&src)->sin6_port = 0;
         ((struct sockaddr_in6*)&dst)->sin6_port = htons(port);
+    }
+    if (quicBindSocketToNetwork(s, netHandle, NULL, false, false) != 0) {
+        closeSocket(s);
+        return 0;
     }
     if (bind(s, (struct sockaddr*)&src, len) != 0) {
         closeSocket(s);
@@ -1593,6 +1649,26 @@ static unsigned int quicTcpProbeReachable(
     return rtt == 0 ? 1 : rtt;  // 0 保留給失敗
 }
 
+// §CELL-BIND：RFC1918 與 IPv6 ULA 位址。家裡區網位址從行動網路（電信業者 NAT 後面）到不了，
+// 先判掉就不用探測／重試（§Q-MISSED-ALT 每 60 秒、§Q-DEAD-IF 退避的那一輪）。
+static bool quicIsPrivateAddr(const struct sockaddr_storage* a) {
+    if (a == NULL) {
+        return false;
+    }
+    if (a->ss_family == AF_INET) {
+        const uint8_t* b = (const uint8_t*)&((const struct sockaddr_in*)a)->sin_addr;
+        if (b[0] == 10) return true;
+        if (b[0] == 172 && (b[1] & 0xF0) == 16) return true;
+        if (b[0] == 192 && b[1] == 168) return true;
+        return false;
+    }
+    if (a->ss_family == AF_INET6) {
+        const uint8_t* b = (const uint8_t*)&((const struct sockaddr_in6*)a)->sin6_addr;
+        return (b[0] & 0xFE) == 0xFC;  // fc00::/7
+    }
+    return false;
+}
+
 // ICMP 優先（舊行為與 RTT 語意不變）；ICMP 判失敗時改用 TCP 再確認一次。
 // §Q-VPN-ONLY-PEER：Tailscale 配的位址（IPv4 的 CGNAT 段 100.64.0.0/10、IPv6 的 fd7a:115c:a1e0::/48，含 IPv4-mapped）
 static bool quicIsVpnOnlyAddr(const struct sockaddr_storage* a) {
@@ -1618,13 +1694,14 @@ static unsigned int quicProbeReachable(
     const struct sockaddr_storage* localAddr,
     const struct sockaddr_storage* peerAddr,
     unsigned int timeoutMs,
+    uint64_t netHandle,
     unsigned int* measuredMs) {
-    unsigned int rtt = quicIcmpProbeReachable(localAddr, peerAddr, timeoutMs);
+    unsigned int rtt = quicIcmpProbeReachable(localAddr, peerAddr, timeoutMs, netHandle);
     if (measuredMs != NULL)
         *measuredMs = rtt;
     if (rtt > 0)
         return rtt;
-    rtt = quicTcpProbeReachable(localAddr, peerAddr, timeoutMs);
+    rtt = quicTcpProbeReachable(localAddr, peerAddr, timeoutMs, netHandle);
     // §Q-RTT-PICK：TCP 交握時間只會比真的 RTT 大，當上限用（拿來證明「比較快」是安全的）
     if (measuredMs != NULL)
         *measuredMs = rtt;
@@ -1702,19 +1779,28 @@ static void quicNoteMissedAlt(int ifIndex, const struct sockaddr_storage* peer, 
     PltUnlockMutex(&g_ctx.picoquicMutex);
 }
 
-int quicAddSubflowEx(int interfaceIndex,
-                     const char* interfaceName,
-                     int interfaceType,
-                     const struct sockaddr_storage* localAddr,
-                     SOCKADDR_LEN addrLen,
-                     const struct sockaddr_storage* peerOverride,
-                     SOCKADDR_LEN peerOverrideLen) {
+static int quicAddSubflowImpl(int interfaceIndex,
+                              const char* interfaceName,
+                              int interfaceType,
+                              const struct sockaddr_storage* localAddr,
+                              SOCKADDR_LEN addrLen,
+                              const struct sockaddr_storage* peerOverride,
+                              SOCKADDR_LEN peerOverrideLen,
+                              uint64_t netHandle,
+                              bool metered) {
     QUIC_SUBFLOW* sf;
     SOCKET sock;
     unsigned int icmpRtt = 0;  // §Q-MP-STANDBY: 記錄 ICMP RTT 供 standby 判斷
 
     if (!g_ctx.cnx)
         return -1;
+    // §CELL-CAP：這場用量到頂被關掉的介面不再重連（開場建路徑列表是空的，不受影響；
+    // 擋在 slot 選擇之前，死 slot 回收也不會把 capped 旗標洗掉——旗標在 g_ctx 層）
+    for (int i = 0; i < g_ctx.cappedIfCount; i++) {
+        if (g_ctx.cappedIfs[i] == interfaceIndex) {
+            return -1;
+        }
+    }
     if (quicPathBudgetSpent())
         return -1;
 
@@ -1792,6 +1878,21 @@ int quicAddSubflowEx(int interfaceIndex,
     SOCKADDR_LEN effPeerLen =
         (peerOverride && peerOverrideLen > 0) ? peerOverrideLen : g_ctx.peerAddrLen;
 
+    // §CELL-BIND：目的地是私有位址（家用區網這類）時行動網路到不了——不用先建 socket
+    // 再探測失敗、之後被 §Q-MISSED-ALT／§Q-DEAD-IF 每隔一段重試，只記一次就略過。
+    // 只略過替代路徑（已經有第一條）：整場只有行動網路、目的地又是私有位址時不略過，
+    // 那是唯一能試的路（使用者關了 Wi-Fi 的情況），成敗交給探測。
+    if (g_ctx.subflowCount > 0 && effPeer != NULL && effPeerLen > 0 &&
+        interfaceType == LC_NETIF_TYPE_CELLULAR && quicIsPrivateAddr(effPeer)) {
+        if (!g_ctx.cellPrivateSkipLogged) {
+            g_ctx.cellPrivateSkipLogged = true;
+            Limelog("[VIPLE-MPQUIC] §CELL-BIND: if %d '%s' is cellular but the peer is a "
+                    "private address; skipping path (logged once)\n",
+                    interfaceIndex, interfaceName ? interfaceName : "");
+        }
+        return -1;
+    }
+
     // §Q-VPN-ONLY-PEER（12-18）：第一條路徑走 VPN、目的地又是 Tailscale 的位址（100.64.0.0/10、fd7a:115c:a1e0::/48）
     // 時，其他實體網卡到不了那個位址。Android 收不到 ICMP 回覆會當成可達，於是在行動網路上建了一條到 100.x 的
     // 路徑（12-18 Pixel 9 經 Tailscale）：那條路徑從沒收到任何封包、統計一直停滯，§Q-DEAD-IF 每 20 秒重建一次、
@@ -1841,6 +1942,13 @@ int quicAddSubflowEx(int interfaceIndex,
         int rcvBufSize = 2 * 1024 * 1024; // 2 MB
         setsockopt(sock, SOL_SOCKET, SO_RCVBUF,
                    (const char*)&rcvBufSize, sizeof(rcvBufSize));
+    }
+
+    // §CELL-BIND：Android 先把 socket 綁到指定 Network 再 bind 本機位址，失敗就放棄這條路
+    //（綁不到還硬送會從預設網路出去，變成假的第二條）。
+    if (quicBindSocketToNetwork(sock, netHandle, interfaceName, metered, true) != 0) {
+        closeSocket(sock);
+        return -1;
     }
 
     if (bind(sock, (const struct sockaddr*)localAddr, addrLen) != 0) {
@@ -1928,7 +2036,8 @@ int quicAddSubflowEx(int interfaceIndex,
         // path 0 不做此檢查（它是 handshake 用的初始路徑）。
         if (g_ctx.subflowCount > 0) {
             icmpRtt = quicProbeReachable(localAddr, effPeer,
-                                         g_ctx.probePatient ? MISSED_ALT_PROBE_MS : ICMP_PROBE_TIMEOUT_MS, NULL);
+                                         g_ctx.probePatient ? MISSED_ALT_PROBE_MS : ICMP_PROBE_TIMEOUT_MS,
+                                         netHandle, NULL);
             if (icmpRtt == 0) {
                 if (peerOverride != NULL && !g_ctx.subflowSetupDone)
                     quicNoteMissedAlt(interfaceIndex, peerOverride, peerOverrideLen);
@@ -1974,6 +2083,11 @@ int quicAddSubflowEx(int interfaceIndex,
     if (interfaceName)
         PltSafeStrcpy(sf->name, sizeof(sf->name), interfaceName);
     sf->type = interfaceType;
+    sf->netHandle = netHandle;  // §CELL-BIND
+    sf->metered = metered;      // §CELL-BIND
+    if (!metered) {
+        g_ctx.cellHadNonMetered = true;  // §CELL-CAP：這場有過非計量路徑，上限才套用（見 C3）
+    }
     sf->sock = sock;
     memcpy(&sf->localAddr, localAddr, addrLen);
     sf->addrLen = addrLen;
@@ -2010,6 +2124,14 @@ int quicAddSubflowEx(int interfaceIndex,
         sf->picoquicPathId = g_ctx.nextPicoquicPathId;
 
         quicSetPathStatusTracked(sf, picoquic_path_status_backup);
+    }
+
+    // §CELL-BIND：dup 場次裡計量路徑標 standby（backup）——host 收到後只送關鍵幀與聲音，
+    // 永遠不當主載（規則在 host 的 quic_dup_policy）。只在協商了 quicDup 時做：沒協商的場次
+    // （含舊 host）這條路徑維持原本的 standby 分類與行為，逐項不變。
+    // 主機要有同一版的規則（看 dupInputMode）：更早的主機會把備援整條排除。
+    if (g_ctx.dupMode && g_ctx.dupInputMode && metered) {
+        sf->meteredStandby = true;
     }
 
     sf->icmpRttMs = icmpRtt;
@@ -2076,6 +2198,30 @@ int quicAddSubflowEx(int interfaceIndex,
     return sf->id;
 }
 
+int quicAddSubflowEx(int interfaceIndex,
+                     const char* interfaceName,
+                     int interfaceType,
+                     const struct sockaddr_storage* localAddr,
+                     SOCKADDR_LEN addrLen,
+                     const struct sockaddr_storage* peerOverride,
+                     SOCKADDR_LEN peerOverrideLen) {
+    return quicAddSubflowImpl(interfaceIndex, interfaceName, interfaceType, localAddr, addrLen,
+                             peerOverride, peerOverrideLen, 0, false);
+}
+
+int quicAddSubflowEx2(int interfaceIndex,
+                      const char* interfaceName,
+                      int interfaceType,
+                      const struct sockaddr_storage* localAddr,
+                      SOCKADDR_LEN addrLen,
+                      const struct sockaddr_storage* peerOverride,
+                      SOCKADDR_LEN peerOverrideLen,
+                      uint64_t netHandle,
+                      bool metered) {
+    return quicAddSubflowImpl(interfaceIndex, interfaceName, interfaceType, localAddr, addrLen,
+                             peerOverride, peerOverrideLen, netHandle, metered);
+}
+
 int quicRemoveSubflow(int subflowId) {
     // §REVIEW-1215 R080：不修——沒有呼叫端的死碼。已知它不取 picoquicMutex 就關 socket、搬 slot，也沒通知 picoquic
     // 放棄那條 path、沒修正 failoverPromotedSlot 等以 slot 編號記的狀態；串流中移除路徑一律走健康檢查與復原執行緒。
@@ -2139,6 +2285,19 @@ void quicSetDupInputMode(int on)
 bool quicDupInputEnabled(void)
 {
     return g_ctx.dupInputMode && g_ctx.dupMode;
+}
+
+// §CELL-CAP：上限設定（每場在 quicConnect 前呼叫，含桌面端——桌面介面不標 metered，
+// 上限不會觸發，行為不變）。重設「這場有過非計量路徑」與已關閉介面清單。
+void quicSetCellCapBytes(uint64_t capBytes)
+{
+    g_ctx.cellCapBytes = capBytes;
+    g_ctx.cellHadNonMetered = false;
+    g_ctx.cappedIfCount = 0;
+    if (capBytes != 0) {
+        Limelog("[VIPLE-MPQUIC] §CELL-CAP: metered path cap %llu bytes per session\n",
+                (unsigned long long)capBytes);
+    }
 }
 
 void quicSetCongestionAlgo(int algo) {
@@ -2563,6 +2722,97 @@ static void quicUpdatePathStats(void) {
                                     !g_ctx.subflows[i].picoquicDeleted &&
                                     g_ctx.subflows[i].throughputMbps >= maxThroughputMbps);
                 g_ctx.subflows[i].reorderPercent = isVideoPath ? rp : 0.0f;
+            }
+        }
+    }
+}
+
+// §CELL-CAP：計量路徑用量上限（IO 執行緒、持 picoquicMutex，排在 quicUpdatePathStats 之後——
+// bytesSent/bytesRecv 已被 picoquic 的逐路徑累計值更新過）。到上限就關掉那條路：
+// 先走既有 INACTIVE 序列（active=false＋backup＋failoverCallback），再 picoquic_abandon_path
+// 讓 picoquic 把路徑退場（host 收到 PATH_ABANDON 就不再往這條送；只標 backup 的話 dup 場次
+// 會被 host latch 成 standby 繼續送關鍵幀與聲音，上限關不乾淨）。這場不再重連靠
+// g_ctx.cappedIfs（quicAddSubflowImpl 開頭擋）＋ cellCapClosed（復活迴圈跳過）。
+// 只剩這條活著時不關（串流會斷），改只提示一次。判斷本身在 QuicDup.h 的 quicCellCapAction。
+static void quicEnforceCellCaps(void) {
+    if (g_ctx.cellCapBytes == 0 || g_ctx.cnx == NULL) {
+        return;
+    }
+    for (int i = 0; i < g_ctx.subflowCount; i++) {
+        QUIC_SUBFLOW* sf = &g_ctx.subflows[i];
+        if (!sf->metered || sf->cellCapClosed || sf->picoquicDeleted || !sf->active) {
+            continue;
+        }
+        uint64_t used = sf->bytesSent + sf->bytesRecv;
+        if (used < sf->bytesSent) {
+            used = UINT64_MAX;  // 加法溢位飽和（理論上到不了）
+        }
+        bool onlyLive = true;
+        for (int j = 0; j < g_ctx.subflowCount; j++) {
+            const QUIC_SUBFLOW* other = &g_ctx.subflows[j];
+            if (j != i && other->active && !other->picoquicDeleted && !other->cellCapClosed) {
+                onlyLive = false;
+                break;
+            }
+        }
+        const int action = quicCellCapAction(used, g_ctx.cellCapBytes, onlyLive,
+                                             g_ctx.cellHadNonMetered);
+        if (action == QUIC_CELL_CAP_ACTION_NONE) {
+            continue;
+        }
+        if (action == QUIC_CELL_CAP_ACTION_NOTIFY_ONLY) {
+            if (!sf->cellCapNotified) {
+                sf->cellCapNotified = true;
+                Limelog("[VIPLE-MPQUIC] §CELL-CAP: '%s' (if %d) used %llu bytes at the cap %llu "
+                        "but it is the only live path - not closing, notifying once\n",
+                        sf->name, sf->interfaceIndex,
+                        (unsigned long long)used, (unsigned long long)g_ctx.cellCapBytes);
+                if (ListenerCallbacks.displayTransientMessage != NULL) {
+                    ListenerCallbacks.displayTransientMessage(
+                        "cellcap_only_path");
+                }
+            }
+            continue;
+        }
+        // 到上限且還有別條活著：關掉這條、這場不再重連
+        sf->cellCapClosed = true;
+        if (g_ctx.cappedIfCount < QUIC_MAX_SUBFLOWS) {
+            g_ctx.cappedIfs[g_ctx.cappedIfCount++] = sf->interfaceIndex;
+        }
+        Limelog("[VIPLE-MPQUIC] §CELL-CAP: '%s' (if %d) reached the cap "
+                "(%llu/%llu bytes) - closing this path for the rest of the session\n",
+                sf->name, sf->interfaceIndex,
+                (unsigned long long)used, (unsigned long long)g_ctx.cellCapBytes);
+        if (ListenerCallbacks.displayTransientMessage != NULL) {
+            ListenerCallbacks.displayTransientMessage(
+                "cellcap_closed");
+        }
+        sf->active = false;
+        sf->lastInactiveAtUs = picoquic_current_time();
+        quicSetPathStatusTracked(sf, picoquic_path_status_backup);
+        if (g_ctx.failoverCallback != NULL) {
+            g_ctx.failoverCallback(sf->id, sf->interfaceIndex, false, g_ctx.failoverContext);
+        }
+        // path 0 的 abandon 在 picoquic 內部會先找替代路徑頂 slot 0（quicctx.c picoquic_demote_path），
+        // 找不到會直接關連線——只在別條 picoquic 路徑查得到時才 abandon 它，其餘直接 abandon。
+        bool abandonOk = true;
+        if (sf->picoquicPathId == 0) {
+            abandonOk = false;
+            for (int j = 0; j < g_ctx.subflowCount && !abandonOk; j++) {
+                const QUIC_SUBFLOW* other = &g_ctx.subflows[j];
+                picoquic_path_quality_t pq;
+                if (j != i && other->active && !other->picoquicDeleted && !other->cellCapClosed &&
+                    picoquic_get_path_quality(g_ctx.cnx, other->picoquicPathId, &pq) == 0) {
+                    abandonOk = true;
+                }
+            }
+        }
+        if (abandonOk) {
+            const int r = picoquic_abandon_path(g_ctx.cnx, sf->picoquicPathId, 0, picoquic_current_time());
+            if (r != 0) {
+                Limelog("[VIPLE-MPQUIC] §CELL-CAP: abandon path %llu failed (%d); "
+                        "path stays inactive\n",
+                        (unsigned long long)sf->picoquicPathId, r);
             }
         }
     }
@@ -3485,12 +3735,13 @@ static void quicCheckPathHealth(void) {
                 sf->regainEligibleAt = 0;
                 sf->lastStandbyProbeOk = 0;
             }
-            quicSetPathStatusTracked(sf, g_ctx.dupMode
+            quicSetPathStatusTracked(sf, (g_ctx.dupMode && !sf->meteredStandby)
                     ? picoquic_path_status_available
                     : picoquic_path_status_backup);
             Limelog("[VIPLE-MPQUIC] Subflow %d (if %d) re-activated %s\n",
                     sf->id, sf->interfaceIndex,
-                    g_ctx.dupMode ? "directly available (§Q-DUP)"
+                    g_ctx.dupMode ? (sf->meteredStandby ? "directly standby (§CELL-BIND)"
+                                                        : "directly available (§Q-DUP)")
                                   : "into standby (promotion gated by REGAIN)");
 
             if (g_ctx.failoverCallback) {
@@ -3653,18 +3904,23 @@ static void quicArmRecoveredStandby(int subflowId) {
     PltLockMutex(&g_ctx.picoquicMutex);
     for (int s = 0; s < g_ctx.subflowCount; s++) {
         if (g_ctx.subflows[s].id == subflowId) {
-            // §Q-DUP：恢復路徑不經 standby 寬限，直接 available 回複本集
+            // §Q-DUP：恢復路徑不經 standby 寬限，直接 available 回複本集。
+            // §CELL-BIND：meteredStandby 路徑例外，恢復後仍是 backup（host 只送精簡內容）
             if (g_ctx.dupMode) {
                 g_ctx.subflows[s].keepAsStandby = false;
                 g_ctx.subflows[s].recoveryStandbyUntil = 0;
                 g_ctx.subflows[s].regainEligibleAt = 0;
                 if (g_ctx.cnx) {
                     quicSetPathStatusTracked(&g_ctx.subflows[s],
-                                             picoquic_path_status_available);
+                                             g_ctx.subflows[s].meteredStandby
+                                                 ? picoquic_path_status_backup
+                                                 : picoquic_path_status_available);
                 }
                 Limelog("[VIPLE-MPQUIC] §Q-DUP: subflow %d recovered — "
-                        "directly available\n",
-                        subflowId);
+                        "%s\n",
+                        subflowId,
+                        g_ctx.subflows[s].meteredStandby ? "directly standby (§CELL-BIND)"
+                                                         : "directly available");
                 break;
             }
             g_ctx.subflows[s].keepAsStandby = true;
@@ -3863,8 +4119,9 @@ static void quicRetryMissedAlt(void) {
                 if (interfaces[i].index != ifIndex || !interfaces[i].up || interfaces[i].family != peer.ss_family)
                     continue;
                 g_ctx.probePatient = true;
-                ret = quicAddSubflowEx(interfaces[i].index, interfaces[i].name, interfaces[i].type,
-                                       &interfaces[i].addr, interfaces[i].addrLen, &peer, len);
+                ret = quicAddSubflowEx2(interfaces[i].index, interfaces[i].name, interfaces[i].type,
+                                        &interfaces[i].addr, interfaces[i].addrLen, &peer, len,
+                                        interfaces[i].netHandle, interfaces[i].metered);  // §CELL-BIND
                 g_ctx.probePatient = false;
                 Limelog("[VIPLE-MPQUIC] §Q-MISSED-ALT: retry if %d '%s' to an address that did not answer at start: %s\n",
                         interfaces[i].index, interfaces[i].name, ret >= 0 ? "joined" : "still no answer");
@@ -3982,6 +4239,9 @@ static void quicTryRecoverPaths(int* rejectedIfs, int* rejectedCount) {
         QUIC_SUBFLOW* sf = &g_ctx.subflows[s];
         if (sf->picoquicDeleted)
             continue;
+        if (sf->cellCapClosed) {
+            continue;  // §CELL-CAP：用量到頂關掉的路徑這場不再復活（探測也不做）
+        }
         bool armedStandby = sf->active && sf->keepAsStandby &&
                             sf->regainEligibleAt != 0;
         bool inactiveRevivable = !sf->active;  // §Q-INACTIVE-REVIVE
@@ -3998,7 +4258,7 @@ static void quicTryRecoverPaths(int* rejectedIfs, int* rejectedCount) {
         unsigned int rtt = 0;
         unsigned int measuredMs = 0;
         if (ifUp) {
-            rtt = quicProbeReachable(&sf->localAddr, &sf->peerUsed, 200, &measuredMs);
+            rtt = quicProbeReachable(&sf->localAddr, &sf->peerUsed, 200, sf->netHandle, &measuredMs);  // §CELL-BIND
         }
 
         uint64_t nowP = picoquic_current_time();
@@ -4057,9 +4317,9 @@ static void quicTryRecoverPaths(int* rejectedIfs, int* rejectedCount) {
                 sf->lastRecvTime = nowP;
                 sf->regainEligibleAt = 0;  // REGAIN 第一次評估時武裝 dwell
                 if (g_ctx.cnx) {
-                    quicSetPathStatusTracked(sf, g_ctx.dupMode
+                    quicSetPathStatusTracked(sf, (g_ctx.dupMode && !sf->meteredStandby)
                             ? picoquic_path_status_available
-                            : picoquic_path_status_backup);
+                            : picoquic_path_status_backup);  // §CELL-BIND：計量路徑恢復後仍 standby
                 }
                 // revive 也計入 flap 帳（若它稍後又死，quicNoteRegainFlap
                 // 才有基準；純 revive 循環也要能觸發斷路器）
@@ -4070,7 +4330,8 @@ static void quicTryRecoverPaths(int* rejectedIfs, int* rejectedCount) {
                         sf->id, sf->interfaceIndex, s,
                         anyAliveRef ? "twice" : "once (no alive ref — last resort)",
                         rtt,
-                        g_ctx.dupMode ? "directly available (§Q-DUP)"
+                        g_ctx.dupMode ? (sf->meteredStandby ? "directly standby (§CELL-BIND)"
+                                                            : "directly available (§Q-DUP)")
                                       : "into standby, promotion gated by REGAIN");
             }
         } else {
@@ -4178,9 +4439,10 @@ static void quicTryRecoverPaths(int* rejectedIfs, int* rejectedCount) {
                 altWait[altWaitCount++] = alt[k].ifIndex;
                 continue;
             }
-            int ret = quicAddSubflowEx(interfaces[ii].index, interfaces[ii].name,
-                                       interfaces[ii].type, &interfaces[ii].addr,
-                                       interfaces[ii].addrLen, &alt[k].peer, alt[k].len);
+            int ret = quicAddSubflowEx2(interfaces[ii].index, interfaces[ii].name,
+                                        interfaces[ii].type, &interfaces[ii].addr,
+                                        interfaces[ii].addrLen, &alt[k].peer, alt[k].len,
+                                        interfaces[ii].netHandle, interfaces[ii].metered);  // §CELL-BIND
             if (ret >= 0) {
                 recovered++;
                 Limelog("[VIPLE-MPQUIC] §Q.path-recovery: recovered alt-peer subflow %d "
@@ -4239,13 +4501,14 @@ static void quicTryRecoverPaths(int* rejectedIfs, int* rejectedCount) {
                 interfaces[i].index, interfaces[i].name,
                 lcNetIfTypeName(interfaces[i].type));
 
-        int ret = quicAddSubflowEx(
+        int ret = quicAddSubflowEx2(
             interfaces[i].index,
             interfaces[i].name,
             interfaces[i].type,
             &interfaces[i].addr,
             interfaces[i].addrLen,
-            ol, ol ? olLen : 0);
+            ol, ol ? olLen : 0,
+            interfaces[i].netHandle, interfaces[i].metered);  // §CELL-BIND
 
         if (ret >= 0) {
             recovered++;
@@ -5317,7 +5580,14 @@ static int quicDgramCallback(picoquic_cnx_t* cnx,
 
                     // §5c: jitter buffer + FEC 就位後允許多路徑 available。
                     // keepAsStandby 路徑（cellular 等）仍維持 standby。
-                    if (ctx->subflows[i].keepAsStandby) {
+                    // §CELL-BIND：meteredStandby（dup 場次的計量路徑）也維持 backup。
+                    if (ctx->subflows[i].keepAsStandby || ctx->subflows[i].meteredStandby) {
+                        if (ctx->subflows[i].meteredStandby) {
+                            // 建路徑時那次 PATH_BACKUP 可能在對方還不知道這條路徑時就被丟掉，
+                            // 驗證通過後強制重送一次（清 wrapper 快取才不會被去重掉），
+                            // 否則 host 端 latch 不到這條是 standby。
+                            ctx->subflows[i].lastSetStatusPlus1 = 0;
+                        }
                         quicSetPathStatusTracked(&ctx->subflows[i],
                                                  picoquic_path_status_backup);
                     } else {
@@ -5325,7 +5595,7 @@ static int quicDgramCallback(picoquic_cnx_t* cnx,
                                                  picoquic_path_status_available);
                     }
 
-                    if (ctx->subflows[i].keepAsStandby) {
+                    if (ctx->subflows[i].keepAsStandby || ctx->subflows[i].meteredStandby) {
                         Limelog("[VIPLE-MPQUIC] Path %llu validated, "
                                 "backup/standby (if %d, ICMP RTT=%u ms)\n",
                                 (unsigned long long)stream_id,
@@ -5717,7 +5987,10 @@ static void quicIoThreadProc(void* context) {
             for (int i = 0; i < ctx->subflowCount; i++) {
                 if (ctx->subflows[i].picoquicDeleted) continue;
                 picoquic_path_status_enum st;
-                if (!ctx->subflows[i].active || ctx->subflows[i].keepAsStandby) {
+                // §CELL-BIND：meteredStandby 路徑維持 backup（host latch 後在它那邊升回 available
+                // 讓佇列送出；我們的 wrapper 快取會去重，不會來回打架）
+                if (!ctx->subflows[i].active || ctx->subflows[i].keepAsStandby ||
+                    ctx->subflows[i].meteredStandby) {
                     st = picoquic_path_status_backup;
                 } else {
                     st = picoquic_path_status_available;
@@ -5873,6 +6146,7 @@ static void quicIoThreadProc(void* context) {
 
         // Periodic maintenance
         quicUpdatePathStats();
+        quicEnforceCellCaps();  // §CELL-CAP：趁 bytesSent/bytesRecv 新鮮時判用量上限
         quicCheckPathHealth();
         // §Q-PERF.5: 移除 quicRecheckPaths()——它每 30 秒在 picoquicMutex
         // 鎖內做整套 lcEnumNetInterfaces（GetAdaptersAddresses，可阻塞數 ms

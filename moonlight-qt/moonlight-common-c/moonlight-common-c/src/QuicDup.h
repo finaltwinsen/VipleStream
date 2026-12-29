@@ -146,6 +146,22 @@ static inline int quicDupTrackerObserve(QUIC_DUP_TRACKER* t, int flow, uint16_t 
     return 0;
 }
 
+#define QUIC_CELL_CAP_ACTION_NONE        0
+#define QUIC_CELL_CAP_ACTION_CLOSE       1  // 已達上限，關掉這條計量路徑（還剩別條活著）
+#define QUIC_CELL_CAP_ACTION_NOTIFY_ONLY 2  // 已達上限但只剩這條活著：不關，只提示一次
+
+// §CELL-CAP：計量路徑的用量判斷（純函式，呼叫端在 QuicTransport.c 的 IO 健康檢查跑）。
+// capBytes=0（未設定／不限）或這場從頭就只有計量路徑（hadNonMeteredAtStart=0；
+// 使用者關 Wi-Fi 整場走行動網路）都不套用上限。
+static inline int quicCellCapAction(uint64_t meteredBytes, uint64_t capBytes, int onlyLivePath, int hadNonMeteredAtStart)
+{
+    if (capBytes == 0 || !hadNonMeteredAtStart)
+        return QUIC_CELL_CAP_ACTION_NONE;
+    if (meteredBytes < capBytes)
+        return QUIC_CELL_CAP_ACTION_NONE;
+    return onlyLivePath ? QUIC_CELL_CAP_ACTION_NOTIFY_ONLY : QUIC_CELL_CAP_ACTION_CLOSE;
+}
+
 // 近窗 lag 樣本的 p95（微秒）。窗內無樣本回 0。
 static inline int quicDupLagP95(const QUIC_DUP_TRACKER* t, uint64_t nowUs, uint32_t* outUs)
 {

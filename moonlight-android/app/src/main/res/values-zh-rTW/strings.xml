@@ -502,6 +502,12 @@
         <item>一次走一條（斷了才切換）</item>
         <item>每條路同時送（流量約兩倍）</item>
     </string-array>
+    <string-array name="mpquic_cell_cap_names">
+        <item>每場 200 MB</item>
+        <item>每場 500 MB（預設）</item>
+        <item>每場 1 GB</item>
+        <item>不限</item>
+    </string-array>
     <string name="error_code_prefix">錯誤代碼：</string>
     <string name="title_app_sort_mode">應用程式排序方式</string>
     <string name="summary_app_sort_mode">遊戲在應用程式清單中的排列方式。手動定義的應用程式（Desktop、Steam Big Picture）一律固定在最上方。</string>
@@ -516,6 +522,10 @@
     <string name="summary_show_guide_button">在螢幕上顯示 Guide 按鈕</string>
     <string name="title_enable_mpquic">啟用 MP-QUIC 多路徑傳輸</string>
     <string name="summary_enable_mpquic">串流時使用 QUIC 多路徑（RFC 9443）。可在 Wi-Fi 與行動網路之間自動切換。</string>
+    <string name="cell_cap_closed">行動網路用量已達上限，這一場不再使用行動網路。</string>
+    <string name="cell_cap_only_path">行動網路用量已達上限，但只剩這條連線，串流會繼續。</string>
+    <string name="title_cellular_cap">行動網路每場最多用多少</string>
+    <string name="summary_cellular_cap">只在同時連著 Wi-Fi 時計算。到上限後這一場不再使用行動網路；只剩行動網路時不會中斷。</string>
     <string name="title_mpquic_scheduler">有多條網路路徑時</string>
     <string name="summary_mpquic_scheduler">每條路同時送時，一條路斷掉畫面幾乎不會停，但會用掉約兩倍的流量，按流量計費的網路要留意。主機版本太舊時，會自動照一次走一條。</string>
     <string name="resolution_custom">自訂（於下方設定數值）</string>
