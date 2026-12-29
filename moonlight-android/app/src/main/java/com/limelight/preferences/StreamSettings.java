@@ -830,7 +830,7 @@ public class StreamSettings extends Activity {
                 "checkbox_full_range",
                 "checkbox_enable_yuv444",
                 "seekbar_packet_size",
-                "list_mpquic_scheduler",
+                // §Q-DUP：list_mpquic_scheduler 不再收進進階——啟用 MP-QUIC（dependency）就顯示。
                 // 2026-12-19 收納：不常調的項目也收到「顯示進階與實驗性選項」後面（已存的值照樣生效，只是預設不顯示）
                 "checkbox_reduce_refresh_rate",
                 "checkbox_enable_audiofx",

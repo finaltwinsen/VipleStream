@@ -128,8 +128,8 @@ private:
     QMap<QString, StreamingPreferences::VideoDecoderSelection> m_VideoDecoderMap;
     QMap<QString, StreamingPreferences::CaptureSysKeysMode> m_CaptureSysKeysModeMap;
     QMap<QString, StreamingPreferences::RendererSelection> m_RendererSelectionMap;
-    // VipleStream §K — MP-QUIC scheduler selector. mpQuicScheduler is plain int
-    // (0=auto, 1=min-rtt, 2=aggregate, 3=redundant, 4=ecf — see QuicTransport.h).
+    // VipleStream §Q-DUP — MP-QUIC path mode. mpQuicScheduler is plain int
+    // (0=one path at a time, 3=send on all paths at once; the old words map to those).
     QMap<QString, int> m_QuicSchedulerMap;
 };
 

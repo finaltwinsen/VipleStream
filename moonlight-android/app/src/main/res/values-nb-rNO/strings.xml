@@ -194,13 +194,6 @@
     <string name="summary_enable_fruc">Dobler vist bildefrekvens ved å interpolere mellom serverbilder på enheten. Samme jevnhet med halv båndbredde. Gir litt ekstra forsinkelse.\n\nAnbefalt: sett vert-FPS til halvparten av skjermens oppdateringsfrekvens (f.eks. 45 for 90 Hz, 60 for 120 Hz).</string>
 
     <!-- 2026-10-23：補齊缺漏的翻譯 -->
-    <string-array name="mpquic_scheduler_names">
-        <item>Automatisk (per strømtype)</item>
-        <item>Lavest forsinkelse</item>
-        <item>Båndbreddeaggregering</item>
-        <item>Redundant (alle stier)</item>
-        <item>Tidligst fullført</item>
-    </string-array>
     <string name="pcview_menu_eol">NVIDIA GameStream avviklet</string>
     <string name="pair_pairing_help">Hvis verts-PC-en kjører VipleStream-Server (eller forløperen Sunshine), går du til serverens nettgrensesnitt for å skrive inn PIN-koden.</string>
     <string name="sc_hid_bt_unsupported">Steam Controller via Bluetooth kan ikke videresendes på Android (systemet eier Bluetooth-HID). Koble den til med en USB-C-kabel, eller koble til Puck-mottakeren via OTG.</string>

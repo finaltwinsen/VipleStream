@@ -268,13 +268,6 @@
     <string name="summary_enable_fruc">Raddoppia la frequenza fotogrammi visualizzata interpolando tra i fotogrammi del server sul dispositivo. Stessa fluidità con metà della larghezza di banda. Aggiunge un po\' di latenza.\n\nConsigliato: imposta gli FPS dell\'host a metà della frequenza di aggiornamento del display (es. 45 per 90 Hz, 60 per 120 Hz).</string>
 
     <!-- 2026-10-23：補齊缺漏的翻譯 -->
-    <string-array name="mpquic_scheduler_names">
-        <item>Automatico (per tipo di flusso)</item>
-        <item>Latenza minima</item>
-        <item>Aggregazione della banda</item>
-        <item>Ridondante (tutti i percorsi)</item>
-        <item>Completamento più rapido</item>
-    </string-array>
     <string name="sc_hid_bt_unsupported">Lo Steam Controller via Bluetooth non può essere inoltrato su Android (il sistema gestisce l\'HID Bluetooth). Collegalo con un cavo USB-C o collega il ricevitore Puck tramite OTG.</string>
     <string name="error_code_prefix">Codice di errore:</string>
     <string name="perf_overlay_fruc_separator">--- Interpolazione dei fotogrammi (FRUC) ---</string>

@@ -207,13 +207,6 @@
     <string name="summary_enable_fruc">Verdubbelt de weergegeven framerate door tussen serverframes op het apparaat te interpoleren. Zelfde vloeiendheid met de helft van de bandbreedte. Voegt een beetje vertraging toe.\n\nAanbevolen: stel de host-FPS in op de helft van uw schermverversingsfrequentie (bijv. 45 voor 90 Hz, 60 voor 120 Hz).</string>
 
     <!-- 2026-10-23：補齊缺漏的翻譯 -->
-    <string-array name="mpquic_scheduler_names">
-        <item>Automatisch (per streamtype)</item>
-        <item>Laagste latentie</item>
-        <item>Bandbreedte bundelen</item>
-        <item>Redundant (alle paden)</item>
-        <item>Vroegste voltooiing</item>
-    </string-array>
     <string name="pcview_menu_eol">Einde ondersteuning NVIDIA GameStream</string>
     <string name="pair_pairing_help">Als je host-pc VipleStream-Server (of de upstream-versie Sunshine) draait, ga dan naar de webinterface van de server om de PIN in te voeren.</string>
     <string name="sc_hid_bt_unsupported">Een Steam Controller via Bluetooth kan op Android niet worden doorgegeven (het systeem beheert Bluetooth-HID). Sluit hem aan met een USB-C-kabel of sluit de Puck-ontvanger aan via OTG.</string>

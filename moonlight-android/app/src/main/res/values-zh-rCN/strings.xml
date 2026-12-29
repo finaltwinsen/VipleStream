@@ -281,13 +281,6 @@
     <string name="summary_enable_fruc">在设备端补出中间帧，把显示帧率翻倍。同样的流畅度只需一半的网络带宽。会增加一点延迟。\n\n建议：把 host 的 FPS 设为屏幕刷新率的一半（例如 90 Hz 屏幕设 45 FPS、120 Hz 屏幕设 60 FPS）。</string>
 
     <!-- 2026-10-23：補齊缺漏的翻譯 -->
-    <string-array name="mpquic_scheduler_names">
-        <item>自动（按流类型）</item>
-        <item>最低延迟</item>
-        <item>带宽聚合</item>
-        <item>冗余（所有路径）</item>
-        <item>最早完成</item>
-    </string-array>
     <string name="sc_hid_bt_unsupported">Android 无法直通通过蓝牙连接的 Steam Controller（系统独占蓝牙 HID）。请改用 USB-C 线直连，或通过 OTG 接入 Puck 接收器。</string>
     <string name="title_app_sort_mode">应用排序方式</string>
     <string name="summary_app_sort_mode">游戏在应用列表中的排列方式。手动定义的应用（Desktop、Steam Big Picture）始终置顶。</string>

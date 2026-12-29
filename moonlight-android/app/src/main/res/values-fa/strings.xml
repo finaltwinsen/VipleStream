@@ -4,13 +4,6 @@
     <string name="summary_enable_fruc">نرخ فریم نمایش داده شده را با درون‌یابی بین فریم‌های سرور در دستگاه دو برابر می‌کند. نرمی یکسان با نصف پهنای باند. کمی تأخیر اضافه می‌کند.\n\nتوصیه شده: FPS هاست را روی نصف نرخ نوسازی صفحه نمایش خود تنظیم کنید (مثلاً 45 برای 90 هرتز، 60 برای 120 هرتز).</string>
 
     <!-- 2026-10-23：補齊缺漏的翻譯 -->
-    <string-array name="mpquic_scheduler_names">
-        <item>خودکار (بر اساس نوع جریان)</item>
-        <item>کمترین تأخیر</item>
-        <item>تجمیع پهنای باند</item>
-        <item>افزونه (همه مسیرها)</item>
-        <item>زودترین تکمیل</item>
-    </string-array>
     <string name="scut_deleted_pc">رایانه حذف شد</string>
     <string name="scut_not_paired">رایانه جفت نشده است</string>
     <string name="scut_pc_not_found">رایانه پیدا نشد</string>

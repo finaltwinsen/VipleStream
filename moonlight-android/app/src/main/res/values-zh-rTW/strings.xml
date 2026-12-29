@@ -499,11 +499,8 @@
 
     <!-- 2026-10-23：補齊缺漏的翻譯 -->
     <string-array name="mpquic_scheduler_names">
-        <item>自動（依串流類型）</item>
-        <item>最低延遲</item>
-        <item>頻寬合併</item>
-        <item>備援（所有路徑）</item>
-        <item>最早完成</item>
+        <item>一次走一條（斷了才切換）</item>
+        <item>每條路同時送（流量約兩倍）</item>
     </string-array>
     <string name="error_code_prefix">錯誤代碼：</string>
     <string name="title_app_sort_mode">應用程式排序方式</string>
@@ -518,9 +515,9 @@
     <string name="title_show_guide_button">顯示 Guide 按鈕</string>
     <string name="summary_show_guide_button">在螢幕上顯示 Guide 按鈕</string>
     <string name="title_enable_mpquic">啟用 MP-QUIC 多路徑傳輸</string>
-    <string name="summary_enable_mpquic">串流時使用 QUIC 多路徑（RFC 9443）。可在 Wi-Fi 與行動網路之間自動切換，並合併雙網路卡的頻寬。</string>
-    <string name="title_mpquic_scheduler">路徑排程器</string>
-    <string name="summary_mpquic_scheduler">如何將流量分配到多條網路路徑</string>
+    <string name="summary_enable_mpquic">串流時使用 QUIC 多路徑（RFC 9443）。可在 Wi-Fi 與行動網路之間自動切換。</string>
+    <string name="title_mpquic_scheduler">有多條網路路徑時</string>
+    <string name="summary_mpquic_scheduler">每條路同時送時，一條路斷掉畫面幾乎不會停，但會用掉約兩倍的流量，按流量計費的網路要留意。主機版本太舊時，會自動照一次走一條。</string>
     <string name="resolution_custom">自訂（於下方設定數值）</string>
     <string name="title_custom_resolution">自訂解析度</string>
     <string name="summary_custom_resolution">上方解析度選單設為「自訂」時使用。格式：寬 x 高（例如 1600x900）。</string>

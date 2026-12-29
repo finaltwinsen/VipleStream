@@ -268,13 +268,6 @@
     <string name="summary_enable_fruc">Podwaja wyświetlaną liczbę klatek na sekundę poprzez interpolację między klatkami serwera na urządzeniu. Ta sama płynność przy połowie przepustowości. Nieco zwiększa opóźnienie.\n\nZalecane: ustaw FPS hosta na połowę częstotliwości odświeżania ekranu (np. 45 dla 90 Hz, 60 dla 120 Hz).</string>
 
     <!-- 2026-10-23：補齊缺漏的翻譯 -->
-    <string-array name="mpquic_scheduler_names">
-        <item>Automatycznie (wg typu strumienia)</item>
-        <item>Najniższe opóźnienie</item>
-        <item>Agregacja przepustowości</item>
-        <item>Nadmiarowo (wszystkie ścieżki)</item>
-        <item>Najwcześniejsze ukończenie</item>
-    </string-array>
     <string name="sc_hid_bt_unsupported">Steam Controller połączonego przez Bluetooth nie można przekazać na Androidzie (system przejmuje Bluetooth HID). Podłącz go kablem USB-C lub podłącz odbiornik Puck przez OTG.</string>
     <string name="perf_overlay_fruc_separator">--- Interpolacja klatek (FRUC) ---</string>
     <string name="perf_overlay_fruc_active">Stan: aktywna (%1$s)</string>

@@ -197,13 +197,6 @@
     <string name="summary_enable_fruc">Διπλασιάζει τον ρυθμό καρέ που εμφανίζεται με παρεμβολή μεταξύ των καρέ του διακομιστή στη συσκευή. Ίδια ομαλότητα με το μισό εύρος ζώνης. Προσθέτει λίγη καθυστέρηση.\n\nΣυνιστάται: ορίστε το FPS του host στο μισό της συχνότητας ανανέωσης της οθόνης σας (π.χ. 45 για 90 Hz, 60 για 120 Hz).</string>
 
     <!-- 2026-10-23：補齊缺漏的翻譯 -->
-    <string-array name="mpquic_scheduler_names">
-        <item>Αυτόματο (ανά τύπο ροής)</item>
-        <item>Χαμηλότερη καθυστέρηση</item>
-        <item>Συνάθροιση εύρους ζώνης</item>
-        <item>Πλεονάζον (όλες οι διαδρομές)</item>
-        <item>Συντομότερη ολοκλήρωση</item>
-    </string-array>
     <string name="sc_hid_bt_unsupported">Το Steam Controller μέσω Bluetooth δεν μπορεί να διαβιβαστεί στο Android (το Bluetooth HID το ελέγχει το σύστημα). Συνδέστε το με καλώδιο USB-C ή συνδέστε τον δέκτη Puck μέσω OTG.</string>
     <string name="perf_overlay_renderingfps">Ρυθμός καρέ απόδοσης: %1$.2f FPS</string>
     <string name="perf_overlay_hostprocessinglatency">Καθυστέρηση επεξεργασίας κεντρικού υπολογιστή ελάχ./μέγ./μέση: %1$.1f/%2$.1f/%3$.1f ms</string>

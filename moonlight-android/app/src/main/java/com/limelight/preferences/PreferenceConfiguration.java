@@ -229,7 +229,7 @@ public class PreferenceConfiguration {
     public boolean enableFruc;
     public boolean frucServerTriple;  // §FRUC-SRV-3X：三倍（只有 enableFruc 時才有意義）
     public boolean enableMpQuic;
-    public int mpQuicScheduler;  // 0=Auto, 1=MinRTT, 2=Aggregate, 3=Redundant, 4=ECF  // §I.C.7 — false = GLES (default), true = Vulkan (experimental)
+    public int mpQuicScheduler;  // §Q-DUP：0=一次走一條（預設）、3=每條路同時送；舊的 1/2/4 讀取時歸 0  // §I.C.7 — false = GLES (default), true = Vulkan (experimental)
     public boolean designBold; // false = Safe, true = Bold editorial
     public boolean enablePip;
     public boolean enablePerfOverlay;
@@ -817,8 +817,9 @@ public class PreferenceConfiguration {
         config.enableMpQuic = prefs.getBoolean(ENABLE_MPQUIC_PREF_STRING, DEFAULT_ENABLE_MPQUIC);
         try {
             config.mpQuicScheduler = Integer.parseInt(prefs.getString(MPQUIC_SCHEDULER_PREF_STRING, DEFAULT_MPQUIC_SCHEDULER));
-            if (config.mpQuicScheduler < 0 || config.mpQuicScheduler > 4) {
-                throw new IllegalArgumentException();
+            // §Q-DUP：只剩 0（一次走一條）與 3（每條路同時送）兩個值；舊的 1/2/4 讀進來當 0
+            if (config.mpQuicScheduler != 0 && config.mpQuicScheduler != 3) {
+                config.mpQuicScheduler = 0;
             }
         } catch (Exception e) {
             config.mpQuicScheduler = Integer.parseInt(DEFAULT_MPQUIC_SCHEDULER);
