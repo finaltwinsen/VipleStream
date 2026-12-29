@@ -136,7 +136,8 @@ contains(DEFINES, VIPLE_MPQUIC) {
         $$COMMON_C_DIR/src/QuicLossPolicy.h \
         $$COMMON_C_DIR/src/QuicRttPick.h \
         $$COMMON_C_DIR/src/QuicAckOnlyWatch.h \
-        $$COMMON_C_DIR/src/QuicDup.h
+        $$COMMON_C_DIR/src/QuicDup.h \
+        $$COMMON_C_DIR/src/QuicPunch.h
     INCLUDEPATH += $$PICOQUIC_DIR
     # §REVIEW-1213 H4：QuicTransport.c 的 QUIC 憑證指紋驗證要 picotls 標頭（picotls.h、picotls/openssl.h）。
     # 預設是 picoquic 的 CMake FetchContent 抓下來的原始碼（Windows 的 build_picoquic_client.cmd、AppImage 容器都在這裡）；

@@ -1000,11 +1000,17 @@ public class NvConnection {
                 // §Q-DUP-INPUT：另一個元素才算，規則與上面相同（未驗證不採信、每次先清）
                 String dupInputReply = extractXmlTag(launchResp, "VipleStreamQuicDupInput");
                 ctx.quicDupInput = ctx.quicDup && dupInputReply != null && "1".equals(dupInputReply.trim());
+                // §Q-PUNCH（中繼）：未驗證的中繼回應不採信，規則同 dup；不要求 quicDup 成立
+                String punchReply = extractXmlTag(launchResp, "VipleStreamQuicPunch");
+                ctx.quicPunch = quicPunchAsked(ctx) && relayTlsVerified[0]
+                        && punchReply != null && "1".equals(punchReply.trim());
                 LimeLog.info("[VIPLE-MPQUIC] §Q-DUP: " + (ctx.quicDup ? "on" : "off")
                         + " (asked=" + quicDupAsked(ctx) + ", scheduler="
                         + ctx.streamConfig.getMpQuicScheduler()
                         + ", relayVerified=" + relayTlsVerified[0]
                         + ", dupInput=" + ctx.quicDupInput + ")");
+                LimeLog.info("[VIPLE-MPQUIC] §Q-PUNCH: " + (ctx.quicPunch ? "on" : "off")
+                        + " (asked=" + quicPunchAsked(ctx) + ", relayVerified=" + relayTlsVerified[0] + ")");
                 // Extract RTSP session URL from XML response
                 ctx.rtspSessionUrl = extractXmlTag(launchResp, "sessionUrl0");
 
@@ -1085,6 +1091,12 @@ public class NvConnection {
                 && ctx.streamConfig.getMpQuicScheduler() == 3;
     }
 
+    // §Q-PUNCH：啟用 MPQUIC、非 VR 就提（不要求排程值 3）；host 支不支援由回應元素決定。
+    private static boolean quicPunchAsked(ConnectionContext ctx) {
+        return ctx.streamConfig.getVrLaunch() == null
+                && ctx.streamConfig.getMpQuicEnabled();
+    }
+
     private String buildRelayLaunchPath(String verb, int appId, ConnectionContext ctx) {
         // §REVIEW-1104：relay launch 參數組改與 NvHTTP.launchApp 一致（FPS、SOPS、HDR、音訊模式與聲道等）
         int fps = ctx.isNvidiaServerSoftware && ctx.streamConfig.getLaunchRefreshRate() > 60 ?
@@ -1121,7 +1133,8 @@ public class NvConnection {
                         : "") +
                 FlatFrucLaunch.query(asksFlatFruc(ctx), ctx.streamConfig.getFrucServerAssistCodec(),
                         ctx.streamConfig.getFrucServerAssistRatio()) +
-                (quicDupAsked(ctx) ? "&quicDup=1&quicDupInput=1" : ""); // §Q-DUP、§Q-DUP-INPUT
+                (quicDupAsked(ctx) ? "&quicDup=1&quicDupInput=1" : "") // §Q-DUP、§Q-DUP-INPUT
+                + (quicPunchAsked(ctx) ? "&quicPunch=1" : ""); // §Q-PUNCH
     }
 
     private static String bytesToHex(byte[] bytes) {
@@ -1556,6 +1569,8 @@ public class NvConnection {
                     MoonBridge.setQuicDup(context.quicDup);
                     // §Q-DUP-INPUT：輸入去重的協商結果，每一場也設一次（開或關）
                     MoonBridge.setQuicDupInput(context.quicDupInput);
+                    // §Q-PUNCH：打洞的協商結果，每一場也設一次（開或關）
+                    MoonBridge.setQuicPunch(context.quicPunch);
                     // §CELL-CAP：行動網路每場上限（MB 設定換成位元組；0＝不限）。每一場都要設一次。
                     {
                         int capMb = context.streamConfig.getMeteredCapMb();

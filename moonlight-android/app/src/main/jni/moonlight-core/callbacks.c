@@ -22,6 +22,8 @@ static char s_quicPeerCertSha256[sizeof(((STREAM_CONFIGURATION*)0)->quicPeerCert
 static int s_quicDup;
 // §Q-DUP-INPUT：Java 在 startConnection 之前設的輸入 dup 協商結果，用法同 s_quicDup
 static int s_quicDupInput;
+// §Q-PUNCH：Java 在 startConnection 之前設的打洞協商結果，用法同 s_quicDup
+static int s_quicPunch;
 // §CELL-CAP：Java 在 startConnection 之前設的計量上限；startConnection 複製進
 // STREAM_CONFIGURATION 後清掉，每一場都要重新設（0＝不限）。
 static uint64_t s_quicMeteredCapBytes;
@@ -850,6 +852,7 @@ Java_com_limelight_nvstream_jni_MoonBridge_startConnection(JNIEnv *env, jclass c
             .quicScheduler = mpQuicScheduler,
             .quicDup = s_quicDup ? 1 : 0, // §Q-DUP：setQuicDup 設的協商結果，預設 0
             .quicDupInput = s_quicDupInput ? 1 : 0, // §Q-DUP-INPUT：setQuicDupInput 設的協商結果
+            .quicPunch = s_quicPunch ? 1 : 0, // §Q-PUNCH：setQuicPunch 設的協商結果
             .quicMeteredCapBytes = s_quicMeteredCapBytes, // §CELL-CAP：setQuicMeteredCapBytes 設的上限，預設 0
             .quicCongestion = 1, // BBR default, optimal for streaming
 #endif
@@ -861,6 +864,7 @@ Java_com_limelight_nvstream_jni_MoonBridge_startConnection(JNIEnv *env, jclass c
     memset(s_quicPeerCertSha256, 0, sizeof(s_quicPeerCertSha256));
     s_quicDup = 0; // §Q-DUP：用完清掉，下一場沒設就回到 0
     s_quicDupInput = 0;  // §Q-DUP-INPUT：同上
+    s_quicPunch = 0;  // §Q-PUNCH：同上
     s_quicMeteredCapBytes = 0;  // §CELL-CAP：同上
 #endif
 
@@ -882,6 +886,7 @@ Java_com_limelight_nvstream_jni_MoonBridge_startConnection(JNIEnv *env, jclass c
         // §Q-DUP：VR 場次不協商 dup（Java 端 vrLaunch 非 null 時根本不會提）。
         streamConfig.quicDup = 0;
         streamConfig.quicDupInput = 0;  // §Q-DUP-INPUT：同上
+        streamConfig.quicPunch = 0;  // §Q-PUNCH：同上
         streamConfig.quicMeteredCapBytes = 0;  // §CELL-CAP：同上
 #endif
         __android_log_print(ANDROID_LOG_INFO, "moonlight-common-c",
@@ -1244,6 +1249,17 @@ Java_com_limelight_nvstream_jni_MoonBridge_setQuicDupInput(JNIEnv *env, jclass c
     (void)env; (void)clazz;
 #ifdef VIPLE_MPQUIC
     s_quicDupInput = quicDupInput ? 1 : 0;
+#endif
+}
+
+// §Q-PUNCH：Java 端依 /launch、/resume 回應的 <VipleStreamQuicPunch> 決定，
+// 每一場在 startConnection() 之前設一次（開或關）。規則同 setQuicDup。
+JNIEXPORT void JNICALL
+Java_com_limelight_nvstream_jni_MoonBridge_setQuicPunch(JNIEnv *env, jclass clazz,
+                                                        jboolean quicPunch) {
+    (void)env; (void)clazz;
+#ifdef VIPLE_MPQUIC
+    s_quicPunch = quicPunch ? 1 : 0;
 #endif
 }
 
