@@ -1676,6 +1676,7 @@ namespace rtsp_stream {
         config.monitor.captureSource = 1;
         config.monitor.vrClip = neg.bench;  // §VR-NETBENCH
         config.monitor.vrDualEye = neg.dual_eye;
+        config.monitor.vrEncodeOffload = neg.encode_offload;
 #ifdef _WIN32
         // §VR-WIN-RUNTIME：/launch 協商時決定的（vr/vr_win_runtime_policy.h），這裡只照做：captureSource 維持 1、display 換成 CUDA 那一份
         config.monitor.vrWinRuntime = neg.win_runtime;

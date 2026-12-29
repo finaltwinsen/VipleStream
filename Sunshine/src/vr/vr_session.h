@@ -206,6 +206,8 @@ namespace vr {
     bool mv_half = false;
     /// §VR-DUAL-EYE：兩隻眼各一段位元流，接在同一幀裡送（VipleVr.h 的 VIPLE_VR_DUAL_*）。兩端都支援、vr_dual_eye 開著才成立
     bool dual_eye = false;
+    /// §VR-ENC-OFFLOAD：兩張卡，但遊戲只在強卡畫兩眼（不放分眼 layer）；右眼轉 NV12 後搬到第二張卡編碼
+    bool encode_offload = false;
     /// §VR-AV1-LOSS：true 時 <VipleStreamVRSession> 多一個 lossHold=1——client 丟幀後照樣回報 LOSS，但 IDR 到達之前
     /// 不把幀送進解碼器。只在 recovery_intra 為 true 時有意義（vr/vr_av1_policy.h 的 loss_hold_for）。
     bool loss_hold = false;

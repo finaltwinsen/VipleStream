@@ -2833,6 +2833,16 @@ namespace nvhttp {
       BOOST_LOG(warning) << "[VIPLE-VR-DUAL] decision changed to single: one GPU per eye needs the runtime path, which this session does not use"sv;
     }
 #endif
+    // §VR-ENC-OFFLOAD：用戶端要求兩張卡（vrDualGpu=on）而且 dual-test.conf 的 encode_offload 開著時，
+    // 協商照樣是「一幀兩張影像」，但編排時不放分眼 layer（遊戲只在強卡畫兩眼，右眼搬到第二張卡編碼）。
+    bool encode_offload = false;
+#if defined(__linux__) || defined(_WIN32)
+    encode_offload = neg->dual_eye && client_dual_on && platf::linux_vr::dual_test_encode_offload();
+#endif
+    neg->encode_offload = encode_offload;
+    if (neg->encode_offload) {
+      BOOST_LOG(info) << "[VIPLE-VR-OFFLOAD] encode_offload=1 with vrDualGpu=on: two pictures per frame, no split-eye layer; right eye will encode on the second GPU";
+    }
     // §VR-HUD：用一張卡的原因，三種模式都填（每秒的 STATS 帶給頭盔的狀態面板）；走成兩張時是 0
     neg->gpu_reason = neg->dual_eye ? 0 : dual_dec.code;
     // §VR-DUALGPU（2026-12-10）：client 選 on 且有提兩路解碼卻沒走成一卡一眼 → VR 通道建好後另外送 NOTICE 7
