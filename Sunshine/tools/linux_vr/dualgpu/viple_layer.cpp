@@ -1294,6 +1294,13 @@ namespace {
     }();
     return on;
   }
+  bool prescan_on() {
+    static const bool on = [] {
+      const char *e = vcfg("VIPLE_MIRROR_PRESCAN");
+      return !(e && e[0] == '0');
+    }();
+    return on;
+  }
   void upload_wait_all() { upload_worker().wait_all(); }
   void upload_wait_key(const void *key) { if (key) upload_worker().wait_key(key); }
   void upload_wait_range(const void *key, uint64_t lo, uint64_t hi) { if (key && lo < hi) upload_worker().wait_range(key, lo, hi); }
@@ -2976,6 +2983,7 @@ namespace {
   };
   // 持有外層鎖（深度 1、沒有內層）時呼叫：釘住、放鎖、掃、拿回鎖。條件不符或沒有東西要掃就什麼都不做
   void s1b_prescan(WpPreSet &ps) {
+    if (!prescan_on()) return;  // VIPLE_MIRROR_PRESCAN=0：照舊在鎖裡掃（開發對照用）
     if (!g.out_local || g.mu.depth != 1 || g.mu.has_inner) return;
     for (auto &kv : g.mems) {
       Mem &m = kv.second;

@@ -52,6 +52,7 @@ TEST(DualGpuPrescanContract, PrescanIsSharedByWindowsAndLinux) {
   EXPECT_NE(fn.find("g.mu.lock_outer();"), std::string::npos);
   EXPECT_NE(fn.find("prescan_busy.fetch_add"), std::string::npos);
   EXPECT_NE(fn.find("m.pin++"), std::string::npos);
+  EXPECT_NE(cpp.find("VIPLE_MIRROR_PRESCAN"), std::string::npos);
 }
 
 TEST(DualGpuPrescanContract, LinuxDirtyTrackingIsThreadSafeAndSharesPool) {
