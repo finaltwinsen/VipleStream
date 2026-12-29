@@ -460,6 +460,9 @@ public class MoonBridge {
     // 每一場在 startConnection 之前都要呼叫（startConnection 用完就清掉）。
     public static native void setQuicPeerCertSha256(String hex);
 
+    // §Q-DUP：host 同意每條路各送一份時為 true（每一場在 startConnection 之前都要呼叫，開或關）。
+    public static native void setQuicDup(boolean quicDup);
+
     // §LAT-2D：相對滑鼠改送累計位移封包（SS_MOUSE_MOVE_REL_CUM_MAGIC）。只有 host 的 <VipleStreamInput> bit 0
     // 有設才可以開；要在 startConnection 之前呼叫，而且每一場都要設（開或關）。
     public static native void setRelativeMouseCumulative(boolean cumulative);

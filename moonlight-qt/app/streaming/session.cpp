@@ -7499,10 +7499,12 @@ bool Session::startConnectionAsync()
         // §REVIEW-1215 R057：uuid／currentGameId 都會被輪詢執行緒在寫鎖裡換掉，進入這個階段先讀鎖內複製。
         QString relayUuid;
         int relayCurrentGameId = 0;
+        bool relayMpQuic = false;
         {
             QReadLocker computerLock(&m_Computer->lock);
             relayUuid = m_Computer->uuid;
             relayCurrentGameId = m_Computer->currentGameId;
+            relayMpQuic = m_Computer->isMpQuicCapable;
         }
         if (m_Preferences->relayUrl.isEmpty() || relayUuid.isEmpty()) {
             return false;
@@ -7529,6 +7531,9 @@ bool Session::startConnectionAsync()
         bool relayTlsVerified = false;  // §T59：這次 /launch、/resume 的 relay 連線是不是驗證過的 wss
     retryRelayAsLaunch:
         const bool relayResumeSent = relayCurrentGameId != 0 && !relayResumeRetriedAsLaunch;
+        // §Q-DUP（中繼）：每條路同時送要 MPQUIC 且 host 支援、非 VR
+        const bool relayQuicDupAsked = m_Preferences->enableMpQuic && relayMpQuic &&
+            m_Preferences->mpQuicScheduler == 3 && !m_VrRequested;
         QString verb = relayResumeSent ? "resume" : "launch";
         QString launchPath = QString("/%1?appid=%2&mode=%3x%4x%5&additionalStates=1&sops=%6"
             "&rikey=%7&rikeyid=%8&localAudioPlayMode=%9&surroundAudioInfo=%10"
@@ -7545,7 +7550,9 @@ bool Session::startConnectionAsync()
             + "&corever=1"  // Required for encrypted RTSP (rtspenc://)
             + (m_Takeover ? "&takeover=1" : "")
             + interpolationLaunchQuery()  // §FLAT-FRUC-SRV：以前中繼沒帶，從外面連回家的場次一直沒有主機協力
-            + "&vipleStreamId=" + m_VipleStreamId;  // §STREAM-ID：字元集不含保留字，不必再編碼
+            + "&vipleStreamId=" + m_VipleStreamId  // §STREAM-ID：字元集不含保留字，不必再編碼
+            // §Q-DUP：使用者選了每條路同時送、這場會走 MPQUIC、非 VR 才提（中繼場次不走平面多連線）
+            + (relayQuicDupAsked ? QStringLiteral("&quicDup=1") : QString());
 
         // Pre-cancel any app the previous session left running. The
         // normal quitApp() path goes through direct HTTPS which the
@@ -7630,6 +7637,20 @@ bool Session::startConnectionAsync()
                                 "[VIPLE-QUIC-PIN] ignoring the fingerprint from an unverified relay response - the QUIC connection stays unverified");
                 }
             }
+#endif
+#ifdef VIPLE_MPQUIC
+            // §Q-DUP（中繼）：回 <VipleStreamQuicDup>1 才啟用；明文未驗證的中繼
+            // 回應不可採信（比照指紋），直接照舊備援切換並記一行。
+            m_StreamConfig.quicDup = 0;
+            if (relayQuicDupAsked && relayTlsVerified &&
+                NvHTTP::getXmlString(launchResp, "VipleStreamQuicDup") == QLatin1String("1")) {
+                m_StreamConfig.quicDup = 1;
+            }
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-MPQUIC] §Q-DUP: %s (asked=%d, scheduler=%d, relayVerified=%d)",
+                        m_StreamConfig.quicDup ? "on" : "off",
+                        relayQuicDupAsked ? 1 : 0, m_Preferences->mpQuicScheduler,
+                        relayTlsVerified ? 1 : 0);
 #endif
             rtspSessionUrl = NvHTTP::getXmlString(launchResp, "sessionUrl0");
             useRelayForStream = true;
@@ -7886,10 +7907,15 @@ bool Session::startConnectionAsync()
             // 直連 HTTPS 的 /launch、/resume 也要宣告同一場會用的隧道 peer UUID；舊 host 會忽略這個未知參數。
             // 每次新的開場嘗試重新產生；真的成功時才記成這一場隧道要用的那一組。
             const RelayTunnelPeers::Ids directPeers = makeRelayPeerIds(launchServerUuid);
+            // §Q-DUP：只在使用者選了每條路同時送、這場會走 MPQUIC、非 VR、非平面多連線時提；
+            // 平面多連線的判斷（flatMlAsked）完全照舊，回應晚一點才讀。
+            const bool quicDupAsked = m_Preferences->enableMpQuic && launchMpQuic &&
+                m_Preferences->mpQuicScheduler == 3 && !m_VrRequested && !flatMlAsked;
             QString directExtraQuery =
                 (m_VrRequested ? m_VrLaunch.toQuery() : (flatMlAsked ? QStringLiteral("&flatMl=1") : QString()))
                     + interpolationLaunchQuery()  // §FLAT-FRUC-SRV
-                    + QStringLiteral("&vipleStreamId=") + m_VipleStreamId;  // §STREAM-ID
+                    + QStringLiteral("&vipleStreamId=") + m_VipleStreamId  // §STREAM-ID
+                    + (quicDupAsked ? QStringLiteral("&quicDup=1") : QString());
             {
                 const std::string declared = RelayTunnelPeers::declarationValue(directPeers);
                 if (!declared.empty()) {
@@ -7921,6 +7947,20 @@ bool Session::startConnectionAsync()
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                             "[VIPLE-VR-LINK] flat (2D) session: the server accepted multi-link - video and audio go over every "
                             "usable network interface (MP-QUIC stays off for this session)");
+            }
+            // §Q-DUP：提了 quicDup=1 而且 server 回 <VipleStreamQuicDup>1 才啟用；
+            // 沒元素（舊 host）就維持 0＝現在的備援切換。每個嘗試都先清回 0。
+            {
+                bool quicDupAccepted = quicDupAsked &&
+                    NvHTTP::getXmlString(launchResponse, "VipleStreamQuicDup") == QLatin1String("1");
+#ifdef VIPLE_MPQUIC
+                m_StreamConfig.quicDup = quicDupAccepted ? 1 : 0;
+#endif
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-MPQUIC] §Q-DUP: %s (asked=%d, scheduler=%d, hostReply=%s)",
+                            quicDupAccepted ? "on" : "off",
+                            quicDupAsked ? 1 : 0, m_Preferences->mpQuicScheduler,
+                            quicDupAccepted ? "accepted" : "none");
             }
 #ifdef VIPLE_MPQUIC
             // §REVIEW-1213 H4：host（2.1.14 起）在已配對的 /launch、/resume 回應帶 QUIC 憑證的 SHA-256 指紋，交給
@@ -8730,8 +8770,8 @@ bool Session::startConnectionAsync()
             tryAddAddr(manualAddress);
 
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-MPQUIC] Enabled (scheduler=%d, port=%d, cc=BBR, altPeers=%d, serverAdvertised=%d)",
-                        m_StreamConfig.quicScheduler, m_StreamConfig.quicPort,
+                        "[VIPLE-MPQUIC] Enabled (scheduler=%d, quicDup=%d, port=%d, cc=BBR, altPeers=%d, serverAdvertised=%d)",
+                        m_StreamConfig.quicScheduler, m_StreamConfig.quicDup, m_StreamConfig.quicPort,
                         m_StreamConfig.quicAltPeerCount,
                         advertisedIfaces.size());
             for (int i = 0; i < m_StreamConfig.quicAltPeerCount; i++) {
