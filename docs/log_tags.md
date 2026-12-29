@@ -509,6 +509,7 @@ Control message took over 10 ms to send (net latency: %u ms | packet loss: %f%%)
 | Tag | 位置 | 用途 |
 |---|---|---|
 | `[VIPLE-DIAG]` | `session.cpp` / `d3d11va.cpp` | 解碼器探測與 init 里程碑；`handleKeyEvent` 那組是 IME 調查遺留，量很大 |
+| `[VIPLE-LOCNAMES] N of M Steam games have localized names (parse T ms)` | **host** `platform/windows/steam_scanner.cpp`、`platform/linux/vr_linux_steam.cpp`＋`process.cpp` | §LOCNAMES（2.1.262）：主機掃完 Steam 收藏庫後附加 appinfo.vdf 各語言名稱的摘要；N＝整理後（`locnames_policy`）至少剩一個別名的遊戲數、M＝掃到的遊戲數、T＝讀＋解析 appinfo 的毫秒數（檔案簽名快取命中時 0）。只有 (N, M) 變了才印，不印任何遊戲名稱。看這行判斷覆蓋率：N 一直是 0＝這台的 appinfo 沒有可用的本地化名稱（或檔案讀不到、格式不支援）；Windows 在掃描器內印，Linux 由 `process.cpp` 在 Steam snapshot 後印 |
 | `[VIPLE-XFER]` | `filetransferclient.cpp` | 檔案傳輸（poll / download / upload）。`FileTransferClient start — host <位址> port <埠> interval=<N>ms` 帶輪詢間隔（2026-11-14）；`poll firing url=…` 是 debug，`viple.xfer` 分類的預設等級是 Info，所以預設不寫進 log。`download finished … ok=<0/1> webmark=<0/1>` 的 webmark＝收到的檔已標記成來自網路（只有 Windows；存不了標記的磁碟是 0）（2.1.197 起）。host 端同名 tag 的取樣規則見文末「2026-11-13～14 新增」 |
 | `[VIPLE-OVERLAY]` | `overlaymanager.cpp` | CJK 字型載入；§OVERLAY-ASYNC 起效能統計的文字排版在 `OverlayManager` 自己的背景執行緒（`background text worker unavailable …` 只在執行緒建不起來、退回呼叫端同步排版時印一次） |
 | `[VIPLE-INPUT]` | `input.cpp:421` / `mouse.cpp:311` | 滑鼠擷取狀態、指標區域鎖定 |
