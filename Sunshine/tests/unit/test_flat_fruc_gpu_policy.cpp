@@ -81,6 +81,12 @@ TEST(FlatFrucGpuPolicy, HalfInputForIntegratedAndLargeSources) {
   EXPECT_TRUE(half_input(false, 3840, 2160));
 }
 
+// §FLAT-MV-WIDE：獨顯水平找得到 512 像素（30 fps 時每秒 15360 像素），內顯維持原本的成本
+TEST(FlatFrucGpuPolicy, DiscreteCardsSearchFartherSideways) {
+  EXPECT_EQ(search_columns(false), 32u);
+  EXPECT_EQ(search_columns(true), 8u);
+}
+
 TEST(FlatFrucGpuPolicy, HalfKeepsTheWireGrid) {
   // 標頭的格數一律是 ceil(原始尺寸／格子)，client 照它換算；縮一半、奇數尺寸也不能差一格
   for (int cell_log2 = coarse_cell_log2; cell_log2 <= max_cell_log2; ++cell_log2) {

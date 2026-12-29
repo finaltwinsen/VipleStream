@@ -5,7 +5,7 @@
 // 演算法（原型：scripts/benchmark/srvfruc_proto.py 的 srvbm；原型的 L3 窮舉在 host 上太慢，這裡改成先在 L4 窮舉）：
 //   cs_luma  ：擷取畫面 → 1/2 解析度亮度（L1）
 //   cs_down  ：L1 → L2（1/4）→ L3（1/8）→ L4（1/16），2x2 平均
-//   cs_search：L4 窮舉 ±R3（L4 像素，±8＝全解析度 ±128 px），3x3 視窗平均絕對差＋lam×|v|；一格＝16 px
+//   cs_search：L4 窮舉，垂直 ±R3（L4 像素，±8＝全解析度 ±128 px）、水平 ±flags（獨顯 ±32＝±512 px），3x3 視窗平均絕對差＋lam×|v|；一格＝16 px
 //   cs_refine：L3（5x5 視窗）、L2（6x6）帶鄰格候選；L1（8x8）只在自己附近 ±1。輸出 1/8 網格
 //   cs_final ：L1 拋物線次像素；允許時再加周圍八個半格候選（雙線性取樣、偏好整格的門檻）
 //   cs_pack  ：3x3 中位數、併成 cell 大小的格、鄰格重評分、量化
@@ -209,21 +209,28 @@ void boxCost(int2 lo, int k, int2 c, int2 m, out float3 sb0, out float3 sb1, out
   }
 }
 
+// 位移懲罰（lam 的倍數，每 8 像素算 1）：偏好小位移，同樣像的時候才不會亂跳。128 像素以內跟原本一樣；
+// 超過之後只再加十分之一，否則快速轉視角時正確的大位移會輸給原地不動。
+float movePenalty(float eighths) {
+  return min(eighths, 16.0) + 0.1 * max(eighths - 16.0, 0.0);
+}
+
 void evalRow3(int2 c, int oy, float3 sb, float area, float lamL, inout float best, inout int2 bv) {
+  // lamL＝這一層一個像素是幾個 8 像素
   int2 d0 = c + int2(-1, oy);
-  float s0 = sb.x / area + lamL * (abs(d0.x) + abs(d0.y));
+  float s0 = sb.x / area + lam * movePenalty((abs(d0.x) + abs(d0.y)) * lamL);
   if (s0 < best) {
     best = s0;
     bv = d0;
   }
   int2 d1 = c + int2(0, oy);
-  float s1 = sb.y / area + lamL * (abs(d1.x) + abs(d1.y));
+  float s1 = sb.y / area + lam * movePenalty((abs(d1.x) + abs(d1.y)) * lamL);
   if (s1 < best) {
     best = s1;
     bv = d1;
   }
   int2 d2 = c + int2(1, oy);
-  float s2 = sb.z / area + lamL * (abs(d2.x) + abs(d2.y));
+  float s2 = sb.z / area + lam * movePenalty((abs(d2.x) + abs(d2.y)) * lamL);
   if (s2 < best) {
     best = s2;
     bv = d2;
@@ -233,9 +240,11 @@ void evalRow3(int2 c, int oy, float3 sb, float area, float lamL, inout float bes
 // ---------------------------------------------------------------- cs_search（L3 窮舉；groupshared 磚）
 #define SR_MAX 8
 #define TILE_C (8 + 2)              // 8 格＋視窗邊 1+1
-#define TILE_P (8 + 2 + 2 * SR_MAX) // 再加搜尋範圍
+#define SRX_MAX 32
+#define TILE_PX (8 + 2 + 2 * SRX_MAX) // 再加搜尋範圍
+#define TILE_PY (8 + 2 + 2 * SR_MAX)
 groupshared float gsCur[TILE_C * TILE_C];
-groupshared float gsPrev[TILE_P * TILE_P];
+groupshared float gsPrev[TILE_PX * TILE_PY];
 
 [numthreads(8, 8, 1)]
 void cs_search(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint3 id : SV_DispatchThreadID) {
@@ -243,14 +252,15 @@ void cs_search(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint3 id : 
   curL.GetDimensions(w, h);
   int2 m = int2(w, h) - 1;
   int R = min(R3, SR_MAX);
+  int Rx = clamp((int) flags, R, SRX_MAX);  // 水平另外給：轉視角幾乎都是水平的
   int2 base = int2(gid.xy) * 8;  // 這一組第一格的 L4 像素（L4 一個像素＝一格）
   uint t = tid.y * 8 + tid.x;
   for (uint i = t; i < TILE_C * TILE_C; i += 64) {
     int2 p = base - 1 + int2(i % TILE_C, i / TILE_C);
     gsCur[i] = lv(curL, p, m);
   }
-  for (uint j = t; j < TILE_P * TILE_P; j += 64) {
-    int2 p = base - 1 - SR_MAX + int2(j % TILE_P, j / TILE_P);
+  for (uint j = t; j < TILE_PX * TILE_PY; j += 64) {
+    int2 p = base - 1 - int2(SRX_MAX, SR_MAX) + int2(j % TILE_PX, j / TILE_PX);
     gsPrev[j] = lv(prevL, p, m);
   }
   GroupMemoryBarrierWithGroupSync();
@@ -261,16 +271,16 @@ void cs_search(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint3 id : 
   int2 bv = int2(0, 0);
   // 迴圈順序與原型的 argmin 一樣（dy 外層、dx 內層、由負到正、嚴格小於＝取第一個最小值）
   for (int dy = -R; dy <= R; ++dy) {
-    for (int dx = -R; dx <= R; ++dx) {
+    for (int dx = -Rx; dx <= Rx; ++dx) {
       float s = 0;
       [unroll] for (int y = 0; y < 3; ++y) {
         [unroll] for (int x = 0; x < 3; ++x) {
           int2 c = int2(tid.xy) + int2(x, y);            // gsCur 座標（視窗左上＝格 −1）
-          int2 p = c + int2(dx, dy) + SR_MAX;            // gsPrev 座標
-          s += abs(gsCur[c.y * TILE_C + c.x] - gsPrev[p.y * TILE_P + p.x]);
+          int2 p = c + int2(dx, dy) + int2(SRX_MAX, SR_MAX);  // gsPrev 座標
+          s += abs(gsCur[c.y * TILE_C + c.x] - gsPrev[p.y * TILE_PX + p.x]);
         }
       }
-      s = s / 9.0 + lam * 2.0 * (abs(dx) + abs(dy));
+      s = s / 9.0 + lam * movePenalty(2.0 * (abs(dx) + abs(dy)));
       if (s < best) {
         best = s;
         bv = int2(dx, dy);
@@ -293,7 +303,7 @@ void cs_refine(uint3 id : SV_DispatchThreadID) {
   int k = level == 3 ? 5 : (level == 2 ? 6 : 8);
   // 格中心在該層＝(8j+4)/scale；視窗左上＝中心 − k/2（整數除法：奇數視窗以中心像素為中、偶數視窗以中心邊界為中）
   int2 lo = (int2(id.xy) * 8 + 4) / scale - k / 2;
-  float lamL = lam * scale / 8.0;
+  float lamL = scale / 8.0;
   const bool half = (flags & 2u) != 0;
   int2 cg = half ? int2((gridSize + 1) / 2) - 1 : int2(gridSize) - 1;
   int2 self = half ? int2(id.xy) / 2 : int2(id.xy);

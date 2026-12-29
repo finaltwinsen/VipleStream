@@ -361,7 +361,7 @@ namespace platf::dxgi {
     const bool had_prev = have_prev_ != 0;
     if (had_prev) {
       // L4 窮舉（1/16 網格）
-      set_cb(0, 0, g16w_, g16h_, 4);
+      set_cb(0, 0, g16w_, g16h_, 4, flat_fruc_gpu::search_columns(gpu_integrated_));
       {
         ID3D11ShaderResourceView *s[] = {lv_[3].srv[c], lv_[3].srv[p]};
         ID3D11UnorderedAccessView *u[] = {vec_uav_[0]};

@@ -1907,7 +1907,7 @@ namespace platf::flat_mv_vk {
           write_desc(search.set, 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, lv[3][c].view, VK_IMAGE_LAYOUT_GENERAL);
           write_desc(search.set, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, lv[3][p].view, VK_IMAGE_LAYOUT_GENERAL);
           write_desc(search.set, 2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, vec[0].view, VK_IMAGE_LAYOUT_GENERAL);
-          push(search, 0, 0, g16w, g16h, 4, 0);
+          push(search, 0, 0, g16w, g16h, 4, flat_fruc_gpu::search_columns(gpu.integrated));
           bind_dispatch(search, search.set, groups_of(g16w), groups_of(g16h));
           barrier_images({vec[0].image}, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
 
