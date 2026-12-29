@@ -436,14 +436,14 @@ namespace platf::dxgi {
             anchor = std::chrono::steady_clock::now();
           }
 
-          // §VIEW-PHASE 第二輪：追蹤期間重新定錨要對齊舊格子——取舊格子上不早於現在的那個點
+          // §VIEW-PHASE 第二輪：追蹤期間重新定錨要對齊舊格子——取舊格子上離現在最近的那個點
           // 當錨點，相位才不會因為漏張／逾時／沒有新畫面重新起算（靜態桌面 30 秒可達數十次）而亂掉。
           // 沒在追蹤時照舊用上面取到的時刻。
           if (pacing_grid_shadow && view_phase_tracking() && client_frame_rate_adjusted.Numerator > 0 && client_frame_rate_adjusted.Denominator > 0) {
-            const auto interval_us = static_cast<std::int64_t>(1000000) * client_frame_rate_adjusted.Denominator / client_frame_rate_adjusted.Numerator;
-            const auto aligned_us = view_phase::next_grid_point_us(
+            const auto aligned_us = view_phase::nearest_grid_point_us(
               std::chrono::duration_cast<std::chrono::microseconds>(pacing_grid_shadow->time_since_epoch()).count(),
-              interval_us,
+              client_frame_rate_adjusted.Numerator,
+              client_frame_rate_adjusted.Denominator,
               std::chrono::duration_cast<std::chrono::microseconds>(anchor->time_since_epoch()).count());
             anchor = std::chrono::steady_clock::time_point(std::chrono::microseconds(aligned_us));
           }

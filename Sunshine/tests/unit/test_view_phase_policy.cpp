@@ -5,7 +5,7 @@
  * 第二輪：
  * - 只在主機更新率 ≥ 串流張數的 1.8 倍時調（60 Hz 主機對 60 fps 不調）。
  * - 控制器只輸出「這一張把原點移多少」（±100 µs），累計不設限、不繞半格，停用就停在原地。
- * - 節拍重新定錨時對齊舊格子（next_grid_point_us）。
+ * - 節拍重新定錨時對齊舊格子（nearest_grid_point_us）。
  * - 樣本不足或等待散開只跳過這一則，不停用、不積分。
  *
  * 模擬迴圈：內容每個主機更新都有新畫面，量「內容產生 → 觀看端垂直同步」的總延遲；
@@ -185,8 +185,8 @@ namespace {
 
       if (p.reanchor && capture_us >= next_reanchor_us) {
         // 節拍群組被清掉又重新定錨：這一張是回復張（照現在的位置取），之後對齊舊格子——
-        // 錨點取舊格子上不早於現在的下一個點，下一張在那一點之後一個間隔。
-        const auto aligned = view_phase::next_grid_point_us(std::llround(grid_origin_us), std::llround(i_true), std::llround(capture_us));
+        // 錨點取舊格子上離現在最近的點，下一張在那一點之後一個間隔。
+        const auto aligned = view_phase::nearest_grid_point_us(std::llround(grid_origin_us), static_cast<std::uint32_t>(std::llround(1e9 / i_true)), 1000, std::llround(capture_us));
         grid_origin_us = static_cast<double>(aligned);
         next_capture_us = static_cast<double>(aligned) + i_true;
         ++result.reanchors;
@@ -307,21 +307,19 @@ TEST(ViewPhase, HostRatioGateTable) {
   EXPECT_TRUE(view_phase::host_ratio_allows(5994, 3330));     // 59.94 對 33.30，恰好 1.8 倍
 }
 
-TEST(ViewPhase, NextGridPointAlignsToOldGrid) {
-  // 格子：1000 + k×16667。結果必須是舊格子上的點、不早於 now，而且是第一個這樣的點。
-  EXPECT_EQ(view_phase::next_grid_point_us(1000, 16667, 1000), 1000);
-  EXPECT_EQ(view_phase::next_grid_point_us(1000, 16667, 500), 1000);          // now 在原點之前：原點
-  EXPECT_EQ(view_phase::next_grid_point_us(1000, 16667, 1001), 1000 + 16667);
-  EXPECT_EQ(view_phase::next_grid_point_us(1000, 16667, 1000 + 16667), 1000 + 16667);
-  EXPECT_EQ(view_phase::next_grid_point_us(1000, 16667, 1000 + 16667 + 1), 1000 + 2 * 16667);
-  // 隔很久重新定錨：還是落回同一條格子（相位不變）。
-  const auto far = view_phase::next_grid_point_us(1000, 16667, 1000 + 1234567);
-  EXPECT_EQ((far - 1000) % 16667, 0);
-  EXPECT_GE(far, 1000 + 1234567);
-  EXPECT_LT(far - 16667, 1000 + 1234567);
-  // 間隔不合法就回 now（呼叫端退回原行為）。
-  EXPECT_EQ(view_phase::next_grid_point_us(1000, 0, 7777), 7777);
-  EXPECT_EQ(view_phase::next_grid_point_us(1000, -5, 7777), 7777);
+TEST(ViewPhase, NearestGridPointAlignsToOldGrid) {
+  using view_phase::nearest_grid_point_us;
+  EXPECT_EQ(nearest_grid_point_us(1000, 60, 1, 1000), 1000);
+  EXPECT_EQ(nearest_grid_point_us(1000, 60, 1, 1000 + 8000), 1000);           // 不到半格：退回上一點
+  EXPECT_EQ(nearest_grid_point_us(1000, 60, 1, 1000 + 9000), 1000 + 16667);   // 過半格：下一點
+  EXPECT_EQ(nearest_grid_point_us(1000, 60, 1, 1000 - 9000), 1000 - 16667);
+  // 一小時後仍在格子上：把間隔捨去到整數微秒的話，這裡會差約 0.07 秒
+  const std::int64_t hour = 3600LL * 1000000LL;
+  EXPECT_EQ(nearest_grid_point_us(1000, 60, 1, 1000 + hour + 3000), 1000 + hour);
+  EXPECT_EQ(nearest_grid_point_us(1000, 60000, 1001, 1000 + 1001LL * 1000000LL * 4 - 5000), 1000 + 1001LL * 1000000LL * 4);
+  // 參數不合法：照用現在
+  EXPECT_EQ(nearest_grid_point_us(1000, 0, 1, 7777), 7777);
+  EXPECT_EQ(nearest_grid_point_us(1000, 60, 0, 7777), 7777);
 }
 
 TEST(ViewPhase, WrapReportMovesOriginEarlier) {

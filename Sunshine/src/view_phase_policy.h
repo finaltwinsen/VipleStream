@@ -184,18 +184,16 @@ namespace view_phase {
     return static_cast<std::uint64_t>(host_refresh_x100) * 10 >= static_cast<std::uint64_t>(stream_fps_x100) * 18;
   }
 
-  /// 舊格子上「不早於 now_us」的下一個點（§VIEW-PHASE 第二輪第 3 點重新定錨用）：
-  /// 格子是 origin_us + k×interval_us。now 已在格上就回那一點；interval 不合法時回 now_us。
-  inline std::int64_t next_grid_point_us(std::int64_t origin_us, std::int64_t interval_us, std::int64_t now_us) {
-    if (interval_us <= 0) {
+  /// 重新定錨用：舊格子上離 now_us 最近的一點。格子是 origin_us + k×(1 秒×fps_den/fps_num)，用分數算，
+  /// 原點很久沒換也不會累積捨入誤差。取最近而不是「下一個」：呼叫端從錨點再加一張才是下次取張，
+  /// 錨點若落在未來，每次重新定錨都會多等最多一整張。參數不合法時回 now_us。
+  inline std::int64_t nearest_grid_point_us(std::int64_t origin_us, std::uint32_t fps_num, std::uint32_t fps_den, std::int64_t now_us) {
+    if (fps_num == 0 || fps_den == 0) {
       return now_us;
     }
-    if (now_us <= origin_us) {
-      return origin_us;
-    }
-    const std::int64_t diff = now_us - origin_us;
-    const std::int64_t k = (diff + interval_us - 1) / interval_us;
-    return origin_us + k * interval_us;
+    const double interval_us = 1e6 * fps_den / fps_num;
+    const double k = std::round(static_cast<double>(now_us - origin_us) / interval_us);
+    return origin_us + static_cast<std::int64_t>(std::llround(k * interval_us));
   }
 
   enum class inactive_e : int {
