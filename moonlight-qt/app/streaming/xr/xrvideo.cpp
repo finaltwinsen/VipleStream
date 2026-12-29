@@ -4567,7 +4567,7 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
                 slotCapture(tx, tiles ? tileH : frameH, frame->pts, step, metaX);
             }
             uint64_t subX = 0;
-            if (finishGpu(tx, subX, false) < 0) {
+            if (finishGpu(tx, subX) < 0) {
                 alive = false;
                 break;
             }
