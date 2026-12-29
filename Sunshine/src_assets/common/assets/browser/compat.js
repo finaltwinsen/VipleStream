@@ -4198,6 +4198,7 @@
         if (rtc.pc !== pc || gen !== rtc.gen) return;
         rtc.videoChOpen = true;
         videoTracker.open(now());
+        if (rtc.videoDc && !videoDcDead) askKey(); // 要從關鍵幀開始算；主機平常很少出關鍵幀，不要就一直換不過去
       };
       ch.onclose = function () {
         if (rtc.pc !== pc || gen !== rtc.gen) return;
