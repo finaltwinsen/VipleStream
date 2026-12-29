@@ -61,7 +61,7 @@
 | `vrtrackrelock` | 追蹤相位跑掉時重新搜尋 | 長場次重新搜尋後「用到前一筆樣本」的比例降下來 |
 | `VIPLE_MIRROR_ASYM_VRS` | 弱卡那隻眼周邊畫粗 | 進行中（異色瞳第 3 期）；跟著視線走之後戴頭盔看 |
 | `VIPLE_MIRROR_ASYM_MSAA` | 弱卡那隻眼降抗鋸齒 | 同上 |
-| `VIPLE_MIRROR_SWAP_EYES` | 左右眼對調，強卡畫右眼 | 同上；另外 Linux 主機還沒編過、沒測過 |
+| `VIPLE_MIRROR_SWAP_EYES` | 左右眼對調，強卡畫右眼 | 同上；另外 Linux 主機編過了、還沒實測 |
 
 **先不動（3 項）**：`videoDc`（相容頁影像走 UDP，商用觸控螢幕那條線暫停中）；熱點自動換 5 GHz
 （`VIPLE_HOTSPOT_5G_SWITCH`，量過沒有比較好，要先做到影像只走一條）；`vr10bit`（頭盔的硬體解碼只輸出 8-bit，不生效）。
