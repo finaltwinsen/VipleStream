@@ -6,6 +6,7 @@
 //   cs_luma  ：擷取畫面 → 1/2 解析度亮度（L1）
 //   cs_down  ：L1 → L2（1/4）→ L3（1/8）→ L4（1/16），2x2 平均
 //   cs_search：L4 窮舉，垂直 ±R3（L4 像素，±8＝全解析度 ±128 px）、水平 ±flags（獨顯 ±32＝±512 px），3x3 視窗平均絕對差＋lam×|v|；一格＝16 px
+//   （§FLAT-MV-DARK）搜尋與細化的位移懲罰依 cur 視窗亮度標準差縮放，暗畫面不再被固定 lam 拉回原地；純平維持原懲罰。
 //   cs_refine：L3（5x5 視窗）、L2（6x6）帶鄰格候選；L1（8x8）只在自己附近 ±1。輸出 1/8 網格
 //   cs_final ：L1 拋物線次像素；允許時再加周圍八個半格候選（雙線性取樣、偏好整格的門檻）
 //   cs_pack  ：3x3 中位數、併成 cell 大小的格、鄰格重評分、量化
@@ -175,10 +176,11 @@ void accRowSad3(inout float3 sb, float4 cra, float4 crb, float4 ra, float4 rb, f
   if (k > 7) sb += abs(crb.w - float3(rb.w, rc.x, rc.y));
 }
 
-void boxCost(int2 lo, int k, int2 c, int2 m, out float3 sb0, out float3 sb1, out float3 sb2) {
+void boxCost(int2 lo, int k, int2 c, int2 m, bool wantStats, out float3 sb0, out float3 sb1, out float3 sb2, out float2 stats) {
   sb0 = float3(0.0, 0.0, 0.0);
   sb1 = float3(0.0, 0.0, 0.0);
   sb2 = float3(0.0, 0.0, 0.0);
+  stats = float2(0.0, 0.0);
   int2 pb = lo + c - 1;
   float4 r0a, r0b, r1a, r1b;
   float2 r0c, r1c;
@@ -197,6 +199,16 @@ void boxCost(int2 lo, int k, int2 c, int2 m, out float3 sb0, out float3 sb1, out
     if (k > 5) crb.y = lv(curL, cp + int2(5, 0), m);
     if (k > 6) crb.z = lv(curL, cp + int2(6, 0), m);
     if (k > 7) crb.w = lv(curL, cp + int2(7, 0), m);
+    if (wantStats) {
+      stats.x += cra.x; stats.y += cra.x * cra.x;
+      stats.x += cra.y; stats.y += cra.y * cra.y;
+      stats.x += cra.z; stats.y += cra.z * cra.z;
+      stats.x += cra.w; stats.y += cra.w * cra.w;
+      if (k > 4) { stats.x += crb.x; stats.y += crb.x * crb.x; }
+      if (k > 5) { stats.x += crb.y; stats.y += crb.y * crb.y; }
+      if (k > 6) { stats.x += crb.z; stats.y += crb.z * crb.z; }
+      if (k > 7) { stats.x += crb.w; stats.y += crb.w * crb.w; }
+    }
     accRowSad3(sb0, cra, crb, r0a, r0b, r0c, k);
     accRowSad3(sb1, cra, crb, r1a, r1b, r1c, k);
     accRowSad3(sb2, cra, crb, r2a, r2b, r2c, k);
@@ -215,22 +227,34 @@ float movePenalty(float eighths) {
   return min(eighths, 16.0) + 0.1 * max(eighths - 16.0, 0.0);
 }
 
-void evalRow3(int2 c, int oy, float3 sb, float area, float lamL, inout float best, inout int2 bv) {
-  // lamL＝這一層一個像素是幾個 8 像素
+// §FLAT-MV-DARK：位移懲罰依局部亮度對比縮放。SAD 與影像對比成正比，但原本的懲罰是固定絕對值；
+// 暗而對比低的畫面 SAD 差距比懲罰小，正確的大位移會被拉回原地。用 cur 視窗的亮度標準差當對比，
+// 純平（標準差趨近 0）維持原本懲罰，確保天空、黑邊仍選零向量而不亂跳。
+float contrastPenaltyScale(float sum, float sum2, float area) {
+  float mean = sum / area;
+  float sd = sqrt(max(sum2 / area - mean * mean, 0.0));
+  if (sd < 0.0015) {
+    return 1.0;
+  }
+  return clamp(sd * 12.0, 0.02, 1.0);
+}
+
+void evalRow3(int2 c, int oy, float3 sb, float area, float lamL, float lamEff, inout float best, inout int2 bv) {
+  // lamL＝這一層一個像素是幾個 8 像素；lamEff＝這一格的 lam 乘上局部對比縮放
   int2 d0 = c + int2(-1, oy);
-  float s0 = sb.x / area + lam * movePenalty((abs(d0.x) + abs(d0.y)) * lamL);
+  float s0 = sb.x / area + lamEff * movePenalty((abs(d0.x) + abs(d0.y)) * lamL);
   if (s0 < best) {
     best = s0;
     bv = d0;
   }
   int2 d1 = c + int2(0, oy);
-  float s1 = sb.y / area + lam * movePenalty((abs(d1.x) + abs(d1.y)) * lamL);
+  float s1 = sb.y / area + lamEff * movePenalty((abs(d1.x) + abs(d1.y)) * lamL);
   if (s1 < best) {
     best = s1;
     bv = d1;
   }
   int2 d2 = c + int2(1, oy);
-  float s2 = sb.z / area + lam * movePenalty((abs(d2.x) + abs(d2.y)) * lamL);
+  float s2 = sb.z / area + lamEff * movePenalty((abs(d2.x) + abs(d2.y)) * lamL);
   if (s2 < best) {
     best = s2;
     bv = d2;
@@ -267,6 +291,15 @@ void cs_search(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint3 id : 
   if (id.x >= gridSize.x || id.y >= gridSize.y) {
     return;
   }
+  float cuS = 0.0, cuQ = 0.0;
+  [unroll] for (int y = 0; y < 3; ++y) {
+    [unroll] for (int x = 0; x < 3; ++x) {
+      float v = gsCur[(tid.y + y) * TILE_C + tid.x + x];
+      cuS += v;
+      cuQ += v * v;
+    }
+  }
+  float lamS = lam * contrastPenaltyScale(cuS, cuQ, 9.0);
   float best = 1e9;
   int2 bv = int2(0, 0);
   // 迴圈順序與原型的 argmin 一樣（dy 外層、dx 內層、由負到正、嚴格小於＝取第一個最小值）
@@ -280,7 +313,7 @@ void cs_search(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint3 id : 
           s += abs(gsCur[c.y * TILE_C + c.x] - gsPrev[p.y * TILE_PX + p.x]);
         }
       }
-      s = s / 9.0 + lam * movePenalty(2.0 * (abs(dx) + abs(dy)));
+      s = s / 9.0 + lamS * movePenalty(2.0 * (abs(dx) + abs(dy)));
       if (s < best) {
         best = s;
         bv = int2(dx, dy);
@@ -316,6 +349,7 @@ void cs_refine(uint3 id : SV_DispatchThreadID) {
   int2 s4 = int2(0, 0), s5 = int2(0, 0), s6 = int2(0, 0), s7 = int2(0, 0);
   int nSeen = 0;
   float area = (float)(k * k);
+  float lamR = lam;
   // 候選順序跟原型一樣：自己、再 8 個鄰格（dy、dx 由 −1 到 1，跳過 0,0）；原型用 roll（邊界繞回），這裡夾在邊界
   [loop] for (int n = 0; n < nbCount; ++n) {
     int2 nb;
@@ -350,10 +384,14 @@ void cs_refine(uint3 id : SV_DispatchThreadID) {
     else if (nSeen == 7) s7 = c;
     ++nSeen;
     float3 sb0, sb1, sb2;
-    boxCost(lo, k, c, m, sb0, sb1, sb2);
-    evalRow3(c, -1, sb0, area, lamL, best, bv);
-    evalRow3(c,  0, sb1, area, lamL, best, bv);
-    evalRow3(c,  1, sb2, area, lamL, best, bv);
+    float2 stats;
+    boxCost(lo, k, c, m, nSeen == 1, sb0, sb1, sb2, stats);
+    if (nSeen == 1) {
+      lamR = lam * contrastPenaltyScale(stats.x, stats.y, area);
+    }
+    evalRow3(c, -1, sb0, area, lamL, lamR, best, bv);
+    evalRow3(c,  0, sb1, area, lamL, lamR, best, bv);
+    evalRow3(c,  1, sb2, area, lamL, lamR, best, bv);
   }
   vecOut[id.xy] = float2(bv) * scale;
   costOut[id.xy] = best;
