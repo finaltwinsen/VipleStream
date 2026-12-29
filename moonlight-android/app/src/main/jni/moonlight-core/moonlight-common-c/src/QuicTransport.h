@@ -237,6 +237,11 @@ void quicSetDupInputMode(int on);
 // §Q-DUP-INPUT：目前輸入複製是否開啟（ControlStream 判斷要不要多送一份）
 bool quicDupInputEnabled(void);
 
+// §CELL-CAP：計量路徑每場位元組上限（收＋送，照 picoquic 的逐路徑 bytes_sent+bytes_received）。
+// 在 quicTransportInit() 之後、quicConnect() 之前呼叫（Connection.c 照 StreamConfig.quicMeteredCapBytes，
+// 每場）。0＝不限（預設，行為不變）。
+void quicSetCellCapBytes(uint64_t capBytes);
+
 // §Q-MISSED-ALT：開場的額外路徑都試過了；之後復原執行緒才重試探測逾時的位址。
 void quicSubflowSetupDone(void);
 

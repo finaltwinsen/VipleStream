@@ -634,6 +634,7 @@ int LiStartConnection(PSERVER_INFORMATION serverInfo, PSTREAM_CONFIGURATION stre
             // §Q-DUP-INPUT：host 另回 <VipleStreamQuicDupInput>1 才會是 1（代表 host 已去重）；
             // 沒這個元素（舊 host）輸入照舊單路，行為不變
             quicSetDupInputMode(StreamConfig.quicDupInput);
+            quicSetCellCapBytes(StreamConfig.quicMeteredCapBytes);  // §CELL-CAP
             QUIC_CONNECT_PARAMS qparams;
             memset(&qparams, 0, sizeof(qparams));
             memcpy(&qparams.remoteAddr, &RemoteAddr, AddrLen);

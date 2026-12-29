@@ -167,6 +167,30 @@ static void test_fec_group_count(void)
     CHECK(quicDupFecGroupCount(1, 0) == 32);
 }
 
+// §CELL-CAP：上限判斷（純函式）。劇本：500 MB 上限、Wi-Fi＋行動網路、整場只有行動網路三種。
+static void test_cell_cap(void)
+{
+    const uint64_t cap500 = 500000000ULL;
+    // 沒設上限（0）永遠不動作
+    CHECK(quicCellCapAction(900000000ULL, 0, 0, 1) == QUIC_CELL_CAP_ACTION_NONE);
+    // 未達上限不動作（499 MB、500 MB 差一點也算未達）
+    CHECK(quicCellCapAction(0, cap500, 0, 1) == QUIC_CELL_CAP_ACTION_NONE);
+    CHECK(quicCellCapAction(cap500 - 1, cap500, 0, 1) == QUIC_CELL_CAP_ACTION_NONE);
+    CHECK(quicCellCapAction(cap500 - 1, cap500, 1, 1) == QUIC_CELL_CAP_ACTION_NONE);
+    // 達上限且有別條活著 → 關掉（剛好等於也算）
+    CHECK(quicCellCapAction(cap500, cap500, 0, 1) == QUIC_CELL_CAP_ACTION_CLOSE);
+    CHECK(quicCellCapAction(cap500 + 12345, cap500, 0, 1) == QUIC_CELL_CAP_ACTION_CLOSE);
+    // 達上限但只剩這條活著 → 只提示（不可關，串流會斷）
+    CHECK(quicCellCapAction(cap500, cap500, 1, 1) == QUIC_CELL_CAP_ACTION_NOTIFY_ONLY);
+    CHECK(quicCellCapAction(UINT64_MAX, cap500, 1, 1) == QUIC_CELL_CAP_ACTION_NOTIFY_ONLY);
+    // 整場本來就只有行動網路（使用者關 Wi-Fi）→ 不套用上限，量再多也不關不提示
+    CHECK(quicCellCapAction(cap500 * 4, cap500, 0, 0) == QUIC_CELL_CAP_ACTION_NONE);
+    CHECK(quicCellCapAction(cap500 * 4, cap500, 1, 0) == QUIC_CELL_CAP_ACTION_NONE);
+    // 200 MB／1 GB 上限同口徑
+    CHECK(quicCellCapAction(200000000ULL, 200000000ULL, 0, 1) == QUIC_CELL_CAP_ACTION_CLOSE);
+    CHECK(quicCellCapAction(999999999ULL, 1000000000ULL, 0, 1) == QUIC_CELL_CAP_ACTION_NONE);
+}
+
 int main(void)
 {
     test_clean();
@@ -176,6 +200,7 @@ int main(void)
     test_seq_wrap();
     test_wait_clamps();
     test_fec_group_count();
+    test_cell_cap();
 
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail != 0;

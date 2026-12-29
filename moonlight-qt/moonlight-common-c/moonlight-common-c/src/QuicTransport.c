@@ -190,6 +190,9 @@ typedef struct _QUIC_SUBFLOW {
     int type;
     uint64_t netHandle;  // §CELL-BIND：建立時給的 Android Network handle（0＝沒綁）
     bool metered;        // §CELL-BIND：建立時給的計量旗標（桌面端恆 false）
+    bool meteredStandby; // §CELL-BIND：dup 場次裡的計量路徑（標 backup，host 只送關鍵幀與聲音）
+    bool cellCapClosed;  // §CELL-CAP：已達用量上限被關掉，這場不再復活／重連
+    bool cellCapNotified;// §CELL-CAP：只剩這條活著時的「只提示一次」已提示過
 
     // Path health tracking
     int consecutiveTimeouts;
@@ -421,6 +424,11 @@ typedef struct _QUIC_TRANSPORT_CTX {
     uint64_t dupLogPrevTimedOut;
     // §CELL-BIND：私有位址經行動網路的略過只記一行（復原執行緒每輪都會再試同一個組合）
     bool cellPrivateSkipLogged;
+    // §CELL-CAP：計量路徑上限與本場已關閉的介面（quicSetCellCapBytes 每場重設）
+    uint64_t cellCapBytes;
+    bool cellHadNonMetered;  // 這場建過非計量路徑（§C3：整場只有計量路徑時不套用上限）
+    int cappedIfs[QUIC_MAX_SUBFLOWS];
+    int cappedIfCount;
 } QUIC_TRANSPORT_CTX;
 
 static QUIC_TRANSPORT_CTX g_ctx;
@@ -1786,6 +1794,13 @@ static int quicAddSubflowImpl(int interfaceIndex,
 
     if (!g_ctx.cnx)
         return -1;
+    // §CELL-CAP：這場用量到頂被關掉的介面不再重連（開場建路徑列表是空的，不受影響；
+    // 擋在 slot 選擇之前，死 slot 回收也不會把 capped 旗標洗掉——旗標在 g_ctx 層）
+    for (int i = 0; i < g_ctx.cappedIfCount; i++) {
+        if (g_ctx.cappedIfs[i] == interfaceIndex) {
+            return -1;
+        }
+    }
     if (quicPathBudgetSpent())
         return -1;
 
@@ -2070,6 +2085,9 @@ static int quicAddSubflowImpl(int interfaceIndex,
     sf->type = interfaceType;
     sf->netHandle = netHandle;  // §CELL-BIND
     sf->metered = metered;      // §CELL-BIND
+    if (!metered) {
+        g_ctx.cellHadNonMetered = true;  // §CELL-CAP：這場有過非計量路徑，上限才套用（見 C3）
+    }
     sf->sock = sock;
     memcpy(&sf->localAddr, localAddr, addrLen);
     sf->addrLen = addrLen;
@@ -2106,6 +2124,13 @@ static int quicAddSubflowImpl(int interfaceIndex,
         sf->picoquicPathId = g_ctx.nextPicoquicPathId;
 
         quicSetPathStatusTracked(sf, picoquic_path_status_backup);
+    }
+
+    // §CELL-BIND：dup 場次裡計量路徑標 standby（backup）——host 收到後只送關鍵幀與聲音，
+    // 永遠不當主載（規則在 host 的 quic_dup_policy）。只在協商了 quicDup 時做：沒協商的場次
+    // （含舊 host）這條路徑維持原本的 standby 分類與行為，逐項不變。
+    if (g_ctx.dupMode && metered) {
+        sf->meteredStandby = true;
     }
 
     sf->icmpRttMs = icmpRtt;
@@ -2259,6 +2284,19 @@ void quicSetDupInputMode(int on)
 bool quicDupInputEnabled(void)
 {
     return g_ctx.dupInputMode && g_ctx.dupMode;
+}
+
+// §CELL-CAP：上限設定（每場在 quicConnect 前呼叫，含桌面端——桌面介面不標 metered，
+// 上限不會觸發，行為不變）。重設「這場有過非計量路徑」與已關閉介面清單。
+void quicSetCellCapBytes(uint64_t capBytes)
+{
+    g_ctx.cellCapBytes = capBytes;
+    g_ctx.cellHadNonMetered = false;
+    g_ctx.cappedIfCount = 0;
+    if (capBytes != 0) {
+        Limelog("[VIPLE-MPQUIC] §CELL-CAP: metered path cap %llu bytes per session\n",
+                (unsigned long long)capBytes);
+    }
 }
 
 void quicSetCongestionAlgo(int algo) {
@@ -2683,6 +2721,97 @@ static void quicUpdatePathStats(void) {
                                     !g_ctx.subflows[i].picoquicDeleted &&
                                     g_ctx.subflows[i].throughputMbps >= maxThroughputMbps);
                 g_ctx.subflows[i].reorderPercent = isVideoPath ? rp : 0.0f;
+            }
+        }
+    }
+}
+
+// §CELL-CAP：計量路徑用量上限（IO 執行緒、持 picoquicMutex，排在 quicUpdatePathStats 之後——
+// bytesSent/bytesRecv 已被 picoquic 的逐路徑累計值更新過）。到上限就關掉那條路：
+// 先走既有 INACTIVE 序列（active=false＋backup＋failoverCallback），再 picoquic_abandon_path
+// 讓 picoquic 把路徑退場（host 收到 PATH_ABANDON 就不再往這條送；只標 backup 的話 dup 場次
+// 會被 host latch 成 standby 繼續送關鍵幀與聲音，上限關不乾淨）。這場不再重連靠
+// g_ctx.cappedIfs（quicAddSubflowImpl 開頭擋）＋ cellCapClosed（復活迴圈跳過）。
+// 只剩這條活著時不關（串流會斷），改只提示一次。判斷本身在 QuicDup.h 的 quicCellCapAction。
+static void quicEnforceCellCaps(void) {
+    if (g_ctx.cellCapBytes == 0 || g_ctx.cnx == NULL) {
+        return;
+    }
+    for (int i = 0; i < g_ctx.subflowCount; i++) {
+        QUIC_SUBFLOW* sf = &g_ctx.subflows[i];
+        if (!sf->metered || sf->cellCapClosed || sf->picoquicDeleted || !sf->active) {
+            continue;
+        }
+        uint64_t used = sf->bytesSent + sf->bytesRecv;
+        if (used < sf->bytesSent) {
+            used = UINT64_MAX;  // 加法溢位飽和（理論上到不了）
+        }
+        bool onlyLive = true;
+        for (int j = 0; j < g_ctx.subflowCount; j++) {
+            const QUIC_SUBFLOW* other = &g_ctx.subflows[j];
+            if (j != i && other->active && !other->picoquicDeleted && !other->cellCapClosed) {
+                onlyLive = false;
+                break;
+            }
+        }
+        const int action = quicCellCapAction(used, g_ctx.cellCapBytes, onlyLive,
+                                             g_ctx.cellHadNonMetered);
+        if (action == QUIC_CELL_CAP_ACTION_NONE) {
+            continue;
+        }
+        if (action == QUIC_CELL_CAP_ACTION_NOTIFY_ONLY) {
+            if (!sf->cellCapNotified) {
+                sf->cellCapNotified = true;
+                Limelog("[VIPLE-MPQUIC] §CELL-CAP: '%s' (if %d) used %llu bytes at the cap %llu "
+                        "but it is the only live path - not closing, notifying once\n",
+                        sf->name, sf->interfaceIndex,
+                        (unsigned long long)used, (unsigned long long)g_ctx.cellCapBytes);
+                if (ListenerCallbacks.displayTransientMessage != NULL) {
+                    ListenerCallbacks.displayTransientMessage(
+                        "行動網路用量已達上限，目前僅剩這條路徑，串流繼續");
+                }
+            }
+            continue;
+        }
+        // 到上限且還有別條活著：關掉這條、這場不再重連
+        sf->cellCapClosed = true;
+        if (g_ctx.cappedIfCount < QUIC_MAX_SUBFLOWS) {
+            g_ctx.cappedIfs[g_ctx.cappedIfCount++] = sf->interfaceIndex;
+        }
+        Limelog("[VIPLE-MPQUIC] §CELL-CAP: '%s' (if %d) reached the cap "
+                "(%llu/%llu bytes) - closing this path for the rest of the session\n",
+                sf->name, sf->interfaceIndex,
+                (unsigned long long)used, (unsigned long long)g_ctx.cellCapBytes);
+        if (ListenerCallbacks.displayTransientMessage != NULL) {
+            ListenerCallbacks.displayTransientMessage(
+                "行動網路用量已達上限，已停止使用這條路徑");
+        }
+        sf->active = false;
+        sf->lastInactiveAtUs = picoquic_current_time();
+        quicSetPathStatusTracked(sf, picoquic_path_status_backup);
+        if (g_ctx.failoverCallback != NULL) {
+            g_ctx.failoverCallback(sf->id, sf->interfaceIndex, false, g_ctx.failoverContext);
+        }
+        // path 0 的 abandon 在 picoquic 內部會先找替代路徑頂 slot 0（quicctx.c picoquic_demote_path），
+        // 找不到會直接關連線——只在別條 picoquic 路徑查得到時才 abandon 它，其餘直接 abandon。
+        bool abandonOk = true;
+        if (sf->picoquicPathId == 0) {
+            abandonOk = false;
+            for (int j = 0; j < g_ctx.subflowCount && !abandonOk; j++) {
+                const QUIC_SUBFLOW* other = &g_ctx.subflows[j];
+                picoquic_path_quality_t pq;
+                if (j != i && other->active && !other->picoquicDeleted && !other->cellCapClosed &&
+                    picoquic_get_path_quality(g_ctx.cnx, other->picoquicPathId, &pq) == 0) {
+                    abandonOk = true;
+                }
+            }
+        }
+        if (abandonOk) {
+            const int r = picoquic_abandon_path(g_ctx.cnx, sf->picoquicPathId, 0, picoquic_current_time());
+            if (r != 0) {
+                Limelog("[VIPLE-MPQUIC] §CELL-CAP: abandon path %llu failed (%d); "
+                        "path stays inactive\n",
+                        (unsigned long long)sf->picoquicPathId, r);
             }
         }
     }
@@ -3605,12 +3734,13 @@ static void quicCheckPathHealth(void) {
                 sf->regainEligibleAt = 0;
                 sf->lastStandbyProbeOk = 0;
             }
-            quicSetPathStatusTracked(sf, g_ctx.dupMode
+            quicSetPathStatusTracked(sf, (g_ctx.dupMode && !sf->meteredStandby)
                     ? picoquic_path_status_available
                     : picoquic_path_status_backup);
             Limelog("[VIPLE-MPQUIC] Subflow %d (if %d) re-activated %s\n",
                     sf->id, sf->interfaceIndex,
-                    g_ctx.dupMode ? "directly available (§Q-DUP)"
+                    g_ctx.dupMode ? (sf->meteredStandby ? "directly standby (§CELL-BIND)"
+                                                        : "directly available (§Q-DUP)")
                                   : "into standby (promotion gated by REGAIN)");
 
             if (g_ctx.failoverCallback) {
@@ -3773,18 +3903,23 @@ static void quicArmRecoveredStandby(int subflowId) {
     PltLockMutex(&g_ctx.picoquicMutex);
     for (int s = 0; s < g_ctx.subflowCount; s++) {
         if (g_ctx.subflows[s].id == subflowId) {
-            // §Q-DUP：恢復路徑不經 standby 寬限，直接 available 回複本集
+            // §Q-DUP：恢復路徑不經 standby 寬限，直接 available 回複本集。
+            // §CELL-BIND：meteredStandby 路徑例外，恢復後仍是 backup（host 只送精簡內容）
             if (g_ctx.dupMode) {
                 g_ctx.subflows[s].keepAsStandby = false;
                 g_ctx.subflows[s].recoveryStandbyUntil = 0;
                 g_ctx.subflows[s].regainEligibleAt = 0;
                 if (g_ctx.cnx) {
                     quicSetPathStatusTracked(&g_ctx.subflows[s],
-                                             picoquic_path_status_available);
+                                             g_ctx.subflows[s].meteredStandby
+                                                 ? picoquic_path_status_backup
+                                                 : picoquic_path_status_available);
                 }
                 Limelog("[VIPLE-MPQUIC] §Q-DUP: subflow %d recovered — "
-                        "directly available\n",
-                        subflowId);
+                        "%s\n",
+                        subflowId,
+                        g_ctx.subflows[s].meteredStandby ? "directly standby (§CELL-BIND)"
+                                                         : "directly available");
                 break;
             }
             g_ctx.subflows[s].keepAsStandby = true;
@@ -4103,6 +4238,9 @@ static void quicTryRecoverPaths(int* rejectedIfs, int* rejectedCount) {
         QUIC_SUBFLOW* sf = &g_ctx.subflows[s];
         if (sf->picoquicDeleted)
             continue;
+        if (sf->cellCapClosed) {
+            continue;  // §CELL-CAP：用量到頂關掉的路徑這場不再復活（探測也不做）
+        }
         bool armedStandby = sf->active && sf->keepAsStandby &&
                             sf->regainEligibleAt != 0;
         bool inactiveRevivable = !sf->active;  // §Q-INACTIVE-REVIVE
@@ -4178,9 +4316,9 @@ static void quicTryRecoverPaths(int* rejectedIfs, int* rejectedCount) {
                 sf->lastRecvTime = nowP;
                 sf->regainEligibleAt = 0;  // REGAIN 第一次評估時武裝 dwell
                 if (g_ctx.cnx) {
-                    quicSetPathStatusTracked(sf, g_ctx.dupMode
+                    quicSetPathStatusTracked(sf, (g_ctx.dupMode && !sf->meteredStandby)
                             ? picoquic_path_status_available
-                            : picoquic_path_status_backup);
+                            : picoquic_path_status_backup);  // §CELL-BIND：計量路徑恢復後仍 standby
                 }
                 // revive 也計入 flap 帳（若它稍後又死，quicNoteRegainFlap
                 // 才有基準；純 revive 循環也要能觸發斷路器）
@@ -4191,7 +4329,8 @@ static void quicTryRecoverPaths(int* rejectedIfs, int* rejectedCount) {
                         sf->id, sf->interfaceIndex, s,
                         anyAliveRef ? "twice" : "once (no alive ref — last resort)",
                         rtt,
-                        g_ctx.dupMode ? "directly available (§Q-DUP)"
+                        g_ctx.dupMode ? (sf->meteredStandby ? "directly standby (§CELL-BIND)"
+                                                            : "directly available (§Q-DUP)")
                                       : "into standby, promotion gated by REGAIN");
             }
         } else {
@@ -5440,7 +5579,14 @@ static int quicDgramCallback(picoquic_cnx_t* cnx,
 
                     // §5c: jitter buffer + FEC 就位後允許多路徑 available。
                     // keepAsStandby 路徑（cellular 等）仍維持 standby。
-                    if (ctx->subflows[i].keepAsStandby) {
+                    // §CELL-BIND：meteredStandby（dup 場次的計量路徑）也維持 backup。
+                    if (ctx->subflows[i].keepAsStandby || ctx->subflows[i].meteredStandby) {
+                        if (ctx->subflows[i].meteredStandby) {
+                            // 建路徑時那次 PATH_BACKUP 可能在對方還不知道這條路徑時就被丟掉，
+                            // 驗證通過後強制重送一次（清 wrapper 快取才不會被去重掉），
+                            // 否則 host 端 latch 不到這條是 standby。
+                            ctx->subflows[i].lastSetStatusPlus1 = 0;
+                        }
                         quicSetPathStatusTracked(&ctx->subflows[i],
                                                  picoquic_path_status_backup);
                     } else {
@@ -5448,7 +5594,7 @@ static int quicDgramCallback(picoquic_cnx_t* cnx,
                                                  picoquic_path_status_available);
                     }
 
-                    if (ctx->subflows[i].keepAsStandby) {
+                    if (ctx->subflows[i].keepAsStandby || ctx->subflows[i].meteredStandby) {
                         Limelog("[VIPLE-MPQUIC] Path %llu validated, "
                                 "backup/standby (if %d, ICMP RTT=%u ms)\n",
                                 (unsigned long long)stream_id,
@@ -5840,7 +5986,10 @@ static void quicIoThreadProc(void* context) {
             for (int i = 0; i < ctx->subflowCount; i++) {
                 if (ctx->subflows[i].picoquicDeleted) continue;
                 picoquic_path_status_enum st;
-                if (!ctx->subflows[i].active || ctx->subflows[i].keepAsStandby) {
+                // §CELL-BIND：meteredStandby 路徑維持 backup（host latch 後在它那邊升回 available
+                // 讓佇列送出；我們的 wrapper 快取會去重，不會來回打架）
+                if (!ctx->subflows[i].active || ctx->subflows[i].keepAsStandby ||
+                    ctx->subflows[i].meteredStandby) {
                     st = picoquic_path_status_backup;
                 } else {
                     st = picoquic_path_status_available;
@@ -5996,6 +6145,7 @@ static void quicIoThreadProc(void* context) {
 
         // Periodic maintenance
         quicUpdatePathStats();
+        quicEnforceCellCaps();  // §CELL-CAP：趁 bytesSent/bytesRecv 新鮮時判用量上限
         quicCheckPathHealth();
         // §Q-PERF.5: 移除 quicRecheckPaths()——它每 30 秒在 picoquicMutex
         // 鎖內做整套 lcEnumNetInterfaces（GetAdaptersAddresses，可阻塞數 ms
