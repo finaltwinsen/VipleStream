@@ -4310,15 +4310,23 @@ int quicIsFailoverActive(void) {
     // v1.5.192 Fix L 以來 --no-quic 一直壞在這裡（驗測都走 QUIC 沒踩到）。
     if (g_ctx.cnx == NULL)
         return 0;
-    // §Q-DUP：dup 模式不進 failover 狀態——一條斷、另一條還在收時畫面不應
-    // 進 failover 待遇（jitter 等待改由雙路 lag 決定，控制面判定也不變）。
-    if (g_ctx.dupMode)
-        return 0;
     // §Q-K13-ZOMBIE-FIX：IO thread 已 §K.13 bail 時，QUIC 整體已廢，
     // 不可再讓 control fallback 閘門（quicControlFallbackAvailable）
     // 因殘留的 failoverPromotedSlot 而繼續 suppress connectionTerminated。
     if (g_ctx.ioDead)
         return 0;
+    // §Q-DUP：影像不進 failover 狀態（等待時間不看這裡），但鍵盤滑鼠與控制訊息仍走一條：主路徑死了、
+    // 還有別條活著時要回 1，它們才會改走 QUIC，不會卡到 ENet 重連完
+    if (g_ctx.dupMode) {
+        if (g_ctx.subflowCount < 2 ||
+            (g_ctx.subflows[0].active && !g_ctx.subflows[0].picoquicDeleted))
+            return 0;
+        for (int i = 1; i < g_ctx.subflowCount; i++) {
+            if (g_ctx.subflows[i].active && !g_ctx.subflows[i].picoquicDeleted)
+                return 1;
+        }
+        return 0;
+    }
     // §REVIEW-1215 R090：不修——被升級的那條路徑之後又被降成 standby（§Q-MP-DYN-STANDBY、WIFI re-demote）或被 picoquic
     // 刪掉時，failoverPromotedSlot 沒有跟著清，slot 0 又一直不健康的話這裡會持續回 1（jitter 等待維持 failover 的值，
     // 直到 REGAIN 或連線結束）。在降級點或這裡清旗標等於改 failover 狀態機的轉移，新的副作用也要放進 isRealFailover

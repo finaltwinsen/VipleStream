@@ -12,11 +12,13 @@
 #define QUIC_DUP_JITTER_SLOTS_NORMAL 256   // 非 dup（或非影像 flow）的 jitter 格數
 #define QUIC_DUP_JITTER_SLOTS_VIDEO  1024  // dup 影像 flow：40 Mbps × 85 ms 約 354 包，256 格會爆
 #define QUIC_DUP_WAIT_MIN_US         10000 // 等待下限（同正常流程 floor）
-#define QUIC_DUP_WAIT_CAP_US         250000
+#define QUIC_DUP_WAIT_CAP_US         120000 // 慢的那條落後超過這個值就不等它：重要一張畫面比較快，也不讓慢路拖累快路
 #define QUIC_DUP_WAIT_MARGIN_US      5000  // p95 之上再留的餘裕
 #define QUIC_DUP_LAG_WINDOW_US       3000000ULL // p95 只計近 3 秒的樣本
 #define QUIC_DUP_TRACK_WINDOW_US     2000000ULL // seq 首到紀錄有效窗：遠大於等待上限，seq 繞回（65536 包）晚到此窗外才不會誤判複本
-#define QUIC_DUP_TRACK_SIZE          2048
+#define QUIC_DUP_TRACK_SIZE          2048 // 每個 flow 各一張、以 seq 直接索引（2 的次方）
+#define QUIC_DUP_TRACK_FLOWS         4
+#define QUIC_DUP_LAG_SAMPLE_GAP_US   4000ULL // 樣本至少隔 4 ms：512 筆約涵蓋 2 秒，不會只剩最近一兩張畫面
 #define QUIC_DUP_LAG_SAMPLES         512
 #define QUIC_DUP_MAX_PATHS           8    // 與 QUIC_MAX_SUBFLOWS 對應（路徑 key 為 subflow slot 時才計入 firstByPath）
 #define QUIC_DUP_FLOW_VIDEO          1    // QUIC_FLOW_VIDEO（QuicTransport.h）；tracker 以 flow 值區分序號空間
@@ -51,9 +53,11 @@ static inline uint32_t quicDupWaitUs(int haveLagSample, uint32_t lagP95Us, uint3
     uint32_t w;
     if (haveLagSample) {
         if (lagP95Us >= QUIC_DUP_WAIT_CAP_US)
-            return QUIC_DUP_WAIT_CAP_US;
+            return QUIC_DUP_WAIT_MIN_US;
         w = lagP95Us + QUIC_DUP_WAIT_MARGIN_US;
     } else {
+        if (rttDiffUs >= QUIC_DUP_WAIT_CAP_US)
+            return QUIC_DUP_WAIT_MIN_US;
         w = rttDiffUs;
     }
     if (w < QUIC_DUP_WAIT_MIN_US)
@@ -79,10 +83,10 @@ typedef struct _QUIC_DUP_LAG_SAMPLE {
 } QUIC_DUP_LAG_SAMPLE;
 
 typedef struct _QUIC_DUP_TRACKER {
-    QUIC_DUP_TRACK_ENTRY entries[QUIC_DUP_TRACK_SIZE];
-    int nextEntry;
+    QUIC_DUP_TRACK_ENTRY entries[QUIC_DUP_TRACK_FLOWS][QUIC_DUP_TRACK_SIZE];
     QUIC_DUP_LAG_SAMPLE samples[QUIC_DUP_LAG_SAMPLES];
     int nextSample;
+    uint64_t lastSampleUs;
     uint64_t firstByPath[QUIC_DUP_MAX_PATHS];
     uint64_t dupCount;
     uint64_t lagSampleCount;
@@ -103,12 +107,12 @@ static inline int quicDupTrackerObserve(QUIC_DUP_TRACKER* t, int flow, uint16_t 
     uint32_t bit = (pathKey >= 0 && pathKey < 31) ? (1u << (unsigned)pathKey) : 0u;
     if (lagUsOut)
         *lagUsOut = 0;
-    for (int i = 0; i < QUIC_DUP_TRACK_SIZE; i++) {
-        QUIC_DUP_TRACK_ENTRY* e = &t->entries[i];
-        if (!e->valid || e->flow != (uint8_t)flow || e->seq != seq)
-            continue;
-        if (nowUs < e->firstUs || nowUs - e->firstUs > QUIC_DUP_TRACK_WINDOW_US)
-            continue; // 過期紀錄（seq 已繞回）：當首到處理，掃完後覆寫一筆新的
+    // 每個封包都會走到這裡（兩條路時每秒上萬次），所以用 seq 直接索引、不掃表
+    QUIC_DUP_TRACK_ENTRY* e =
+        &t->entries[flow & (QUIC_DUP_TRACK_FLOWS - 1)][seq & (QUIC_DUP_TRACK_SIZE - 1)];
+    // 超過有效窗的舊紀錄（seq 已繞回）當首到處理
+    if (e->valid && e->flow == (uint8_t)flow && e->seq == seq &&
+        nowUs >= e->firstUs && nowUs - e->firstUs <= QUIC_DUP_TRACK_WINDOW_US) {
         // 複本：不存、只計數。lag 只在「新路徑」第一次帶到這 seq 時量。
         t->dupCount++;
         if (e->pathKey == (int32_t)pathKey || (bit != 0 && (e->pathMask & bit) != 0))
@@ -118,18 +122,19 @@ static inline int quicDupTrackerObserve(QUIC_DUP_TRACKER* t, int flow, uint16_t 
             uint32_t lag = (uint32_t)(nowUs - e->firstUs);
             if (lagUsOut)
                 *lagUsOut = lag;
-            QUIC_DUP_LAG_SAMPLE* s = &t->samples[t->nextSample];
-            t->nextSample = (t->nextSample + 1) & (QUIC_DUP_LAG_SAMPLES - 1);
-            s->lagUs = lag;
-            s->atUs = nowUs;
-            s->valid = 1;
-            t->lagSampleCount++;
+            if (t->lagSampleCount == 0 || nowUs < t->lastSampleUs ||
+                nowUs - t->lastSampleUs >= QUIC_DUP_LAG_SAMPLE_GAP_US) {
+                QUIC_DUP_LAG_SAMPLE* s = &t->samples[t->nextSample];
+                t->nextSample = (t->nextSample + 1) & (QUIC_DUP_LAG_SAMPLES - 1);
+                t->lastSampleUs = nowUs;
+                s->lagUs = lag;
+                s->atUs = nowUs;
+                s->valid = 1;
+                t->lagSampleCount++;
+            }
         }
         return 1;
     }
-    // 首到：記下（環形覆寫最舊的）
-    QUIC_DUP_TRACK_ENTRY* e = &t->entries[t->nextEntry];
-    t->nextEntry = (t->nextEntry + 1) & (QUIC_DUP_TRACK_SIZE - 1);
     e->seq = seq;
     e->firstUs = nowUs;
     e->pathKey = (int32_t)pathKey;

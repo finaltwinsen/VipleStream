@@ -139,9 +139,9 @@ static void test_seq_wrap(void)
 static void test_wait_clamps(void)
 {
     CHECK(quicDupWaitUs(1, 0, 999999) == QUIC_DUP_WAIT_MIN_US + QUIC_DUP_WAIT_MARGIN_US - 5000);
-    CHECK(quicDupWaitUs(1, 300000, 0) == QUIC_DUP_WAIT_CAP_US);
-    CHECK(quicDupWaitUs(1, QUIC_DUP_WAIT_CAP_US, 0) == QUIC_DUP_WAIT_CAP_US);
-    CHECK(quicDupWaitUs(0, 0, 400000) == QUIC_DUP_WAIT_CAP_US);
+    CHECK(quicDupWaitUs(1, 300000, 0) == QUIC_DUP_WAIT_MIN_US);
+    CHECK(quicDupWaitUs(1, QUIC_DUP_WAIT_CAP_US, 0) == QUIC_DUP_WAIT_MIN_US);
+    CHECK(quicDupWaitUs(0, 0, 400000) == QUIC_DUP_WAIT_MIN_US);
     CHECK(quicDupWaitUs(1, 85000, 0) == 90000);
     // p95：100 筆 10 ms + 5 筆 200 ms（5% 異常大 lag）→ p95 仍是 10 ms，不被異常拖高
     reset();
