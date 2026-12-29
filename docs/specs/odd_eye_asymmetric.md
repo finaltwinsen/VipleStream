@@ -100,7 +100,7 @@
    （已有）；只能用「兩張卡記憶體位址可以不同」的模式（`BDA_DIFF=ignore`），需要位址一致的遊戲不支援不對稱。
 7. **開發用雛形（2026-12-09）的設定鍵**：`VIPLE_MIRROR_ASYM_VRS=off|2x1|2x2|4x4`（預設 `off`；對應上面預設模式的 0～3 級）、
    `VIPLE_MIRROR_ASYM_VRS_CENTER`（中央 1×1 區的半徑，以半寬＝1 量，預設 0.6）、`VIPLE_MIRROR_ASYM_VRS_RING`（每一圈過渡的寬度，預設 0.15）。
-   B 固定畫右眼（還沒有 A／B 對調）、只支援多 pass 分眼。第 3 點的「設回 1×1」改用 pipeline 的 combiner（pipeline 1×1、附件取代）：
+   B 固定畫右眼（還沒有 A／B 對調）。多 pass、一次畫兩眼、兩眼並排都支援（後兩種 2026-12-30 起；並排時清晰中心在右半）。第 3 點的「設回 1×1」改用 pipeline 的 combiner（pipeline 1×1、附件取代）：
    沒掛附件的繪圖層本來就是 1×1，不用動態狀態。
    **MSAA 的限制比預期大**：GTX 1660 Ti 8× MSAA 只支援 1×2（2×2 只到 4×，4×4 只有 1×）；Eleven Table Tennis 的眼睛是 8× MSAA，
    所以周邊最多只能降到 1×2（`k` 約 0.28 + 0.72／2 ≈ 0.64）。layer 依繪圖層的 sample 數改填可用的最大密度。

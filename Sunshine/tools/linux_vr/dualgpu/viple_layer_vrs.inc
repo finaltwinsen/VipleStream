@@ -21,13 +21,17 @@
 //     每一級改填「面積不超過這一級、這個 sample 數支援的最大密度」（同面積時橫的優先）。
 //     GTX 1660 Ti：1 sample 到 4x4、2／4 sample 到 2x2、8 sample 只有 1x2（Eleven Table Tennis 的眼睛是 8x MSAA）。
 //
-// 第一版只支援多 pass 分眼（VIPLE_MIRROR_MP=1，例如 DXVK＋OpenComposite 的 Eleven Table Tennis）；viewport 分眼、
-// 一次畫兩眼（MVS）不掛附件。B 一律畫右眼（A／B 對調是之後的事，§3）。
+// 三種分眼都支援（2026-12-30）：
+//   - 兩眼各畫一張（多 pass，例如 Eleven Table Tennis）：只送第二張卡的繪圖層。
+//   - 一次畫兩眼（MVS，例如 Arizona Sunshine Remake）：第二張卡的單眼版只畫右眼那一層，附件只有一層、每一層都套用。
+//   - 兩眼並排（例如 Moss II）：清晰區的中心放在右半，左半維持 1x1。
+// B 一律畫右眼（A／B 對調是之後的事，§3）。
 
 struct VrsAtt {
   std::atomic<int> st {0};  // 0 空、1 等提交路徑建、2 可用、3 建不起來
   uint32_t w = 0, h = 0;    // 眼睛繪圖目標的尺寸（st 變成非 0 之前寫好，之後不改）
   uint32_t samples = 1;     // 繪圖層的 sample 數（同上）
+  vrsmap::kind_e kind = vrsmap::whole;  // 弱卡那隻眼在哪裡（同上）
   uint8_t enc[4] {};        // 0～3 級實際填的密度（依 sample 數挑過）
   uint32_t tw = 0, th = 0;  // 密度附件的格數
   VkImage img = VK_NULL_HANDLE;
@@ -48,7 +52,7 @@ struct VrsState {
   };
   std::vector<Rate> rates;  // 裝置回報的密度（含 1x1）；空＝沒查到，照要求的填、交給驅動退
   std::mutex mu;
-  VrsAtt att[4];
+  VrsAtt att[8];
   std::atomic<int> want {0};
   VkCommandPool pool = VK_NULL_HANDLE;
   VkCommandBuffer cb = VK_NULL_HANDLE;
@@ -226,27 +230,32 @@ int vrs_level(float r) {
   return lv > g_vrs.mode ? g_vrs.mode : lv;
 }
 
-void vrs_request(uint32_t w, uint32_t h, uint32_t samples) {
+void vrs_request(uint32_t w, uint32_t h, uint32_t samples, vrsmap::kind_e kind) {
   std::lock_guard lk(g_vrs.mu);
   for (auto &a : g_vrs.att) {
     const int st = a.st.load(std::memory_order_acquire);
-    if (st && a.w == w && a.h == h && a.samples == samples) return;
+    if (st && a.w == w && a.h == h && a.samples == samples && a.kind == kind) return;
   }
   for (auto &a : g_vrs.att)
     if (a.st.load(std::memory_order_acquire) == 0) {
-      a.w = w, a.h = h, a.samples = samples;
+      a.w = w, a.h = h, a.samples = samples, a.kind = kind;
       a.st.store(1, std::memory_order_release);
       g_vrs.want.fetch_add(1, std::memory_order_relaxed);
-      logfmt("[VIPLE-VR-DUAL] asym-vrs: weak-eye pass target %ux%u with %u samples, building its shading-rate attachment on the next GPU B submit", w, h, samples);
+      logfmt("[VIPLE-VR-DUAL] asym-vrs: weak-eye pass target %ux%u with %u samples (%s), building its shading-rate attachment on the next GPU B submit", w, h, samples, kind == vrsmap::right_half ? "right half" : "whole");
       return;
     }
 }
 
 // CmdBeginRendering（B 那一份）：符合條件就掛上密度附件。A 那一份不動
 void vrs_attach(Cb *c, const VkRenderingInfo *info, VkRenderingInfo &bi, VkRenderingFragmentShadingRateAttachmentInfoKHR &fsr) {
-  if (!c || !info || c->mp_side != 1) return;  // 只有只送第二張卡的繪圖層（弱卡那隻眼）
+  if (!c || !info) return;
+  // 弱卡只畫自己那隻眼的三種情形（見檔頭）；其他（陰影、兩張卡都畫的中間貼圖）維持 1x1
+  const bool mvs = c->mvs_split;
+  const bool sbs = !mvs && c->mp_side == 2 && c->mp_tag == 0 && c->rp_eye && g_mp.mode == 1 && g_mp.sbs.load(std::memory_order_relaxed);
+  if (c->mp_side != 1 && !mvs && !sbs) return;
+  const vrsmap::kind_e kind = sbs ? vrsmap::right_half : vrsmap::whole;
   if (!info->pDepthAttachment || !info->pDepthAttachment->imageView) return;  // 沒有深度附件＝全畫面後製，維持 1x1（§4.3）
-  if (bi.viewMask || bi.layerCount > 1 || bi.pNext) return;
+  if (bi.pNext || (!mvs && (bi.viewMask || bi.layerCount > 1))) return;
   if (info->flags & (VK_RENDERING_SUSPENDING_BIT | VK_RENDERING_RESUMING_BIT)) return;  // 分段的繪圖層兩段的附件要一樣：一律不掛
   if (g_vrs.dev != g.dev_b && g_vrs.dev) return;
   const uint32_t w = c->render_w, h = c->render_h;
@@ -257,7 +266,7 @@ void vrs_attach(Cb *c, const VkRenderingInfo *info, VkRenderingInfo &bi, VkRende
   if (!samples) return;
   for (auto &a : g_vrs.att) {
     const int st = a.st.load(std::memory_order_acquire);
-    if (!st || a.w != w || a.h != h || a.samples != samples) continue;
+    if (!st || a.w != w || a.h != h || a.samples != samples || a.kind != kind) continue;
     if (st != 2) {
       if (st == 1) g_vrs.n_wait.fetch_add(1, std::memory_order_relaxed);
       return;
@@ -274,7 +283,7 @@ void vrs_attach(Cb *c, const VkRenderingInfo *info, VkRenderingInfo &bi, VkRende
     return;
   }
   g_vrs.n_wait.fetch_add(1, std::memory_order_relaxed);
-  vrs_request(w, h, samples);
+  vrs_request(w, h, samples, kind);
 }
 
 // 建一張密度附件並上傳（拿著 g_vrs.mu；在 B 的提交路徑上，queue 由呼叫端同步）。d 是真正的驅動函式（不經錄製佇列）
@@ -316,9 +325,7 @@ bool vrs_build(Disp &d, VkDevice dev, VkQueue qb, uint32_t famb, VrsAtt &a) {
   size_t n1 = 0;
   for (uint32_t y = 0; y < a.th; y++)
     for (uint32_t x = 0; x < a.tw; x++) {
-      const float cx = ((x + 0.5f) * g_vrs.texel_w - a.w * 0.5f) / (a.w * 0.5f);
-      const float cy = ((y + 0.5f) * g_vrs.texel_h - a.h * 0.5f) / (a.h * 0.5f);
-      const uint8_t v = a.enc[vrs_level(std::sqrt(cx * cx + cy * cy))];
+      const uint8_t v = a.enc[vrs_level(vrsmap::radius((x + 0.5f) * g_vrs.texel_w, (y + 0.5f) * g_vrs.texel_h, a.w, a.h, a.kind))];
       px[(size_t) y * a.tw + x] = v;
       n1 += v == 0;
     }

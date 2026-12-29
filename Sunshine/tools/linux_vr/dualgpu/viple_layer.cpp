@@ -69,6 +69,7 @@
 #include "viple_layer_timing.h"  // §VR-ARRIVAL-JITTER：分段計時累積器與相位集中度
 #include "viple_layer_wait_stats.h"  // 每一幀第二張卡錄製佇列的等待統計
 #include "viple_layer_thread_wait.h"  // §THREAD-WAIT：每條執行緒各在等什麼（純邏輯）
+#include "viple_layer_vrs_map.h"  // 異色瞳不對稱：密度附件的格子離眼睛中心多遠
 #include "viple_layer_wcread.h"  // §WC-READ：讀顯示卡記憶體的映射
 #include "viple_layer_upload_par.h"  // §UPLOAD-PAR：第二張卡 CPU 上傳的輔助執行緒與範圍切割
 #include "viple_layer_rb_gpu.h"  // §DUAL-READBACK：GPU 抄回暫存環、順序與範圍合併（純邏輯）
