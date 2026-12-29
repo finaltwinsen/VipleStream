@@ -1284,8 +1284,9 @@ namespace {
 
   // §UPLOAD-PAR：第二張卡 CPU→映射的上傳輔助執行緒（全行程一條；第一次真的要排才建）
   viple_dual_upload::UploadWorker &upload_worker() {
-    static viple_dual_upload::UploadWorker w;
-    return w;
+    // 故意不釋放：行程結束時執行緒可能已經被系統結束，解構子等它會卡住（Windows 卸載 DLL 時還拿著 loader lock）
+    static viple_dual_upload::UploadWorker *w = new viple_dual_upload::UploadWorker;
+    return *w;
   }
   bool upload_par_on() {
     static const bool on = [] {

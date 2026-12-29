@@ -87,25 +87,32 @@ namespace viple_dual_upload {
     /// 排一筆拷貝；停用或空範圍時直接在呼叫端做。key 通常是來源（last）基底，用來比對重疊範圍。
     void copy_async(void *dst, const void *src, uint64_t off, uint64_t len, const void *key) {
       if (len == 0) return;
-      if (!enabled_.load(std::memory_order_acquire)) {
-        copy_inline(dst, src, off, len);
-        return;
+      std::vector<Span> one {{off, len}};
+      copy_async(dst, src, one, key, 0);
+    }
+
+    /// 排一批範圍（同一塊記憶體、彼此不重疊）：整批只上一次鎖、叫醒一次。tag 是排的人的編號，給 wait_key_except 用。
+    /// 回來之後 spans 已清空。
+    void copy_async(void *dst, const void *src, std::vector<Span> &spans, const void *key, uint64_t tag) {
+      if (spans.empty()) return;
+      {
+        std::unique_lock<std::mutex> lk(mu_);
+        if (enabled_.load(std::memory_order_relaxed)) {
+          start_locked();
+          Job j;
+          j.dst = dst;
+          j.src = src;
+          j.key = key;
+          j.tag = tag;
+          j.spans = std::move(spans);
+          spans.clear();
+          q_.push_back(std::move(j));
+          cv_.notify_one();
+          return;
+        }
       }
-      std::unique_lock<std::mutex> lk(mu_);
-      if (!enabled_.load(std::memory_order_relaxed)) {
-        lk.unlock();
-        copy_inline(dst, src, off, len);
-        return;
-      }
-      start_locked();
-      Job j;
-      j.dst = dst;
-      j.src = src;
-      j.off = off;
-      j.len = len;
-      j.key = key;
-      q_.push_back(j);
-      cv_.notify_one();
+      for (const Span &s : spans) copy_inline(dst, src, s.off, s.len);
+      spans.clear();
     }
 
     /// 直接在呼叫端做（量很小時用；不計入輔助執行緒時間）。
@@ -121,8 +128,11 @@ namespace viple_dual_upload {
       if (lo >= hi) return;
       std::unique_lock<std::mutex> lk(mu_);
       done_cv_.wait(lk, [&] {
-        for (const Job &j : q_)
-          if (j.key == key && j.off < hi && lo < j.off + j.len) return false;
+        for (const Job &j : q_) {
+          if (j.key != key) continue;
+          for (const Span &s : j.spans)
+            if (s.off < hi && lo < s.off + s.len) return false;
+        }
         return true;
       });
     }
@@ -133,6 +143,16 @@ namespace viple_dual_upload {
       done_cv_.wait(lk, [&] {
         for (const Job &j : q_)
           if (j.key == key) return false;
+        return true;
+      });
+    }
+
+    /// 等 key 上不是 tag 自己排的拷貝做完：同一次抄寫的各段不重疊，不必等自己。
+    void wait_key_except(const void *key, uint64_t tag) {
+      std::unique_lock<std::mutex> lk(mu_);
+      done_cv_.wait(lk, [&] {
+        for (const Job &j : q_)
+          if (j.key == key && j.tag != tag) return false;
         return true;
       });
     }
@@ -173,7 +193,8 @@ namespace viple_dual_upload {
       void *dst = nullptr;
       const void *src = nullptr;
       const void *key = nullptr;
-      uint64_t off = 0, len = 0;
+      uint64_t tag = 0;
+      std::vector<Span> spans;
     };
 
     void start_locked() {
@@ -203,12 +224,17 @@ namespace viple_dual_upload {
         uint64_t burst_bytes = 0, burst_jobs = 0;
         const uint64_t t0 = clock_ns();
         while (!q_.empty()) {
-          const Job j = q_.front();  // 還留在佇列裡，等範圍重疊的人看得到它還沒做完
+          // 還留在佇列裡，等範圍重疊的人看得到它還沒做完。deque 尾端再排新的不會讓開頭的參考失效，只有這條執行緒會 pop
+          const Job &j = q_.front();
           lk.unlock();
-          std::memcpy(static_cast<uint8_t *>(j.dst) + j.off, static_cast<const uint8_t *>(j.src) + j.off, static_cast<size_t>(j.len));
+          uint64_t n = 0;
+          for (const Span &s : j.spans) {
+            std::memcpy(static_cast<uint8_t *>(j.dst) + s.off, static_cast<const uint8_t *>(j.src) + s.off, static_cast<size_t>(s.len));
+            n += s.len;
+          }
           lk.lock();
           q_.pop_front();
-          burst_bytes += j.len;
+          burst_bytes += n;
           burst_jobs++;
           done_cv_.notify_all();
           if (quit_ && q_.empty()) break;

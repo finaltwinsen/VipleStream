@@ -303,6 +303,7 @@ void s2b_finish_copies(S1bSub &s) {
     const size_t n = q.w64 ? 8 : 4;
     if (q.at + n > m.size_a) continue;
     uint64_t x = 0;
+    upload_wait_range(m.last, q.at, q.at + n);  // §UPLOAD-PAR：下面直接改 last 與第二張卡的映射
     memcpy(&x, (uint8_t *) m.last + q.at, n);
     x += add;
     for (void *p : {m.shadow, m.last, m.ptr_a, m.ptr_b})
