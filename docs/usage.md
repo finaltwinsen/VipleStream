@@ -118,7 +118,7 @@ Do not expose port 47990 (the web settings) to the internet; browser streaming d
   - From 2.1.1 the host also requires every request that arrives through the relay (app list, launch, resume, quit, full host info) to be signed with the key of a paired client, so pair the client on the local network first and update the clients together with the host; older clients can still see the host through the relay but cannot start a stream through it.
 - **VR over the internet:** works, but a relayed path adds latency; the client measures the round trip before entering VR and tells you when it is too slow.
 
-**Using several networks at once:** when the device has more than one way to reach the host (Wi-Fi and Ethernet, two VPNs, or Wi-Fi and mobile data on Android), turn on **Enable MP-QUIC multipath transport**. **When there is more than one network path** then chooses how they are used:
+**Using several networks at once:** when the device has more than one way to reach the host (Wi-Fi and Ethernet, two VPNs, or Wi-Fi and mobile data on Android), turn on **Enable MP-QUIC multipath transport** (hosts allow it by default from 2.1.277; on older ones add the line `mpquic_enabled = enabled` to `sunshine.conf`). **When there is more than one network path** then chooses how they are used:
 
 - **One path at a time** (the default) switches when the path in use fails.
 - **Send on all paths at once** keeps the picture and sound going when one path stalls or drops, and uses about twice the data. If the connection is too slow for two copies, only key frames and sound are sent twice until there is room again. Needs 2.1.276 on both the client and the host.

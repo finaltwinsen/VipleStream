@@ -240,7 +240,8 @@ namespace config {
     std::string udp_tunnel_mode;
 
     // VipleStream: MP-QUIC multipath transport
-    bool mpquic_enabled = false;
+    // 2026-12-30 起預設開：用戶端的選項本來就預設關，要兩端都開才會用；主機預設關時，使用者照說明在用戶端打開也沒有作用
+    bool mpquic_enabled = true;
     int mpquic_port = 48010;
     int mpquic_scheduler = 0;     // 0=auto, 1=min_rtt, 2=aggregate, 3=redundant, 4=ecf
     int mpquic_fec_floor = 1;     // minimum FEC % when QUIC is active (LAN mode)

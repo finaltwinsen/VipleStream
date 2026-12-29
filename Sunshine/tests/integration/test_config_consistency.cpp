@@ -372,9 +372,8 @@ protected:
     "abr_cut_idr",
     "abr_floor_kbps",
 
-    // mpquic_*：多路徑 QUIC 傳輸的開關與調校，client 也要對應設定才有作用
+    // mpquic_*：多路徑 QUIC 傳輸的調校（開關 mpquic_enabled 在設定頁的網路分頁）
     "mpquic_congestion",
-    "mpquic_enabled",
     "mpquic_fec_floor",
     "mpquic_port",
     "mpquic_scheduler",
@@ -503,7 +502,6 @@ protected:
   static inline const std::set<std::string, std::less<>> configFileOnlyUndocumentedOptions = {
     "abr_floor_kbps",
     "mpquic_congestion",
-    "mpquic_enabled",
     "mpquic_fec_floor",
     "mpquic_port",
     "mpquic_scheduler",

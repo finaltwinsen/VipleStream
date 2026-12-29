@@ -5140,6 +5140,33 @@ not matter). Any other value is reported in the log as an invalid value and the 
 
 ## Advanced
 
+### mpquic_enabled
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            VipleStream: let clients that turn on "Enable MP-QUIC multipath transport" stream over several network
+            paths at once and keep going when one of them drops. Clients that leave the option off are not affected.
+            While a stream is running, the host also listens on UDP port 48010.
+            @note{Enabled by default since 2.1.277. Before that it was disabled, so the client option had no effect
+            until this was added to the configuration file.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            enabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            mpquic_enabled = disabled
+            @endcode</td>
+    </tr>
+</table>
+
 ### fec_percentage
 
 <table>

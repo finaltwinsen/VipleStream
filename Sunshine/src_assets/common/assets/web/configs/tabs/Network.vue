@@ -295,6 +295,16 @@ fetch('./api/net-interfaces')
       </div>
     </div>
 
+    <!-- MP-QUIC：用戶端自己勾了才會用 -->
+    <div class="mb-3">
+      <label for="mpquic_enabled" class="form-label">{{ $t('config.mpquic_enabled') }}</label>
+      <select id="mpquic_enabled" class="form-select" v-model="config.mpquic_enabled">
+        <option value="enabled">{{ $t('config.mpquic_enabled_on') }}</option>
+        <option value="disabled">{{ $t('config.mpquic_enabled_off') }}</option>
+      </select>
+      <div class="form-text">{{ $t('config.mpquic_desc') }}</div>
+    </div>
+
     <!-- §HOTSPOT-BORROW：Linux 借用已連線的無線網卡加入頭盔熱點（docs/linux_hotspot.md） -->
     <div class="mb-3" v-if="platform === 'linux'">
       <label for="vr_hotspot_borrow_wifi" class="form-label">{{ $t('config.vr_hotspot_borrow_wifi') }}</label>
