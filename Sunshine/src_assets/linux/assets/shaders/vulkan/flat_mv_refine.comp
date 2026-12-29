@@ -35,10 +35,11 @@ float lv(sampler2D t, ivec2 p, ivec2 m) {
 // (k+2)×(k+2) 錯開一格，改成逐列讀一次（cur k×k＋prev (k+2)×(k+2)，k＝8 時 164 次）、三列輪替。
 // 每個候選的累加順序仍是「先列、再由左到右」，跟原本的 winCost 一樣，所以結果逐位元相同。
 // 迴圈上限都是常數（k 只會是 5、6、8，用 x < k 擋），讓編譯器攤開、陣列留在暫存器。
-void boxCost(ivec2 lo, int k, ivec2 c, ivec2 m, inout float sb[9]) {
+void boxCost(ivec2 lo, int k, ivec2 c, ivec2 m, bool wantStats, inout float sb[9], out vec2 stats) {
   for (int j = 0; j < 9; ++j) {
     sb[j] = 0.0;
   }
+  stats = vec2(0.0);
   ivec2 pb = lo + c - ivec2(1);
   float r0[10];
   float r1[10];
@@ -64,6 +65,10 @@ void boxCost(ivec2 lo, int k, ivec2 c, ivec2 m, inout float sb[9]) {
         cr[x] = 0.0;
         if (x < k) {
           cr[x] = lv(curL, lo + ivec2(x, y), m);
+          if (wantStats) {
+            stats.x += cr[x];
+            stats.y += cr[x] * cr[x];
+          }
         }
       }
       for (int ox = 0; ox < 3; ++ox) {
@@ -100,6 +105,18 @@ float movePenalty(float eighths) {
   return min(eighths, 16.0) + 0.1 * max(eighths - 16.0, 0.0);
 }
 
+// §FLAT-MV-DARK：位移懲罰依局部亮度對比縮放（與 Windows flat_mv_cs.hlsl 同一條）。SAD 與影像對比成正比，
+// 但原本的懲罰是固定絕對值；暗而對比低的畫面 SAD 差距比懲罰小，正確的大位移會被拉回原地。
+// 用 cur 視窗的亮度標準差當對比，純平（標準差趨近 0）維持原本懲罰，確保天空、黑邊仍選零向量而不亂跳。
+float contrastPenaltyScale(float sum, float sum2, float area) {
+  float mean = sum / area;
+  float sd = sqrt(max(sum2 / area - mean * mean, 0.0));
+  if (sd < 0.0015) {
+    return 1.0;
+  }
+  return clamp(sd * 12.0, 0.02, 1.0);
+}
+
 void main() {
   ivec2 id = ivec2(gl_GlobalInvocationID.xy);
   if (id.x >= int(pc.gridSize.x) || id.y >= int(pc.gridSize.y)) {
@@ -126,6 +143,7 @@ void main() {
   int nSeen = 0;
   float sb[9];
   float area = float(k * k);
+  float lamR = pc.lam;
   for (int n = 0; n < nbCount; ++n) {
     ivec2 nb;
     if (n == 0) {
@@ -146,11 +164,15 @@ void main() {
     }
     seen[nSeen] = c;
     ++nSeen;
-    boxCost(lo, k, c, m, sb);
+    vec2 stats;
+    boxCost(lo, k, c, m, nSeen == 1, sb, stats);
+    if (nSeen == 1) {
+      lamR = pc.lam * contrastPenaltyScale(stats.x, stats.y, area);
+    }
     for (int oy = -1; oy <= 1; ++oy) {
       for (int ox = -1; ox <= 1; ++ox) {
         ivec2 d = c + ivec2(ox, oy);
-        float s = sb[(oy + 1) * 3 + (ox + 1)] / area + pc.lam * movePenalty(lamL * float(abs(d.x) + abs(d.y)));
+        float s = sb[(oy + 1) * 3 + (ox + 1)] / area + lamR * movePenalty(lamL * float(abs(d.x) + abs(d.y)));
         if (s < best) {
           best = s;
           bv = d;

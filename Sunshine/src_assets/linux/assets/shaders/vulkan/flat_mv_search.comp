@@ -42,6 +42,18 @@ float movePenalty(float eighths) {
   return min(eighths, 16.0) + 0.1 * max(eighths - 16.0, 0.0);
 }
 
+// §FLAT-MV-DARK：位移懲罰依局部亮度對比縮放（與 Windows flat_mv_cs.hlsl 同一條）。SAD 與影像對比成正比，
+// 但原本的懲罰是固定絕對值；暗而對比低的畫面 SAD 差距比懲罰小，正確的大位移會被拉回原地。
+// 用 cur 視窗的亮度標準差當對比，純平（標準差趨近 0）維持原本懲罰，確保天空、黑邊仍選零向量而不亂跳。
+float contrastPenaltyScale(float sum, float sum2, float area) {
+  float mean = sum / area;
+  float sd = sqrt(max(sum2 / area - mean * mean, 0.0));
+  if (sd < 0.0015) {
+    return 1.0;
+  }
+  return clamp(sd * 12.0, 0.02, 1.0);
+}
+
 void main() {
   ivec2 dim = textureSize(curL, 0);
   ivec2 m = max(dim - ivec2(1), ivec2(0));
@@ -62,9 +74,18 @@ void main() {
   if (id.x >= int(pc.gridSize.x) || id.y >= int(pc.gridSize.y)) {
     return;
   }
+  ivec2 tid = ivec2(gl_LocalInvocationID.xy);
+  float cuS = 0.0, cuQ = 0.0;
+  for (int y = 0; y < 3; ++y) {
+    for (int x = 0; x < 3; ++x) {
+      float v = gsCur[(tid.y + y) * TILE_C + tid.x + x];
+      cuS += v;
+      cuQ += v * v;
+    }
+  }
+  float lamS = pc.lam * contrastPenaltyScale(cuS, cuQ, 9.0);
   float best = 1e9;
   ivec2 bv = ivec2(0);
-  ivec2 tid = ivec2(gl_LocalInvocationID.xy);
   for (int dy = -R; dy <= R; ++dy) {
     for (int dx = -Rx; dx <= Rx; ++dx) {
       float s = 0.0;
@@ -75,7 +96,7 @@ void main() {
           s += abs(gsCur[c.y * TILE_C + c.x] - gsPrev[p.y * TILE_PX + p.x]);
         }
       }
-      s = s / 9.0 + pc.lam * movePenalty(2.0 * float(abs(dx) + abs(dy)));
+      s = s / 9.0 + lamS * movePenalty(2.0 * float(abs(dx) + abs(dy)));
       if (s < best) {
         best = s;
         bv = ivec2(dx, dy);
