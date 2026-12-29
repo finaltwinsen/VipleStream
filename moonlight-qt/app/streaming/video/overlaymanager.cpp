@@ -47,6 +47,26 @@ constexpr SDL_Color VS_LIME  = {0xD4, 0xFF, 0x3A, 0xFF};
 // Returns a freshly-allocated SDL_Surface (caller takes ownership)
 // or nullptr on allocation failure. Falls back to a single Blended_
 // Wrapped render from notifyOverlayUpdated() if this returns null.
+// §HUD-FLICKER：數值靠右對齊，面板寬度跟著最長的字變的話，數字多一位少一位整欄就左右跳一次。
+// 放不下馬上加寬；連續 30 次（約 30 秒）都用不到才縮回那段期間的最大值
+int steadyHudWidth(int needed)
+{
+    static std::mutex mtx;
+    static int width = 0, recentMax = 0, narrower = 0;
+    std::lock_guard<std::mutex> lk(mtx);
+    if (needed >= width) {
+        width = needed;
+        recentMax = narrower = 0;
+        return width;
+    }
+    if (needed > recentMax) recentMax = needed;
+    if (++narrower >= 30) {
+        width = recentMax;
+        recentMax = narrower = 0;
+    }
+    return width;
+}
+
 SDL_Surface* buildPerfHudSurface(TTF_Font* font, const char* text)
 {
     if (!font || !text || !*text) return nullptr;
@@ -93,6 +113,7 @@ SDL_Surface* buildPerfHudSurface(TTF_Font* font, const char* text)
     const int strapH   = lineH + 10;
     int W = padH * 2 + labelW + colGap + valueW;
     if (W < 220) W = 220;
+    W = steadyHudWidth(W);
     int H = padV + strapH + padV
           + rows.size() * (lineH + rowGap) - rowGap
           + padV;
