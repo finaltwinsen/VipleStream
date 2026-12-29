@@ -7,6 +7,7 @@
 //   cs_down  ：L1 → L2（1/4）→ L3（1/8）→ L4（1/16），2x2 平均
 //   cs_search：L4 窮舉，垂直 ±R3（L4 像素，±8＝全解析度 ±128 px）、水平 ±flags（獨顯 ±32＝±512 px），3x3 視窗平均絕對差＋lam×|v|；一格＝16 px
 //   （§FLAT-MV-DARK）搜尋與細化的位移懲罰依 cur 視窗亮度標準差縮放，暗畫面不再被固定 lam 拉回原地；純平維持原懲罰。
+//   （§FLAT-MV-DARK）cs_final 再要求非零向量的視窗代價比零向量低過 13% 才採用，避免雜訊小位移贏過原地。
 //   cs_refine：L3（5x5 視窗）、L2（6x6）帶鄰格候選；L1（8x8）只在自己附近 ±1。輸出 1/8 網格
 //   cs_final ：L1 拋物線次像素；允許時再加周圍八個半格候選（雙線性取樣、偏好整格的門檻）
 //   cs_pack  ：3x3 中位數、併成 cell 大小的格、鄰格重評分、量化
@@ -456,6 +457,19 @@ void tryHalf(float c, float2 off, float2 ci, float baseC, inout float bestC, ino
   }
 }
 
+// §FLAT-MV-DARK：真的有移動時最佳向量的 SAD 會比零向量低一截；雜訊造成的隨機小位移只會略低，
+// 甚至偶爾矇過絕對懲罰。非零整數位移還要贏過零向量 13% 才採用，否則回到零向量。
+// cMin 重用拋物線已算過的中心與四鄰代價；零向量代價只在 d 非零時多算一次。
+float2 zeroGate(int2 lo, int2 m, int2 d, float cMin, float2 v) {
+  if (any(d != int2(0, 0))) {
+    float zeroC = winCost(lo, 8, int2(0, 0), m);
+    if (cMin > zeroC * (1.0 - 0.13)) {
+      return float2(0.0, 0.0);
+    }
+  }
+  return v;
+}
+
 [numthreads(8, 8, 1)]
 void cs_final(uint3 id : SV_DispatchThreadID) {
   if (id.x >= gridSize.x || id.y >= gridSize.y) {
@@ -468,10 +482,15 @@ void cs_final(uint3 id : SV_DispatchThreadID) {
   float2 v = coarseIn.Load(int3(id.xy, 0));
   int2 d = int2(round(v / 2));
   float c0 = winCost(lo, 8, d, m);
-  float fx = v.x + 2 * para(winCost(lo, 8, d + int2(-1, 0), m), c0, winCost(lo, 8, d + int2(1, 0), m));
-  float fy = v.y + 2 * para(winCost(lo, 8, d + int2(0, -1), m), c0, winCost(lo, 8, d + int2(0, 1), m));
+  float cmx = winCost(lo, 8, d + int2(-1, 0), m);
+  float cpx = winCost(lo, 8, d + int2(1, 0), m);
+  float cmy = winCost(lo, 8, d + int2(0, -1), m);
+  float cpy = winCost(lo, 8, d + int2(0, 1), m);
+  float cMin = min(c0, min(min(cmx, cpx), min(cmy, cpy)));
+  float fx = v.x + 2 * para(cmx, c0, cpx);
+  float fy = v.y + 2 * para(cmy, c0, cpy);
   if ((flags & 4u) == 0u) {
-    vecOut[id.xy] = float2(fx, fy);
+    vecOut[id.xy] = zeroGate(lo, m, d, cMin, float2(fx, fy));
     return;
   }
   // §FLAT-MV-HALFPEL：以目前整數原始像素結果為中心，試周圍八個半格候選。
@@ -496,7 +515,7 @@ void cs_final(uint3 id : SV_DispatchThreadID) {
     tryHalf(cb.z, float2(qstep, -qstep), ciF, baseC, bestC, bestV);
     tryHalf(cb.w, float2(-qstep, -qstep), ciF, baseC, bestC, bestV);
   }
-  vecOut[id.xy] = bestV;
+  vecOut[id.xy] = zeroGate(lo, m, d, cMin, bestV);
 }
 
 // ---------------------------------------------------------------- cs_pack（3x3 中位數＋併成 cell 大小的格＋鄰格重評分＋量化）
