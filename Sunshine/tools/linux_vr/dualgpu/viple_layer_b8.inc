@@ -146,6 +146,7 @@ void replay_after_cut(VkCommandBuffer app, Cb *c, bool was_rp, uint32_t draws) {
 }
 
 VkResult submit_one_cb(bool on_b, VkQueue queue, VkCommandBuffer cb, VkFence fen) {
+  if (on_b) upload_wait_all();  // §UPLOAD-PAR：B 的提交之前等上傳拷貝做完
   Disp &d = own_disp(on_b);
   if (d.queue_submit2) {
     VkCommandBufferSubmitInfo cbi {VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};

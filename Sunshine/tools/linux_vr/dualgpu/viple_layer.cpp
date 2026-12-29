@@ -68,6 +68,7 @@
 #include "viple_layer_stats.h"  // 每幀統計只留最近一段
 #include "viple_layer_timing.h"  // §VR-ARRIVAL-JITTER：分段計時累積器與相位集中度
 #include "viple_layer_wait_stats.h"  // 每一幀第二張卡錄製佇列的等待統計
+#include "viple_layer_upload_par.h"  // §UPLOAD-PAR：第二張卡 CPU 上傳的輔助執行緒與範圍切割
 #include "viple_layer_quad_spv.h"  // §DUAL-QUAD
 #include "../common/viple_xr_quads.h"
 #include "../common/viple_vr_capture_status.h"  // §VR-CAP-WAIT：一卡一眼完成狀態（和 runtime 共用）
@@ -1280,6 +1281,22 @@ namespace {
 #include "viple_layer_prof.inc"
 #endif
 #include "viple_layer_bq.inc"
+
+  // §UPLOAD-PAR：第二張卡 CPU→映射的上傳輔助執行緒（全行程一條；第一次真的要排才建）
+  viple_dual_upload::UploadWorker &upload_worker() {
+    static viple_dual_upload::UploadWorker w;
+    return w;
+  }
+  bool upload_par_on() {
+    static const bool on = [] {
+      const char *e = vcfg("VIPLE_MIRROR_UPLOAD_PAR");
+      return !(e && e[0] == '0');
+    }();
+    return on;
+  }
+  void upload_wait_all() { upload_worker().wait_all(); }
+  void upload_wait_key(const void *key) { if (key) upload_worker().wait_key(key); }
+  void upload_wait_range(const void *key, uint64_t lo, uint64_t hi) { if (key && lo < hi) upload_worker().wait_range(key, lo, hi); }
 
   // B8e：B 的鏡像狀態缺一塊就不要在 B 上畫。記錄一次就夠，不要每幀洗版。
   void b_state_bad(Cb *c, const char *why) {
@@ -3050,6 +3067,7 @@ namespace {
     g.copy_ops++;
     (void) why;
     if (!m.coherent && g.B.flush_mem) {
+      upload_wait_all();  // §UPLOAD-PAR：B 的 flush 之前等輔助執行緒寫完
       VkMappedMemoryRange r {VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
       r.memory = m.b;
       r.offset = m.map_off;
@@ -5164,6 +5182,7 @@ namespace {
       auto it = g.mems.find(K(h));
       if (it != g.mems.end()) {
         Mem &m = it->second;
+        upload_wait_key(m.last);  // §UPLOAD-PAR：清掉 last／ptr_b 之前等輔助執行緒做完這塊
         fsz = m.size;
         const bool bar = m.b_small_bar;
         const VkDeviceSize bsz = m.size;
@@ -5245,6 +5264,7 @@ namespace {
       // copy_one_mem 照 map_size 讀 ptr_a／影子就會超出第一張卡的映射；s1b_map 本來就用 size_a
       it->second.map_size = sz == VK_WHOLE_SIZE ? (it->second.size_a > off ? it->second.size_a - off : 0) : sz;
       if (it->second.b && it->second.host && g.B.map_mem) {
+        upload_wait_key(it->second.last);  // §UPLOAD-PAR：換映射之前等舊的拷貝做完
         void *pb = nullptr;
         if (g.B.map_mem(g.dev_b, it->second.b, off, sz, fl, &pb) == VK_SUCCESS) it->second.ptr_b = pb;
         else miss("vkMapMemory.B");
@@ -5264,6 +5284,7 @@ namespace {
     }
     if (it != g.mems.end()) {
       copy_one_mem(it->second, "unmap");
+      upload_wait_key(it->second.last);  // §UPLOAD-PAR：解除 B 映射之前等拷貝做完
       add_cpu(now_ns() - t0);
       if (it->second.ptr_b && g.B.unmap_mem) g.B.unmap_mem(g.dev_b, it->second.b);
       it->second.ptr_a = it->second.ptr_b = nullptr;
@@ -5280,6 +5301,7 @@ namespace {
       auto it = g.mems.find(K(rs[i].memory));
       if (it != g.mems.end()) copy_one_mem(it->second, "flush");
     }
+    if (g.out_local) upload_wait_all();  // §UPLOAD-PAR：Flush 回傳前等第二張卡的拷貝做完
     add_cpu(now_ns() - t0);
     return g.A.flush_mem ? g.A.flush_mem(dev, n, rs) : VK_SUCCESS;
   }
@@ -6386,6 +6408,7 @@ namespace {
     VkSubmitInfo bi {VK_STRUCTURE_TYPE_SUBMIT_INFO};
     bi.commandBufferCount = 1;
     bi.pCommandBuffers = &bcb;
+    upload_wait_all();  // §UPLOAD-PAR：B 的提交之前等上傳拷貝做完
     VkResult rb = g.B.queue_submit(qb, 1, &bi, f);
     lk.lock();
     if (rb != VK_SUCCESS) {

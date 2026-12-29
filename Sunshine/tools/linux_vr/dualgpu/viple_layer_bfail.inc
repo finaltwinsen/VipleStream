@@ -99,6 +99,7 @@ VkResult b_submit2(VkQueue qb, const VkSubmitInfo2 &si, VkFence fence, bool app)
     g.b_refused++;
     return VK_ERROR_DEVICE_LOST;
   }
+  upload_wait_all();  // §UPLOAD-PAR：B 的提交之前等上傳拷貝做完
   auto fn = own_disp(true).queue_submit2;
   if (!fn) return VK_ERROR_EXTENSION_NOT_PRESENT;
   const int inj = g_mp.inject.load(std::memory_order_relaxed);
@@ -145,6 +146,7 @@ void b_inject_release() {
 // 還在錄的 command buffer 讓它錄完，之後不會再送
 void b_cut() {
   if (g.b_gone) return;
+  upload_wait_all();  // §UPLOAD-PAR：切斷前把已在寫 B 的拷貝做完，之後不再排新的
   g.b_gone = true;
   g.b_failed = true;  // 熱路徑（draw、query、compute 分眼…）本來就看這個旗標走單卡直通
   cap_status_deactivate();  // §VR-CAP-WAIT：第二張卡壞掉，立刻放行

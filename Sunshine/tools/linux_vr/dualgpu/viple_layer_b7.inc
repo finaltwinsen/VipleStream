@@ -574,6 +574,7 @@ bool composite_right(std::unique_lock<DevMu> &lk, VkQueue queue, VkImage img, Vk
     VkSubmitInfo2 si {VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
     si.commandBufferInfoCount = 1;
     si.pCommandBufferInfos = &cbi;
+    if (on_b) upload_wait_all();  // §UPLOAD-PAR：B 的提交之前等上傳拷貝做完
     if (d.queue_submit2) return d.queue_submit2(q, 1, &si, fen);
     if (!d.queue_submit) return VK_ERROR_EXTENSION_NOT_PRESENT;
     VkSubmitInfo si1 {VK_STRUCTURE_TYPE_SUBMIT_INFO};
@@ -814,6 +815,7 @@ VkResult split_submit2(std::unique_lock<DevMu> &lk, VkQueue queue, uint32_t n, c
       bsi1.pCommandBuffers = plain.data();
       note_phase(19);
       logfmt("submit2 送 B app_queue=%p fam=%u → B queue=%p fence=%p cbs=%zu", (void *) queue, qfam_app, (void *) qb, (void *) fb, binfs.size());
+      upload_wait_all();  // §UPLOAD-PAR：B 的提交之前等上傳拷貝做完
       VkResult rb = g.B.queue_submit2 ? g.B.queue_submit2(qb, 1, &bsi, fb) : g.B.queue_submit(qb, 1, &bsi1, fb);
       note_phase(20);
       if (rb != VK_SUCCESS) {

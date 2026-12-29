@@ -1023,9 +1023,13 @@ void mp_stats_tick() {
     auto ms = [&](uint64_t a, uint64_t b) { return (double) (a - b) / 1e6 / d; };
     auto mb = [&](uint64_t a, uint64_t b) { return (double) (a - b) / 1048576.0 / d; };
     auto cnt = [&](uint64_t a, uint64_t b) { return (double) (a - b) / d; };
+    const viple_dual_upload::UploadWorker::Stats ws = upload_worker().stats();
+    const uint64_t worker_ns = ws.copy_ns - g.up_stat_worker_ns;
+    g.up_stat_worker_ns = ws.copy_ns;
+    const double wb_ms = ((double) (c.wb_ns - s.wb_ns) + (double) worker_ns) / 1e6 / d;  // 原地做＋輔助執行緒
     logfmt("UPLOAD-STAT %.1fs frames=%llu per_frame: sends=%.2f calls=%.2f puts=%.2f scan_ms=%.3f compare_MB=%.2f compare_ms=%.3f writeA_MB=%.2f writeA_ms=%.3f writeB_MB=%.2f writeB_ms=%.3f outer_lock_ms=%.3f waitB_ms=%.3f ranges=%.1f s1b_exact_blk=%.1f | MB device_local A=%.2f B=%.2f non_local A=%.2f B=%.2f",
       secs, (unsigned long long) df, cnt(c.puts, s.puts), cnt(c.calls, s.calls), cnt(c.puts, s.puts), ms(c.scan_ns, s.scan_ns), mb(c.cmp_bytes, s.cmp_bytes),
-      ms(c.cmp_ns, s.cmp_ns), mb(c.wa_bytes, s.wa_bytes), ms(c.wa_ns, s.wa_ns), mb(c.wb_bytes, s.wb_bytes), ms(c.wb_ns, s.wb_ns),
+      ms(c.cmp_ns, s.cmp_ns), mb(c.wa_bytes, s.wa_bytes), ms(c.wa_ns, s.wa_ns), mb(c.wb_bytes, s.wb_bytes), wb_ms,
       ms(c.lock_ns, s.lock_ns), ms(c.wait_b_ns, s.wait_b_ns), cnt(c.ranges, s.ranges),
       cnt(g.s1b_exact_blk, g.up_stat_exact), mb(c.wa_local, s.wa_local), mb(c.wb_local, s.wb_local), mb(c.wa_nonlocal, s.wa_nonlocal), mb(c.wb_nonlocal, s.wb_nonlocal));
     g.up_stat = c;

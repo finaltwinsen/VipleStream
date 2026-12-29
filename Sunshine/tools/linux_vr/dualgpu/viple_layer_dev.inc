@@ -185,6 +185,7 @@ struct DevState {
   uint64_t prescan_stat2[10] {};
   UploadStat up, up_stat;  // §UPLOAD-STAT：累計與上一個 MP-STAT 視窗的快照
   uint64_t up_stat_exact = 0;
+  uint64_t up_stat_worker_ns = 0;  // 上一次統計時輔助執行緒的 copy_ns 累計
   HalfSnap snaps[6];
   int snap_rr = 0;
   PresentProbe pprobe;

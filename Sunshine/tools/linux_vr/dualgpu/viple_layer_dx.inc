@@ -126,6 +126,7 @@ struct GenTx {
 void split_disable(const char *why, uint32_t reason, bool report) {
   if (g.split_off || !g.split_viewport) return;
   std::lock_guard lk(g.mu);
+  upload_wait_all();  // §UPLOAD-PAR：停用第二張卡之前等上傳拷貝做完
   if (g.split_off) return;
   char fw[96];
   if (b_fault_info(fw, &reason)) why = fw;  // §DUAL-BFAIL：第二張卡先壞了，叫到這裡的那個原因是它的結果（等的途中才壞的不算）

@@ -196,6 +196,7 @@ void s1b_fence_put(bool on_b, VkFence f) {
 
 void s1b_inval(const Mem &m, bool on_b) {
   if (m.coherent) return;
+  if (on_b) upload_wait_all();  // §UPLOAD-PAR：B 的 invalidate／之後讀映射之前等拷貝做完
   VkMappedMemoryRange mr {VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
   mr.memory = on_b ? m.b : as_h<VkDeviceMemory>(m.key);
   mr.offset = 0;
@@ -206,6 +207,7 @@ void s1b_inval(const Mem &m, bool on_b) {
 
 // 從一張卡的映射抄一段進影子。應用程式已經改過、還沒上傳的位元組不蓋掉。
 void s1b_pull(Mem &m, uint64_t lo, uint64_t hi, bool on_b) {
+  upload_wait_range(m.last, lo, hi);  // §UPLOAD-PAR：讀回要改到 last 的這段，先等第二張卡的拷貝做完
   const uint8_t *src = (const uint8_t *) (on_b ? m.ptr_b : m.ptr_a);
   auto *sh = (uint8_t *) m.shadow, *ls = (uint8_t *) m.last;
   for (uint64_t a = lo; a < hi;) {
@@ -471,6 +473,7 @@ void s1b_queue_done(VkQueue queue, uint64_t upto) {
 // ---------------------------------------------------------------- 映射
 
 void s1b_free_shadow(Mem &m) {
+  upload_wait_key(m.last);  // §UPLOAD-PAR：影子／last 釋放之前等輔助執行緒做完
   if (m.shadow) vos::shadow_free(m.shadow, (size_t) m.size_a);
   if (m.last) vos::shadow_free(m.last, (size_t) m.size_a);
   m.shadow = m.last = nullptr;
@@ -542,10 +545,12 @@ bool s1b_map(VkDevice dev, VkDeviceMemory h, VkDeviceSize off, VkDeviceSize sz, 
 bool s1b_unmap(Mem &m) {
   if (!m.shadow || !m.last) return false;
   copy_one_mem(m, "unmap");
+  upload_wait_key(m.last);  // §UPLOAD-PAR：Unmap 之前等第二張卡的拷貝做完
   m.mapped = false;
   return true;
 }
 void s1b_free_mem(VkDeviceMemory h, Mem &m) {
+  upload_wait_key(m.last);  // §UPLOAD-PAR：解除 B 映射之前等輔助執行緒做完
   if (m.shadow && m.ptr_b && g.B.unmap_mem) g.B.unmap_mem(g.dev_b, m.b);  // A 的映射隨 vkFreeMemory 解除
   if (m.shadow) m.ptr_b = nullptr;
   s1b_free_shadow(m);
@@ -663,12 +668,15 @@ void s1b_copy_mem(Mem &m, WpPre *pre, bool own) {
   g.up.puts += segs.size();
   // 把大段切成 128 KiB 一批：一批內先定格＋寫 A、再寫 B，整批完成才讓出外層鎖（讀回才不會看到一半）
   std::vector<Seg> parts;
+  uint64_t total = 0;
   for (auto &s : segs)
     for (uint64_t p = s.p; p < s.q;) {
-      const uint64_t q = std::min(s.q, p + (128ull << 10));
+      const uint64_t q = std::min(s.q, p + viple_dual_upload::kChunkBytes);
       parts.push_back({p, q, s.gpu});
+      total += q - p;
       p = q;
     }
+  const bool async = !g.b_gone && upload_par_on() && viple_dual_upload::should_parallelize(true, total);
   uint64_t wrote = 0, since = 0;
   for (size_t pi = 0; pi < parts.size();) {
     size_t pj = pi;
@@ -677,28 +685,51 @@ void s1b_copy_mem(Mem &m, WpPre *pre, bool own) {
       batch += parts[pj].q - parts[pj].p;
       pj++;
     }
-    const uint64_t ta0 = now_ns();
-    for (size_t k = pi; k < pj; k++) {
-      const Seg &s = parts[k];
-      const size_t n = (size_t) (s.q - s.p);
-      memcpy(ls + s.p, sh + s.p, n);  // 先定格到 last，再從 last 寫進兩張卡
-      memcpy(pa + s.p, ls + s.p, n);
-      if (s.gpu) own_set(g.own[m.key], s.p, s.q, OWN_CPU);
-      g.up.wa_bytes += n;
-      if (m.local_a) g.up.wa_local += n;
-      else g.up.wa_nonlocal += n;
-      wrote += n;
-    }
-    g.up.wa_ns += now_ns() - ta0;
-    if (!g.b_gone) {
-      const uint64_t tb0 = now_ns();
+    if (async) {
+      // 定格到 last、寫第一張卡；第二張卡從 last 寫的工作排給輔助執行緒（跟第一張卡並行）
+      const uint64_t ta0 = now_ns();
       for (size_t k = pi; k < pj; k++) {
         const Seg &s = parts[k];
         const size_t n = (size_t) (s.q - s.p);
-        memcpy(pb + s.p, ls + s.p, n);
+        upload_wait_range(m.last, s.p, s.q);  // 上一次還有人在讀這段 last：等它做完才可重寫
+        memcpy(ls + s.p, sh + s.p, n);
+        memcpy(pa + s.p, ls + s.p, n);
+        if (s.gpu) own_set(g.own[m.key], s.p, s.q, OWN_CPU);
+        g.up.wa_bytes += n;
+        if (m.local_a) g.up.wa_local += n;
+        else g.up.wa_nonlocal += n;
+        wrote += n;
+        upload_worker().copy_async(pb, ls, s.p, n, m.last);
         g.up.wb_bytes += n;
         if (m.local_b) g.up.wb_local += n;
         else g.up.wb_nonlocal += n;
+      }
+      g.up.wa_ns += now_ns() - ta0;
+    } else {
+      const uint64_t ta0 = now_ns();
+      for (size_t k = pi; k < pj; k++) {
+        const Seg &s = parts[k];
+        const size_t n = (size_t) (s.q - s.p);
+        upload_wait_range(m.last, s.p, s.q);
+        memcpy(ls + s.p, sh + s.p, n);  // 先定格到 last，再從 last 寫進兩張卡
+        memcpy(pa + s.p, ls + s.p, n);
+        if (s.gpu) own_set(g.own[m.key], s.p, s.q, OWN_CPU);
+        g.up.wa_bytes += n;
+        if (m.local_a) g.up.wa_local += n;
+        else g.up.wa_nonlocal += n;
+        wrote += n;
+      }
+      g.up.wa_ns += now_ns() - ta0;
+      const uint64_t tb0 = now_ns();
+      if (!g.b_gone) {
+        for (size_t k = pi; k < pj; k++) {
+          const Seg &s = parts[k];
+          const size_t n = (size_t) (s.q - s.p);
+          memcpy(pb + s.p, ls + s.p, n);
+          g.up.wb_bytes += n;
+          if (m.local_b) g.up.wb_local += n;
+          else g.up.wb_nonlocal += n;
+        }
       }
       g.up.wb_ns += now_ns() - tb0;
     }
@@ -714,10 +745,11 @@ void s1b_copy_mem(Mem &m, WpPre *pre, bool own) {
   if (wrote && !m.coherent) {
     VkMappedMemoryRange r {VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
     r.size = VK_WHOLE_SIZE;
-    r.memory = m.b;
-    if (g.B.flush_mem) g.B.flush_mem(g.dev_b, 1, &r);
     r.memory = as_h<VkDeviceMemory>(m.key);
     if (g.A.flush_mem) g.A.flush_mem(devA(), 1, &r);
+    upload_wait_all();  // §UPLOAD-PAR：輔助執行緒寫進 B 的資料在 flush 之前一定要寫完
+    r.memory = m.b;
+    if (g.B.flush_mem) g.B.flush_mem(g.dev_b, 1, &r);
   }
 }
 
@@ -1646,6 +1678,7 @@ void s1b_stop_workers() {
 // 應用程式關掉被鏡像的裝置：A 的 handle 全部作廢（呼叫端已持有 g.mu，vkDestroyDevice 前）
 void s1b_reset_dev() {
   if (!g.out_local) return;
+  upload_wait_all();  // §UPLOAD-PAR：拆掉任何影子／映射之前先把輔助執行緒的拷貝做完
   for (auto &s : g.s1b_subs) {
     if (!s.a_done && s.fa && g.A.wait_fences) g.A.wait_fences(devA(), 1, &s.fa, VK_TRUE, split_wait_ns());
     if (!s.b_done && s.fb) s1b_wait_fb(s.fb, "關裝置");

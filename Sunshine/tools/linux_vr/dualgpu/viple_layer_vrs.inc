@@ -394,6 +394,7 @@ bool vrs_build(Disp &d, VkDevice dev, VkQueue qb, uint32_t famb, VrsAtt &a) {
     VkSubmitInfo si {VK_STRUCTURE_TYPE_SUBMIT_INFO};
     si.commandBufferCount = 1;
     si.pCommandBuffers = &g_vrs.cb;
+    if (dev == g.dev_b) upload_wait_all();  // §UPLOAD-PAR：B 的提交之前等上傳拷貝做完
     if (d.queue_submit(qb, 1, &si, g_vrs.fen) != VK_SUCCESS) break;
     ok = d.wait_fences(dev, 1, &g_vrs.fen, VK_TRUE, 2000000000ull) == VK_SUCCESS;
   } while (false);
