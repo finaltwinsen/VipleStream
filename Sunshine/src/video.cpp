@@ -2765,6 +2765,7 @@ namespace video {
 
       if (av_packet->flags & AV_PKT_FLAG_KEY) {
         session.last_encode.key_frame = true;
+        session.last_idr_bytes = av_packet->size > 0 ? (std::size_t) av_packet->size : 0;
         session.own_key_frame = !(frame->flags & AV_FRAME_FLAG_KEY);
         BOOST_LOG(debug) << "Frame "sv << frame_nr << ": IDR Keyframe (AV_FRAME_FLAG_KEY)"sv;
       }
@@ -2906,6 +2907,9 @@ namespace video {
     const bool host_stall_match = frame_nr == encoded_frame.frame_index;
 
     session.last_encode.key_frame = encoded_frame.idr;
+    if (encoded_frame.idr) {
+      session.last_idr_bytes = encoded_frame.data.size();
+    }
 
     // VipleStream §QLOG: IDR 診斷 log（v1.5.218 §Q-IDR-INIT-FIX 的驗證手段，
     // 保留供日後診斷 IDR 風暴/畫質震盪）。只記 IDR frame：頻率異常
@@ -4202,7 +4206,7 @@ namespace video {
     // 實際只丟了 2 張。所以桌面 session 分兩種狀況：
     //   平常（最近 kIdrCalmWindow 內送出的 IDR 不到 kIdrCalmMax 張）：間隔縮到 kDesktopIdrFastGapMs，落在間隔內的
     //   請求不丟、間隔一到就補送（250 ms 也剛好等那一陣丟包過去）。
-    //   丟包連發（視窗內已經送了 kIdrCalmMax 張）：間隔回到原本的 1500 ms，請求一樣到期補送。IDR 的頻率上限
+    //   丟包連發（視窗內已經送了 kIdrCalmMax 張）：間隔照 IDR 的大小與碼率算（§IDR-BURST，最長 1500 ms），請求一樣到期補送。IDR 的頻率上限
     //   （§S.19 要擋的風暴）沒有變，只是不再讓 client 白等。
     // 同日審查後拿掉的兩條規則：
     //   「距離上一張不到 35 ms 的請求當成成對請求丟掉」——IDR 本身丟了的時候，區網上 client 的再請求 15～30 ms 就到，
@@ -4239,6 +4243,7 @@ namespace video {
     // 落在間隔內的請求照舊延後補送；間隔每一輪重算，提示一消失就回到原本的間隔。最長 6 秒一定放行一張，
     // 提示來源一停 2 秒內自動解除（§S.19 的前科是冷卻永遠成立）。VR 不讀提示。
     bool idr_congested = false;  // 上一次算間隔時有沒有提示（只用來在變化時印一行）
+    int idr_bitrate_kbps = config.bitrate;  // 跟著 last_applied_bitrate_kbps（宣告在後面）；§IDR-BURST 用
     const auto idr_gap = [&](std::chrono::steady_clock::time_point now) {
       const int hint_ms = idr_fast ? abr_cong::idr_hint_load(now) : 0;
       if ((hint_ms > 0) != idr_congested) {
@@ -4247,7 +4252,8 @@ namespace video {
                         << (idr_congested ? std::format(" (min gap {} ms, fast path off)", hint_ms) : std::string {" (back to the normal gap)"});
       }
       return std::chrono::milliseconds {abr_cong::idr_gate_gap_ms(idr_calm(now), (int) idr_cooldown.count(),
-                                                                   (int) kDesktopIdrFastGapMs.count(), hint_ms)};
+                                                                   (int) kDesktopIdrFastGapMs.count(), hint_ms,
+                                                                   idr_fast ? abr_cong::idr_burst_gap_ms(session->last_idr_bytes, idr_bitrate_kbps, (int) kDesktopIdrFastGapMs.count(), (int) idr_cooldown.count()) : 0)};
     };
     constexpr int STARTUP_IDR_RETRY_FRAME = 16;  // §K.14（見下方）
     // §S.19 診斷：標示本 encoder 生命期的 frame_nr 起點，一眼看出
@@ -4599,6 +4605,7 @@ namespace video {
         }
       }
 
+      idr_bitrate_kbps = last_applied_bitrate_kbps;
       if (idr_events->peek()) {
         requested_idr_frame = true;
         idr_events->pop();

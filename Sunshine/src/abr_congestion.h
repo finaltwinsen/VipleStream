@@ -172,14 +172,36 @@ namespace abr_cong {
    * @param cooldown_ms 這個 session 的冷卻（桌面 1500、VR 300）。
    * @param fast_ms §IDR-FAST 的快速間隔（250）。
    * @param hint_ms 壅塞提示；0＝沒有。VR 一律傳 0。
-   * 沒有提示時與 §IDR-FAST 原本的規則完全相同；有提示時不走快速間隔，間隔＝提示值（不短於冷卻、不長於 6 秒）。
+   * @param burst_ms 丟包連發（不是平常）時的間隔，idr_burst_gap_ms() 算的；0＝用冷卻。
+   * 有提示時不走快速間隔，間隔＝提示值（不短於冷卻、不長於 6 秒）。
    */
-  constexpr int idr_gate_gap_ms(bool calm, int cooldown_ms, int fast_ms, int hint_ms) {
+  constexpr int idr_gate_gap_ms(bool calm, int cooldown_ms, int fast_ms, int hint_ms, int burst_ms = 0) {
     if (hint_ms > 0) {
       const int capped = hint_ms > k_idr_gap_max_ms ? k_idr_gap_max_ms : hint_ms;
       return capped > cooldown_ms ? capped : cooldown_ms;
     }
-    return calm ? fast_ms : cooldown_ms;
+    if (calm) {
+      return fast_ms;
+    }
+    return burst_ms > 0 && burst_ms < cooldown_ms ? burst_ms : cooldown_ms;
+  }
+
+  /**
+   * @brief §IDR-BURST：丟包連發時兩張 IDR 之間最少隔多久（ms）。
+   * 冷卻要擋的是「大張的 IDR 一張接一張，塞住已經很擠的線路」。原本不管大小一律 1500 ms：兩條線路、主路每 5 秒斷
+   * 0.2 秒時，補送的那張 13 KB、送完只要 20 ms，下一次請求卻等了 1.4 秒，畫面整段停住。
+   * 改成 IDR 的流量不超過目前碼率的 1/4：間隔＝一張的位元數 ÷ (碼率 ÷ 4)，夾在 fast_ms 與 cooldown_ms 之間。
+   * 不知道大小或碼率時照舊用冷卻。
+   */
+  constexpr int idr_burst_gap_ms(uint64_t last_idr_bytes, int bitrate_kbps, int fast_ms, int cooldown_ms) {
+    if (last_idr_bytes == 0 || bitrate_kbps <= 0) {
+      return cooldown_ms;
+    }
+    const uint64_t ms = last_idr_bytes * 8 * 4 / (uint64_t) bitrate_kbps;  // 位元 ÷ kbps ＝ ms
+    if (ms >= (uint64_t) cooldown_ms) {
+      return cooldown_ms;
+    }
+    return (int) ms > fast_ms ? (int) ms : fast_ms;
   }
 
   /**

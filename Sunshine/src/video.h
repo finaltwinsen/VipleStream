@@ -284,6 +284,9 @@ namespace video {
       bool flat_mv = false;  ///< 附了主機算的補幀向量
     } last_encode;
 
+    /// §IDR-BURST：最近一張 IDR 的位元組數（編碼執行緒讀寫；0＝還沒有）。算丟包連發時的間隔用
+    std::size_t last_idr_bytes = 0;
+
     /// §VR-FRUC-SRV：更新 VR 半速分頻數（供計算預算）及取回本幀計算之殘差 MV
     virtual void set_vr_mv_enc_div(int /*enc_div*/) {
     }

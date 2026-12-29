@@ -280,6 +280,19 @@ TEST(AbrCongestionIdr, GateGap) {
   EXPECT_EQ(ac::idr_gate_gap_ms(true, 1500, 250, -5), 250);
 }
 
+// §IDR-BURST：丟包連發時的間隔看 IDR 多大，不超過碼率的 1/4；真的塞車（有提示）時不受它影響
+TEST(AbrCongestionIdr, BurstGapFollowsSizeAndBitrate) {
+  EXPECT_EQ(ac::idr_burst_gap_ms(13168, 5678, 250, 1500), 250);  // 算出來 74 ms，不短於 250
+  EXPECT_EQ(ac::idr_burst_gap_ms(100'000, 5000, 250, 1500), 640);
+  EXPECT_EQ(ac::idr_burst_gap_ms(600'000, 5000, 250, 1500), 1500);  // 大張配低碼率：照舊
+  EXPECT_EQ(ac::idr_burst_gap_ms(0, 5000, 250, 1500), 1500);
+  EXPECT_EQ(ac::idr_burst_gap_ms(13168, 0, 250, 1500), 1500);
+  EXPECT_EQ(ac::idr_gate_gap_ms(false, 1500, 250, 0, 640), 640);
+  EXPECT_EQ(ac::idr_gate_gap_ms(true, 1500, 250, 0, 640), 250);
+  EXPECT_EQ(ac::idr_gate_gap_ms(false, 1500, 250, 2300, 250), 2300);
+  EXPECT_EQ(ac::idr_gate_gap_ms(false, 300, 250, 0, 0), 300);  // VR 不變
+}
+
 // 15. 提示的包裝：值與時刻不撕裂、2 秒過期、時刻不合理當成沒有
 TEST(AbrCongestionIdr, HintPackExpiry) {
   const int64_t at = 123'456'789'000;
