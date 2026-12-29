@@ -89,6 +89,17 @@ struct PresentProbe {
 };
 
 constexpr int kGenMax = 400, kHitMax = 1024;
+struct UploadStat {
+  uint64_t calls = 0, puts = 0, ranges = 0;  // 送出次數、寫出段數、掃描/比對範圍數
+  uint64_t scan_ns = 0;                     // 髒頁掃描時間
+  uint64_t cmp_bytes = 0, cmp_ns = 0;       // 比對位元組與時間
+  uint64_t wa_bytes = 0, wa_ns = 0;         // 寫進第一張卡（含定格）
+  uint64_t wb_bytes = 0, wb_ns = 0;         // 寫進第二張卡
+  uint64_t lock_ns = 0;                     // 因抄寫持著外層鎖的時間
+  uint64_t wait_b_ns = 0;                   // 上傳前等 B 的時間
+  uint64_t wa_local = 0, wa_nonlocal = 0;   // 目標記憶體是否 device-local
+  uint64_t wb_local = 0, wb_nonlocal = 0;
+};
 struct DevState {
   std::atomic<uint64_t> hit_n[kHitMax] {};  // 各呼叫點的次數
   PFN_vkVoidFunction fn2a[24] {}, fn2b[24] {};  // 手寫包裝用的進入點（A、B）
@@ -172,6 +183,8 @@ struct DevState {
   // §SCAN-PAR：鎖外掃描掃了幾塊、幾位元組、最大一塊（視窗內）；上一次統計時的值（含 g_wp／g_wpp 的計數）
   uint64_t prescan_mems = 0, prescan_bytes = 0, prescan_maxb = 0;
   uint64_t prescan_stat2[10] {};
+  UploadStat up, up_stat;  // §UPLOAD-STAT：累計與上一個 MP-STAT 視窗的快照
+  uint64_t up_stat_exact = 0;
   HalfSnap snaps[6];
   int snap_rr = 0;
   PresentProbe pprobe;

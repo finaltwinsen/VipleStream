@@ -482,6 +482,7 @@ namespace {
     int pin = 0;             // 有執行緒正在抄這塊、途中會放掉鎖：不可以釋放
     uint32_t type_b = UINT32_MAX;  // B 那塊的記憶體型別（綁定前核對用，viple_layer_nvk.inc）
     bool b_small_bar = false;      // §DUAL-REBAR：這塊計入 B 的小 BAR heap 用量（釋放時要減回去）
+    bool local_a = false, local_b = false;  // §UPLOAD-STAT：A／B 目標記憶體是不是 device-local
   };
   // DXVK 一幀會對同一條 CB begin 好幾次；3 槽在影子沒被送出時會用完。
   constexpr int kShadowRing = 8;
@@ -3015,7 +3016,9 @@ namespace {
       }
     }
     g.prescan_n++;
-    g.prescan_ns += now_ns() - t0;
+    const uint64_t dt = now_ns() - t0;
+    g.prescan_ns += dt;
+    g.up.scan_ns += dt;  // §UPLOAD-STAT：鎖外掃描也算在上傳掃描時間裡
     g.prescan_mems += ps.v.size();
     g.prescan_bytes += bytes;
     g.prescan_maxb = std::max(g.prescan_maxb, maxb);
@@ -4885,6 +4888,7 @@ namespace {
     m.host = (fl & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0;
     m.coherent = (fl & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
     m.cached = (fl & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) != 0;
+    m.local_a = (fl & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0;
     m.key = K(*out);
     AllocExtra ex = parse_alloc(ci->pNext);
     if (ex.import) {
@@ -5109,6 +5113,7 @@ namespace {
           b_fault_raise(br == VK_ERROR_DEVICE_LOST ? BFault::Lost : BFault::NoMemory, "vkAllocateMemory", (int) br);
         } else {
           m.size = sz, m.type_b = ty;
+          m.local_b = (type_flags(g.mem_b, ty) & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0;
           if (spilled) b_note_spill(sz);
           if (viple_dual_memtype::small_bar_type(g.mem_b, ty)) {
             m.b_small_bar = true;

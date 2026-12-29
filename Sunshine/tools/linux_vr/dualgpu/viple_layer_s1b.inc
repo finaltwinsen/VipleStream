@@ -556,16 +556,16 @@ void s1b_free_mem(VkDeviceMemory h, Mem &m) {
 
 void s1b_copy_mem(Mem &m, WpPre *pre, bool own) {
   if (!m.shadow || !m.last || !m.ptr_a || !m.ptr_b || !m.map_size) return;
+  const uint64_t lock_t0 = now_ns();
+  struct LockTime {
+    uint64_t t0;
+    uint64_t *acc;
+    ~LockTime() { *acc += now_ns() - t0; }
+  } lock_time {lock_t0, &g.up.lock_ns};  // §UPLOAD-STAT：因抄寫持有外層鎖的時間
+  g.up.calls++;
   const uint64_t BLK = 4096, lo = m.map_off, hi = std::min<uint64_t>(m.map_off + m.map_size, m.size_a);
   auto *sh = (uint8_t *) m.shadow, *ls = (uint8_t *) m.last, *pa = (uint8_t *) m.ptr_a, *pb = (uint8_t *) m.ptr_b;
   bool waited = false;
-  uint64_t wrote = 0;
-  auto put = [&](uint64_t p, uint64_t q) {  // 先定格到 last，再從 last 寫進兩張卡（影子可能同時被別的執行緒改）
-    memcpy(ls + p, sh + p, (size_t) (q - p));
-    memcpy(pa + p, ls + p, (size_t) (q - p));
-    if (!g.b_gone) memcpy(pb + p, ls + p, (size_t) (q - p));
-    wrote += q - p;
-  };
   std::vector<std::pair<uint64_t, uint64_t>> rgs;  // 要比對的範圍：有髒頁追蹤就只看寫過的頁
   uint64_t fb_t0 = 0;  // §LOCK-PRESCAN：因為別的送出正在鎖外掃描而整段比對（計時）
   if (pre) {
@@ -575,64 +575,142 @@ void s1b_copy_mem(Mem &m, WpPre *pre, bool own) {
   } else if (m.wp && !own && g.prescan_busy.load(std::memory_order_acquire) > 0) {
     fb_t0 = now_ns();
     rgs.assign(1, {lo, hi});
-  } else if (!m.wp || !wp_scan(m.shadow, lo, hi, rgs)) rgs.assign(1, {lo, hi});
-  uint64_t since = 0;
-  for (auto &rg : rgs)
-  for (uint64_t b0 = rg.first; b0 < rg.second;) {
-    if (wrote - since >= 128 * 1024) since = wrote, g.mu.yield_outer();
-    uint64_t b1 = std::min(rg.second, (b0 / BLK + 1) * BLK);
-    if (memcmp(sh + b0, ls + b0, (size_t) (b1 - b0)) == 0) {
-      b0 = b1;
-      continue;
-    }
-    if (!waited) {
-      // B 可能還在讀應用程式剛重用的上傳區：先等 B 做完應用程式已確認 A 做完的提交。
-      // 等的時候會讀回（s1b_poll），影子可能變，所以等完重新比對這一塊。
-      waited = true;
-      bool need = false;
-      for (auto &s : g.s1b_subs)
-        if (s1b_wb_match(s, WB_SEEN)) need = true;
-      if (need) {
-        g.s1b_up_waits++;
-        s1b_wait_b(WB_SEEN, &g.s1b_up_ms);
-        continue;
+  } else if (!m.wp) {
+    rgs.assign(1, {lo, hi});
+  } else {
+    const uint64_t ts0 = now_ns();
+    const bool ok = wp_scan(m.shadow, lo, hi, rgs);
+    g.up.scan_ns += now_ns() - ts0;
+    if (!ok) rgs.assign(1, {lo, hi});
+  }
+  g.up.ranges += rgs.size();
+  struct Seg {
+    uint64_t p, q;
+    bool gpu;
+  };
+  std::vector<Seg> segs;
+  for (;;) {
+    segs.clear();
+    uint64_t pass_exact = 0, pass_bytes = 0, tc0 = now_ns();
+    bool restart = false;
+    for (auto &rg : rgs) {
+      for (uint64_t b0 = rg.first; b0 < rg.second;) {
+        const uint64_t b1 = std::min(rg.second, (b0 / BLK + 1) * BLK);
+        pass_bytes += b1 - b0;
+        if (memcmp(sh + b0, ls + b0, (size_t) (b1 - b0)) == 0) {
+          b0 = b1;
+          continue;
+        }
+        if (!waited) {
+          // B 可能還在讀應用程式剛重用的上傳區：先等 B 做完應用程式已確認 A 做完的提交。
+          // 等的時候會讀回（s1b_poll），影子可能變，所以等完整段重新比對。
+          waited = true;
+          bool need = false;
+          for (auto &s : g.s1b_subs)
+            if (s1b_wb_match(s, WB_SEEN)) need = true;
+          if (need) {
+            g.s1b_up_waits++;
+            const uint64_t tw0 = now_ns();
+            s1b_wait_b(WB_SEEN, &g.s1b_up_ms);
+            g.up.wait_b_ns += now_ns() - tw0;
+            restart = true;
+            break;
+          }
+        }
+        bool gpu = false;
+        own_each(own_find(m.key), b0, b1, [&](uint64_t, uint64_t, uint8_t o) {
+          if (o != OWN_CPU) gpu = true;
+        });
+        if (!gpu) {
+          // 整塊都是 CPU 的資料：送「第一個不同到最後一個不同」
+          uint64_t p = b0, q = b1;
+          while (p < q && sh[p] == ls[p]) p++;
+          while (q > p && sh[q - 1] == ls[q - 1]) q--;
+          if (q > p) segs.push_back({p, q, false});
+        } else {
+          // 這一塊有 GPU 寫過的資料：只送真的改過的段。中間相同不到 32 位元組的小洞當成同一段（CPU 寫進去剛好一樣的值），
+          // 改過的段就是 CPU 的資料了：屬主改回 OWN_CPU，同一塊記憶體之後拿去上傳別的東西時不會一直走這條慢路。
+          pass_exact++;
+          uint64_t p = b0;
+          while (p < b1) {
+            while (p + 8 <= b1 && memcmp(sh + p, ls + p, 8) == 0) p += 8;
+            while (p < b1 && sh[p] == ls[p]) p++;
+            if (p >= b1) break;
+            uint64_t e = p + 1;
+            for (uint64_t q = p + 1; q < b1 && q - e < 32; q++)
+              if (sh[q] != ls[q]) e = q + 1;
+            segs.push_back({p, e, true});
+            p = e;
+          }
+        }
+        b0 = b1;
       }
+      if (restart) break;
     }
-    bool gpu = false;
-    own_each(own_find(m.key), b0, b1, [&](uint64_t, uint64_t, uint8_t o) {
-      if (o != OWN_CPU) gpu = true;
-    });
-    if (!gpu) {
-      // 整塊都是 CPU 的資料：送「第一個不同到最後一個不同」
-      uint64_t p = b0, q = b1;
-      while (p < q && sh[p] == ls[p]) p++;
-      while (q > p && sh[q - 1] == ls[q - 1]) q--;
-      if (q > p) put(p, q);
-    } else {
-      // 這一塊有 GPU 寫過的資料：只送真的改過的段。中間相同不到 32 位元組的小洞當成同一段（CPU 寫進去剛好一樣的值），
-      // 改過的段就是 CPU 的資料了：屬主改回 OWN_CPU，同一塊記憶體之後拿去上傳別的東西時不會一直走這條慢路。
-      g.s1b_exact_blk++;
-      uint64_t p = b0;
-      while (p < b1) {
-        while (p + 8 <= b1 && memcmp(sh + p, ls + p, 8) == 0) p += 8;
-        while (p < b1 && sh[p] == ls[p]) p++;
-        if (p >= b1) break;
-        uint64_t e = p + 1;
-        for (uint64_t q = p + 1; q < b1 && q - e < 32; q++)
-          if (sh[q] != ls[q]) e = q + 1;
-        put(p, e);
-        own_set(g.own[m.key], p, e, OWN_CPU);
-        p = e;
+    g.up.cmp_ns += now_ns() - tc0;
+    g.up.cmp_bytes += pass_bytes;
+    if (restart) continue;
+    g.s1b_exact_blk += pass_exact;
+    break;
+  }
+  auto finish = [&] {
+    if (fb_t0) g.prescan_fb_n++, g.prescan_fb_ns += now_ns() - fb_t0;
+  };
+  if (segs.empty()) {
+    finish();
+    return;
+  }
+  g.up.puts += segs.size();
+  // 把大段切成 128 KiB 一批：一批內先定格＋寫 A、再寫 B，整批完成才讓出外層鎖（讀回才不會看到一半）
+  std::vector<Seg> parts;
+  for (auto &s : segs)
+    for (uint64_t p = s.p; p < s.q;) {
+      const uint64_t q = std::min(s.q, p + (128ull << 10));
+      parts.push_back({p, q, s.gpu});
+      p = q;
+    }
+  uint64_t wrote = 0, since = 0;
+  for (size_t pi = 0; pi < parts.size();) {
+    size_t pj = pi;
+    uint64_t batch = 0;
+    while (pj < parts.size() && (pj == pi || batch < (128ull << 10))) {
+      batch += parts[pj].q - parts[pj].p;
+      pj++;
+    }
+    const uint64_t ta0 = now_ns();
+    for (size_t k = pi; k < pj; k++) {
+      const Seg &s = parts[k];
+      const size_t n = (size_t) (s.q - s.p);
+      memcpy(ls + s.p, sh + s.p, n);  // 先定格到 last，再從 last 寫進兩張卡
+      memcpy(pa + s.p, ls + s.p, n);
+      if (s.gpu) own_set(g.own[m.key], s.p, s.q, OWN_CPU);
+      g.up.wa_bytes += n;
+      if (m.local_a) g.up.wa_local += n;
+      else g.up.wa_nonlocal += n;
+      wrote += n;
+    }
+    g.up.wa_ns += now_ns() - ta0;
+    if (!g.b_gone) {
+      const uint64_t tb0 = now_ns();
+      for (size_t k = pi; k < pj; k++) {
+        const Seg &s = parts[k];
+        const size_t n = (size_t) (s.q - s.p);
+        memcpy(pb + s.p, ls + s.p, n);
+        g.up.wb_bytes += n;
+        if (m.local_b) g.up.wb_local += n;
+        else g.up.wb_nonlocal += n;
       }
+      g.up.wb_ns += now_ns() - tb0;
     }
-    b0 = b1;
+    pi = pj;
+    if (wrote - since >= (128ull << 10)) since = wrote, g.mu.yield_outer();
   }
   g.host_write_a += wrote;
   g.host_write_b += wrote;
   g.copy_bytes += wrote;
   g.stat_copy += wrote;
   if (wrote) g.copy_ops++;
-  if (fb_t0) g.prescan_fb_n++, g.prescan_fb_ns += now_ns() - fb_t0;
+  finish();
   if (wrote && !m.coherent) {
     VkMappedMemoryRange r {VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
     r.size = VK_WHOLE_SIZE;
