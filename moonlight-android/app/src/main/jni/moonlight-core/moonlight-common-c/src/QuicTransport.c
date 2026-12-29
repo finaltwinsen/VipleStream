@@ -1883,10 +1883,10 @@ static int quicAddSubflowImpl(int interfaceIndex,
     // 只略過替代路徑（已經有第一條）：整場只有行動網路、目的地又是私有位址時不略過，
     // 那是唯一能試的路（使用者關了 Wi-Fi 的情況），成敗交給探測。
     if (g_ctx.subflowCount > 0 && effPeer != NULL && effPeerLen > 0 &&
-        (interfaceType == LC_NETIF_TYPE_CELLULAR || metered) && quicIsPrivateAddr(effPeer)) {
+        interfaceType == LC_NETIF_TYPE_CELLULAR && quicIsPrivateAddr(effPeer)) {
         if (!g_ctx.cellPrivateSkipLogged) {
             g_ctx.cellPrivateSkipLogged = true;
-            Limelog("[VIPLE-MPQUIC] §CELL-BIND: if %d '%s' is cellular/metered but the peer is a "
+            Limelog("[VIPLE-MPQUIC] §CELL-BIND: if %d '%s' is cellular but the peer is a "
                     "private address; skipping path (logged once)\n",
                     interfaceIndex, interfaceName ? interfaceName : "");
         }
@@ -2129,7 +2129,8 @@ static int quicAddSubflowImpl(int interfaceIndex,
     // §CELL-BIND：dup 場次裡計量路徑標 standby（backup）——host 收到後只送關鍵幀與聲音，
     // 永遠不當主載（規則在 host 的 quic_dup_policy）。只在協商了 quicDup 時做：沒協商的場次
     // （含舊 host）這條路徑維持原本的 standby 分類與行為，逐項不變。
-    if (g_ctx.dupMode && metered) {
+    // 主機要有同一版的規則（看 dupInputMode）：更早的主機會把備援整條排除。
+    if (g_ctx.dupMode && g_ctx.dupInputMode && metered) {
         sf->meteredStandby = true;
     }
 
@@ -2768,7 +2769,7 @@ static void quicEnforceCellCaps(void) {
                         (unsigned long long)used, (unsigned long long)g_ctx.cellCapBytes);
                 if (ListenerCallbacks.displayTransientMessage != NULL) {
                     ListenerCallbacks.displayTransientMessage(
-                        "行動網路用量已達上限，目前僅剩這條路徑，串流繼續");
+                        "cellcap_only_path");
                 }
             }
             continue;
@@ -2784,7 +2785,7 @@ static void quicEnforceCellCaps(void) {
                 (unsigned long long)used, (unsigned long long)g_ctx.cellCapBytes);
         if (ListenerCallbacks.displayTransientMessage != NULL) {
             ListenerCallbacks.displayTransientMessage(
-                "行動網路用量已達上限，已停止使用這條路徑");
+                "cellcap_closed");
         }
         sf->active = false;
         sf->lastInactiveAtUs = picoquic_current_time();

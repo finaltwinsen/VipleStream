@@ -492,8 +492,10 @@
     <string name="summary_full_range">This will cause loss of detail in light and dark areas if your device doesn\'t properly display full range video content.</string>
     <string name="title_enable_mpquic">Enable MP-QUIC multipath transport</string>
     <string name="summary_enable_mpquic">Use QUIC multipath (RFC 9443) for streaming. Enables WiFi + cellular failover.</string>
+    <string name="cell_cap_closed">Mobile data limit reached: this stream no longer uses the mobile network.</string>
+    <string name="cell_cap_only_path">Mobile data limit reached, but the mobile network is the only connection left, so the stream continues.</string>
     <string name="title_cellular_cap">Mobile network data cap per session</string>
-    <string name="summary_cellular_cap">Counts sent + received data on metered mobile networks only. When the cap is reached that path closes for the rest of the session (the stream continues on the other path; if the mobile network is the only path left it is never closed). Not applied when the whole session runs on the mobile network from the start.</string>
+    <string name="summary_cellular_cap">Only used while Wi-Fi is also connected. When the limit is reached, this stream stops using the mobile network. It is not cut off if the mobile network is the only connection left.</string>
     <string name="title_mpquic_scheduler">When there is more than one network path</string>
     <string name="summary_mpquic_scheduler">Sending on all paths at once means the picture barely pauses when a path drops, but it uses about twice the data — take care on metered connections. If the host is too old it automatically uses one path at a time.</string>
     <string name="title_enable_perf_overlay">Show performance stats while streaming</string>

@@ -368,7 +368,7 @@ public class MoonBridge {
         }
     }
 
-    // §CELL-CAP：common-c 的短暫提示（Game 端是 Toast）。執行緒由 native 呼叫端決定，
+    // §CELL-CAP：common-c 給代碼（cellcap_closed／cellcap_only_path），文字由 Game 依語言挑（Toast）。執行緒由 native 呼叫端決定，
     // 實作端（Game.displayTransientMessage）自己切回 UI 執行緒。
     public static void bridgeClDisplayTransientMessage(String message) {
         NvConnectionListener listener = connectionListener;

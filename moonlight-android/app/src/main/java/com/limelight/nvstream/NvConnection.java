@@ -204,10 +204,11 @@ public class NvConnection {
                 final int transport = com.limelight.binding.net.MultiNetworkAdapter.classifyTransport(caps);
                 if (transport < 0) continue;
 
-                // §CELL-BIND：這條網路的 handle 與計量旗標。getNetworkHandle() 需 API 31，
-                // 低版本給 0（socket 走系統預設網路，行為跟綁定前相同）。
-                final long netHandle = android.os.Build.VERSION.SDK_INT >= 31 ? net.getNetworkHandle() : 0L;
-                final boolean metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED);
+                // §CELL-BIND：這條網路的 handle 與計量旗標。VPN 不綁也不算計量：它跑在別的網路上，
+                // 而且 VPN app 沒宣告時系統一律標成計量，會讓家裡 Wi-Fi 上的 VPN 只拿到關鍵幀。
+                final boolean vpn = transport == NetworkCapabilities.TRANSPORT_VPN;
+                final long netHandle = vpn ? 0L : net.getNetworkHandle();
+                final boolean metered = !vpn && !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED);
                 boolean addedV4 = false;
 
                 String ifName = props.getInterfaceName();

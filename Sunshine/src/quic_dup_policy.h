@@ -323,6 +323,15 @@ namespace quic_dup_policy {
 
   class light_mode_t {
   public:
+    /// standby 代班交還：非 standby 連續送達這麼久，中間的空檔不超過 CARRY_GAP_US
+    static constexpr std::uint64_t CARRY_RETURN_US = 2000000;
+    static constexpr std::uint64_t CARRY_GAP_US = 500000;
+
+    /// §CELL-BIND：standby 是否正在代班（呼叫端這時要把全部影像也排給它）
+    [[nodiscard]] bool standby_carry() const {
+      return _standby_carry;
+    }
+
     /// 重置成剛開場的 FULL（dup 關掉時呼叫端在 drain 裡呼叫；場次之間不帶狀態）
     void reset() {
       *this = light_mode_t{};
@@ -369,6 +378,7 @@ namespace quic_dup_policy {
         _progress_changed_us.clear();
         _forced_stable_since_us = 0;
         _rescue_until_us = 0;
+        _carry_ok_since_us = 0;
         _opened_us = now_us;
       }
       _last_us = now_us;
@@ -400,6 +410,7 @@ namespace quic_dup_policy {
       const bool was_light = _mode == mode_e::light;
       const std::uint64_t old_primary_id = _has_primary ? _primary_id : 0;
       // §CELL-BIND：主載還在樣本裡時以它的 standby 身份為準（同 id 的路徑可能中途被對方標成 standby）。
+      const bool turned_standby = primary_before != nullptr && !_primary_standby && primary_before->standby;
       if (primary_before != nullptr) {
         _primary_standby = primary_before->standby;
       }
@@ -430,6 +441,7 @@ namespace quic_dup_policy {
         const bool rescue = (was_light && _has_primary && samples.size() == 1 && samples[0].id != old_primary_id) ||
                             (primary_was_nonstandby && samples.size() == 1 && samples[0].standby &&
                              samples[0].id != old_primary_id);
+        _standby_carry = false;  // 只有一條時本來就全送
         _mode = mode_e::full;
         _full_was_probe = false;
         _full_since_us = now_us;
@@ -473,6 +485,28 @@ namespace quic_dup_policy {
         _progress_changed_us = std::move(changed);
       }
 
+      // standby 代班中：非 standby 的路徑重新連續送達一段時間才交還（這段時間兩邊都全送，交還時沒有缺口）
+      if (_standby_carry) {
+        bool progressing = false;
+        for (const auto &s : samples) {
+          if (!s.standby && now_us - _progress_changed_us[s.id] < CARRY_GAP_US) {
+            progressing = true;
+          }
+        }
+        if (!progressing) {
+          _carry_ok_since_us = 0;
+        } else if (_carry_ok_since_us == 0) {
+          _carry_ok_since_us = now_us;
+        } else if (now_us - _carry_ok_since_us >= CARRY_RETURN_US) {
+          _standby_carry = false;
+          _carry_ok_since_us = 0;
+          if (const sample_t *best = best_sample(samples, 0)) {
+            select_primary(*best, now_us);
+            primary_before = best;
+          }
+        }
+      }
+
       // 主載選路：排隊最少、其次 RTT 最低；已有主載時要遲滯（駐留時間＋明顯比較好才換），消失才馬上換。
       // LIGHT 時非強制換主載還要現主載排隊超過自己那條的門檻（載重／閒置不對稱，見 queueing_threshold_us）。
       if (primary_before == nullptr) {
@@ -488,7 +522,9 @@ namespace quic_dup_policy {
           _primary_progress_us = now_us;
         }
         const sample_t *cand = best_sample(samples, 0);
-        if (cand != nullptr && cand->id != _primary_id && now_us >= _primary_since_us &&
+        if (!_standby_carry && cand != nullptr && cand->id != _primary_id && primary_before->standby && !cand->standby) {
+          select_primary(*cand, now_us);  // 有非 standby 可用就馬上交還，不等遲滯
+        } else if (!_standby_carry && cand != nullptr && cand->id != _primary_id && now_us >= _primary_since_us &&
             now_us - _primary_since_us >= PRIMARY_MIN_DWELL_US && better(*cand, *primary_before) &&
             (_mode == mode_e::full || primary_before->queueing_us > queueing_threshold_us(primary_before->rtt_min_us))) {
           select_primary(*cand, now_us);
@@ -500,16 +536,21 @@ namespace quic_dup_policy {
       // （沒資料在途中時上面的計時會重來，靜止畫面沒聲音時不會誤判），且至少有一條別的合格路徑在這段時間
       // 有進步或沒有資料在途中。救援後的 IDR 走 FULL 全合格路徑（見 quic_server.cpp），不會只排在死路。
       // 這是斷線救援：存活路徑在 LIGHT 時只收過關鍵幀，繼續 LIGHT 只會讓缺口越拖越久。
-      const bool stalled = was_light && primary_before != nullptr && primary_before->id == _primary_id &&
+      // §CELL-BIND：FULL 時主載若是唯一的非 standby，別條只有關鍵幀，停住也一樣要救（不等對方判它失效）。
+      const bool sole_full = !_standby_carry && any_nonstandby && !_primary_standby && samples.size() ==
+                             1 + (std::size_t) std::count_if(samples.begin(), samples.end(), [](const sample_t &s) { return s.standby; });
+      const bool stalled = (was_light || sole_full) && primary_before != nullptr && primary_before->id == _primary_id &&
                            primary_before->bytes_in_transit > 0 && now_us >= _primary_progress_us &&
                            now_us - _primary_progress_us >= primary_stall_us(primary_before->smoothed_rtt_us) &&
                            other_path_active_or_idle(samples, _primary_id, _primary_progress_us);
       // §CELL-BIND：FULL 時主載消失、樣本只剩 standby 路徑也是救援（同 primary_gone，呼叫端照樣要 IDR）。
-      const bool standby_takeover = primary_missing && primary_was_nonstandby && all_standby;
-      if ((was_light && (primary_missing || stalled)) || standby_takeover) {
+      const bool standby_takeover = all_standby && !_standby_carry && ((primary_missing && primary_was_nonstandby) || turned_standby);
+      if ((was_light && primary_missing) || stalled || standby_takeover) {
         if (stalled) {
           if (const sample_t *best = best_sample(samples, _primary_id)) {
             select_primary(*best, now_us);
+            _standby_carry = best->standby;  // 停住的那條還算合格：不標記的話 standby 仍只拿得到關鍵幀
+            _carry_ok_since_us = 0;
           }
         }
         _mode = mode_e::full;
@@ -721,6 +762,8 @@ namespace quic_dup_policy {
     mode_e _mode = mode_e::full;
     bool _has_primary = false;
     std::uint64_t _primary_id = 0;
+    bool _standby_carry = false;    ///< §CELL-BIND：非 standby 的主載停住，standby 正在代班全送
+    std::uint64_t _carry_ok_since_us = 0;
     bool _primary_standby = false;  ///< §CELL-BIND：目前主載是不是 standby 路徑
     std::uint64_t _primary_since_us = 0;
     std::uint64_t _primary_progress = 0;

@@ -847,7 +847,8 @@ namespace quic_server {
           if (p->path_is_backup && usable) {
             const bool seenAvail = std::find(_dupSeenAvailIds.begin(), _dupSeenAvailIds.end(), pid) != _dupSeenAvailIds.end();
             const bool promoted = std::find(_dupPromotedIds.begin(), _dupPromotedIds.end(), pid) != _dupPromotedIds.end();
-            if (seenAvail || promoted) {
+            // 序號動過＝對方已經送過狀態訊框，第一次看到就是備援也算對方有意（一般路徑隨後會送 available 解除）
+            if (seenAvail || promoted || p->status_sequence_to_receive_next != 0) {
               if (!latched) {
                 _dupStandbyIds.push_back(pid);
                 BOOST_LOG(info) << "[VIPLE-MPQUIC] §CELL-BIND: path id=" << pid << " peer standby latched (key frames and audio only)";
@@ -911,6 +912,7 @@ namespace quic_server {
       }
       // §Q-DUP LIGHT：狀態機只吃上面抄來的樣本與 allDropped 累計；改變時印一行，救援回 FULL 時額外要一張 IDR（見下）。
       const auto dupTransition = _dupLight.update(dupNowUs, dupSamples, _dupAllDropped, _dupOpenedUs);
+      dupOnlyStandby = dupOnlyStandby || _dupLight.standby_carry();  // §CELL-BIND：代班中 standby 也拿全部影像
       dupLightNow = _dupLight.in_light();
       dupHasPrimary = _dupLight.has_primary();
       dupPrimaryId = _dupLight.primary_id();

@@ -6079,7 +6079,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     @Override
-    public void displayTransientMessage(final String message) {
+    public void displayTransientMessage(final String text) {
+        final String message = "cellcap_closed".equals(text) ? getString(R.string.cell_cap_closed)
+                : "cellcap_only_path".equals(text) ? getString(R.string.cell_cap_only_path) : text;
         if (!prefConfig.disableWarnings) {
             runOnUiThread(new Runnable() {
                 @Override

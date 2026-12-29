@@ -846,3 +846,45 @@ TEST(QuicDupLightTest, DeliveredInLightCountsPrimaryOnce) {
   now += 100000;
   EXPECT_EQ(d.update({{7, 5020000}, {9, 5004000}}, now), 20000u);
 }
+
+// §CELL-BIND：Wi-Fi 還算合格但已經停住（還沒被判失效）→ 行動網路馬上代班；Wi-Fi 連續恢復 2 秒才交還
+TEST(QuicDupCellBindTest, StalledSoleNonStandbyIsCarriedAndHandedBack) {
+  using namespace quic_dup_policy;
+  dup_rig_t rig;
+  const auto ok = [](std::uint64_t at) {
+    return std::vector<sample_t> {dup_sample(7, 1000, 20000, at, 0, 5000), dup_sample(9, 0, 50000, at, 0, 100, true)};
+  };
+  EXPECT_TRUE(rig.run(2, ok).empty());
+  const auto stuck = [](std::uint64_t at) {
+    return std::vector<sample_t> {dup_sample(7, 1000, 20000, 1, 0, 5000), dup_sample(9, 0, 50000, at, 0, 100, true)};
+  };
+  const std::uint64_t t0 = rig.now;
+  const auto changed = rig.run(3, stuck);
+  ASSERT_EQ(changed.size(), 1u);  // 只救一次，不重複要完整畫面
+  EXPECT_LE(changed[0].first - t0, 500000u);
+  EXPECT_EQ(changed[0].second.reason, reason_e::primary_stalled);
+  EXPECT_EQ(changed[0].second.primary_id, 9u);
+  EXPECT_TRUE(rig.machine.standby_carry());
+  EXPECT_TRUE(rig.run(1, ok).empty());
+  EXPECT_TRUE(rig.machine.standby_carry());
+  EXPECT_TRUE(rig.run(2, ok).empty());
+  EXPECT_FALSE(rig.machine.standby_carry());
+  EXPECT_EQ(rig.machine.primary_id(), 7u);
+}
+
+// §CELL-BIND：對方把 Wi-Fi 標成備援（判失效）→ 全部都是 standby，也要一張完整畫面；恢復後主載馬上回 Wi-Fi
+TEST(QuicDupCellBindTest, PrimaryMarkedStandbyByPeerIsRescuedOnce) {
+  using namespace quic_dup_policy;
+  dup_rig_t rig;
+  const auto mk = [](bool wifiStandby) {
+    return [wifiStandby](std::uint64_t at) {
+      return std::vector<sample_t> {dup_sample(7, 1000, 20000, at, 0, 0, wifiStandby), dup_sample(9, 5000, 50000, at, 0, 0, true)};
+    };
+  };
+  EXPECT_TRUE(rig.run(1, mk(false)).empty());
+  const auto changed = rig.run(2, mk(true));
+  ASSERT_EQ(changed.size(), 1u);
+  EXPECT_EQ(changed[0].second.reason, reason_e::primary_gone);
+  EXPECT_TRUE(rig.run(1, mk(false)).empty());
+  EXPECT_EQ(rig.machine.primary_id(), 7u);
+}
