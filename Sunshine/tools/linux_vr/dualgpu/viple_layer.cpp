@@ -77,6 +77,7 @@
 #include "viple_layer_cmp_out.h"  // §DUAL-READBACK 工作 2：鎖外比對的 4 KB 塊清單（純邏輯）
 #include "viple_layer_quad_spv.h"  // §DUAL-QUAD
 #include "../common/viple_xr_quads.h"
+#include "../common/viple_swap_eyes.h"  // §DUAL-SWAP-EYES：對調的純邏輯（和 runtime 共用）
 #include "../common/viple_vr_capture_status.h"  // §VR-CAP-WAIT：一卡一眼完成狀態（和 runtime 共用）
 #include "../common/viple_vr_ipc.h"
 #include "../runtime/viple_xr_capture_wait.h"  // §VR-CAP-WAIT：capture_wait_adjusted_submit_ns
@@ -2324,8 +2325,9 @@ namespace {
     fm.tick = f->tick;
     fm.epoch = g.cap_epoch;
     fm.slot = f->slot;
-    fm.t_submit_ns[0] = viple_xr::capture_wait_adjusted_submit_ns(f->t_sub[0], cap_wait_ns);
-    fm.t_submit_ns[1] = viple_xr::capture_wait_adjusted_submit_ns(f->t_sub[1], cap_wait_ns);
+    // §DUAL-SWAP-EYES：VXR2 的位置就是眼別，t_submit_ns 照 send_init 的 wire 順序放（對調時互換）；不對調與原來相同
+    fm.t_submit_ns[vswap::wire_index(0, swap_eyes_on_cached())] = viple_xr::capture_wait_adjusted_submit_ns(f->t_sub[0], cap_wait_ns);
+    fm.t_submit_ns[vswap::wire_index(1, swap_eyes_on_cached())] = viple_xr::capture_wait_adjusted_submit_ns(f->t_sub[1], cap_wait_ns);
     int64_t ready = (int64_t) now_ns();
     fm.t_ready_ns[0] = fm.t_ready_ns[1] = ready;
     if (vos::conn_send(g.cap_sock, &fm, sizeof fm) != (ssize_t) sizeof fm) {
@@ -2789,6 +2791,7 @@ namespace {
   }
 
   bool send_init_x2() {
+    const bool sw = vswap::enabled((vswap::decision_e) swap_eyes_decision());  // §DUAL-SWAP-EYES：兩邊都確定才對調
     for (int e = 0; e < 2; e++) {
       const bool on_b = cap_on_b(e);  // §VR-DUALGPU B5：停分眼之後右眼也在第一張卡
       Disp &d = on_b ? g.B : g.A;
@@ -2801,8 +2804,9 @@ namespace {
       msg.eye_width = g.cap_w;
       msg.vk_format = (uint32_t) g.cap_fmt;
       msg.pid = (uint32_t) getpid();
-      // vr_linux_capture.h 的 pack_reserved(1, PresentLayer, SeparateEyes, right_eye)：version 1、source 1、layout 1、bit16 眼別
-      msg.reserved = 1u | (1u << 8) | (1u << 12) | (e == 1 ? (1u << 16) : 0u);
+      // vr_linux_capture.h 的 pack_reserved(1, PresentLayer, SeparateEyes, right_eye)：version 1、source 1、layout 1、bit16 眼別。
+      // §DUAL-SWAP-EYES：標籤依「這一環是使用者的哪隻眼」（對調後第 0 眼是右眼）；連線、uuid 與記憶體仍照第 e 眼（路由不動）
+      msg.reserved = 1u | (1u << 8) | (1u << 12) | (vswap::user_right(e, sw) ? (1u << 16) : 0u);
       memcpy(msg.device_uuid, on_b ? g.uuid_b : g.uuid_a, 16);
       vos::Handle fds[3] {};
       int nfds = 0;
@@ -2827,6 +2831,9 @@ namespace {
 
   bool send_init() {
     if (g.proto_x2) return send_init_x2();
+    // §DUAL-SWAP-EYES：VXR2 沒有眼別欄位，眼別靠位置（wire 第 0 位＝左眼）。對調時兩眼的 slot 順序跟著對換，
+    // FrameMsg 的 t_submit_ns 位置在 send_cap 用同一個 wire_index 對換；不對調時順序與原來逐位元相同
+    const bool sw = vswap::enabled((vswap::decision_e) swap_eyes_decision());
     viple_dual::InitMsg msg {};
     msg.magic = viple_dual::kMagic;
     msg.epoch = g.cap_epoch;
@@ -2834,16 +2841,17 @@ namespace {
     msg.height = g.cap_h;
     msg.vk_format = (uint32_t) g.cap_fmt;
     msg.pid = (uint32_t) getpid();
-    memcpy(msg.device_uuid[0], g.uuid_a, 16);
-    memcpy(msg.device_uuid[1], g.uuid_b, 16);
+    memcpy(msg.device_uuid[0], sw ? g.uuid_b : g.uuid_a, 16);
+    memcpy(msg.device_uuid[1], sw ? g.uuid_a : g.uuid_b, 16);
     vos::Handle fds[6] {};
     int nfds = 0;
-    for (int e = 0; e < 2; e++) {
+    for (int w = 0; w < 2; w++) {
+      const int e = sw ? 1 - w : w;  // wire 第 w 位放第 e 眼
       Disp &d = e == 0 ? g.A : g.B;
       VkDevice dev = e == 0 ? devA() : g.dev_b;
       for (int s = 0; s < 3; s++) {
-        msg.alloc_size[e][s] = g.cap_size[e][s];
-        if (!vos::export_mem(d.gdpa, d.get_fd, dev, g.cap_mem[e][s], &fds[e * 3 + s])) {
+        msg.alloc_size[w][s] = g.cap_size[e][s];
+        if (!vos::export_mem(d.gdpa, d.get_fd, dev, g.cap_mem[e][s], &fds[w * 3 + s])) {
           // §REVIEW-1215 R031：部分匯出失敗時關掉前面成功的 fd
           for (int k = 0; k < nfds; k++) vos::handle_after_send(fds[k]);
           logf("vkGetMemoryFdKHR 失敗");
@@ -7687,6 +7695,13 @@ extern "C" {
   // §DUAL-ABANDON：宣告過 DualReady、但沒有任何裝置建第二張卡時，在這裡改回 DualDeclined（見 viple_layer_cfg.inc）
   VIPLE_LAYER_EXPORT uint32_t viple_dualgpu_layer_state(void) {
     return dual_state_for_runtime();
+  }
+
+  // §DUAL-SWAP-EYES：OpenXR runtime 在 xrCreateSession 問這一場要不要對調左右眼，回的是 layer 自己的決定
+  // （vcfg 的 VIPLE_MIRROR_SWAP_EYES；值是 vswap::decision_e）。runtime 那邊還要自己確認這一場真的由 layer 擷取
+  // 才對調，layer 送標籤前也會問回 runtime 的決定（viple_vr_swap_eyes_state），兩邊都確定才對調
+  VIPLE_LAYER_EXPORT uint32_t viple_dualgpu_swap_eyes(void) {
+    return (uint32_t) vswap::parse(vcfg("VIPLE_MIRROR_SWAP_EYES"));
   }
 
   // §VR-CAP-WAIT（2026-12-24）：runtime 開場次時向 layer 要每一幀左右兩張卡的擷取完成狀態（見 ../common/viple_vr_capture_status.h）。

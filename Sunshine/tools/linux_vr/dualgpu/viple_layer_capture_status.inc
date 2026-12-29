@@ -52,10 +52,13 @@ void cap_status_note_submitted(uint64_t tick) {
   viple_vr_capture::publish_frame(&g_cap_status, cap_status_epoch(), tick, viple_vr_capture::kFrameSubmitted);
 }
 
-// 某一張卡的 fence 完成了（eye：0 左、1 右）。只有這一幀的紀錄還在同一個 epoch 才加位元。
+// 某一張卡的 fence 完成了（eye 是遊戲第幾眼：0／1）。LeftDone／RightDone 按「使用者的左／右眼」記
+// （§DUAL-SWAP-EYES 對調時第 0 眼的使用者眼別是右眼），與 viple_vr_capture_status.h 的位元定義一致；
+// runtime 只要求兩位元都亮（complete），標記對調與否不影響等待。只讀鎖存的決定，不在這裡問 runtime。
+// 只有這一幀的紀錄還在同一個 epoch 才加位元。
 void cap_status_note_done(uint64_t tick, int eye) {
   if (!tick || !cap_status_waiting_frame()) return;
-  const uint32_t bit = eye == 0 ? viple_vr_capture::kFrameLeftDone : viple_vr_capture::kFrameRightDone;
+  const uint32_t bit = vswap::user_right(eye, swap_eyes_on_cached()) ? viple_vr_capture::kFrameRightDone : viple_vr_capture::kFrameLeftDone;
   viple_vr_capture::update_frame_state(&g_cap_status, cap_status_epoch(), tick, bit);
 }
 

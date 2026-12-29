@@ -339,6 +339,26 @@ namespace viple_vr_ipc {
     return loaded;
   }
 
+  /// runtime 匯出的其他函式（§DUAL-SWAP-EYES；對應 find_dual_layer_export）；沒載入或舊版 runtime 沒有＝nullptr
+  inline void *find_runtime_export(const char *name) {
+    struct Ctx {
+      std::string path;
+    } ctx;
+    dl_iterate_phdr(
+      [](dl_phdr_info *pi, size_t, void *p) -> int {
+        const char *name = pi->dlpi_name ? pi->dlpi_name : "";
+        const char *slash = std::strrchr(name, '/');
+        const char *base = slash ? slash + 1 : name;
+        if (std::strcmp(base, kRuntimeSoname) != 0) return 0;
+        static_cast<Ctx *>(p)->path = name;
+        return 1;
+      },
+      &ctx);
+    if (ctx.path.empty()) return nullptr;
+    void *h = dlopen(ctx.path.c_str(), RTLD_NOW | RTLD_NOLOAD | RTLD_LOCAL);
+    return h ? dlsym(h, name) : nullptr;
+  }
+
   /// 雙卡 layer 匯出的其他函式（§XR-QUAD）；沒載入或舊版 layer 沒有＝nullptr。每次都多一個參照：找到之後自己留著
   inline void *find_dual_layer_export(const char *name) {
     bool loaded = false;

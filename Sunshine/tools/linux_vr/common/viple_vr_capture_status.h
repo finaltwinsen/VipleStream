@@ -34,8 +34,8 @@ namespace viple_vr_capture {
   enum FrameStateBits : uint32_t {
     kFrameSubmitted = 1u << 0,  ///< 左右兩張卡的拷貝都已送出，有兩個 fence
     kFrameDropped = 1u << 1,    ///< 這一幀被丟掉（沒有 fence，或送出／等待失敗）：不可以等
-    kFrameLeftDone = 1u << 2,   ///< 左眼（第一張卡）的擷取 fence 完成
-    kFrameRightDone = 1u << 3,  ///< 右眼（第二張卡）的擷取 fence 完成
+    kFrameLeftDone = 1u << 2,   ///< 使用者的左眼的擷取 fence 完成（§DUAL-SWAP-EYES 對調時在第二張卡上）
+    kFrameRightDone = 1u << 3,  ///< 使用者的右眼的擷取 fence 完成（§DUAL-SWAP-EYES 對調時在第一張卡上）
   };
 
   struct FrameStatus {

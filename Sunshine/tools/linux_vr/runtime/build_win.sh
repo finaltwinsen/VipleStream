@@ -70,7 +70,7 @@ if [[ "$STAGE" == "link" || "$STAGE" == "all" ]]; then
     read -r -a EXTRA_OBJS <<< "$VIPLE_EXTRA_OBJS"
   fi
   # -static：libgcc、libstdc++、winpthread 都靜態連結（遊戲資料夾或系統裡不一定有 MinGW 的 DLL）。
-  # 只匯出標了 __declspec(dllexport) 的三個符號（xrNegotiateLoaderRuntimeInterface、viple_vr_layer_info、viple_vr_layer_report）。
+  # 只匯出標了 __declspec(dllexport) 的四個符號（xrNegotiateLoaderRuntimeInterface、viple_vr_layer_info、viple_vr_layer_report、viple_vr_swap_eyes_state）。
   # 不連 d3d11／dxgi：D3D11 物件都經 COM 介面用，dxgi.dll 用 GetModuleHandle 取遊戲已載入的那一份（DXVK）。
   g++ -shared -o "$OUT/viple_openxr.dll" "$OBJ" "${EXTRA_OBJS[@]}" "$VKSDK/Lib/vulkan-1.lib" \
     -static -ladvapi32 -lwtsapi32 -Wl,--no-insert-timestamp
