@@ -197,6 +197,8 @@ namespace vr {
     bool haptic_redundancy = true;
     /// §VR-GAZE-FOVEA：眼動追蹤驅動注視點渲染協商結果。
     bool gaze_fovea = false;
+    /// 沒有注視點編碼、主機仍然要視線（雙卡時弱卡那隻眼的清晰範圍跟著視線走）：回 gazeUp=1，client 才取樣
+    bool gaze_uplink = false;
     /// §VR-FRUC-SRV：VR server 協力向量補幀協商結果（雙方皆支援且 Windows encoder 可計算）。
     bool srv_fruc = false;
     /// §VR-MV-HALF：srv_fruc 成立、而且 client 只要「半速時的向量」（vr::mv_half::half_only）。true 時全速期間不估、不送，

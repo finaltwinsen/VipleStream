@@ -8128,7 +8128,7 @@ bool Session::startConnectionAsync()
                     if (m_XrPcvr && m_XrContext != nullptr) {
                         m_XrContext->setPcvrFoveation(m_VrSession.fovea);  // §VR-FOVEA：server 確認了才還原
                         m_XrContext->setPcvrFoveaInset(m_VrSession.foveaInsetU0);  // §VR-FOVEA-INSET
-                        m_XrContext->setPcvrGazeFovea(m_VrSession.gazeFovea);
+                        m_XrContext->setPcvrGazeFovea(m_VrSession.gazeFovea || m_VrSession.gazeUplink);  // 只決定要不要取樣視線
                         // §VR-FRUC-SRV-COMPAT（2026-12-03）：auto 模式只有 host 同意送協力向量時才「只用 server 向量」。
                         // host 沒同意（v2.0.338、沒有向量的 host、host 關掉、沒有多連線）就照舊允許本地補幀，
                         // 不然半速串流會變成完全沒有補幀。明確選 server 模式（--vr-synth-mode server）時不放寬。

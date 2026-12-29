@@ -3059,6 +3059,12 @@ namespace nvhttp {
       }
     }
 
+#if defined(__linux__) || defined(_WIN32)
+    // 雙卡而且弱卡那隻眼的清晰範圍要跟著視線走：注視點編碼沒成立時 client 本來不取樣視線，這裡另外要
+    neg->gaze_uplink = neg->pcvr && neg->dual_eye && !neg->gaze_fovea && (params.caps & VIPLE_VR_CLIENT_CAP_GAZE) &&
+                       platf::linux_vr::dual_test_layer_extra().find("VIPLE_MIRROR_ASYM_VRS_GAZE=1") != std::string::npos;
+#endif
+
     // §VR-HUD：注視點最後的結果與原因（STATS.foveaState）。協商全部結束之後從結果推一次，不在每個分支各設；
     // /resume 沿用進行中那一場的值（driver 的注視點在編排開始時就定了，這裡的 params 已經是照抄的值）
     if (running && running->fovea_state != VIPLE_VR_FOVEA_UNKNOWN) {

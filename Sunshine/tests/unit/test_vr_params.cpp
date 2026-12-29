@@ -263,6 +263,18 @@ TEST(VrParamsTest, SessionElementAllOptional) {
   EXPECT_EQ(el.substr(el.size() - 12), ";gazeFovea=1") << el;
 }
 
+// 沒有注視點編碼時另外要視線；兩個都成立時只回 gazeFovea（它已經包含取樣）
+TEST(VrParamsTest, SessionElementGazeUplink) {
+  vr::negotiated_t neg;
+  neg.params = *parse_map(minimal_args()).params;
+  neg.pcvr = true;
+  EXPECT_EQ(vr::format_session_element(neg).find("gaze"), std::string::npos);
+  neg.gaze_uplink = true;
+  EXPECT_NE(vr::format_session_element(neg).find(";gazeUp=1"), std::string::npos);
+  neg.gaze_fovea = true;
+  EXPECT_EQ(vr::format_session_element(neg).find("gazeUp"), std::string::npos);
+}
+
 // §VR-FOVEA-TILES（2026-11-10）：每眼兩塊影像。檔位決定每塊多大（32 的倍數），算圖要比串流大得夠多才分塊
 TEST(VrParamsTest, FoveaTilesSizes) {
   const int rw = vr::fovea::render_width(1152, 187, 2700);

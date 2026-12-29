@@ -180,6 +180,9 @@ VrSessionInfo VrSessionInfo::parse(const QString& text)
         else if (key == "multilink") {
             info.multilink = (value == "1");
         }
+        else if (key == "gazeUp") {
+            info.gazeUplink = (value == "1");
+        }
         else if (key == "gazeFovea") {
             info.gazeFovea = (value == "1");
         }
@@ -248,7 +251,7 @@ QString VrSessionInfo::describe() const
         .arg(multilink ? " multilink=1" : "")
         .arg(fovea > 100 ? QString(" fovea=%1%2").arg(fovea).arg(foveaInsetU0 > 0 ? QString(" foveaInset=%1").arg(foveaInsetU0) : QString())
                          : QString())
-        .arg(gazeFovea ? " gazeFovea=1" : "")
+        .arg(gazeFovea ? " gazeFovea=1" : gazeUplink ? " gazeUp=1" : "")
         .arg(srvFruc ? " vrSrvFruc=1" : "")
         .arg(tileW > 0 ? QString(" foveaTiles=%1x%2 foveaRender=%3x%4").arg(tileW).arg(tileH).arg(tileRenderW).arg(tileRenderH)
                        : QString())

@@ -100,6 +100,7 @@ struct VrSessionInfo {
     bool tilesInvalid = false;  // server 回了分塊但尺寸對不上（valid 會是 false：照畫一定是錯的）
     bool recoveryIntra = false;
     bool multilink = false;   // §VR-MULTILINK：server 回了 multilink=1（雙方都支援）
+    bool gazeUplink = false;  // server 回了 gazeUp=1：沒有注視點編碼也要送視線（雙卡的弱眼清晰範圍）
     bool gazeFovea = false;   // §VR-GAZE-FOVEA：server 回了 gazeFovea=1
     bool srvFruc = false;     // §VR-FRUC-SRV：server 回了 vrSrvFruc=1（同意送殘差 MV）
     bool mvHalf = false;      // §VR-MV-HALF：server 回了 vrMvHalf=1（向量只在串流半速的那一段才算、才送）
