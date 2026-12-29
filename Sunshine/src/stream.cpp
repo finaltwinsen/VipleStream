@@ -62,6 +62,7 @@ extern "C" {
 #include "bcast_session_gate.h"
 #include "cap_verdict.h"
 #include "control_replay_window.h"
+#include "input_dup_classify.h"  // §Q-DUP-INPUT
 #include "input_dup_filter.h"  // §Q-DUP-INPUT
 #include "cursor_watch.h"  // §BROWSER-CURSOR
 #include "ctrl_bad_tag.h"
@@ -1119,6 +1120,7 @@ namespace stream {
         std::vector<std::uint8_t> plaintext;
         bool via_quic = false;
       };
+      std::atomic<bool> dupPingPending {false};  // §Q-DUP-INPUT：ping 從 QUIC 先到，RTT 取樣留給控制執行緒補
       std::mutex dupInputMutex;
       ::input_dup::filter_t dupInputFilter;
       std::map<std::uint32_t, dup_input_pending_t> dupInputPending;
@@ -7098,51 +7100,6 @@ namespace stream {
     s_lastArrival = now;
   }
 
-  // §Q-DUP-INPUT：解密後依內層 magic 分類（規則在 input_dup_filter.h）。
-  // 狀態型（絕對座標、觸控／筆、累計位移、SC-HID 回報）後到的舊資料不可蓋掉新的；
-  // 其餘輸入（按下／放開、文字、滾輪、相對位移、按鈕…）當有序事件，缺號時短暫等。
-  // 多手把狀態（MULTI_CONTROLLER）改當有序：按一下再放開只有兩則，掉一則
-  // 就少一次按鍵，不可用「新狀態蓋舊狀態」跳過；逾時後才到的也照有序丟掉。
-  static ::input_dup::kind_e dup_input_kind_of(std::uint16_t type, const std::vector<std::uint8_t> &plaintext) {
-    if (type != packetTypes[IDX_INPUT_DATA]) {
-      return ::input_dup::kind_e::other;
-    }
-    if (plaintext.size() < sizeof(std::uint16_t) + sizeof(std::uint32_t) + sizeof(std::uint32_t)) {
-      return ::input_dup::kind_e::ordered;  // 畸形短封包由 passthrough 丟掉，不必特別分類
-    }
-    std::uint32_t magic = 0;
-    std::memcpy(&magic, plaintext.data() + 4, sizeof(magic));
-    switch (util::endian::little(magic)) {
-      case MOUSE_MOVE_ABS_MAGIC:
-      case SS_TOUCH_MAGIC:
-      case SS_PEN_MAGIC:
-      case SS_CONTROLLER_TOUCH_MAGIC:
-      case SS_CONTROLLER_MOTION_MAGIC:
-      case SS_CONTROLLER_BATTERY_MAGIC:
-      case SS_MOUSE_MOVE_REL_CUM_MAGIC:
-      case SS_SC_HID_INPUT_MAGIC:
-        return ::input_dup::kind_e::state;
-      default:
-        return ::input_dup::kind_e::ordered;
-    }
-  }
-
-  // §Q-DUP-INPUT：這則是不是放開事件（分類在這裡，filter 只收旗標）。
-  // 只有按鍵放開與滑鼠鍵放開算；按下、文字、滾輪、相對位移與多手把
-  // 狀態都不算，逾時跳過之後才到照舊丟掉。
-  static bool dup_input_is_release_of(std::uint16_t type, const std::vector<std::uint8_t> &plaintext) {
-    if (type != packetTypes[IDX_INPUT_DATA]) {
-      return false;
-    }
-    if (plaintext.size() < sizeof(std::uint16_t) + sizeof(std::uint32_t) + sizeof(std::uint32_t)) {
-      return false;
-    }
-    std::uint32_t magic = 0;
-    std::memcpy(&magic, plaintext.data() + 4, sizeof(magic));
-    const auto little_magic = util::endian::little(magic);
-    return little_magic == KEY_UP_EVENT_MAGIC || little_magic == MOUSE_BUTTON_UP_EVENT_MAGIC_GEN5;
-  }
-
   // §Q-DUP-INPUT：把一則已認證的輸入交給 input 佇列（跟原本 IDX_INPUT_DATA 分支同一件事：
   // 拿掉 4 bytes 內層標頭之後 passthrough 本體（含補零與佇列上限））
   static void dup_input_dispatch(session_t *session, std::uint16_t type, std::vector<std::uint8_t> plaintext, bool via_quic) {
@@ -7255,6 +7212,9 @@ namespace stream {
         if (session->video.vrAbrFast && session->video.abrRttSampled) {
           session->video.vrAbrFast->on_rtt((int) session->video.abrRttLastMs, std::chrono::steady_clock::now());
         }
+      }
+      if (t_ctrl_via_quic && session->config.quicDupInput) {
+        session->control.dupPingPending.store(true, std::memory_order_release);
       }
       abr_zero_loss_tick(session);
     });
@@ -7916,8 +7876,8 @@ namespace stream {
       // 已 return），偽造封包記不到 seq。非輸入訊息（other）照舊立即執行，只是順便讓 filter 知道
       // seq 已見（缺號可能是它們佔的）。未協商的場次走下面原本的路徑，行為不變。
       if (session->config.quicDupInput) {
-        const auto dup_kind = dup_input_kind_of(type, plaintext);
-        const auto dup_is_release = dup_input_is_release_of(type, plaintext);
+        const auto dup_class = ::input_dup::classify(type == packetTypes[IDX_INPUT_DATA], plaintext.data(), plaintext.size());
+        const auto dup_kind = dup_class.kind;
         const auto dup_via = t_ctrl_via_quic ? ::input_dup::via_e::quic : ::input_dup::via_e::enet;
         const auto dup_now_us = static_cast<std::uint64_t>(
           std::chrono::duration_cast<std::chrono::microseconds>(
@@ -7929,7 +7889,7 @@ namespace stream {
           if (dup_kind != ::input_dup::kind_e::other) {
             session->control.dupInputPending[seq] = {plaintext, t_ctrl_via_quic};
           }
-          auto outcome = session->control.dupInputFilter.admit(seq, dup_kind, dup_via, dup_now_us, dup_is_release);
+          auto outcome = session->control.dupInputFilter.admit(seq, dup_kind, dup_via, dup_now_us, dup_class.late, dup_class.source);
           for (auto rel_seq : outcome.release) {
             auto it = session->control.dupInputPending.find(rel_seq);
             if (it == session->control.dupInputPending.end()) {
@@ -8271,6 +8231,11 @@ namespace stream {
           // §Q-DUP-INPUT：逾時放行緩衝中的輸入（沒有新封包時不會有 admit 來觸發 poll），
           // 順便每 10 秒印一行彙總。還有緩衝時把本輪逾時縮到 10ms，不要等滿預設的 150ms；
           // 緩衝是 QUIC 執行緒先建立的時由 admit 那側 wake_control_loop() 叫醒（見上方）
+          // ping 的 ENet 那份會被當副本丟掉，不補的話自動碼率整場拿不到 RTT 樣本、塞車時不會降
+          if (session->control.dupPingPending.exchange(false, std::memory_order_acq_rel)) {
+            std::lock_guard<std::mutex> lk(session->video.abrMutex);
+            abr_sample_rtt(session);
+          }
           if (dup_input_tick(session, now)) {
             loop_timeout = std::min(loop_timeout, std::chrono::milliseconds {10});
           }

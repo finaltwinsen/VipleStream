@@ -26,7 +26,7 @@ namespace {
     std::vector<std::uint32_t> executed;
 
     idf::outcome_t take(std::uint32_t seq, kind_e kind, via_e via, std::uint64_t now = k_t0, bool is_release = false) {
-      auto out = f.admit(seq, kind, via, now, is_release);
+      auto out = f.admit(seq, kind, via, now, is_release ? idf::late_e::execute : idf::late_e::drop);
       for (auto s : out.release) {
         executed.push_back(s);
       }
@@ -167,7 +167,7 @@ TEST(InputDupFilter, LateReleaseAfterTimeoutStillExecutes) {
   r.take(11, kind_e::ordered, via_e::enet, k_t0);  // 第一次按下已執行
   // 12（放開）缺號未到，13（同一個鍵的下一次按下）先在緩衝裡等
   EXPECT_EQ(r.take(13, kind_e::ordered, via_e::quic, k_t0).decision, decision_e::buffered);
-  r.tick(k_t0 + idf::filter_t::k_hold_us);  // 等滿 150 ms 跳過 12，先執行 13
+  r.tick(k_t0 + idf::filter_t::k_hold_us);  // 等滿 300 ms 跳過 12，先執行 13
   EXPECT_EQ(r.executed, (std::vector<std::uint32_t> {10, 11, 13}));
   // 12 的放開這時才到（is_release）：照執行，不因 13 已經按下去而丟掉
   auto late = r.take(12, kind_e::ordered, via_e::enet, k_t0 + idf::filter_t::k_hold_us + 1, true);
@@ -208,7 +208,7 @@ TEST(InputDupFilter, TimeoutOnlyReleasesWhenGapExpirable) {
 
 TEST(InputDupFilter, BufferBoundForcesRelease) {
   EXPECT_EQ(idf::filter_t::k_max_buffered, 256u) << "緩衝上限 256 則";
-  EXPECT_EQ(idf::filter_t::k_hold_us, 150000u) << "缺號等待上限 150 ms";
+  EXPECT_EQ(idf::filter_t::k_hold_us, 300000u) << "缺號等待上限 300 ms";
   rig_t r;
   r.take(1, kind_e::ordered, via_e::enet, k_t0);
   // seq=2 永遠缺著，後面一整排都在等：緩衝到上限就強制跳過缺號放行

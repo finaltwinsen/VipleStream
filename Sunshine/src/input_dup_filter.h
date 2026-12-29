@@ -29,9 +29,9 @@
  *   一則還沒到的 ping／loss stats。因此 filter 會收到全部三種 kind
  *   （other＝非輸入，立即執行，只幫忙把「連續已見」的範圍往前推）；真正的
  *   缺號才會讓有序輸入（按下／放開、文字、滾輪、滑鼠相對位移…）等最多
- *   kHoldUs（150 ms，涵蓋 ENet 可靠重傳的一個 RTT），逾時就跳過缺號放行。
+ *   kHoldUs（300 ms，涵蓋遠端線路上 ENet 重傳一次），逾時就跳過缺號放行。
  *   逾時跳過之後才到的非放開有序輸入照舊當過舊丟掉；但放開事件
- *   （is_release＝true，按鍵／滑鼠鍵放開）例外，仍要執行——寧可多放開一次，
+ *   （late_e::execute，按鍵、滑鼠鍵、觸控的放開）例外，仍要執行——寧可多放開一次，
  *   也不可讓按鍵一直按著。同一個鍵在它之後已經有更新的按下被執行時也一樣。
  *   狀態型輸入（絕對座標、累計位移、觸控／筆…）在緩衝是空的時候不等缺號
  *   立即執行；緩衝裡已有東西（例如點擊在等缺號）時，後來的狀態型也進
@@ -45,6 +45,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <bitset>
 #include <cstddef>
 #include <cstdint>
@@ -78,6 +79,13 @@ namespace input_dup {
     std::uint64_t timeout_release = 0;  ///< 逾時（或緩衝上限）跳過缺號放行的輸入數
   };
 
+  /// 缺號逾時跳過之後才到的有序輸入怎麼辦
+  enum class late_e {
+    drop,              ///< 按下、文字、滾輪、相對位移：丟掉，不倒著執行
+    execute,           ///< 放開類：仍要執行，不可卡住
+    newest_of_source,  ///< 整份狀態（多手把）：同一個來源沒有更新的才執行，否則最後一次放開會遺失
+  };
+
   struct outcome_t {
     decision_e decision = decision_e::drop_stale;
     /// 現在要依序執行的 seq（含已被本次補上缺號的先前緩衝封包），順序已排好
@@ -93,8 +101,8 @@ namespace input_dup {
     /// 256 則約是 150 ms 內滑鼠／手把輸入的量，再多代表真的有缺口要跳過
     static constexpr std::size_t k_max_buffered = 256;
     /// 缺號等待上限（µs）：ENet 的另一份可靠重傳要等一個 RTT（遠端約
-    /// 70～190 ms），等滿這麼久還沒補上就當真的遺失、跳過缺號放行
-    static constexpr std::uint64_t k_hold_us = 150000;
+    /// 70～190 ms，加上重傳逾時的餘裕），等滿這麼久還沒補上就當真的遺失、跳過缺號放行
+    static constexpr std::uint64_t k_hold_us = 300000;
 
     /// 這個 seq 認證收過了沒。不改狀態：解密失敗的（偽造）封包只能走這條。
     [[nodiscard]] bool already_seen(std::uint32_t seq) const {
@@ -107,14 +115,10 @@ namespace input_dup {
      * @param kind 呼叫端分類好的種類
      * @param via 先從哪條路到
      * @param now_us 單調時鐘（µs），由呼叫端傳入
-     * @param is_release 這則有序輸入是不是放開事件（按鍵／滑鼠鍵放開）；
-     *        分類在呼叫端（stream.cpp 依內層 magic）。逾時跳過缺號之後
-     *        才到的放開仍執行，其餘有序輸入照舊當過舊丟掉
-     *
-     * 先處理逾時放行（缺號等滿 kHoldUs 就跳過），再處理本次：本次剛好是缺號時
-     * 會連同先前緩衝的一起依序放出（release 清單的順序就是執行順序）。
+     * @param late 缺號逾時跳過之後才到時怎麼辦（見 late_e）
+     * @param source 整份狀態的來源（手把編號＋1），0＝不分
      */
-    outcome_t admit(std::uint32_t seq, kind_e kind, via_e via, std::uint64_t now_us, bool is_release = false) {
+    outcome_t admit(std::uint32_t seq, kind_e kind, via_e via, std::uint64_t now_us, late_e late = late_e::drop, std::uint32_t source = 0) {
       outcome_t out;
       poll_locked(now_us, out.release);
 
@@ -135,6 +139,7 @@ namespace input_dup {
       }
 
       // 認證成功才記 seq（呼叫端契約）：偽造封包到不了這裡
+      expire_old_gap(now_us, out.release);  // 要在登記本次之前：不可把自己當成已處理而跳過
       mark_seen(seq, kind != kind_e::other);
 
       if (kind == kind_e::state) {
@@ -189,7 +194,8 @@ namespace input_dup {
       // 放開也不推水位（seq 比水位還小），只把本次 seq 放進 release 清單
       // 按到的順序執行；同一個 seq 的第二份會在上面的 duplicate 判斷丟掉。
       if (passed_watermark(seq)) {
-        if (is_release) {
+        if (late == late_e::execute || (late == late_e::newest_of_source && newer_than_source(source, seq))) {
+          note_source(source, seq);
           count_first(via);
           out.decision = decision_e::execute;
           out.release.push_back(seq);
@@ -201,7 +207,7 @@ namespace input_dup {
         return out;
       }
 
-      buffered_.push_back({seq, now_us, kind});
+      buffered_.push_back({seq, now_us, kind, source});
       count_first(via);
       resolve_loop(out.release);
       out.decision = contains(out.release, seq) ? decision_e::execute : decision_e::buffered;
@@ -344,6 +350,39 @@ namespace input_dup {
       return -1;
     }
 
+    [[nodiscard]] bool newer_than_source(std::uint32_t source, std::uint32_t seq) const {
+      return source == 0 || source >= source_seq_.size() || !source_known_[source] || diff(seq, source_seq_[source]) > 0;
+    }
+
+    void note_source(std::uint32_t source, std::uint32_t seq) {
+      if (source != 0 && source < source_seq_.size() && newer_than_source(source, seq)) {
+        source_seq_[source] = seq;
+        source_known_[source] = true;
+      }
+    }
+
+    /// 沒有東西在等的時候，缺太久的號就放棄：狀態型不等缺號，缺的那一則若永遠不來，
+    /// 之後的第一次點擊會為了一個早就該放棄的號白等一次
+    void expire_old_gap(std::uint64_t now_us, std::vector<std::uint32_t> &out) {
+      if (!buffered_.empty()) {
+        return;
+      }
+      resolve_loop(out);
+      if (contiguous_ == newest_) {
+        gap_since_us_ = 0;
+        return;
+      }
+      if (gap_since_us_ == 0 || gap_at_ != contiguous_) {
+        gap_since_us_ = now_us;
+        gap_at_ = contiguous_;
+        return;
+      }
+      if (now_us >= gap_since_us_ && now_us - gap_since_us_ >= k_hold_us) {
+        contiguous_ = newest_;  // 緩衝是空的：已到的都執行過了，缺的都放棄
+        gap_since_us_ = 0;
+      }
+    }
+
     /// 緩衝中排在最前面的（離 contiguous_ 最近、方向在之後的那則）
     [[nodiscard]] int buffered_front_index() const {
       int best = -1;
@@ -367,8 +406,10 @@ namespace input_dup {
         const int bi = buffered_index_of(nxt);
         if (bi >= 0) {
           const kind_e buf_kind = buffered_[bi].kind;
+          const std::uint32_t buf_source = buffered_[bi].source;
           buffered_.erase(buffered_.begin() + bi);
           out.push_back(nxt);
+          note_source(buf_source, nxt);
           contiguous_ = nxt;
           last_ordered_exec_ = nxt;  // 緩衝放行的水位，有序與狀態都算
           have_ordered_exec_ = true;
@@ -437,8 +478,13 @@ namespace input_dup {
       std::uint32_t seq;
       std::uint64_t arrival_us;
       kind_e kind = kind_e::ordered;  ///< 放行時才知道要不要更新 newest_state_
+      std::uint32_t source = 0;       ///< 0＝不分來源；手把是編號＋1
     };
     std::vector<buffered_t> buffered_;
+    std::uint64_t gap_since_us_ = 0;   ///< 目前最前面那個缺號從何時開始缺（0＝沒有缺號）
+    std::uint32_t gap_at_ = 0;
+    std::array<std::uint32_t, 33> source_seq_ {};  ///< 各來源已執行的最大 seq
+    std::bitset<33> source_known_;
     counters_t counters_;
   };
 
