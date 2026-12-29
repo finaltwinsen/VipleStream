@@ -81,6 +81,7 @@
 #include <vector>
 
 #include "viple_xr_platform.h"
+#include "../common/viple_swap_eyes.h"  // §DUAL-SWAP-EYES：兩邊都確定才對調的純邏輯（layer 共用）
 #include "viple_eye_state.h"
 #include "viple_xr_log.h"
 #include "viple_xr_capture.h"
@@ -225,6 +226,10 @@ namespace {
 
   // 雙卡 layer 經 viple_vr_layer_report() 回報的狀態（viple_vr_ipc::LayerState）
   std::atomic<uint32_t> g_layer_state {0};
+
+  // §DUAL-SWAP-EYES：xrCreateSession 決定這一場要不要對調左右眼（值見 ../common/viple_swap_eyes.h）。
+  // 決定完用匯出函式 viple_vr_swap_eyes_state() 公布給同一個行程裡的 layer（送標籤前來問），場次結束清回 unknown
+  std::atomic<uint32_t> g_swap_eyes_state {(uint32_t) vswap::decision_e::unknown};
 
 
 #if !defined(_WIN32)
@@ -704,6 +709,7 @@ namespace {
     // §VR-CAP-WAIT：一卡一眼時 layer 透過 viple_dualgpu_capture_status 公布的每幀完成狀態（關閉或舊 layer 時是 nullptr／nullptr）
     viple_vr_capture::StatusFn layer_status_fn = nullptr;
     viple_vr_capture::Status *layer_status = nullptr;
+    bool swap_eyes = false;  // §DUAL-SWAP-EYES：本場次 xrLocateViews 是否把左右眼對調，xrCreateSession 決定一次
     int64_t pending_layer_wait_ns = 0;  // 最近一次 xrWaitFrame 等的時間，xrBeginFrame 時寫進 layer_status 的 waits[]（給 layer 調整 FrameMsg 的 t_submit）
     uint64_t layer_requery_from = 0;  // §DUAL-ABANDON：第一個顏色 swapchain 建立時的 frame_seq（§VR-DUAL-LATEDECLINE 的重問從這裡起算）；投影層第一次出現時往後移一次
     bool proj_seen = false;  // 投影層引用過顏色 swapchain（layer_requery_from 已經往後移過）
@@ -1728,7 +1734,26 @@ namespace {
       maybe_start_relay(inst->cfg);
       publish_layer_info(inst->cfg, g_eye);
     }
+    {
+      // §DUAL-SWAP-EYES：強卡畫慣用眼的對調只在這裡決定一次（../common/viple_swap_eyes.h）。
+      // 設定只有 layer 那邊有（正式場次 server 下發的 profile、開發場次環境變數，都走 layer 的 vcfg），
+      // runtime 沒有自己的來源——所以用 layer 匯出的 viple_dualgpu_swap_eyes() 問它（同一個行程）。
+      // layer 沒載入、舊版 layer 沒有這個匯出、或這一場不是 layer 擷取（單卡／runtime 自己擷取並排）都回不了 on，
+      // 只有 layer 還在擷取時對調才成立；任一邊不確定就不對調（decide 的規則），不然只有一半對調會左右相反。
+      uint32_t layer_dec = (uint32_t) vswap::decision_e::unknown;
+      using SwapEyesFn = uint32_t (*)();
+      if (auto fn = (SwapEyesFn) viple_vr_ipc::find_dual_layer_export("viple_dualgpu_swap_eyes")) layer_dec = fn();
+      const vswap::decision_e eff =
+        vswap::decide((vswap::decision_e) layer_dec, inst->cfg.layer_capture ? vswap::decision_e::on : vswap::decision_e::off);
+      s->swap_eyes = vswap::enabled(eff);
+      g_swap_eyes_state.store((uint32_t) eff, std::memory_order_release);
+      if (s->swap_eyes) {
+        logf("[VIPLE-VR-DUAL] swap-eyes: on (layer decision=%u, layer_capture=%d) view 0 gets the right-eye pose/fov; the layer labels eye 0's ring as the right eye",
+          layer_dec, inst->cfg.layer_capture ? 1 : 0);
+      }
+    }
     s->capture.init(s->vk_instance, s->phys, s->dev, s->queue_family, s->queue);
+    s->capture.set_swap_eyes(s->swap_eyes);
     if (inst->cfg.wait_capture_fence && inst->cfg.layer_capture) {
       // §VR-CAP-WAIT：一卡一眼時 runtime 沒有 layer 的擷取 fence，向同一個行程裡的 layer 拿共用狀態（有版本／大小檢查）。
       // 舊 layer 沒有這個匯出＝查不到就不等；關閉時完全不找、不讀寫共享狀態。
@@ -1804,6 +1829,7 @@ namespace {
     if (s->d3d_dev) s->d3d_dev->Release();
 #endif
     if (const std::string line = s->quad_log.finish(); !line.empty()) viple_xr::log_line(line.c_str());
+    g_swap_eyes_state.store((uint32_t) vswap::decision_e::unknown, std::memory_order_release);  // §DUAL-SWAP-EYES：下一場在 xrCreateSession 重新決定
     inst->session = nullptr;
     delete s;
     logf("xrDestroySession");
@@ -2046,10 +2072,13 @@ namespace {
       }
     }
     for (int e = 0; e < 2; e++) {
+      // §DUAL-SWAP-EYES：對調時第 0 眼拿右眼的偏移與 fov（第 1 眼拿左眼的），pose 與 fov 一起換。
+      // 遊戲看到的還是第 0／1 眼（它不知道），只是內容對調；layer 的路由照第幾眼走、標籤在送出時對調。
+      const int src = s->swap_eyes ? 1 - e : e;
       XrPosef eye = kIdentity;
-      eye.position.x = e == 0 ? -half_ipd : half_ipd;
+      eye.position.x = src == 0 ? -half_ipd : half_ipd;
       views[e].pose = pmul(head, eye);
-      views[e].fov = fov[e];
+      views[e].fov = fov[src];
     }
     return XR_SUCCESS;
   }
@@ -2661,7 +2690,10 @@ namespace {
         continue;
       }
       const uint32_t blend = xq::blend_of((q->layerFlags & XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT) != 0, (q->layerFlags & XR_COMPOSITION_LAYER_UNPREMULTIPLIED_ALPHA_BIT) != 0);
-      const bool left = q->eyeVisibility != XR_EYE_VISIBILITY_RIGHT, right = q->eyeVisibility != XR_EYE_VISIBILITY_LEFT;
+      bool left = q->eyeVisibility != XR_EYE_VISIBILITY_RIGHT, right = q->eyeVisibility != XR_EYE_VISIBILITY_LEFT;
+      // §DUAL-SWAP-EYES：eyeVisibility 的左／右是遊戲眼（它的第 0 眼）；對調後遊戲的左眼是 slot 1 的影像，
+      // 旗標跟著換到另一眼才不會畫進相反的眼。mvp 照 slot 算（views[slot] 的 pose），不跟著換
+      if (s->swap_eyes) std::swap(left, right);
       const XrRect2Di &r = q->subImage.imageRect;
       qc.blend[blend]++;
       (left && right ? qc.eye_both : left ? qc.eye_left : qc.eye_right)++;
@@ -3343,6 +3375,12 @@ extern "C" VIPLE_XR_EXPORT const viple_vr_ipc::LayerInfo *viple_vr_layer_info(vo
 extern "C" VIPLE_XR_EXPORT void viple_vr_layer_report(uint32_t state, const char *reason) {
   g_layer_state.store(state, std::memory_order_release);
   logf("layer report state=%u reason=%s", state, reason ? reason : "");
+}
+
+// §DUAL-SWAP-EYES：layer 送擷取標籤之前問這一場有沒有對調（值是 vswap::decision_e）。
+// xrCreateSession 決定好才會是 on／off；還沒場次時 unknown，layer 那邊照 decide 不會對調。
+extern "C" VIPLE_XR_EXPORT uint32_t viple_vr_swap_eyes_state(void) {
+  return g_swap_eyes_state.load(std::memory_order_acquire);
 }
 
 extern "C" VIPLE_XR_EXPORT XRAPI_ATTR XrResult XRAPI_CALL xrNegotiateLoaderRuntimeInterface(const XrNegotiateLoaderInfo *li, XrNegotiateRuntimeRequest *rr) {

@@ -23,6 +23,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "../common/viple_swap_eyes.h"
 #include "../common/viple_vr_capture_status.h"
 #include "../common/viple_vr_ipc.h"
 #include "../common/viple_xr_quads.h"
@@ -168,6 +169,12 @@ namespace viple_xr {
     void set_abstract_name(const std::string &name) {
       std::lock_guard lk(name_m_);
       abstract_name_ = name;
+    }
+
+    /// §DUAL-SWAP-EYES：xrLocateViews 已把左右眼對調（第 0 眼畫使用者右眼）時，自己擷取並排要把
+    /// 兩眼放進的半邊跟著對調（第 0 眼的畫面進右半），不然主機照左右半分會相反。本場次決定一次之後不變。
+    void set_swap_eyes(bool on) {
+      swap_eyes_ = on;
     }
 
     // swapchain 影像要被銷毀之前呼叫（丟掉為它建的 view）
@@ -377,13 +384,14 @@ namespace viple_xr {
       if (!one_src) barrier(cb, eyes[1].image, eyes[1].array_index, eyes[1].layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
       barrier(cb, ring_[slot], 0, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
       for (int e = 0; e < 2; e++) {
+        const int dst_e = vswap::wire_index(e, swap_eyes_);  // §DUAL-SWAP-EYES：落到環的哪一半
         const XrRect2Di &r = eyes[e].rect;
         if (exact && same_class && eye_bgra[e] == eye_bgra[0]) {
           VkImageCopy c {};
           c.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, eyes[e].array_index, 1};
           c.srcOffset = {r.offset.x, r.offset.y, 0};
           c.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-          c.dstOffset = {(int32_t) (e * eye_width_), 0, 0};
+          c.dstOffset = {(int32_t) (dst_e * eye_width_), 0, 0};
           c.extent = {ew, eh, 1};
           vkCmdCopyImage(cb, eyes[e].image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, ring_[slot], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
         } else {
@@ -391,7 +399,7 @@ namespace viple_xr {
           const VkImage tmp = (scaling_ || flip) ? scale_tmp_img_[e] : VK_NULL_HANDLE;
           VkImage blit_dst = ring_[slot];
           VkImageLayout blit_dst_layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-          int32_t dx = (int32_t) (e * eye_width_);
+          int32_t dx = (int32_t) (dst_e * eye_width_);
           int32_t dy = 0;
           int32_t dw = (int32_t) eye_width_;
           int32_t dh = (int32_t) height_;
@@ -416,7 +424,7 @@ namespace viple_xr {
             c.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
             c.srcOffset = {0, 0, 0};
             c.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-            c.dstOffset = {(int32_t) (e * eye_width_), 0, 0};
+            c.dstOffset = {(int32_t) (dst_e * eye_width_), 0, 0};
             c.extent = {eye_width_, height_, 1};
             vkCmdCopyImage(cb, tmp, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, ring_[slot], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
           }
@@ -452,8 +460,10 @@ namespace viple_xr {
         for (int e = 0; e < 2; e++) {
           // §REVIEW-1215 R032：縮放模式下眼圖被 blit 到環的 eye_width_×height_ 區域；平面層的 viewport／scissor
           // 也要跟著用環的眼尺寸，不能用本幀來源的 ew／eh（放大時右眼會超出 renderArea、縮小時對不上）。
-          const VkViewport vp {(float) (e * eye_width_), 0.0f, (float) eye_width_, (float) height_, 0.0f, 1.0f};
-          const VkRect2D sc {{(int32_t) (e * eye_width_), 0}, {(int32_t) eye_width_, (int32_t) height_}};
+          // §DUAL-SWAP-EYES：畫面放進環的半邊已對調，viewport／scissor 要跟著到同一半；mvp／eyeVisibility 仍按第 e 眼（slot）
+          const int dst_e = vswap::wire_index(e, swap_eyes_);
+          const VkViewport vp {(float) (dst_e * eye_width_), 0.0f, (float) eye_width_, (float) height_, 0.0f, 1.0f};
+          const VkRect2D sc {{(int32_t) (dst_e * eye_width_), 0}, {(int32_t) eye_width_, (int32_t) height_}};
           vkCmdSetViewport(cb, 0, 1, &vp);
           vkCmdSetScissor(cb, 0, 1, &sc);
           for (auto &[q, set] : quad_sets_) {
@@ -1242,6 +1252,7 @@ namespace viple_xr {
     VkFormat scale_tmp_fmt_[2] {VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED};
     uint8_t uuid_[16] {};
     bool enabled_ = false;
+    bool swap_eyes_ = false;  ///< §DUAL-SWAP-EYES：本場次 xrLocateViews 有把左右眼對調（set_swap_eyes）
 
     struct ViewEntry {
       VkImageView view;
