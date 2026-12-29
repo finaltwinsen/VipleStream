@@ -40,6 +40,7 @@ In all three, tapping with three fingers shows or hides the keyboard. **Enable M
 
 - **VR** and **Flat screen** appear only on devices that can start VR. A game that supports both is in both. **Recent** is games played in the last 30 days, and **Not played** is games you have never started. A tab that would show everything or nothing is left out, and a running game is in every tab.
 - Search ignores case, accents and punctuation, and the words can be in any order: `half life` finds `Half-Life`. Esc or Back clears the search first.
+- Steam games can also be found by their names in other languages, such as Chinese or Japanese, when the publisher provides one. Traditional and Simplified Chinese find each other. The host reads the names from Steam's files on that PC.
 - With a controller, the left and right shoulder buttons change tabs. Press up from the top row to reach the tabs and search.
 - The app remembers **VR** or **Flat screen** for each host. The rest is cleared when you leave the list. The browser remembers nothing.
 
@@ -116,6 +117,13 @@ Do not expose port 47990 (the web settings) to the internet; browser streaming d
   - The relay logs only message types and the first 8 characters of UUIDs (no stream keys, key hashes or tunnel data).
   - From 2.1.1 the host also requires every request that arrives through the relay (app list, launch, resume, quit, full host info) to be signed with the key of a paired client, so pair the client on the local network first and update the clients together with the host; older clients can still see the host through the relay but cannot start a stream through it.
 - **VR over the internet:** works, but a relayed path adds latency; the client measures the round trip before entering VR and tells you when it is too slow.
+
+**Using several networks at once:** when the device has more than one way to reach the host (Wi-Fi and Ethernet, two VPNs, or Wi-Fi and mobile data on Android), turn on **Enable MP-QUIC multipath transport**. **When there is more than one network path** then chooses how they are used:
+
+- **One path at a time** (the default) switches when the path in use fails.
+- **Send on all paths at once** keeps the picture and sound going when one path stalls or drops, and uses about twice the data. If the connection is too slow for two copies, only key frames and sound are sent twice until there is room again. Needs 2.1.262 on both the client and the host.
+- On Android, mobile data carries only key frames and sound while Wi-Fi works. **Mobile network data cap per session** sets how much one stream may use.
+- An adapter that cannot reach the host directly tries hole punching. Some mobile networks block it; then the path only works if the host's QUIC port (UDP 48010 by default) is reachable from the internet.
 
 If the network drops for more than about 10 seconds the stream ends. The client then waits up to 30 seconds for the host and reconnects by itself when the application is still running; press Back or Esc to stop waiting. This applies to flat-screen streams of 30 seconds or longer: on Android from 2.1.172, on Windows and Linux from 2.1.176, and on the Steam Frame from 2.1.178. From 2.1.193 all of them also try the other known addresses of the PC while waiting, so the stream can come back after you change networks (for example from home Wi-Fi to a phone hotspot, reaching home through Tailscale).
 
