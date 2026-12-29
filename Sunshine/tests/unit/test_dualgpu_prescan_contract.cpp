@@ -58,7 +58,7 @@ TEST(DualGpuPrescanContract, PrescanIsSharedByWindowsAndLinux) {
 TEST(DualGpuPrescanContract, LinuxDirtyTrackingIsThreadSafeAndSharesPool) {
   const std::string dirty = read_source("tools/linux_vr/dualgpu/viple_layer_dirty.inc");
   ASSERT_FALSE(dirty.empty());
-  EXPECT_NE(dirty.find("thread_local page_region v[512]"), std::string::npos);
+  EXPECT_EQ(dirty.find("thread_local page_region"), std::string::npos);  // initial-exec TLS 放不下，layer 會載入失敗
   EXPECT_EQ(dirty.find("static page_region v[512]"), std::string::npos);
   EXPECT_NE(dirty.find("std::atomic<uint64_t> scans"), std::string::npos);
   EXPECT_NE(dirty.find("#include \"viple_layer_scan_par.inc\""), std::string::npos);

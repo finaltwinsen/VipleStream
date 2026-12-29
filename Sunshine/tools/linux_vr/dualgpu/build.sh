@@ -27,6 +27,14 @@ bash "$HERE/gen/gen_all.sh" "$OUT/gen"
 # -z nodelete：layer 也有背景執行緒（寫 log、第二張卡的錄製），Vulkan loader 卸載 layer 後不可讓它們跑到已卸載的程式碼
 g++ -std=c++20 -O2 -g -fPIC -shared -ftls-model=initial-exec -fvisibility=hidden -pthread -Wall -Wno-missing-field-initializers -Wno-unused-parameter \
   "${INC[@]}" -o "$OUT/libVkLayer_viple_dualgpu.so" "$HERE/viple_layer.cpp" -ldl -pthread -Wl,-z,nodelete
+# initial-exec 的 TLS 用的是載入時剩下的靜態額度（glibc 預設約 1.6 KB，和其他函式庫共用）；超過會
+# "cannot allocate memory in static TLS block"，遊戲就悄悄只用一張卡。大的緩衝不要放 thread_local。
+TLS=$(readelf -lW "$OUT/libVkLayer_viple_dualgpu.so" | awk '$1 == "TLS" { print $6 }')
+echo "[build] TLS 用量：$((${TLS:-0})) 位元組"
+if (( ${TLS:-0} > 1024 )); then
+  echo "[build] 錯誤：thread_local 用量超過 1024 位元組，layer 會載入失敗" >&2
+  exit 1
+fi
 cat > "$OUT/VkLayer_viple_dualgpu.json" <<JSON
 {
   "file_format_version": "1.0.0",

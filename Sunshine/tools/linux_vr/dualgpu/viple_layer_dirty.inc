@@ -4,7 +4,7 @@
 // 改成只比對「上次掃過之後寫過的頁」（掃 256 MiB 約 0.1～0.2 ms）。掃描會同時把那些頁重新上寫保護，之後的寫入下次一定看得到。
 // 建不起來（舊核心、被擋）或設 VIPLE_MIRROR_NOWP=1 就退回整塊 memcmp。
 // §LOCK-PRESCAN（2026-12-29）：跟 Windows 共用 viple_layer.cpp 的 s1b_prescan／viple_layer_scan_par.inc，
-// 送出時在鎖外多執行緒掃（page_region 緩衝改 thread_local、統計改原子；pagemap fd 可多執行緒同時 ioctl）。
+// 送出時在鎖外多執行緒掃（page_region 緩衝放堆疊、統計改原子；pagemap fd 可多執行緒同時 ioctl）。
 struct WpCtx {
   const char *name = "pagemap";  ///< 統計行（s1b_stats_lines）用的機制名稱
   int uffd = -1, pm = -1;
@@ -37,7 +37,9 @@ bool wp_reg(void *p, size_t n) {
 
 // 列出 [lo,hi) 裡寫過的頁（位移，已夾進範圍），並重新上寫保護。失敗回 false（呼叫端整段比對）。
 bool wp_scan(void *base, uint64_t lo, uint64_t hi, std::vector<std::pair<uint64_t, uint64_t>> &out) {
-  thread_local page_region v[512];  // §LOCK-PRESCAN：送出時在鎖外掃，多條執行緒可能同時進來
+  // §LOCK-PRESCAN：送出時在鎖外掃，多條執行緒可能同時進來。放堆疊（12 KB），不可以用 thread_local：
+  // layer 用 initial-exec 的 TLS，額度只有一兩 KB，超過就整個載入失敗（build.sh 會擋）
+  page_region v[512];
   uint64_t t0 = now_ns(), b = (uint64_t) (uintptr_t) base;
   pm_scan_arg s {};
   s.size = sizeof s;
