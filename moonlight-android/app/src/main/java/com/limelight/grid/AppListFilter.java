@@ -2,6 +2,7 @@ package com.limelight.grid;
 
 import java.text.Normalizer;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 
@@ -48,6 +49,8 @@ public final class AppListFilter {
     /** 過濾用的一筆 app 資料，不改動 NvApp／AppObject。 */
     public static final class Item {
         public final String name;
+        /** 各語言名稱（只供搜尋）；舊呼叫端沒給時是空的，照舊只比對名稱 */
+        public final List<String> aliases;
         public final boolean isVr;
         public final String vrKind;
         public final String source;
@@ -56,10 +59,25 @@ public final class AppListFilter {
         public final boolean running;
         public final boolean hidden;
 
+        private SearchFields prepared;
+
         public Item(String name, boolean isVr, String vrKind, String source,
                     long lastPlayedSeconds, long playtimeMinutes,
                     boolean running, boolean hidden) {
+            this(name, null, isVr, vrKind, source, lastPlayedSeconds, playtimeMinutes, running, hidden, null);
+        }
+
+        public Item(String name, List<String> aliases, boolean isVr, String vrKind, String source,
+                    long lastPlayedSeconds, long playtimeMinutes,
+                    boolean running, boolean hidden) {
+            this(name, aliases, isVr, vrKind, source, lastPlayedSeconds, playtimeMinutes, running, hidden, null);
+        }
+
+        public Item(String name, List<String> aliases, boolean isVr, String vrKind, String source,
+                    long lastPlayedSeconds, long playtimeMinutes,
+                    boolean running, boolean hidden, SearchFields prepared) {
             this.name = name;
+            this.aliases = copyAliases(aliases);
             this.isVr = isVr;
             this.vrKind = vrKind;
             this.source = source;
@@ -67,6 +85,111 @@ public final class AppListFilter {
             this.playtimeMinutes = playtimeMinutes;
             this.running = running;
             this.hidden = hidden;
+            this.prepared = prepared;
+        }
+
+        /** 正規化欄位：明確傳入的快取優先，沒有就這個 Item 第一次比對時算一次、之後沿用 */
+        public SearchFields searchFields() {
+            SearchFields fields = prepared;
+            if (fields == null) {
+                synchronized (this) {
+                    fields = prepared;
+                    if (fields == null) {
+                        fields = SearchFields.of(name, aliases);
+                        prepared = fields;
+                    }
+                }
+            }
+            return fields;
+        }
+    }
+
+    private static List<String> copyAliases(List<String> aliases) {
+        List<String> out = new ArrayList<>();
+        if (aliases != null) {
+            for (String alias : aliases) {
+                out.add(alias == null ? "" : alias);
+            }
+        }
+        return Collections.unmodifiableList(out);
+    }
+
+    /**
+     * 一款 app 的名稱＋別名正規化結果（第一個是名稱），每個欄位都算了去空白版。
+     * 由 AppGridAdapter 快取並跨輸入沿用：打字時不對每款遊戲重做正規化，
+     * 名稱或別名變了（sameSource 為 false）才重算。
+     */
+    public static final class SearchFields {
+        private final String name;
+        private final List<String> aliases;
+        private final List<String> normalizedFields;
+        private final List<String> packedFields;
+
+        private SearchFields(String name, List<String> aliases) {
+            this.name = name == null ? "" : name;
+            this.aliases = copyAliases(aliases);
+            List<String> normalized = new ArrayList<>();
+            List<String> packed = new ArrayList<>();
+            String normalizedName = normalize(this.name);
+            normalized.add(normalizedName);
+            packed.add(packedOf(normalizedName));
+            for (String alias : this.aliases) {
+                String normalizedAlias = normalize(alias);
+                normalized.add(normalizedAlias);
+                packed.add(packedOf(normalizedAlias));
+            }
+            this.normalizedFields = Collections.unmodifiableList(normalized);
+            this.packedFields = Collections.unmodifiableList(packed);
+        }
+
+        public static SearchFields of(String name, List<String> aliases) {
+            return new SearchFields(name, aliases);
+        }
+
+        private static String packedOf(String normalized) {
+            StringBuilder out = new StringBuilder(normalized.length());
+            for (int i = 0; i < normalized.length(); i++) {
+                char c = normalized.charAt(i);
+                if (c != ' ') {
+                    out.append(c);
+                }
+            }
+            return out.toString();
+        }
+
+        /** 快取驗證用：來源名稱與別名跟存的一致才可以沿用這份正規化結果 */
+        public boolean sameSource(String otherName, List<String> otherAliases) {
+            String other = otherName == null ? "" : otherName;
+            return name.equals(other) && aliases.equals(copyAliases(otherAliases));
+        }
+
+        /** normalizedQuery 已正規化；每個詞要在同一個欄位裡全部命中才算（跨欄位不湊） */
+        public boolean matchesNormalizedQuery(String normalizedQuery) {
+            if (normalizedQuery == null || normalizedQuery.isEmpty()) {
+                return true;
+            }
+            String[] words = normalizedQuery.split(" ");
+            for (int f = 0; f < normalizedFields.size(); f++) {
+                boolean all = true;
+                for (String word : words) {
+                    if (word.isEmpty()) {
+                        continue;
+                    }
+                    String haystack = word.length() <= 3 ? normalizedFields.get(f) : packedFields.get(f);
+                    if (!haystack.contains(word)) {
+                        all = false;
+                        break;
+                    }
+                }
+                if (all) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public boolean matches(String query) {
+            return matchesNormalizedQuery(normalize(query));
         }
     }
 
@@ -75,7 +198,7 @@ public final class AppListFilter {
 
     /**
      * 名稱與搜尋字共用的正規化。順序固定：先刪符號（避免 ™ 變成 tm），
-     * 再 NFKD、去掉組合重音、小寫、標點換空白、收斂空白。
+     * 再 NFKD、去掉組合重音、繁體轉簡體、小寫、標點換空白、收斂空白。
      */
     public static String normalize(String input) {
         if (input == null || input.isEmpty()) {
@@ -104,7 +227,15 @@ public final class AppListFilter {
             noMarks.appendCodePoint(cp);
         }
 
-        String lower = noMarks.toString().toLowerCase(Locale.ROOT)
+        // 繁體字換簡體（查詢與欄位同做；對照由 AppFilterT2s 提供，自動產生自 docs/specs/app_filter_t2s.tsv）
+        StringBuilder converted = new StringBuilder(noMarks.length());
+        for (int i = 0; i < noMarks.length(); ) {
+            int cp = noMarks.codePointAt(i);
+            i += Character.charCount(cp);
+            converted.appendCodePoint(cp < 0x10000 ? AppFilterT2s.convert((char) cp) : cp);
+        }
+
+        String lower = converted.toString().toLowerCase(Locale.ROOT)
                 .replace('\u03C2', '\u03C3');
 
         StringBuilder out = new StringBuilder(lower.length());
@@ -183,6 +314,11 @@ public final class AppListFilter {
         return true;
     }
 
+    /** 多欄位版：名稱與每個個別名各自比對，全部詞要在同一個欄位命中。 */
+    public static boolean matchesSearch(String query, String name, List<String> aliases) {
+        return SearchFields.of(name, aliases).matches(query);
+    }
+
     /** 有 VrKind 就照它；沒有時 IsVr=1 當 optional，其餘 flat。 */
     public static Kind kindOf(boolean isVr, String vrKind) {
         if ("only".equals(vrKind)) {
@@ -227,6 +363,11 @@ public final class AppListFilter {
 
     /** 先套隱藏，再套分頁與搜尋（交集）。執行中的 app 每個分頁都看得到，但有搜尋字時仍要比對名稱。 */
     public static boolean matches(Item item, Tab tab, String query, long nowSeconds, boolean showHidden) {
+        return matchesPrepared(item, tab, normalize(query), nowSeconds, showHidden);
+    }
+
+    /** 搜尋字已正規化（呼叫端每次輸入只算一次）；欄位正規化結果走 Item 的快取，不重做 */
+    public static boolean matchesPrepared(Item item, Tab tab, String normalizedQuery, long nowSeconds, boolean showHidden) {
         if (item == null) {
             return false;
         }
@@ -238,7 +379,7 @@ public final class AppListFilter {
                 item.playtimeMinutes, nowSeconds, item.running)) {
             return false;
         }
-        return matchesSearch(query, item.name);
+        return item.searchFields().matchesNormalizedQuery(normalizedQuery);
     }
 
     /**

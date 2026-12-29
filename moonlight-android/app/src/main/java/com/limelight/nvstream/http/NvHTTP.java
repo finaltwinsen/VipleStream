@@ -1152,6 +1152,9 @@ public class NvHTTP {
                 } else if (tag.equals("VrKind")) {
                     // §VR-UNIFY：only／optional；平面 app host 不送這個元素。
                     app.setVrKind(xpp.getText());
+                } else if (tag.equals("AliasName")) {
+                    // 各語言名稱（lang 不影響搜尋，不存）；空字串與每款上限在 NvApp 那邊擋
+                    app.addAliasName(xpp.getText());
                 }
                 // VipleStream H Phase 2: parse provenance + Steam fields
                 // emitted by Sunshine when the app comes from the
@@ -1195,7 +1198,9 @@ public class NvHTTP {
     }
     
     public String getAppListRaw() throws IOException {
-        return openHttpConnectionToString(httpClientLongConnectTimeout, getHttpsUrl(true), "applist");
+        // locnames=1：請主機多送各語言名稱（<AliasName>，只供搜尋）；原始 XML 寫進快取檔時會一起存，
+        // 舊快取沒有別名元素時解析出來是空的，搜尋照舊只比對名稱
+        return openHttpConnectionToString(httpClientLongConnectTimeout, getHttpsUrl(true), "applist", "locnames=1");
     }
 
     // §VR-FLAT-HIDE：host 的一般清單不再列只能用 VR 玩的遊戲。能開 VR 的裝置（Quest、接了眼鏡）用 vr=1 抓，才看得到它們。
@@ -1203,14 +1208,14 @@ public class NvHTTP {
         if (!vr) {
             return getAppListRaw();
         }
-        return openHttpConnectionToString(httpClientLongConnectTimeout, getHttpsUrl(true), "applist", "vr=1");
+        return openHttpConnectionToString(httpClientLongConnectTimeout, getHttpsUrl(true), "applist", "vr=1&locnames=1");
     }
     
     // §QUEST-VR：vr=1 時 host 在標準清單之外加上 VR 專用的 app（例如 SteamVR Home）。
     // 一般清單不帶這個參數，query 與原本相同。不寫進快取檔：快取是給 2D 介面用的。
     public LinkedList<NvApp> getVrAppList() throws HostHttpResponseException, IOException, XmlPullParserException {
         return getAppListByReader(new StringReader(
-                openHttpConnectionToString(httpClientLongConnectTimeout, getHttpsUrl(true), "applist", "vr=1")));
+                openHttpConnectionToString(httpClientLongConnectTimeout, getHttpsUrl(true), "applist", "vr=1&locnames=1")));
     }
 
     public LinkedList<NvApp> getAppList() throws HostHttpResponseException, IOException, XmlPullParserException {
@@ -1219,7 +1224,7 @@ public class NvHTTP {
             return getAppListByReader(new StringReader(getAppListRaw()));
         }
         else {
-            try (final ResponseBody resp = openHttpConnection(httpClientLongConnectTimeout, getHttpsUrl(true), "applist")) {
+            try (final ResponseBody resp = openHttpConnection(httpClientLongConnectTimeout, getHttpsUrl(true), "applist", "locnames=1")) {
                 return getAppListByReader(new InputStreamReader(resp.byteStream()));
             }
         }

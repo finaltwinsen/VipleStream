@@ -2,6 +2,10 @@ package com.limelight.nvstream.http;
 
 import com.limelight.LimeLog;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
 public class NvApp {
     private String appName = "";
     private int appId;
@@ -110,6 +114,33 @@ public class NvApp {
             return vrKind;
         }
         return vr ? VR_KIND_OPTIONAL : VR_KIND_FLAT;
+    }
+
+    // 主機送的各語言名稱（<AliasName lang="…">），只供搜尋比對，顯示名仍是 appName。
+    // 舊主機或舊快取沒有時是空的，搜尋照舊只比對名稱。
+    public static final int MAX_ALIASES = 32;
+
+    private final List<String> aliases = new ArrayList<>();
+
+    public void addAliasName(String alias) {
+        if (alias == null || alias.isEmpty() || aliases.size() >= MAX_ALIASES) {
+            return;
+        }
+        aliases.add(alias);
+    }
+
+    public void setAliases(List<String> newAliases) {
+        aliases.clear();
+        if (newAliases == null) {
+            return;
+        }
+        for (String alias : newAliases) {
+            addAliasName(alias);
+        }
+    }
+
+    public List<String> getAliases() {
+        return Collections.unmodifiableList(aliases);
     }
 
     // VipleStream: setters parse the raw XML text — null/blank is OK,

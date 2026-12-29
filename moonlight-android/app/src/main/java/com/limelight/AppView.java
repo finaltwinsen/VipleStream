@@ -1990,6 +1990,12 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
                                 existingApp.app.setVr(app.isVr());
                                 updated = true;
                             }
+                            // 各語言名稱（<AliasName>）主機掃完 Steam 後可能才補上，同步後搜尋才找得到；
+                            // AppGridAdapter 的正規化快取會比對名稱與別名自動重算
+                            if (!existingApp.app.getAliases().equals(app.getAliases())) {
+                                existingApp.app.setAliases(app.getAliases());
+                                updated = true;
+                            }
 
                             foundExistingApp = true;
                             break;
