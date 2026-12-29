@@ -99,10 +99,19 @@ struct DevMu {
       depth++;
       return;
     }
+    // §THREAD-WAIT（內層 Lock）：量「等外層鎖」這一段，跟 SpinMu::lock() 搶不到時才量
+    // wait_ns 是同一種量法——拿鎖之前取一次時間、拿到之後把差加進累計——只是記到這條
+    // 執行緒的列上。已經在量內層（Bq／WaitB）時不重複記，和其餘內層互斥。
+    // tw_table() 第一次建表可能讀設定，所以要在真正拿 outer.lock() 之前呼叫（這裡還沒持有外層鎖）。
+    viple_dual_thread_wait::Table &tw = tw_table();
+    viple_dual_thread_wait::Row *tw_row = tw.enabled() ? tw.me() : nullptr;
+    const bool tw_timing = tw_row && tw_row->inside_depth.load(std::memory_order_relaxed) == 0;
+    const uint64_t tw_t0 = tw_timing ? tw.now_ns() : 0;
     outer.lock();
     owner.store(&t_mu_id, std::memory_order_relaxed);
     depth = 1;
     has_inner = false;
+    if (tw_timing) tw.add_to_row(tw_row, TwKind::Lock, tw.now_ns() - tw_t0);
   }
   void take_inner() {
     if (!has_inner) inner.lock(), has_inner = true;

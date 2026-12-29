@@ -68,6 +68,7 @@
 #include "viple_layer_stats.h"  // 每幀統計只留最近一段
 #include "viple_layer_timing.h"  // §VR-ARRIVAL-JITTER：分段計時累積器與相位集中度
 #include "viple_layer_wait_stats.h"  // 每一幀第二張卡錄製佇列的等待統計
+#include "viple_layer_thread_wait.h"  // §THREAD-WAIT：每條執行緒各在等什麼（純邏輯）
 #include "viple_layer_wcread.h"  // §WC-READ：讀顯示卡記憶體的映射
 #include "viple_layer_upload_par.h"  // §UPLOAD-PAR：第二張卡 CPU 上傳的輔助執行緒與範圍切割
 #include "viple_layer_rb_gpu.h"  // §DUAL-READBACK：GPU 抄回暫存環、順序與範圍合併（純邏輯）
@@ -95,6 +96,20 @@ namespace {
   using viple_dual_stats::keep_recent;
 
   uint64_t now_ns() { return vos::mono_ns(); }
+
+  // §THREAD-WAIT：全行程共用一張等待表，跟 VIPLE_MIRROR_RPTIME 同一個開關（rptime_cfg 開才量，
+  // tw_table() 第一次建表時就把結果存進表裡，之後熱路徑只讀一個布林）。
+  // rptime_cfg() 定義在稍後的 viple_layer_rptime.inc，這裡先宣告；tw_table() 第一次被叫到
+  // 可能會讀設定（連 server 握手），所以各進入點都要在拿 g.mu 之前先建 ScopedWait，
+  // DevMu::lock_outer() 也在真正拿外層鎖之前才呼叫 tw_table()，不讓建表卡在鎖裡面。
+  bool rptime_cfg();
+  inline viple_dual_thread_wait::Table &tw_table() {
+    static viple_dual_thread_wait::Table t(&vos::mono_ns, &vos::tid_now, rptime_cfg());
+    return t;
+  }
+  using TwKind = viple_dual_thread_wait::Kind;
+  using TwWait = viple_dual_thread_wait::ScopedWait;
+  using TwQuery = viple_dual_thread_wait::ScopedQuery;
 
 #include "viple_layer_mu.inc"
 #include "viple_layer_map.inc"
@@ -1213,7 +1228,7 @@ namespace {
   void s2b_rp_end(Cb *c);
   void s2b_enable_hqr(VkDeviceCreateInfo &ci, VkPhysicalDeviceHostQueryResetFeatures &f);
   void s2b_release(Qp &q, uint32_t first, uint32_t n);
-  VkResult s2b_get_query(std::unique_lock<DevMu> &lk, VkDevice dev, VkQueryPool qp, uint32_t first, uint32_t count, VkDeviceSize sz, void *data, VkDeviceSize stride, VkQueryResultFlags fl);
+  VkResult s2b_get_query(std::unique_lock<DevMu> &lk, VkDevice dev, VkQueryPool qp, uint32_t first, uint32_t count, VkDeviceSize sz, void *data, VkDeviceSize stride, VkQueryResultFlags fl, TwQuery *twq = nullptr);
   void s1b_drain_b();
   void s1b_run_dead();
   void s1b_flush_all_frees();
@@ -1683,6 +1698,8 @@ namespace {
     // §DUAL-VERIFY：server 要求立刻核對一次（LayerCmd::VerifyNow 的序號；0＝沒有）。核對那邊讀了要清掉
     std::atomic<uint32_t> verify_req {0};
     uint32_t pv_win_frames = 0;  // 這個 MP-STAT 視窗裡有幾幀在核對
+    viple_dual_thread_wait::Table::Snapshot tw_prev {};  // §THREAD-WAIT：上一個 MP-STAT 視窗的快照（持有 g_mp 的那把鎖才讀寫）
+    bool tw_prev_valid = false;
   };
   MpGlobal g_mp;
 #include "viple_layer_capture_status.inc"  // §VR-CAP-WAIT：第 N 幀左右兩張卡的擷取完成狀態
@@ -5310,6 +5327,7 @@ namespace {
   }
 
   VKAPI_ATTR VkResult VKAPI_CALL MapMem(VkDevice dev, VkDeviceMemory h, VkDeviceSize off, VkDeviceSize sz, VkMemoryMapFlags fl, void **pp) {
+    TwWait _tw(TwKind::Map, tw_table());  // §THREAD-WAIT
     B8eTrace _t8e(38, "MapMem");  // §DUAL-WD
     std::lock_guard lk(g.mu);
     hit("vkMapMemory");
@@ -5336,6 +5354,7 @@ namespace {
   }
 
   VKAPI_ATTR void VKAPI_CALL UnmapMem(VkDevice dev, VkDeviceMemory h) {
+    TwWait _tw(TwKind::Map, tw_table());  // §THREAD-WAIT
     std::lock_guard lk(g.mu);
     hit("vkUnmapMemory");
     auto it = g.mems.find(K(h));
@@ -5356,6 +5375,7 @@ namespace {
   }
 
   VKAPI_ATTR VkResult VKAPI_CALL FlushMem(VkDevice dev, uint32_t n, const VkMappedMemoryRange *rs) {
+    TwWait _tw(TwKind::Map, tw_table());  // §THREAD-WAIT
     std::lock_guard lk(g.mu);
     hit("vkFlushMappedMemoryRanges");
     uint64_t t0 = now_ns();
@@ -6540,6 +6560,7 @@ namespace {
   }
 
   VKAPI_ATTR VkResult VKAPI_CALL QueueSubmit(VkQueue queue, uint32_t n, const VkSubmitInfo *si, VkFence fence) {
+    TwWait _tw(TwKind::Submit, tw_table());  // §THREAD-WAIT（out_local 時轉 Submit2，內層那個不重複算）
     B8eTrace _t8e(24, "QueueSubmit");  // §DUAL-WD
     if (g.out_local) return submit1_to_2(queue, n, si, fence);
     std::unique_lock lk(g.mu);
@@ -6912,6 +6933,7 @@ namespace {
   }
 
   VKAPI_ATTR VkResult VKAPI_CALL WaitFences(VkDevice dev, uint32_t n, const VkFence *fs, VkBool32 all, uint64_t timeout) {
+    TwWait _tw(TwKind::Fence, tw_table());  // §THREAD-WAIT
     B8eTrace _t8e(10, "WaitFences");
     hit("vkWaitForFences");
     const uint64_t t0 = now_ns();
@@ -7214,13 +7236,14 @@ namespace {
   }
 
   VKAPI_ATTR VkResult VKAPI_CALL GetQuery(VkDevice dev, VkQueryPool qp, uint32_t first, uint32_t count, VkDeviceSize sz, void *data, VkDeviceSize stride, VkQueryResultFlags fl) {
+    TwQuery _twq(tw_table(), (fl & VK_QUERY_RESULT_WAIT_BIT) != 0);  // §THREAD-WAIT：帶 WAIT 才算時間；不帶 WAIT 只記次數與 NOT_READY（在裡面等 B 時由 s2b_get_query promote）
     std::unique_lock lk(g.mu);
     hit("vkGetQueryPoolResults");
     auto it = g.qps.find(K(qp));
     if (it != g.qps.end() && it->second.route == 1 && it->second.b && g.B.get_query) {
       g.query_from_b++;
       // 第一幀右眼還沒在 B 上跑完。帶 WAIT 會一直等一個還沒開始的 query。
-      if (!g.b_query_ready) return VK_NOT_READY;
+      if (!g.b_query_ready) return _twq.finish(VK_NOT_READY, true);
       VkResult r = g.B.get_query(g.dev_b, it->second.b, first, count, sz, data, stride, fl);
       if (r == VK_SUCCESS && (fl & VK_QUERY_RESULT_64_BIT) && g.period_a > 0.f && g.period_b > 0.f) {
         double scale = (double) g.period_b / (double) g.period_a;
@@ -7231,14 +7254,19 @@ namespace {
           }
         }
       }
-      return r;
+      return _twq.finish(r, r == VK_NOT_READY);
     }
-    if (g.out_local && it != g.qps.end() && !it->second.slots.empty()) return s2b_get_query(lk, dev, qp, first, count, sz, data, stride, fl);
+    if (g.out_local && it != g.qps.end() && !it->second.slots.empty()) {
+      VkResult r = s2b_get_query(lk, dev, qp, first, count, sz, data, stride, fl, &_twq);
+      return _twq.finish(r, r == VK_NOT_READY);
+    }
     lk.unlock();  // 帶 WAIT 的查詢會睡到 GPU 做完，不可以拿著鎖
-    return g.A.get_query ? g.A.get_query(dev, qp, first, count, sz, data, stride, fl) : VK_ERROR_INITIALIZATION_FAILED;
+    VkResult r = g.A.get_query ? g.A.get_query(dev, qp, first, count, sz, data, stride, fl) : VK_ERROR_INITIALIZATION_FAILED;
+    return _twq.finish(r, r == VK_NOT_READY);
   }
 
   VKAPI_ATTR VkResult VKAPI_CALL DevWait(VkDevice dev) {
+    TwWait _tw(TwKind::Idle, tw_table());  // §THREAD-WAIT
     B8eTrace _t8e(12, "DevWait");
     hit("vkDeviceWaitIdle");
     {
@@ -7279,6 +7307,7 @@ namespace {
   }
 
   VKAPI_ATTR VkResult VKAPI_CALL QueueWait(VkQueue queue) {
+    TwWait _tw(TwKind::Idle, tw_table());  // §THREAD-WAIT
     B8eTrace _t8e(11, "QueueWait");
     hit("vkQueueWaitIdle");
     if (g.out_local) {
@@ -7317,6 +7346,7 @@ namespace {
   }
 
   VKAPI_ATTR VkResult VKAPI_CALL Present(VkQueue queue, const VkPresentInfoKHR *pi) {
+    TwWait _tw(TwKind::Present, tw_table());  // §THREAD-WAIT
     B8eTrace _t8e(14, "Present");
     std::unique_lock lk(g.mu);
     hit("vkQueuePresentKHR");

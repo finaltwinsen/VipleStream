@@ -1776,6 +1776,7 @@ VKAPI_ATTR void VKAPI_CALL CmdWriteMask(VkCommandBuffer cb, uint32_t first, uint
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL QueueSubmit2(VkQueue queue, uint32_t n, const VkSubmitInfo2 *si, VkFence fence) {
+  TwWait _tw(TwKind::Submit, tw_table());  // §THREAD-WAIT
   B8eTrace _t8e(8, "QueueSubmit2");
   note_phase(1);
   arm_segv();

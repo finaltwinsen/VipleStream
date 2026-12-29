@@ -99,6 +99,7 @@ struct Bq {
     if (lockstep) wait(x);
   }
   void wait(uint64_t pos) {
+    TwWait _tw(TwKind::Bq, tw_table());  // §THREAD-WAIT（內層）：等 worker 把佇列裡的命令錄完
     if (tail.load(std::memory_order_acquire) >= pos) return;
     if (owner.load(std::memory_order_relaxed) == &t_mu_id) publish();
     else {

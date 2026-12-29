@@ -89,6 +89,28 @@ namespace vos {
 
   inline long tid_now() { return (long) GetCurrentThreadId(); }
 
+  /// 執行緒名稱（GetThreadDescription），拿不到就空字串；只在印 THREAD-WAIT 時呼叫
+  inline void thread_name(long tid, char *buf, size_t n) {
+    if (!buf || !n) return;
+    buf[0] = 0;
+    if (tid <= 0) return;
+    using GetDescFn = HRESULT(WINAPI *)(HANDLE, PWSTR *);
+    static const GetDescFn get_desc = [] {
+      HMODULE k = GetModuleHandleW(L"kernel32.dll");
+      FARPROC p = k ? GetProcAddress(k, "GetThreadDescription") : nullptr;
+      return reinterpret_cast<GetDescFn>(reinterpret_cast<void *>(p));
+    }();
+    if (!get_desc) return;
+    HANDLE th = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, (DWORD) tid);
+    if (!th) return;
+    PWSTR d = nullptr;
+    if (SUCCEEDED(get_desc(th, &d)) && d) {
+      if (d[0]) WideCharToMultiByte(CP_UTF8, 0, d, -1, buf, (int) n, nullptr, nullptr);
+      LocalFree(d);
+    }
+    CloseHandle(th);
+  }
+
   inline void futex_wait(int *addr, int val, long timeout_ns) {
     DWORD ms = (DWORD) ((timeout_ns + 999999) / 1000000);
     if (ms == 0) ms = 1;

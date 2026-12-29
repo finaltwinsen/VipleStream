@@ -575,6 +575,7 @@ VKAPI_ATTR VkResult VKAPI_CALL SignalSem(VkDevice dev, const VkSemaphoreSignalIn
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL MapMem2(VkDevice dev, const VkMemoryMapInfo *mi, void **pp) {
+  TwWait _tw(TwKind::Map, tw_table());  // §THREAD-WAIT（轉 MapMem 時內層不重複算；帶 pNext 直接往下那條也算得到）
   if (mi->pNext) {
     // 指定映射位址（Wine 的 32 位元程式）：影子做不到
     split_disable("vkMapMemory2（指定映射位址）");
@@ -585,6 +586,7 @@ VKAPI_ATTR VkResult VKAPI_CALL MapMem2(VkDevice dev, const VkMemoryMapInfo *mi, 
   return MapMem(dev, mi->memory, mi->offset, mi->size, mi->flags, pp);
 }
 VKAPI_ATTR VkResult VKAPI_CALL UnmapMem2(VkDevice dev, const VkMemoryUnmapInfo *mi) {
+  TwWait _tw(TwKind::Map, tw_table());  // §THREAD-WAIT
   UnmapMem(dev, mi->memory);
   return VK_SUCCESS;
 }

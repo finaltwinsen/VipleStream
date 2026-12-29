@@ -247,7 +247,7 @@ bool s2b_sum(const std::vector<int> &slots, uint64_t *sum) {
   return true;
 }
 
-VkResult s2b_get_query(std::unique_lock<DevMu> &lk, VkDevice dev, VkQueryPool qp, uint32_t first, uint32_t count, VkDeviceSize sz, void *data, VkDeviceSize stride, VkQueryResultFlags fl) {
+VkResult s2b_get_query(std::unique_lock<DevMu> &lk, VkDevice dev, VkQueryPool qp, uint32_t first, uint32_t count, VkDeviceSize sz, void *data, VkDeviceSize stride, VkQueryResultFlags fl, TwQuery *twq) {
   lk.unlock();
   VkResult r = g.A.get_query ? g.A.get_query(dev, qp, first, count, sz, data, stride, fl) : VK_ERROR_INITIALIZATION_FAILED;
   if (r != VK_SUCCESS && (r != VK_NOT_READY || count == 1)) return r;  // 第一張卡都還沒好，不必問第二張
@@ -264,6 +264,7 @@ VkResult s2b_get_query(std::unique_lock<DevMu> &lk, VkDevice dev, VkQueryPool qp
     uint64_t add = 0, t0 = now_ns();
     bool ok = s2b_sum(sl, &add);
     if (!ok && wait) {
+      if (twq) twq->promote();  // §THREAD-WAIT：layer 自己在這裡等第二張卡的 query 結果，Query 格開始計時
       g.q_waits++;
       while (!ok && now_ns() - t0 < split_wait_ns()) {
         // 等久了就改成等 fence：B 卡住時由它判斷（§DUAL-BFAIL），切斷之後 s2b_sum 會當成沒有結果、離開這裡

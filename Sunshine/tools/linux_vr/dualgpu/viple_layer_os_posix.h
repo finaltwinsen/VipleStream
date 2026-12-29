@@ -83,6 +83,20 @@ namespace vos {
 
   inline long tid_now() { return (long) syscall(SYS_gettid); }
 
+  /// 執行緒名稱（/proc/self/task/<tid>/comm），讀不到就空字串；只在印 THREAD-WAIT 時呼叫
+  inline void thread_name(long tid, char *buf, size_t n) {
+    if (!buf || !n) return;
+    buf[0] = 0;
+    if (tid <= 0) return;
+    char path[64];
+    snprintf(path, sizeof path, "/proc/self/task/%ld/comm", tid);
+    FILE *f = fopen(path, "r");
+    if (!f) return;
+    if (fgets(buf, n, f)) buf[strcspn(buf, "\r\n")] = 0;
+    else buf[0] = 0;
+    fclose(f);
+  }
+
   /// *addr 還是 val 就睡，最多 timeout_ns（漏掉喚醒最多晚這麼久）
   inline void futex_wait(int *addr, int val, long timeout_ns) {
     timespec ts {0, timeout_ns};

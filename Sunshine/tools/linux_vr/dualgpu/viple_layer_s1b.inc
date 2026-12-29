@@ -484,6 +484,7 @@ VkResult s1b_wait_oldest_unlocked() {
 }
 // 等 B 做完：全部／應用程式已確認 A 做完的／其中帶有「屬於 B 的讀回」的。全程持有 g.mu，走訪途中佇列不會變。
 void s1b_wait_b(int which, std::vector<double> *ms) {
+  TwWait _tw(TwKind::WaitB, tw_table());  // §THREAD-WAIT（內層）：等第二張卡做完已送出的提交
   uint64_t t0 = now_ns();
   VkFence last = VK_NULL_HANDLE;
   for (auto &s : g.s1b_subs)
@@ -853,6 +854,7 @@ void s1b_copy_mem(Mem &m, WpPre *pre, bool own) {
 // ---------------------------------------------------------------- 物件生命週期（B 可能還在用）
 
 void s1b_drain_b() {
+  TwWait _tw(TwKind::WaitB, tw_table());  // §THREAD-WAIT（內層）：經 s1b_wait_b 等全部，巢狀時只算這一層
   if (!g.out_local || g.s1b_subs.empty()) return;
   s1b_wait_b(WB_ALL, nullptr);
 }
@@ -2031,6 +2033,7 @@ VKAPI_ATTR void VKAPI_CALL DestroySem(VkDevice dev, VkSemaphore h, const VkAlloc
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL WaitSems(VkDevice dev, const VkSemaphoreWaitInfo *wi, uint64_t timeout) {
+  TwWait _tw(TwKind::Sem, tw_table());  // §THREAD-WAIT
   hit("vkWaitSemaphores");
   if (!g.s1b_wait_sems && g.next_gdpa) g.s1b_wait_sems = (PFN_vkWaitSemaphores) g.next_gdpa(dev, "vkWaitSemaphores");
   if (!g.s1b_wait_sems) g.s1b_wait_sems = (PFN_vkWaitSemaphores) (g.next_gdpa ? g.next_gdpa(dev, "vkWaitSemaphoresKHR") : nullptr);
@@ -2063,6 +2066,7 @@ VKAPI_ATTR VkResult VKAPI_CALL SemVal(VkDevice dev, VkSemaphore sem, uint64_t *v
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL InvalMem(VkDevice dev, uint32_t n, const VkMappedMemoryRange *rs) {
+  TwWait _tw(TwKind::Map, tw_table());  // §THREAD-WAIT
   HostLock lk(g.mu);
   hit("vkInvalidateMappedMemoryRanges");
   if (!g.s1b_inval_a && g.next_gdpa) g.s1b_inval_a = (PFN_vkInvalidateMappedMemoryRanges) g.next_gdpa(dev, "vkInvalidateMappedMemoryRanges");

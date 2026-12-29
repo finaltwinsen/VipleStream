@@ -1170,6 +1170,7 @@ VkResult acquire_proxy(std::unique_lock<DevMu> &lk, VkDevice dev, VkSwapchainKHR
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL AcquireNextImage(VkDevice dev, VkSwapchainKHR swap, uint64_t timeout, VkSemaphore sem, VkFence fen, uint32_t *idx) {
+  TwWait _tw(TwKind::Acquire, tw_table());  // §THREAD-WAIT
   B8eTrace _t8e(22, "AcquireNextImage");
   std::unique_lock lk(g.mu);
   hit("vkAcquireNextImageKHR");
@@ -1178,6 +1179,7 @@ VKAPI_ATTR VkResult VKAPI_CALL AcquireNextImage(VkDevice dev, VkSwapchainKHR swa
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL AcquireNextImage2(VkDevice dev, const VkAcquireNextImageInfoKHR *info, uint32_t *idx) {
+  TwWait _tw(TwKind::Acquire, tw_table());  // §THREAD-WAIT
   B8eTrace _t8e(23, "AcquireNextImage2");
   std::unique_lock lk(g.mu);
   hit("vkAcquireNextImage2KHR");

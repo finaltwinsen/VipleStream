@@ -951,6 +951,59 @@ void mp_poll_commands() {
   }
 }
 
+// §THREAD-WAIT：跟 MP-STAT 同一個 5 秒視窗印每條執行緒在等什麼。兩次快照相減、
+// 依總等待時間取前 8、每幀總計不到 0.05 ms 不印；只印不為零的欄。名稱印的時候才讀
+// （vos::thread_name），快照本身只讀原子欄位，不拿額外的鎖（mp_stats_tick 本來就持有鎖）。
+void thread_wait_print(double secs, uint64_t frames, double divisor) {
+  viple_dual_thread_wait::Table &tw = tw_table();
+  if (!tw.enabled()) return;
+  const auto cur = tw.snapshot();
+  if (!g_mp.tw_prev_valid) {
+    g_mp.tw_prev = cur, g_mp.tw_prev_valid = true;
+    return;
+  }
+  const auto diff = viple_dual_thread_wait::diff_snapshots(g_mp.tw_prev, cur);
+  g_mp.tw_prev = cur;
+  const auto order = viple_dual_thread_wait::sorted_slots_by_total(diff);
+  int printed = 0;
+  for (int slot : order) {
+    if (printed >= 8) break;
+    const auto &r = diff.rows[(size_t) slot];
+    const double per_frame = divisor > 0 ? (double) r.total_ns() / 1e6 / divisor : 0.0;
+    if (per_frame < 0.05) break;  // 已依總時間遞減排好，後面只會更小
+    char name[64] = "";
+    if (r.other)
+      snprintf(name, sizeof name, "other");
+    else
+      vos::thread_name(r.tid, name, sizeof name);
+    for (char *p = name; *p; p++)  // 名稱不能把 log 斷成兩行
+      if (*p == '\n' || *p == '\r') *p = ' ';
+    char buf[640];
+    int o = snprintf(buf, sizeof buf, "THREAD-WAIT %.1fs frames=%llu tid=%ld name=%s | per_frame ms:", secs, (unsigned long long) frames, r.tid, name);
+    auto add_field = [&](const char *label, uint64_t ns) {
+      if (ns && o > 0 && o < (int) sizeof buf - 40) o += snprintf(buf + o, sizeof buf - (size_t) o, " %s=%.3f", label, (double) ns / 1e6 / divisor);
+    };
+    add_field("submit", r.ns_of(TwKind::Submit));
+    add_field("present", r.ns_of(TwKind::Present));
+    add_field("fence", r.ns_of(TwKind::Fence));
+    add_field("sem", r.ns_of(TwKind::Sem));
+    if ((r.ns_of(TwKind::Query) || r.query_calls || r.query_notready) && o > 0 && o < (int) sizeof buf - 80)
+      o += snprintf(buf + o, sizeof buf - (size_t) o, " query=%.3f(n=%llu,notready=%llu)", (double) r.ns_of(TwKind::Query) / 1e6 / divisor,
+        (unsigned long long) r.query_calls, (unsigned long long) r.query_notready);
+    add_field("acquire", r.ns_of(TwKind::Acquire));
+    add_field("idle", r.ns_of(TwKind::Idle));
+    add_field("map", r.ns_of(TwKind::Map));
+    if (r.inside_ns() && o > 0 && o < (int) sizeof buf - 40) {
+      o += snprintf(buf + o, sizeof buf - (size_t) o, " | inside:");
+      add_field("lock", r.ns_of(TwKind::Lock));
+      add_field("bq", r.ns_of(TwKind::Bq));
+      add_field("waitB", r.ns_of(TwKind::WaitB));
+    }
+    if (o > 0) logf(buf);
+    printed++;
+  }
+}
+
 void mp_stats_tick() {
   const uint64_t now = now_ns();
   if (!g_mp.stat_ns) g_mp.stat_ns = now;
@@ -997,6 +1050,7 @@ void mp_stats_tick() {
   ei_stats((double) df);
   xfb_stats((double) df);
   if (rptime_cfg()) rptime_poll(false);
+  thread_wait_print(secs, df, d);  // §THREAD-WAIT：同一個視窗，未開 RPTIME 時函式一進來就回去
   {
     const uint64_t cur[4] = {g.prescan_n, g.prescan_ns, g.prescan_fb_n, g.prescan_fb_ns};
     logfmt("PRESCAN-STAT %.1fs scans=%llu scan_ms_per_frame=%.3f fallback_full_compares=%llu fallback_ms=%.2f busy_now=%d", secs,
