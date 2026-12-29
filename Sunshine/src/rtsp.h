@@ -71,6 +71,14 @@ namespace rtsp_stream {
     // host 回 <VipleStreamQuicDup>1</...> 才算成立；沒協商時行為跟以前逐項相同。
     bool quic_dup = false;
 
+    // §Q-DUP-INPUT：這場的輸入也協商了「ENet 加每條可用 QUIC 路徑各一份、host 去重」。
+    // client 帶 quicDupInput=1（代表它看得懂 <VipleStreamQuicDupInput>）且 quic_dup 成立，
+    // host 才在回應另放 <VipleStreamQuicDupInput>1</...> 並開收端 filter。
+    // 不把值裝進 <VipleStreamQuicDup>（改成 2）：2.1.256～2.1.259 的 client 只認精確的 "1"，
+    // 改成 2 會讓它們連影音 dup 一起失去（見 session.cpp 的解析）。舊 client 不帶 quicDupInput，
+    // host 不放這個元素、收端 filter 不開，行為跟以前逐項相同。
+    bool quic_dup_input = false;
+
     // §FLAT-FRUC-SRV（2026-12-01）：平面場次協商了 server 協力補幀（/launch 或 /resume 帶 flatFrucSrv=1、不是 VR、
     // flat_fruc_srv 沒關、Windows）。server 在每張 H.264／HEVC（SEI）或 AV1（OBU_PADDING）影像尾端附向量（見 src/flat_mv_wire.h）
     bool flat_fruc_srv = false;

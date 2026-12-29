@@ -708,6 +708,10 @@ namespace nvhttp {
                                get_arg(args, "quicDup", "0") == "1" &&
                                get_arg(args, "vr", "0") != "1" &&
                                !launch_session->flat_ml;
+    // §Q-DUP-INPUT：client 帶 quicDupInput=1 代表它看得懂回應元素、且知道 host 已去重才可多送輸入。
+    // 舊 client 不帶這個參數：host 不放元素也不開收端 filter（舊 host 沒有去重，多送一份會執行兩次）
+    launch_session->quic_dup_input = launch_session->quic_dup &&
+                                     get_arg(args, "quicDupInput", "0") == "1";
     // §FLAT-FRUC-SRV（2026-12-01）：client 要求 server 協力補幀（支援 H.264=0 / HEVC=1 / AV1=2）。舊 client 不會送；VR 場次不理
     const bool flat_fruc_asked = get_arg(args, "flatFrucSrv", "0") == "1";
     const auto flat_fruc_codec = get_arg(args, "flatFrucSrvCodec", "");
@@ -3638,6 +3642,7 @@ namespace nvhttp {
       ::vr::reserve(caller_uuid, vr_reservation_ttl());
       launch_session->flat_ml = false;
       launch_session->quic_dup = false;  // §Q-DUP：VR 場次不做 MPQUIC 複製（和 flat_ml 同一處清）
+      launch_session->quic_dup_input = false;  // §Q-DUP-INPUT：同上，VR 場次不複製輸入
       if (launch_session->flat_fruc_srv) {
         launch_session->flat_fruc_srv = false;
         launch_session->flat_fruc_srv_reason = "vr";
@@ -3647,6 +3652,9 @@ namespace nvhttp {
     }
     if (launch_session->quic_dup) {
       tree.put("root.VipleStreamQuicDup", "1");  // §Q-DUP：client 看到這個元素才啟用逐路徑複製；沒有就照舊備援切換
+      if (launch_session->quic_dup_input) {
+        tree.put("root.VipleStreamQuicDupInput", "1");  // §Q-DUP-INPUT：另加元素（值不裝進 QuicDup，舊 client 只認精確的 "1"，改成 2 會連影音 dup 一起失去）
+      }
     }
     withdraw_flat_fruc_srv_if_unusable(*launch_session);
     if (launch_session->flat_fruc_srv) {
@@ -4017,6 +4025,7 @@ namespace nvhttp {
       ::vr::reserve(caller_uuid, vr_reservation_ttl());
       launch_session->flat_ml = false;
       launch_session->quic_dup = false;  // §Q-DUP：VR 場次不做 MPQUIC 複製（和 flat_ml 同一處清）
+      launch_session->quic_dup_input = false;  // §Q-DUP-INPUT：同上，VR 場次不複製輸入
       if (launch_session->flat_fruc_srv) {
         launch_session->flat_fruc_srv = false;
         launch_session->flat_fruc_srv_reason = "vr";
@@ -4026,6 +4035,9 @@ namespace nvhttp {
     }
     if (launch_session->quic_dup) {
       tree.put("root.VipleStreamQuicDup", "1");  // §Q-DUP：client 看到這個元素才啟用逐路徑複製；沒有就照舊備援切換
+      if (launch_session->quic_dup_input) {
+        tree.put("root.VipleStreamQuicDupInput", "1");  // §Q-DUP-INPUT：另加元素（值不裝進 QuicDup，舊 client 只認精確的 "1"，改成 2 會連影音 dup 一起失去）
+      }
     }
     withdraw_flat_fruc_srv_if_unusable(*launch_session);
     if (launch_session->flat_fruc_srv) {
