@@ -47,12 +47,17 @@ namespace platf::kms_vblank {
       return error_ == 0;
     }
 
-    /// 目前視窗估的更新率 ×100（樣本不足或驅動給不出更新時刻時 0）
+    /// 目前視窗估的更新率 ×100。視窗在 take() 後重新開始的頭幾張還估不出來時，
+    /// 回上一個視窗的值（不要每 30 秒短暫歸零，呼叫端會誤判成拿不到更新率）；
+    /// 還沒有任何估計、或驅動已經放棄回報更新時刻時回 0。
     std::uint32_t refresh_x100() const {
-      if (error_ != 0 || samples_ == 0 || last_.seq <= first_.seq || last_.ns <= first_.ns) {
+      if (error_ != 0) {
         return 0;
       }
-      return static_cast<std::uint32_t>(std::llround(static_cast<double>(last_.seq - first_.seq) * 1e11 / static_cast<double>(last_.ns - first_.ns)));
+      if (samples_ > 0 && last_.seq > first_.seq && last_.ns > first_.ns) {
+        last_refresh_x100_ = static_cast<std::uint32_t>(std::llround(static_cast<double>(last_.seq - first_.seq) * 1e11 / static_cast<double>(last_.ns - first_.ns)));
+      }
+      return last_refresh_x100_;
     }
 
     void note_error(int err) {
@@ -130,6 +135,7 @@ namespace platf::kms_vblank {
     std::uint32_t samples_ = 0;
     std::uint32_t repeated_ = 0;
     std::vector<float> ages_;
+    mutable std::uint32_t last_refresh_x100_ = 0;  ///< 上一個估得出的更新率 ×100（跨視窗保留）
     int misses_ = 0;
     int error_ = 0;
     bool error_reported_ = false;

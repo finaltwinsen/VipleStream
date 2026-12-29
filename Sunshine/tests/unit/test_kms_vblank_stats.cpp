@@ -134,3 +134,18 @@ TEST(KmsVblankStatsTest, StartsOverAfterAReport) {
   EXPECT_EQ(r->repeated, 0u);
   EXPECT_EQ(r->refresh_hz, 0.0);  // 只有一次，算不出更新率
 }
+
+TEST(KmsVblankStatsTest, RefreshX100SurvivesWindowReset) {
+  // §VIEW-PHASE 第二輪用：take() 把視窗清掉後，頭一兩張還估不出更新率，
+  // refresh_x100 不可以短暫歸零（呼叫端會誤判成拿不到更新率而停住）。
+  stats_t s;
+  EXPECT_EQ(s.refresh_x100(), 0u);  // 還沒有任何樣本
+  s.note(at_ms(1000), 1, {100, 1'000'000'000});
+  EXPECT_EQ(s.refresh_x100(), 0u);  // 只有一張，seq 差還是 0
+  s.note(at_ms(31000), 1, {1900, 31'000'000'000});  // 1800 格／30 秒 = 60 Hz
+  EXPECT_EQ(s.refresh_x100(), 6000u);
+  ASSERT_TRUE(s.take(at_ms(31000)));
+  EXPECT_EQ(s.refresh_x100(), 6000u);  // 視窗剛重置：沿用上一個值
+  s.note(at_ms(31010), 1, {1901, 31'010'000'000});
+  EXPECT_EQ(s.refresh_x100(), 6000u);  // 新視窗只有一張：還是沿用
+}
