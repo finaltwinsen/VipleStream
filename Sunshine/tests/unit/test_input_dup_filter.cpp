@@ -8,6 +8,8 @@
 
 #include <src/input_dup_filter.h>
 
+#include <algorithm>
+
 namespace idf = input_dup;
 
 namespace {
@@ -23,13 +25,14 @@ namespace {
     idf::filter_t f;
     std::vector<std::uint32_t> executed;
 
-    idf::outcome_t take(std::uint32_t seq, kind_e kind, via_e via, std::uint64_t now = k_t0) {
-      auto out = f.admit(seq, kind, via, now);
+    idf::outcome_t take(std::uint32_t seq, kind_e kind, via_e via, std::uint64_t now = k_t0, bool is_release = false) {
+      auto out = f.admit(seq, kind, via, now, is_release);
       for (auto s : out.release) {
         executed.push_back(s);
       }
-      if (out.decision == decision_e::execute && kind != kind_e::ordered) {
-        executed.push_back(seq);  // state／other 立即執行，不在 release 清單裡
+      const bool in_release = std::find(out.release.begin(), out.release.end(), seq) != out.release.end();
+      if (out.decision == decision_e::execute && kind != kind_e::ordered && !in_release) {
+        executed.push_back(seq);  // state（緩衝空時）／other 立即執行，不在 release 清單裡
       }
       return out;
     }
@@ -148,11 +151,49 @@ TEST(InputDupFilter, MissingSeqTimesOutAndLateArrivalIsStale) {
   r.tick(k_t0 + idf::filter_t::k_hold_us);
   EXPECT_EQ(r.executed, (std::vector<std::uint32_t> {10, 12})) << "等滿上限跳過缺號放行";
   EXPECT_EQ(r.f.counters().timeout_release, 1u);
-  // 缺號的 seq=11 之後才到（ENet 重傳）：在 key-up 之後執行會倒過來，當過舊丟掉
-  auto late = r.take(11, kind_e::ordered, via_e::enet, k_t0 + idf::filter_t::k_hold_us + 1);
+  // 缺號的 seq=11 是按下（非放開）之後才到（ENet 重傳）：在後面的封包之後
+  // 執行會倒過來，當過舊丟掉（按下晚到不可補執行，見放開晚到的對照測試）
+  auto late = r.take(11, kind_e::ordered, via_e::enet, k_t0 + idf::filter_t::k_hold_us + 1, false);
   EXPECT_EQ(late.decision, decision_e::drop_stale);
   EXPECT_EQ(r.executed, (std::vector<std::uint32_t> {10, 12}));
   EXPECT_EQ(r.f.counters().stale_drop, 1u);
+}
+
+// 逾時跳過之後才到的放開仍要執行（防按鍵卡住）；同一個鍵之後更新的按下
+// 已經執行過也一樣執行放開。放開的第二份副本仍是 duplicate 丟掉
+TEST(InputDupFilter, LateReleaseAfterTimeoutStillExecutes) {
+  rig_t r;
+  r.take(10, kind_e::ordered, via_e::enet, k_t0);
+  r.take(11, kind_e::ordered, via_e::enet, k_t0);  // 第一次按下已執行
+  // 12（放開）缺號未到，13（同一個鍵的下一次按下）先在緩衝裡等
+  EXPECT_EQ(r.take(13, kind_e::ordered, via_e::quic, k_t0).decision, decision_e::buffered);
+  r.tick(k_t0 + idf::filter_t::k_hold_us);  // 等滿 150 ms 跳過 12，先執行 13
+  EXPECT_EQ(r.executed, (std::vector<std::uint32_t> {10, 11, 13}));
+  // 12 的放開這時才到（is_release）：照執行，不因 13 已經按下去而丟掉
+  auto late = r.take(12, kind_e::ordered, via_e::enet, k_t0 + idf::filter_t::k_hold_us + 1, true);
+  EXPECT_EQ(late.decision, decision_e::execute);
+  EXPECT_EQ(late.release, (std::vector<std::uint32_t> {12}));
+  EXPECT_EQ(r.executed, (std::vector<std::uint32_t> {10, 11, 13, 12}));
+  EXPECT_EQ(r.f.counters().stale_drop, 0u);
+  // 同一則放開的第二份（另一條路）是副本，不可再執行一次
+  EXPECT_EQ(r.take(12, kind_e::ordered, via_e::quic, k_t0 + idf::filter_t::k_hold_us + 2, true).decision,
+            decision_e::drop_duplicate);
+  EXPECT_EQ(r.executed.size(), 4u);
+}
+
+// 非輸入訊息先到不造成等待：other 立即執行，後到的有序輸入直接放行
+TEST(InputDupFilter, NonInputArrivingFirstDoesNotHoldInput) {
+  rig_t r;
+  r.take(10, kind_e::ordered, via_e::enet, k_t0);
+  auto o = r.take(12, kind_e::other, via_e::quic, k_t0);  // ping／loss stats 先一步到
+  EXPECT_EQ(o.decision, decision_e::execute);
+  EXPECT_FALSE(r.f.has_buffered()) << "other 先到不可讓後面的輸入開始等";
+  EXPECT_EQ(r.executed, (std::vector<std::uint32_t> {10, 12}));
+  auto o2 = r.take(11, kind_e::ordered, via_e::enet, k_t0);  // 缺號補上直接放行，不用等逾時
+  EXPECT_EQ(o2.decision, decision_e::execute);
+  EXPECT_EQ(o2.release, (std::vector<std::uint32_t> {11}));
+  EXPECT_FALSE(r.f.has_buffered());
+  EXPECT_EQ(r.executed, (std::vector<std::uint32_t> {10, 12, 11}));
 }
 
 TEST(InputDupFilter, TimeoutOnlyReleasesWhenGapExpirable) {
@@ -166,6 +207,8 @@ TEST(InputDupFilter, TimeoutOnlyReleasesWhenGapExpirable) {
 }
 
 TEST(InputDupFilter, BufferBoundForcesRelease) {
+  EXPECT_EQ(idf::filter_t::k_max_buffered, 256u) << "緩衝上限 256 則";
+  EXPECT_EQ(idf::filter_t::k_hold_us, 150000u) << "缺號等待上限 150 ms";
   rig_t r;
   r.take(1, kind_e::ordered, via_e::enet, k_t0);
   // seq=2 永遠缺著，後面一整排都在等：緩衝到上限就強制跳過缺號放行
@@ -188,6 +231,42 @@ TEST(InputDupFilter, StaleStateDoesNotOverwriteNewer) {
   EXPECT_EQ(r.take(11, kind_e::state, via_e::enet).decision, decision_e::drop_stale);
   EXPECT_EQ(r.take(13, kind_e::state, via_e::enet).decision, decision_e::execute);
   EXPECT_EQ(r.f.counters().stale_drop, 1u);
+}
+
+// 緩衝裡有點擊等待時，後面的絕對座標／累計位移不可先執行，照 seq 排隊
+TEST(InputDupFilter, StateQueuedBehindBufferedClick) {
+  rig_t r;
+  r.take(10, kind_e::ordered, via_e::enet, k_t0);
+  // 12（點擊：按下）缺 11 在緩衝裡等；13（絕對座標）、14（累計位移）跟著進緩衝
+  EXPECT_EQ(r.take(12, kind_e::ordered, via_e::quic, k_t0).decision, decision_e::buffered);
+  EXPECT_EQ(r.take(13, kind_e::state, via_e::quic, k_t0).decision, decision_e::buffered);
+  EXPECT_EQ(r.take(14, kind_e::state, via_e::quic, k_t0).decision, decision_e::buffered);
+  EXPECT_EQ(r.executed, (std::vector<std::uint32_t> {10})) << "座標不可在點擊之前先執行";
+  // 11 補上：11、12、13、14 依 seq 順序一次放出
+  auto o = r.take(11, kind_e::ordered, via_e::enet, k_t0);
+  EXPECT_EQ(o.decision, decision_e::execute);
+  EXPECT_EQ(o.release, (std::vector<std::uint32_t> {11, 12, 13, 14}));
+  EXPECT_EQ(r.executed, (std::vector<std::uint32_t> {10, 11, 12, 13, 14}));
+  EXPECT_FALSE(r.f.has_buffered());
+}
+
+// 多手把狀態當有序：按一下只有按下＋放開兩則，第一則晚到要在第二則之前執行；
+// 逾時跳過之後才到的第一則依有序規則丟掉（不會補一次按鍵）
+TEST(InputDupFilter, MultiControllerTapWaitsForFirstPacket) {
+  rig_t r;
+  r.take(10, kind_e::ordered, via_e::enet, k_t0);
+  EXPECT_EQ(r.take(12, kind_e::ordered, via_e::quic, k_t0).decision, decision_e::buffered);
+  auto o = r.take(11, kind_e::ordered, via_e::enet, k_t0);
+  EXPECT_EQ(o.release, (std::vector<std::uint32_t> {11, 12}));
+  EXPECT_EQ(r.executed, (std::vector<std::uint32_t> {10, 11, 12}));
+
+  rig_t late;
+  late.take(10, kind_e::ordered, via_e::enet, k_t0);
+  late.take(12, kind_e::ordered, via_e::quic, k_t0);
+  late.tick(k_t0 + idf::filter_t::k_hold_us);  // 跳過 11 放行 12
+  EXPECT_EQ(late.take(11, kind_e::ordered, via_e::enet, k_t0 + idf::filter_t::k_hold_us + 1, false).decision,
+            decision_e::drop_stale);
+  EXPECT_EQ(late.executed, (std::vector<std::uint32_t> {10, 12}));
 }
 
 TEST(InputDupFilter, StateDuplicateIsDropped) {

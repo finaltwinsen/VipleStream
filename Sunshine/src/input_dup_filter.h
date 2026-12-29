@@ -26,13 +26,17 @@
  *      IV）原樣重送，沒有用同一個 IV 去加密不同明文。
  *
  * 順序模型：seq 是所有控制訊息共用的，所以缺號不一定是遺失的輸入——可能是
- *   一則沒有走 QUIC 的 ping／loss stats。因此 filter 會收到全部三種 kind
+ *   一則還沒到的 ping／loss stats。因此 filter 會收到全部三種 kind
  *   （other＝非輸入，立即執行，只幫忙把「連續已見」的範圍往前推）；真正的
  *   缺號才會讓有序輸入（按下／放開、文字、滾輪、滑鼠相對位移…）等最多
- *   kHoldUs，逾時就跳過缺號放行（之後才到的缺號封包會被當成過舊丟掉，
- *   不可讓它在放開之後又執行一次按下）。狀態型輸入（絕對座標滑鼠、手把狀態、
- *   觸控／筆位置、累計位移…）不等缺號、立即執行，但比已執行的狀態舊的
- *   一律丟掉，後到的舊資料不會蓋掉新的。
+ *   kHoldUs（150 ms，涵蓋 ENet 可靠重傳的一個 RTT），逾時就跳過缺號放行。
+ *   逾時跳過之後才到的非放開有序輸入照舊當過舊丟掉；但放開事件
+ *   （is_release＝true，按鍵／滑鼠鍵放開）例外，仍要執行——寧可多放開一次，
+ *   也不可讓按鍵一直按著。同一個鍵在它之後已經有更新的按下被執行時也一樣。
+ *   狀態型輸入（絕對座標、累計位移、觸控／筆…）在緩衝是空的時候不等缺號
+ *   立即執行；緩衝裡已有東西（例如點擊在等缺號）時，後來的狀態型也進
+ *   緩衝照 seq 順序放出，否則座標會先到、點擊點錯位置。比已執行的狀態
+ *   還舊的一律丟掉，後到的舊資料不會蓋掉新的。
  *
  * 執行緒：不是執行緒安全的，呼叫端必須持同一把鎖（stream.cpp 的
  *   control.dupInputMutex），且在鎖內完成 admit()＋依 release 清單執行，
@@ -85,10 +89,12 @@ namespace input_dup {
     /// 去重視窗（則數），與 §CTRL-REPLAY 同一個量級：滑鼠每秒最多約三千則，
     /// 65536 則有 20 秒以上的寬度；每場佔兩份 bitset（seen 與 seen_input）各 8 KB
     static constexpr std::uint32_t k_seen_window = 65536;
-    /// 重排緩衝上限（則）：超過就跳過缺號強制放行，不可無限等、不可無限堆
-    static constexpr std::size_t k_max_buffered = 32;
-    /// 缺號等待上限（µs）：ENet 的另一份通常在幾毫秒內到；逾時就放行後到的
-    static constexpr std::uint64_t k_hold_us = 10000;
+    /// 重排緩衝上限（則）：超過就跳過缺號強制放行，不可無限等、不可無限堆。
+    /// 256 則約是 150 ms 內滑鼠／手把輸入的量，再多代表真的有缺口要跳過
+    static constexpr std::size_t k_max_buffered = 256;
+    /// 缺號等待上限（µs）：ENet 的另一份可靠重傳要等一個 RTT（遠端約
+    /// 70～190 ms），等滿這麼久還沒補上就當真的遺失、跳過缺號放行
+    static constexpr std::uint64_t k_hold_us = 150000;
 
     /// 這個 seq 認證收過了沒。不改狀態：解密失敗的（偽造）封包只能走這條。
     [[nodiscard]] bool already_seen(std::uint32_t seq) const {
@@ -101,11 +107,14 @@ namespace input_dup {
      * @param kind 呼叫端分類好的種類
      * @param via 先從哪條路到
      * @param now_us 單調時鐘（µs），由呼叫端傳入
+     * @param is_release 這則有序輸入是不是放開事件（按鍵／滑鼠鍵放開）；
+     *        分類在呼叫端（stream.cpp 依內層 magic）。逾時跳過缺號之後
+     *        才到的放開仍執行，其餘有序輸入照舊當過舊丟掉
      *
      * 先處理逾時放行（缺號等滿 kHoldUs 就跳過），再處理本次：本次剛好是缺號時
      * 會連同先前緩衝的一起依序放出（release 清單的順序就是執行順序）。
      */
-    outcome_t admit(std::uint32_t seq, kind_e kind, via_e via, std::uint64_t now_us) {
+    outcome_t admit(std::uint32_t seq, kind_e kind, via_e via, std::uint64_t now_us, bool is_release = false) {
       outcome_t out;
       poll_locked(now_us, out.release);
 
@@ -135,6 +144,31 @@ namespace input_dup {
           resolve_loop(out.release);
           return out;
         }
+        if (!buffered_.empty()) {
+          // 緩衝裡有東西（例如點擊在等缺號）：後來的狀態型也進緩衝照
+          // seq 順序放出，否則座標會先執行、點擊點到錯誤的位置。
+          // 已經被逾時跳過的水位蓋過去的舊狀態進緩衝也永遠放不出來，
+          // 跟有序輸入同一條判斷直接丟掉。
+          if (passed_watermark(seq)) {
+            counters_.stale_drop++;
+            out.decision = decision_e::drop_stale;
+            resolve_loop(out.release);
+            return out;
+          }
+          buffered_.push_back({seq, now_us, kind});
+          count_first(via);
+          resolve_loop(out.release);  // 本次剛好是缺號時會連同後面整串放出
+          out.decision = contains(out.release, seq) ? decision_e::execute : decision_e::buffered;
+          while (buffered_.size() > k_max_buffered && buffered_front_index() >= 0) {
+            force_release_oldest_gap(out.release);
+          }
+          if (contains(out.release, seq)) {
+            out.decision = decision_e::execute;
+          }
+          return out;
+        }
+        // 緩衝是空的：狀態型不等缺號，立刻執行（值本身有新舊判斷，
+        // 舊的後到不會蓋掉新的）
         newest_state_ = seq;
         have_state_ = true;
         count_first(via);
@@ -149,21 +183,31 @@ namespace input_dup {
         return out;
       }
 
-      // ordered：比已執行的最後一則還舊＝逾時跳過缺號之後才到、不可以倒著執行
-      if (have_ordered_exec_ && diff(seq, last_ordered_exec_) <= 0) {
+      // ordered：已經被已執行的水位蓋過去＝逾時跳過缺號之後才到，不可以
+      // 倒著執行。例外是放開事件：按下可能已經被當遺失跳過（或同一個鍵
+      // 之後更新的按下已經執行），放開晚到仍要執行，寧可多放開、不可卡住。
+      // 放開也不推水位（seq 比水位還小），只把本次 seq 放進 release 清單
+      // 按到的順序執行；同一個 seq 的第二份會在上面的 duplicate 判斷丟掉。
+      if (passed_watermark(seq)) {
+        if (is_release) {
+          count_first(via);
+          out.decision = decision_e::execute;
+          out.release.push_back(seq);
+          return out;
+        }
         counters_.stale_drop++;
         out.decision = decision_e::drop_stale;
         resolve_loop(out.release);
         return out;
       }
 
-      buffered_.push_back({seq, now_us});
+      buffered_.push_back({seq, now_us, kind});
       count_first(via);
       resolve_loop(out.release);
       out.decision = contains(out.release, seq) ? decision_e::execute : decision_e::buffered;
 
       // 緩衝上限：超過就跳過最前面的缺號強制放行（計入 timeout_release）
-      while (buffered_.size() > k_max_buffered) {
+      while (buffered_.size() > k_max_buffered && buffered_front_index() >= 0) {
         force_release_oldest_gap(out.release);
       }
       if (contains(out.release, seq)) {
@@ -223,6 +267,16 @@ namespace input_dup {
 
     static bool contains(const std::vector<std::uint32_t> &v, std::uint32_t seq) {
       return std::find(v.begin(), v.end(), seq) != v.end();
+    }
+
+    /// 這個 seq 是不是已經被已執行／已跳過的水位蓋過去（逾時跳過缺號之後
+    /// 才到、或比場次第一則還舊）。這種 seq 進緩衝也永遠放不出來（resolve
+    /// 只往 contiguous_ 之後走），必須在這裡判定，不可讓它卡在緩衝裡。
+    [[nodiscard]] bool passed_watermark(std::uint32_t seq) const {
+      if (diff(seq, contiguous_) <= 0) {
+        return true;
+      }
+      return have_ordered_exec_ && diff(seq, last_ordered_exec_) <= 0;
     }
 
     void count_first(via_e via) {
@@ -304,18 +358,24 @@ namespace input_dup {
       return best;
     }
 
-    /// 把「連續已見」的範圍往前推，順便放行排在範圍頭的有序封包，依序加進 out。
+    /// 把「連續已見」的範圍往前推，順便放行排在範圍頭的緩衝封包（有序事件
+    /// 與排在它們後面的狀態型都在同一條緩衝裡），依序加進 out。
     /// 緩衝中的封包也算已見，所以補上缺號的那一則進來時，後面整串會一起放出
     void resolve_loop(std::vector<std::uint32_t> &out) {
       while (started_) {
         const std::uint32_t nxt = contiguous_ + 1;
         const int bi = buffered_index_of(nxt);
         if (bi >= 0) {
+          const kind_e buf_kind = buffered_[bi].kind;
           buffered_.erase(buffered_.begin() + bi);
           out.push_back(nxt);
           contiguous_ = nxt;
-          last_ordered_exec_ = nxt;
+          last_ordered_exec_ = nxt;  // 緩衝放行的水位，有序與狀態都算
           have_ordered_exec_ = true;
+          if (buf_kind == kind_e::state) {
+            newest_state_ = nxt;  // 狀態在真正執行（放行）的這一刻才更新
+            have_state_ = true;
+          }
           continue;
         }
         // nxt 還沒有真正見過時，它的 bit 可能是一個視窗週期以前的紀錄：
@@ -356,6 +416,9 @@ namespace input_dup {
         if (!expired) {
           break;
         }
+        if (buffered_front_index() < 0) {
+          break;  // 已被水位蓋過去的殘留項不該進緩衝；就算有也不可在這裡空轉
+        }
         skip_gap_to_buffered_front(out);
       }
     }
@@ -368,11 +431,12 @@ namespace input_dup {
     bool have_state_ = false;
     std::uint32_t newest_state_ = 0;  ///< 已執行的最大狀態 seq
     bool have_ordered_exec_ = false;
-    std::uint32_t last_ordered_exec_ = 0;  ///< 已執行的最後一則有序 seq
+    std::uint32_t last_ordered_exec_ = 0;  ///< 緩衝放行的最後一則 seq（有序與狀態皆計）
 
     struct buffered_t {
       std::uint32_t seq;
       std::uint64_t arrival_us;
+      kind_e kind = kind_e::ordered;  ///< 放行時才知道要不要更新 newest_state_
     };
     std::vector<buffered_t> buffered_;
     counters_t counters_;
