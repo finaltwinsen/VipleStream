@@ -2806,7 +2806,7 @@ namespace {
       msg.pid = (uint32_t) getpid();
       // vr_linux_capture.h 的 pack_reserved(1, PresentLayer, SeparateEyes, right_eye)：version 1、source 1、layout 1、bit16 眼別。
       // §DUAL-SWAP-EYES：標籤依「這一環是使用者的哪隻眼」（對調後第 0 眼是右眼）；連線、uuid 與記憶體仍照第 e 眼（路由不動）
-      msg.reserved = 1u | (1u << 8) | (1u << 12) | (vswap::user_right(e, sw) ? (1u << 16) : 0u);
+      msg.reserved = 1u | (1u << 8) | (1u << 12) | (vswap::user_right(e, sw) ? (1u << 16) : 0u) | (sw ? (1u << 17) : 0u);  // bit17：這一場對調，主機才知道哪一條是第二張卡
       memcpy(msg.device_uuid, on_b ? g.uuid_b : g.uuid_a, 16);
       vos::Handle fds[3] {};
       int nfds = 0;

@@ -1192,6 +1192,8 @@ namespace platf::linux_vr {
 
     // §DUAL-RULES：第二張卡開不起編碼器的原因（空＝沒有），編排器輪詢（dual_encoder_failure）
     std::mutex g_encoder_failure_mu;
+    // 最近一次配對時兩眼有沒有對調（§DUAL-SWAP-EYES）：shared_dual().eye[].last_device 是照眼睛記的，換算成第幾張卡要靠它
+    std::atomic<bool> g_eyes_swapped {false};
     std::string g_encoder_failure;
 
     // 測試用的開關檔：擷取 socket 同一個目錄下的 dual-test.conf（那個目錄是 0700，只有自己能寫）。
@@ -2525,7 +2527,7 @@ namespace platf::linux_vr {
             ++forced_open_failures_;
             BOOST_LOG(warning) << "[VIPLE-VR-DUAL] dual-test.conf fail_open: treating encoder open " << forced_open_failures_ << '/'
                                << dual_test_.fail_open << " as failed";
-            open_failed_eye_ = 1;  // 假裝的一律算第二張卡那一個，才驗得到改一張卡重開
+            open_failed_eye_ = gpu_of_eye(1, g_eyes_swapped.load());  // 假裝的一律算第二張卡那一個，才驗得到改一張卡重開
             open_failed_device_ = -1;
           } else {
             device = open_dual_device_once(config, second_gpu_bad);
@@ -2547,7 +2549,7 @@ namespace platf::linux_vr {
           }
           if (!viple_vr::dual_capture_open_retry_should_continue(failures)) {
             // 先保留這次失敗的眼睛與裝置：下面的 open_dual_device_once(config, true) 會重設兩個成員
-            const int failed_eye = open_failed_eye_;
+            const int failed_eye = open_failed_eye_ < 0 ? -1 : gpu_of_eye(open_failed_eye_, g_eyes_swapped.load());  // 第幾張卡，不是哪一眼
             const int failed_device = open_failed_device_;
             if (av1_ && failed_eye == 1 && failed_device >= 0) {
               // §VR-DUAL-AV1：第二張卡的 AV1 編碼器開不起來，記在獨立的雙卡失敗紀錄（不動單卡 av1_support 快取），
@@ -2706,7 +2708,7 @@ namespace platf::linux_vr {
           }
         }
         if (both_on_first) {
-          want[1] = want[0];
+          want[0] = want[1] = want[gpu_of_eye(0, g_eyes_swapped.load())];  // 兩眼都開在第一張卡
         }
         for (int i = 0; i < 2; ++i) {
           device->eye[i].kbps = static_cast<uint32_t>(nvenc::dual_eye_kbps(total_kbps, i == 0));
@@ -3236,9 +3238,9 @@ namespace platf::linux_vr {
                 if (NvencCuda::av1_support(c.cuda_device, &av1_why) == 0) {
                   close_fds(event.fds);
                   ::vr::dualgpu::dual_av1_failures().mark_unsupported(c.cuda_device);
-                  const bool is_right = role_of(ring) == ConnRole::Right;
-                  if (is_right) {
-                    // §VR-DUAL-AV1：猜錯第二張卡時不可讓右眼一直空著；通知編排器改用第一張卡單卡重開
+                  const bool is_second = role_of(ring) != ConnRole::Sbs && gpu_of_eye(role_of(ring) == ConnRole::Right ? 1 : 0, ring.eyes_swapped) == 1;
+                  if (is_second) {
+                    // §VR-DUAL-AV1：猜錯第二張卡時不可讓它那隻眼一直空著；通知編排器改用第一張卡單卡重開
                     std::lock_guard lock(g_encoder_failure_mu);
                     if (g_encoder_failure.empty()) {
                       g_encoder_failure = "second GPU (CUDA device " + std::to_string(c.cuda_device) + ") has no AV1 NVENC for dual-GPU AV1" + std::string(::vr::compat::kDualAv1Only);
@@ -3246,7 +3248,7 @@ namespace platf::linux_vr {
                   }
                   BOOST_LOG(::error) << "[VIPLE-VR-DUAL] capture conn=" << conn << " is on CUDA device " << c.cuda_device
                                    << " whose NVENC has no AV1, but this session negotiated dual AV1; marked dual-AV1 failure and not importing"
-                                   << (is_right ? " (switching to single GPU)" : "");
+                                   << (is_second ? " (switching to single GPU)" : "");
                   dual_replan(replaced);
                   return true;
                 }
@@ -3283,7 +3285,7 @@ namespace platf::linux_vr {
         const bool current = c.have && event.ring_id == c.ring_id;
         if (dual_mode_ == DualMode::Pair && current && (conn == dual_src_[0] || conn == dual_src_[1]) && frame.epoch == c.ring.msg.epoch) {
           const int eye = conn == dual_src_[0] ? 0 : 1;
-          note_capture_frame(eye);  // §VR-DUALGPU B5：第二條擷取連線多久沒幀（編排器的後備判斷）
+          note_capture_frame(gpu_of_eye(eye, c.ring.eyes_swapped));  // 記的是第幾張卡。§VR-DUALGPU B5：第二條擷取連線多久沒幀（編排器的後備判斷）
           EyeFrame mine;
           mine.tick = frame.tick;
           mine.epoch = frame.epoch;
@@ -3420,8 +3422,11 @@ namespace platf::linux_vr {
         dual_src_[1] = src[1];
 
         if (mode == DualMode::Pair) {
-          note_capture_eye_uuid(0, dual_conn_[src[0]].ring.msg.device_uuid);
-          note_capture_eye_uuid(1, dual_conn_[src[1]].ring.msg.device_uuid);
+          // 記的是第幾張卡，不是哪一眼（§DUAL-SWAP-EYES 時相反）
+          const bool swapped = dual_conn_[src[0]].ring.eyes_swapped;
+          note_capture_eye_uuid(gpu_of_eye(0, swapped), dual_conn_[src[0]].ring.msg.device_uuid);
+          note_capture_eye_uuid(gpu_of_eye(1, swapped), dual_conn_[src[1]].ring.msg.device_uuid);
+          g_eyes_swapped.store(swapped);
         }
         SharedDual &shared = shared_dual();
         std::lock_guard lock(shared.mu);

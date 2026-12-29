@@ -98,6 +98,19 @@ TEST(Proto, SeparateRightEye) {
   EXPECT_FALSE(parsed.bgr);
   EXPECT_EQ(parsed.layout, CaptureLayout::SeparateEyes);
   EXPECT_TRUE(parsed.right_eye);
+  EXPECT_FALSE(parsed.eyes_swapped);
+  EXPECT_EQ(gpu_of_eye(1, parsed.eyes_swapped), 1);
+  // 對調的場次：右眼是第一張卡畫的；並排的圖沒有「對調」這回事
+  src.reserved |= kReservedSwappedBit;
+  parsed = parse_init_message(&src, sizeof(src));
+  EXPECT_TRUE(parsed.right_eye);
+  EXPECT_TRUE(parsed.eyes_swapped);
+  EXPECT_EQ(gpu_of_eye(1, parsed.eyes_swapped), 0);
+  EXPECT_EQ(gpu_of_eye(0, parsed.eyes_swapped), 1);
+  src.reserved = pack_reserved(1, CaptureSource::OpenxrRuntime, CaptureLayout::Sbs, false) | kReservedSwappedBit;
+  EXPECT_FALSE(parse_init_message(&src, sizeof(src)).eyes_swapped);
+  src.reserved = pack_reserved(1, CaptureSource::OpenxrRuntime, CaptureLayout::SeparateEyes, true);
+  parsed = parse_init_message(&src, sizeof(src));
   EXPECT_EQ(parsed.split.left_w, 0u);
   EXPECT_EQ(parsed.split.right_w, 1920u);
   EXPECT_EQ(parsed.split.single_eye, 1);

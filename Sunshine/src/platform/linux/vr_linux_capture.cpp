@@ -96,6 +96,7 @@ namespace platf::linux_vr {
 
     parsed.version = msg.reserved & kReservedVersionMask;
     parsed.right_eye = false;
+    parsed.eyes_swapped = false;
     parsed.source_recognized = true;
     parsed.layout_recognized = true;
     if (parsed.version == 0) {
@@ -122,6 +123,7 @@ namespace platf::linux_vr {
         parsed.layout = CaptureLayout::Sbs;
         parsed.layout_recognized = false;
       }
+      parsed.eyes_swapped = parsed.layout == CaptureLayout::SeparateEyes && (msg.reserved & kReservedSwappedBit) != 0;
     }
 
     parsed.bgr = msg.vk_format == kVkFormatB8G8R8A8Unorm;

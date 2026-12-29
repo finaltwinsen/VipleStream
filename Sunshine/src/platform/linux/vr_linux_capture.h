@@ -103,7 +103,8 @@ namespace platf::linux_vr {
   //   [11:8]  source。0 OpenXR runtime，1 present layer。其他值當成 OpenXR，並標 source_recognized=false。
   //   [15:12] layout。0 一張 SBS，1 兩眼分開（這張圖是單眼）。其他值當成 SBS。
   //   [16]    layout 為兩眼分開時的眼別：0 左、1 右。
-  //   [31:17] 保留，讀的時候忽略，以後才能再加。
+  //   [17]    layout 為兩眼分開時：這一場兩眼對調，第一張卡畫右眼（§DUAL-SWAP-EYES）。舊 server 忽略。
+  //   [31:18] 保留，讀的時候忽略，以後才能再加。
   enum class CaptureSource : uint32_t {
     OpenxrRuntime = 0,
     PresentLayer = 1,
@@ -118,6 +119,7 @@ namespace platf::linux_vr {
   inline constexpr uint32_t kReservedSourceShift = 8;
   inline constexpr uint32_t kReservedLayoutShift = 12;
   inline constexpr uint32_t kReservedEyeBit = 1u << 16;
+  inline constexpr uint32_t kReservedSwappedBit = 1u << 17;
 
   inline uint32_t pack_reserved(uint32_t version, CaptureSource source, CaptureLayout layout, bool right_eye) {
     uint32_t packed = version & kReservedVersionMask;
@@ -173,6 +175,7 @@ namespace platf::linux_vr {
     CaptureSource source = CaptureSource::OpenxrRuntime;
     CaptureLayout layout = CaptureLayout::Sbs;
     bool right_eye = false;
+    bool eyes_swapped = false;  // 第一張卡畫右眼、第二張卡畫左眼
     bool source_recognized = true;
     bool layout_recognized = true;
     bool bgr = false;  // vk_format 是 B8G8R8A8
@@ -228,6 +231,11 @@ namespace platf::linux_vr {
       return ConnRole::Sbs;
     }
     return init.right_eye ? ConnRole::Right : ConnRole::Left;
+  }
+
+  /// 使用者的第 eye 眼（0 左、1 右）是第幾張卡畫的（0 第一張、1 第二張）。「第二張卡有沒有出事」要看這個，不是看右眼
+  inline int gpu_of_eye(int eye, bool swapped) {
+    return swapped ? 1 - eye : eye;
   }
 
   // 兩條連線能不能同時作用：只有「一左一右」可以。其他組合（兩條 SBS、SBS 加任一眼、同一眼兩條）都衝突。
