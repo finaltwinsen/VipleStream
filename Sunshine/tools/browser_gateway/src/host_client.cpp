@@ -107,6 +107,13 @@ namespace gw {
       a.source = node.get("Source", "");
       a.last_played = non_negative(node, "LastPlayed");
       a.playtime = non_negative(node, "Playtime");
+      // §LOCNAMES：<AliasName lang="…">名稱</AliasName>（lang 不轉給瀏覽器）。主機已整理過（最多 32 個）；
+      // 這裡只防異常回應：空的不要、最多收 32 個，跟主機的上限對齊。
+      for (const auto &[tag, child] : node) {
+        if (tag == "AliasName" && !child.data().empty() && a.aliases.size() < 32) {
+          a.aliases.push_back(child.data());
+        }
+      }
       if (a.id > 0 && !a.title.empty()) {
         apps.push_back(std::move(a));
       }
@@ -208,7 +215,8 @@ namespace gw {
   }
 
   std::optional<std::vector<app_t>> host_client_t::app_list() const {
-    const auto r = get("/applist?uniqueid=0123456789ABCDEF", short_timeout_ms, xml_limit);
+    // §LOCNAMES：多帶 locnames=1，請主機一併給別名；舊主機不認這個參數，會照以前的格式回（別名就是空的）
+    const auto r = get("/applist?uniqueid=0123456789ABCDEF&locnames=1", short_timeout_ms, xml_limit);
     return r.status == 200 ? parse_app_list(r.body) : std::nullopt;
   }
 

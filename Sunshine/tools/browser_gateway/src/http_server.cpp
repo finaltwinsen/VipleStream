@@ -465,6 +465,9 @@ namespace gw {
               if (a.playtime > 0) {
                 item["playtime"] = a.playtime;
               }
+              if (!a.aliases.empty()) {  // §LOCNAMES：有別名才多一個欄位（只有名稱字串，舊頁面無視這個欄位）
+                item["aliases"] = a.aliases;
+              }
               list.push_back(std::move(item));
             }
             reply(make_json(http::status::ok, list));
