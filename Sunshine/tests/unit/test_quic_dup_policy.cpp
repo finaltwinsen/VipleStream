@@ -120,3 +120,312 @@ TEST(QuicDupPolicyTest, OpeningCapAndLeastQueueing) {
   EXPECT_EQ(least_queueing_us(only_slow), 0);
   EXPECT_EQ(least_queueing_us({}), -1);
 }
+
+namespace {
+  quic_dup_policy::sample_t dup_sample(std::uint64_t id, std::int64_t queueing_us,
+                                       std::uint64_t smoothed_rtt_us = 20000, std::uint64_t progress = 0) {
+    quic_dup_policy::sample_t s;
+    s.id = id;
+    s.queueing_us = queueing_us;
+    s.smoothed_rtt_us = smoothed_rtt_us;
+    s.progress_bytes = progress;
+    return s;
+  }
+
+  /// 100ms 一步的驅動器：setup 給每一步的樣本，收集狀態改變的時刻與內容。
+  struct dup_rig_t {
+    quic_dup_policy::light_mode_t machine;
+    std::uint64_t now = 100000000;
+    std::uint64_t opened = 90000000;  // 開場已過（除非個別測試改）
+    std::uint64_t dropped = 0;
+
+    quic_dup_policy::transition_t step(const std::vector<quic_dup_policy::sample_t> &samples, std::uint64_t *at = nullptr) {
+      if (at != nullptr) {
+        *at = now;
+      }
+      auto tr = machine.update(now, samples, dropped, opened);
+      now += 100000;
+      return tr;
+    }
+    /// 連續跑 seconds 秒（每步樣本由 make 給當下時刻），回傳有改變的步（時刻，內容）
+    template <typename Make>
+    std::vector<std::pair<std::uint64_t, quic_dup_policy::transition_t>> run(std::uint64_t seconds, Make &&make) {
+      std::vector<std::pair<std::uint64_t, quic_dup_policy::transition_t>> changed;
+      const std::uint64_t steps = seconds * 10;
+      for (std::uint64_t i = 0; i < steps; ++i) {
+        std::uint64_t at = 0;
+        auto tr = step(make(now), &at);
+        if (tr.changed) {
+          changed.emplace_back(at, tr);
+        }
+      }
+      return changed;
+    }
+  };
+}  // namespace
+
+// 兩條一起塞（最小排隊時間也超過門檻）持續約 1 秒 → 進 LIGHT，主載是最不塞的那條
+TEST(QuicDupLightTest, BothCongestedEntersLightAfterOneSecond) {
+  using namespace quic_dup_policy;
+  dup_rig_t rig;
+  const auto changed = rig.run(2, [](std::uint64_t at) {
+    return std::vector<sample_t>{dup_sample(100, 40000, 60000, at), dup_sample(101, 40000, 61000, at)};
+  });
+  ASSERT_EQ(changed.size(), 1u);
+  EXPECT_EQ(changed[0].first, 100000000 + LIGHT_SUSTAINED_US);
+  EXPECT_EQ(changed[0].second.to, mode_e::light);
+  EXPECT_EQ(changed[0].second.reason, reason_e::queueing);
+  EXPECT_EQ(changed[0].second.least_queueing_us, 40000);
+  EXPECT_EQ(changed[0].second.primary_queueing_us, 40000);
+  EXPECT_EQ(changed[0].second.primary_id, 100u);  // 排隊相同時取 RTT 較低的
+  EXPECT_TRUE(rig.machine.in_light());
+}
+
+// 只有一條塞住、另一條通暢 → 不進 LIGHT（慢的那條自己被上限擋下就好，不需要犧牲複製）
+TEST(QuicDupLightTest, OnlyOneCongestedStaysFull) {
+  using namespace quic_dup_policy;
+  dup_rig_t rig;
+  const auto changed = rig.run(5, [](std::uint64_t at) {
+    return std::vector<sample_t>{dup_sample(100, 90000, 20000, at), dup_sample(101, 0, 20000, at)};
+  });
+  EXPECT_TRUE(changed.empty());
+  EXPECT_EQ(rig.machine.mode(), mode_e::full);
+}
+
+// 開場 OPENING_US 內不判斷：即使兩條一起塞，也要等開場結束後重新累積滿 1 秒才進 LIGHT
+TEST(QuicDupLightTest, OpeningPeriodDoesNotEnterLight) {
+  using namespace quic_dup_policy;
+  dup_rig_t rig;
+  rig.opened = rig.now;
+  const auto changed = rig.run(4, [](std::uint64_t at) {
+    return std::vector<sample_t>{dup_sample(100, 40000, 20000, at), dup_sample(101, 40000, 20000, at)};
+  });
+  ASSERT_EQ(changed.size(), 1u);
+  EXPECT_EQ(changed[0].first, rig.opened + OPENING_US + LIGHT_SUSTAINED_US);
+  EXPECT_EQ(changed[0].second.reason, reason_e::queueing);
+}
+
+// 排隊時間不高、但短時間內 allDropped 反覆增加 → 進 LIGHT；視窗外的累計不算
+TEST(QuicDupLightTest, AllDroppedBurstEntersLight) {
+  using namespace quic_dup_policy;
+  {
+    light_mode_t m;
+    const std::vector<sample_t> flat {dup_sample(100, 0), dup_sample(101, 0)};
+    EXPECT_FALSE(m.update(100000000, flat, 100, 90000000).changed);
+    EXPECT_FALSE(m.update(100500000, flat, 110, 90000000).changed);  // 窗內 +10，未達下限
+    const auto tr = m.update(100600000, flat, 116, 90000000);        // 窗內 +16
+    ASSERT_TRUE(tr.changed);
+    EXPECT_EQ(tr.to, mode_e::light);
+    EXPECT_EQ(tr.reason, reason_e::all_dropped);
+  }
+  {
+    light_mode_t m;
+    const std::vector<sample_t> flat {dup_sample(100, 0), dup_sample(101, 0)};
+    EXPECT_FALSE(m.update(100000000, flat, 0, 90000000).changed);
+    EXPECT_FALSE(m.update(101000000, flat, 10, 90000000).changed);
+    EXPECT_FALSE(m.update(102000000, flat, 10, 90000000).changed);  // 視窗到期，基準重置
+    EXPECT_FALSE(m.update(102500000, flat, 20, 90000000).changed);  // 新視窗內 +10
+    const auto tr = m.update(102600000, flat, 26, 90000000);        // 新視窗內 +16
+    ASSERT_TRUE(tr.changed);
+    EXPECT_EQ(tr.reason, reason_e::all_dropped);
+  }
+}
+
+// 通暢後試回 FULL；很快又塞 → 下次等待加倍；FULL 活滿 30 秒 → 等待重置回下限
+TEST(QuicDupLightTest, RecoveryProbeAndDoubling) {
+  using namespace quic_dup_policy;
+  dup_rig_t rig;
+  const auto congested = [](std::uint64_t at) {
+    return std::vector<sample_t>{dup_sample(100, 40000, 20000, at), dup_sample(101, 40000, 20000, at)};
+  };
+  const auto calm = [](std::uint64_t at) {
+    return std::vector<sample_t>{dup_sample(100, 1000, 20000, at), dup_sample(101, 1000, 20000, at)};
+  };
+
+  const auto entered = rig.run(2, congested);
+  ASSERT_EQ(entered.size(), 1u);
+  const std::uint64_t light_at = entered[0].first;
+  EXPECT_EQ(entered[0].second.probe_wait_us, LIGHT_PROBE_MIN_US);
+
+  // 通暢（主載排隊低）但未待滿 10 秒不回去；待滿才試，改變時刻就是進 LIGHT + 10 秒
+  const auto probed = rig.run(12, calm);
+  ASSERT_EQ(probed.size(), 1u);
+  EXPECT_EQ(probed[0].first, light_at + LIGHT_PROBE_MIN_US);
+  EXPECT_EQ(probed[0].second.to, mode_e::full);
+  EXPECT_EQ(probed[0].second.reason, reason_e::probe_calm);
+
+  // 試回去後立刻 allDropped 爆量 → 很快又進 LIGHT，這段等待加倍成 20 秒
+  rig.dropped += LIGHT_ALL_DROPPED_MIN;
+  std::uint64_t reentered_at = 0;
+  const auto tr = rig.step(calm(rig.now), &reentered_at);
+  ASSERT_TRUE(tr.changed);
+  EXPECT_EQ(tr.to, mode_e::light);
+  EXPECT_EQ(tr.reason, reason_e::all_dropped);
+  EXPECT_EQ(tr.probe_wait_us, LIGHT_PROBE_MIN_US * 2);
+
+  // 這段 LIGHT 待滿 20 秒才再試（中途通暢也不提前回去）
+  const auto probed2 = rig.run(22, calm);
+  ASSERT_EQ(probed2.size(), 1u);
+  EXPECT_EQ(probed2[0].first, reentered_at + LIGHT_PROBE_MIN_US * 2);
+  EXPECT_EQ(probed2[0].second.reason, reason_e::probe_calm);
+
+  // FULL 活滿 30 秒，等待重置回下限；之後再塞進 LIGHT 也是下限，不加倍
+  const auto quiet = rig.run(31, calm);
+  EXPECT_TRUE(quiet.empty());
+  EXPECT_EQ(rig.machine.probe_wait_us(), LIGHT_PROBE_MIN_US);
+  const auto entered2 = rig.run(2, congested);
+  ASSERT_EQ(entered2.size(), 1u);
+  EXPECT_EQ(entered2[0].second.probe_wait_us, LIGHT_PROBE_MIN_US);
+}
+
+// 試回去後很快又塞就加倍、上限 2 分鐘：連續試失敗五次，等待走 10→20→40→80→120→120 秒
+TEST(QuicDupLightTest, ProbeWaitDoublesAndCaps) {
+  using namespace quic_dup_policy;
+  dup_rig_t rig;
+  const auto congested = [](std::uint64_t at) {
+    return std::vector<sample_t>{dup_sample(100, 40000, 20000, at), dup_sample(101, 40000, 20000, at)};
+  };
+  const auto calm = [](std::uint64_t at) {
+    return std::vector<sample_t>{dup_sample(100, 1000, 20000, at), dup_sample(101, 1000, 20000, at)};
+  };
+  ASSERT_EQ(rig.run(2, congested).size(), 1u);  // 進 LIGHT，等待 10 秒
+
+  std::uint64_t expected_wait = LIGHT_PROBE_MIN_US;
+  for (int cycle = 0; cycle < 5; ++cycle) {
+    const auto probed = rig.run(expected_wait / 1000000 + 1, calm);
+    ASSERT_EQ(probed.size(), 1u) << "cycle=" << cycle;
+    EXPECT_EQ(probed[0].second.reason, reason_e::probe_calm);
+    rig.dropped += LIGHT_ALL_DROPPED_MIN + 100;  // 試回去立刻爆量：allDropped 條件（排隊時間低）
+    const auto tr = rig.step(calm(rig.now));
+    ASSERT_TRUE(tr.changed) << "cycle=" << cycle;
+    EXPECT_EQ(tr.to, mode_e::light);
+    expected_wait = std::min(LIGHT_PROBE_MAX_US, expected_wait * 2);
+    EXPECT_EQ(tr.probe_wait_us, expected_wait) << "cycle=" << cycle;
+  }
+}
+
+// 主載移出複製集（還有別條）→ 馬上回 FULL 救援一段（期間不因塞車再進 LIGHT），並換主載到存活路徑
+TEST(QuicDupLightTest, PrimaryGoneRescuesToFull) {
+  using namespace quic_dup_policy;
+  dup_rig_t rig;
+  const auto before = [](std::uint64_t at) {
+    return std::vector<sample_t>{dup_sample(7, 30000, 20000, at), dup_sample(9, 40000, 20000, at)};
+  };
+  const auto entered = rig.run(2, before);
+  ASSERT_EQ(entered.size(), 1u);
+  ASSERT_EQ(rig.machine.primary_id(), 7u);
+
+  const auto after = [](std::uint64_t at) {
+    return std::vector<sample_t>{dup_sample(9, 40000, 20000, at), dup_sample(11, 45000, 20000, at)};
+  };
+  std::uint64_t rescued_at = 0;
+  const auto tr = rig.step(after(rig.now), &rescued_at);
+  ASSERT_TRUE(tr.changed);
+  EXPECT_EQ(tr.to, mode_e::full);
+  EXPECT_EQ(tr.reason, reason_e::primary_gone);
+  EXPECT_EQ(tr.primary_id, 9u);  // 馬上換到存活路徑中最不塞的那條
+
+  // 救援的 5 秒內兩條一起塞也不進 LIGHT；結束後重新累積 1 秒才進
+  const auto held = rig.run(4, after);
+  EXPECT_TRUE(held.empty());
+  const auto reentered = rig.run(3, after);
+  ASSERT_EQ(reentered.size(), 1u);
+  EXPECT_EQ(reentered[0].first, rescued_at + LIGHT_RESCUE_FULL_US + LIGHT_SUSTAINED_US);
+  EXPECT_EQ(reentered[0].second.reason, reason_e::queueing);
+}
+
+// 只剩主載一條合格路徑時回 FULL，但不是救援（影像沒中斷）：不設救援等待，路徑回來後直接重新累積
+TEST(QuicDupLightTest, OnlyPrimaryLeftReturnsToFullWithoutRescue) {
+  using namespace quic_dup_policy;
+  dup_rig_t rig;
+  const auto both = [](std::uint64_t at) {
+    return std::vector<sample_t>{dup_sample(7, 30000, 20000, at), dup_sample(9, 40000, 20000, at)};
+  };
+  ASSERT_EQ(rig.run(2, both).size(), 1u);
+  ASSERT_EQ(rig.machine.primary_id(), 7u);
+
+  const auto tr = rig.step({dup_sample(7, 30000, 20000, rig.now)});
+  ASSERT_TRUE(tr.changed);
+  EXPECT_EQ(tr.to, mode_e::full);
+  EXPECT_EQ(tr.reason, reason_e::too_few_paths);
+  EXPECT_EQ(tr.primary_id, 7u);
+
+  const auto reentered = rig.run(2, both);
+  ASSERT_EQ(reentered.size(), 1u);
+  EXPECT_EQ(reentered[0].second.reason, reason_e::queueing);
+}
+
+// 主載明顯停住（送達量凍結、別條持續進步）→ 回 FULL 並換主載
+TEST(QuicDupLightTest, PrimaryStalledRescuesToFull) {
+  using namespace quic_dup_policy;
+  dup_rig_t rig;
+  const auto live = [](std::uint64_t at) {
+    return std::vector<sample_t>{dup_sample(7, 30000, 20000, at), dup_sample(9, 40000, 20000, at)};
+  };
+  ASSERT_EQ(rig.run(2, live).size(), 1u);
+  ASSERT_EQ(rig.machine.primary_id(), 7u);
+
+  const std::uint64_t frozen = rig.now - 100000;  // 主載 7 的送達量停在上一步的值；9 繼續增加
+  std::uint64_t changed_at = 0;
+  int steps = 0;
+  for (; steps < 40; ++steps) {
+    const std::vector<sample_t> samples {dup_sample(7, 1000, 20000, frozen), dup_sample(9, 2000, 20000, rig.now)};
+    auto tr = rig.step(samples, &changed_at);
+    if (tr.changed) {
+      EXPECT_EQ(tr.reason, reason_e::primary_stalled);
+      EXPECT_EQ(tr.primary_id, 9u);
+      break;
+    }
+  }
+  EXPECT_EQ(steps, 19);  // 前 19 步（1.9 秒）還不換，第 20 步（停滿 2 秒）救援
+  EXPECT_EQ(rig.machine.mode(), mode_e::full);
+}
+
+// 主載遲滯：駐留時間內不換人（即使候選明顯更好）、只好一點點不換人；兩者都過了才換
+TEST(QuicDupLightTest, PrimaryHysteresis) {
+  using namespace quic_dup_policy;
+  dup_rig_t rig;
+  const auto established = [](std::uint64_t at) {
+    return std::vector<sample_t>{dup_sample(7, 20000, 30000, at), dup_sample(9, 40000, 30000, at)};
+  };
+  const auto candidate_better = [](std::uint64_t at) {
+    return std::vector<sample_t>{dup_sample(7, 20000, 30000, at), dup_sample(9, 0, 30000, at)};
+  };
+  EXPECT_TRUE(rig.run(1, established).empty());
+  ASSERT_EQ(rig.machine.primary_id(), 7u);
+
+  // 駐留時間（5 秒）內：候選好得多也不換
+  EXPECT_TRUE(rig.run(4, candidate_better).empty());
+  EXPECT_EQ(rig.machine.primary_id(), 7u);
+  // 駐留時間到：換到候選
+  EXPECT_TRUE(rig.run(1, candidate_better).empty());
+  EXPECT_EQ(rig.machine.primary_id(), 9u);
+
+  // 只好一點點（1ms，RTT 相同）且駐留時間已過：不換人
+  const auto marginal = [](std::uint64_t at) {
+    return std::vector<sample_t>{dup_sample(7, 19000, 30000, at), dup_sample(9, 20000, 30000, at)};
+  };
+  EXPECT_TRUE(rig.run(6, marginal).empty());
+  EXPECT_EQ(rig.machine.primary_id(), 9u);
+}
+
+// 路徑選擇：FULL 全送；LIGHT 非關鍵幀只有主載；關鍵幀與含關鍵幀群組的 parity 每條都送
+TEST(QuicDupLightTest, VideoOnPathRouting) {
+  using namespace quic_dup_policy;
+  EXPECT_TRUE(video_on_path(mode_e::full, false, 9, 7));
+  EXPECT_FALSE(video_on_path(mode_e::light, false, 9, 7));
+  EXPECT_TRUE(video_on_path(mode_e::light, false, 7, 7));
+  EXPECT_TRUE(video_on_path(mode_e::light, true, 9, 7));
+}
+
+// LIGHT 下 delivered 口徑：主載送完整影像、別條只送關鍵幀時，每段只取進步最多那條（主載），不加倍也不歸零
+TEST(QuicDupLightTest, DeliveredInLightCountsPrimaryOnce) {
+  using namespace quic_dup_policy;
+  delivered_total_t d;
+  std::uint64_t now = 1000000;
+  EXPECT_EQ(d.update({{7, 5000000}, {9, 5000000}}, now), 0u);
+  now += 100000;
+  EXPECT_EQ(d.update({{7, 5010000}, {9, 5002000}}, now), 10000u);  // 別條只有關鍵幀的量，不相加
+  now += 100000;
+  EXPECT_EQ(d.update({{7, 5020000}, {9, 5004000}}, now), 20000u);
+}

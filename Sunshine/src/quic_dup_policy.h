@@ -86,9 +86,11 @@ namespace quic_dup_policy {
     return depth < cap;
   }
 
-  /// 「真的丟」：同一段在所有合格路徑都沒排進去才算。只要有一條排進去就算送達，不算掉。
-  [[nodiscard]] inline bool all_dropped(int eligible_count, int queued_ok) {
-    return eligible_count > 0 && queued_ok == 0;
+  /// 「真的丟」：同一段在所有「有嘗試送的路徑」都沒排進去才算。只要有一條排進去就算送達，不算掉。
+  /// attempted_count 是這一段實際嘗試的路徑數：FULL 是合格路徑數，LIGHT 的非關鍵幀只有主載一條
+  /// （其他路徑是故意不送，不是丟）。故意不送的路徑不可算進這裡，否則 LIGHT 下每個非關鍵幀都被誤記成真的丟。
+  [[nodiscard]] inline bool all_dropped(int attempted_count, int queued_ok) {
+    return attempted_count > 0 && queued_ok == 0;
   }
 
   /**
@@ -149,4 +151,403 @@ namespace quic_dup_policy {
     }
     return count == 0 ? 0 : best;
   }
+
+  /**
+   * §Q-DUP LIGHT：總頻寬不夠兩份時自動只加送關鍵幀與聲音的狀態機（FULL ↔ LIGHT）。
+   *
+   * 兩條路常共用同一條對外線路（例如家裡上傳）。全送兩份把它塞滿時，兩條會一起排隊、一起掉，
+   * 比只送一份還差。既有的「慢的那條不拖累快的」看的是最通暢那條，處理不了兩條一起塞。
+   * LIGHT 時影像只在主載路徑送完整的一份，其他合格路徑只送關鍵幀（keyFrame／重送的 IDR），聲音照舊每條都送；
+   * 沒有協商 dup 的場次不會用到這裡，行為跟以前逐項相同。
+   *
+   * 進入 LIGHT 看「每條路都塞」：各合格路徑排隊時間的最小值（least_queueing_us）持續超過門檻約 1 秒，
+   * 或短時間內 allDropped 反覆增加。只有一條塞住時最小值仍低、不會觸發。開場 OPENING_US 內不判斷。
+   * 回 FULL 靠試：LIGHT 時通暢只代表一份放得下，不代表兩份放得下，所以通暢一段時間後定時試回 FULL；
+   * 試回去後很快又塞，下次等待加倍（10 秒起、上限 2 分鐘），避免來回跳。
+   */
+  enum class mode_e {
+    full,  ///< 現況：影像與聲音在每條合格路徑各送一份
+    light, ///< 非關鍵幀只走主載路徑，其他合格路徑只送關鍵幀；聲音照舊每條都送
+  };
+
+  /// LIGHT 進入門檻（µs）：least_queueing_us 超過這個值才算「每條路都排隊」。
+  /// 比自動碼率的嚴重膨脹門檻（多 200ms）早，又比一般抖動（幾 ms）大很多：
+  /// 先減掉一份複本是可逆的輕手段，連一份都塞不下時，再由自動碼率看主載那條的排隊時間降碼率。
+  constexpr std::int64_t LIGHT_QUEUEING_US = 25000;
+  /// 持續超過門檻多久才進 LIGHT（約 1 秒；短暫尖峰不算）
+  constexpr std::uint64_t LIGHT_SUSTAINED_US = 1000000;
+  /// allDropped 加速條件的視窗與下限：2 秒內累計增加這麼多段「所有路徑都沒送出」才進 LIGHT。
+  /// least_queueing_us 看的是 smoothed 與 rtt_min 的差；塞久了 rtt_min 跟著爬升會把排隊量低估，
+  /// 這時 allDropped 比較不會騙人（而且只有每條有嘗試的路徑都失敗才會增加，單一條塞住不會觸發）。
+  constexpr std::uint64_t LIGHT_ALL_DROPPED_WINDOW_US = 2000000;
+  constexpr std::uint64_t LIGHT_ALL_DROPPED_MIN = 16;
+  /// LIGHT 後至少待多久才試回 FULL；試回去後很快又塞，下次等待加倍、上限約 2 分鐘。
+  constexpr std::uint64_t LIGHT_PROBE_MIN_US = 10000000;
+  constexpr std::uint64_t LIGHT_PROBE_MAX_US = 120000000;
+  /// 試回 FULL 後這麼短時間內又進 LIGHT＝試失敗，下一次等待加倍；FULL 活滿 PROBE_OK 才把等待重置回下限。
+  constexpr std::uint64_t LIGHT_PROBE_FAST_FAIL_US = 10000000;
+  constexpr std::uint64_t LIGHT_PROBE_OK_US = 30000000;
+  /// LIGHT→FULL 試探前，主載路徑要先通暢這麼久（排隊不超過門檻、且 allDropped 沒有再增加）。
+  constexpr std::uint64_t LIGHT_CALM_US = 2000000;
+  /// 主載路徑消失／停住時的救援：立刻回 FULL 一小段，這段時間內不因塞車再進 LIGHT（斷線救援是 LIGHT 的本意）。
+  constexpr std::uint64_t LIGHT_RESCUE_FULL_US = 5000000;
+  /// 主載路徑停住的判定：已送達位元組這麼久沒有增加（且還有別條合格路徑時）才換。
+  constexpr std::uint64_t PRIMARY_STALL_US = 2000000;
+  /// 主載路徑遲滯：換人至少隔這麼久（避免每張換），而且候選要比現主載好超過下一項才算更好。
+  constexpr std::uint64_t PRIMARY_MIN_DWELL_US = 5000000;
+  constexpr std::int64_t PRIMARY_HYST_US = 10000;
+  constexpr std::int64_t PRIMARY_HYST_RTT_US = 5000;
+  /// LIGHT 時非強制換主載的附加條件：現主載的排隊時間要超過進 LIGHT 的門檻。
+  /// LIGHT 後主載載著完整影像、其他路徑只載關鍵幀，排隊時間本來就比較高；
+  /// 只看相對差會在「主載載重、別條閒置」之間來回換，沒有附加條件擋不住。
+  constexpr std::int64_t PRIMARY_SWITCH_QUEUEING_US = LIGHT_QUEUEING_US;
+
+  /// 一條合格路徑在狀態機評估當下需要的欄位（由 quic_server.cpp 從 picoquic_path_t 抄過來）
+  struct sample_t {
+    std::uint64_t id = 0;              ///< unique_path_id
+    std::int64_t queueing_us = -1;     ///< smoothed_rtt − rtt_min（負的＝不知道）；由呼叫端先夾成 ≥ 0 再傳入也可以
+    std::uint64_t smoothed_rtt_us = 0;
+    std::uint64_t progress_bytes = 0;  ///< 累計已送達位元組（path->delivered），停住判定用
+  };
+
+  /// 狀態改變的原因（給 log 與測試）
+  enum class reason_e {
+    none,
+    queueing,        ///< FULL→LIGHT：最小排隊時間持續超過門檻
+    all_dropped,     ///< FULL→LIGHT：短時間內 allDropped 反覆增加
+    probe_calm,      ///< LIGHT→FULL：通暢一段時間後試回去
+    primary_gone,    ///< LIGHT→FULL：主載路徑移出複製集（救援）
+    primary_stalled, ///< LIGHT→FULL：主載路徑明顯停住（救援）
+    too_few_paths,   ///< LIGHT→FULL：合格路徑剩不到兩條（主載還在，沒有救援的必要）
+  };
+
+  [[nodiscard]] inline const char *reason_name(reason_e reason) {
+    switch (reason) {
+      case reason_e::queueing: return "queueing";
+      case reason_e::all_dropped: return "all_dropped";
+      case reason_e::probe_calm: return "probe_calm";
+      case reason_e::primary_gone: return "primary_gone";
+      case reason_e::primary_stalled: return "primary_stalled";
+      case reason_e::too_few_paths: return "too_few_paths";
+      case reason_e::none: return "none";
+    }
+    return "none";
+  }
+
+  /// 一次 update 的結果：changed 為真時呼叫端印一行狀態改變 log；其餘欄位是當下數字（進 log 與餵自動碼率用）
+  struct transition_t {
+    bool changed = false;
+    mode_e to = mode_e::full;
+    reason_e reason = reason_e::none;
+    std::int64_t least_queueing_us = -1;    ///< 各合格路徑排隊時間的最小值（沒有合格路徑是 -1）
+    std::int64_t primary_queueing_us = -1;  ///< 主載路徑的排隊時間；LIGHT 時自動碼率改看這條（見 light_mode_t）
+    std::uint64_t all_dropped = 0;          ///< 呼叫端傳入的 allDropped 累計
+    std::uint64_t primary_id = 0;           ///< 主載路徑 id；has_primary 為假時無意義
+    bool has_primary = false;
+    std::uint64_t probe_wait_us = LIGHT_PROBE_MIN_US;  ///< 這段 LIGHT（或下次 LIGHT）試回去前的等待
+  };
+
+  /// LIGHT 時這一段影像該不該排上這條路徑。FULL、關鍵幀、或「同 FEC 群組含關鍵幀的 parity」一律每條都送；
+  /// 其餘 LIGHT 的非關鍵幀只有主載路徑。聲音不走這個函式（照舊每條都送，由呼叫端直接排）。
+  [[nodiscard]] inline bool video_on_path(mode_e mode, bool all_paths, std::uint64_t path_id, std::uint64_t primary_id) {
+    return mode == mode_e::full || all_paths || path_id == primary_id;
+  }
+
+  class light_mode_t {
+  public:
+    /// 重置成剛開場的 FULL（dup 關掉時呼叫端在 drain 裡呼叫；場次之間不帶狀態）
+    void reset() {
+      *this = light_mode_t{};
+    }
+
+    [[nodiscard]] mode_e mode() const {
+      return _mode;
+    }
+    [[nodiscard]] bool in_light() const {
+      return _mode == mode_e::light;
+    }
+    [[nodiscard]] bool has_primary() const {
+      return _has_primary;
+    }
+    [[nodiscard]] std::uint64_t primary_id() const {
+      return _has_primary ? _primary_id : 0;
+    }
+    [[nodiscard]] std::uint64_t probe_wait_us() const {
+      return _probe_wait_us;
+    }
+
+    /**
+     * 評估一次。呼叫端在每批 drain 開頭（複製集與逐路徑 RTT 已數好）呼叫一次。
+     * @param now_us 現在時刻（µs，單調；倒退時所有計時重新起算）
+     * @param samples 合格路徑樣本（已篩選；少於兩條時不進 LIGHT，只做主載/救援的收尾）
+     * @param all_dropped_total 「所有有嘗試的路徑都沒送出」的整場累計（只增不減，倒退時視窗重算）
+     * @param opened_us 複製集第一次有路徑的時刻；0＝用第一次呼叫的時刻（開場 OPENING_US 內不判斷）
+     */
+    transition_t update(std::uint64_t now_us, std::span<const sample_t> samples,
+                        std::uint64_t all_dropped_total, std::uint64_t opened_us) {
+      transition_t tr;
+      tr.all_dropped = all_dropped_total;
+
+      if (_last_us != 0 && now_us < _last_us) {
+        // 時鐘倒退：所有以時刻差判定的邏輯都假設單調，倒退就全部重新起算，不猜方向。
+        _queue_since_us = 0;
+        _calm_since_us = 0;
+        _drop_window_active = false;
+        _full_since_us = now_us;
+        _light_since_us = _mode == mode_e::light ? now_us : 0;
+        _primary_since_us = now_us;
+        _primary_progress_us = now_us;
+        _rescue_until_us = 0;
+        _opened_us = now_us;
+      }
+      _last_us = now_us;
+      if (_opened_us == 0) {
+        _opened_us = opened_us != 0 ? opened_us : now_us;
+      }
+      const std::uint64_t opened = opened_us != 0 ? opened_us : _opened_us;
+      const bool opening = now_us >= opened && now_us - opened < OPENING_US;
+
+      std::int64_t least = -1;
+      for (const auto &s : samples) {
+        if (s.queueing_us >= 0) {
+          least = least < 0 ? s.queueing_us : std::min(least, s.queueing_us);
+        }
+      }
+      const sample_t *primary_before = _has_primary ? find(samples, _primary_id) : nullptr;
+      const bool primary_missing = _has_primary && primary_before == nullptr;
+      const bool was_light = _mode == mode_e::light;
+      const std::uint64_t old_primary_id = _has_primary ? _primary_id : 0;
+
+      const auto finish = [this, &tr, &samples, least](bool changed, mode_e to, reason_e reason) {
+        tr.changed = changed;
+        tr.to = to;
+        tr.reason = reason;
+        tr.least_queueing_us = least;
+        const sample_t *p = _has_primary ? find(samples, _primary_id) : nullptr;
+        tr.primary_queueing_us = p != nullptr ? p->queueing_us : -1;
+        tr.has_primary = _has_primary;
+        tr.primary_id = _has_primary ? _primary_id : 0;
+        tr.probe_wait_us = _probe_wait_us;
+        return tr;
+      };
+
+      if (samples.size() < 2) {
+        // 一條以下 LIGHT 沒有意義（只剩主載在送，跟 FULL 一樣）。主載是消失的那條、只剩別條時是救援：
+        // 回 FULL 一小段（存活的那條在 LIGHT 時只收過關鍵幀，畫面補不回來，要靠這一小段把影像送齊）。
+        const bool rescue = was_light && _has_primary && samples.size() == 1 && samples[0].id != old_primary_id;
+        _mode = mode_e::full;
+        _full_was_probe = false;
+        _full_since_us = now_us;
+        _light_since_us = 0;
+        _calm_since_us = 0;
+        _queue_since_us = 0;
+        _drop_window_active = false;
+        if (samples.size() == 1) {
+          if (!_has_primary || _primary_id != samples[0].id) {
+            select_primary(samples[0], now_us);
+          }
+        } else {
+          _has_primary = false;
+        }
+        if (rescue) {
+          _rescue_until_us = now_us + LIGHT_RESCUE_FULL_US;
+          return finish(true, mode_e::full, reason_e::primary_gone);
+        }
+        return finish(was_light, mode_e::full, reason_e::too_few_paths);
+      }
+
+      // 主載選路：排隊最少、其次 RTT 最低；已有主載時要遲滯（駐留時間＋明顯比較好才換），消失才馬上換。
+      if (primary_before == nullptr) {
+        if (const sample_t *best = best_sample(samples, 0)) {
+          select_primary(*best, now_us);
+        }
+      } else {
+        if (primary_before->progress_bytes != _primary_progress) {
+          _primary_progress = primary_before->progress_bytes;
+          _primary_progress_us = now_us;
+        }
+        const sample_t *cand = best_sample(samples, 0);
+        if (cand != nullptr && cand->id != _primary_id && now_us >= _primary_since_us &&
+            now_us - _primary_since_us >= PRIMARY_MIN_DWELL_US && better(*cand, *primary_before) &&
+            (_mode == mode_e::full || primary_before->queueing_us > PRIMARY_SWITCH_QUEUEING_US)) {
+          select_primary(*cand, now_us);
+        }
+      }
+
+      // 救援：LIGHT 時主載移出複製集，或主載明顯停住（送達量長時間不動）→ 馬上換到別條並且立刻回 FULL 一小段。
+      // 這是斷線救援：存活路徑在 LIGHT 時只收過關鍵幀，繼續 LIGHT 只會讓缺口越拖越久。
+      const bool stalled = was_light && primary_before != nullptr && primary_before->id == _primary_id &&
+                           now_us >= _primary_progress_us && now_us - _primary_progress_us >= PRIMARY_STALL_US;
+      if (was_light && (primary_missing || stalled)) {
+        if (stalled) {
+          if (const sample_t *best = best_sample(samples, _primary_id)) {
+            select_primary(*best, now_us);
+          }
+        }
+        _mode = mode_e::full;
+        _full_was_probe = false;
+        _full_since_us = now_us;
+        _light_since_us = 0;
+        _rescue_until_us = now_us + LIGHT_RESCUE_FULL_US;
+        _queue_since_us = 0;
+        _calm_since_us = 0;
+        _drop_window_active = false;
+        return finish(true, mode_e::full, stalled ? reason_e::primary_stalled : reason_e::primary_gone);
+      }
+
+      if (opening || now_us < _rescue_until_us) {
+        // 開場（量測還不可信）與救援回 FULL 的這一小段都不判斷進 LIGHT；計時重新起算，不累積舊資料。
+        _queue_since_us = 0;
+        _calm_since_us = 0;
+        _drop_window_active = false;
+        return finish(false, _mode, reason_e::none);
+      }
+
+      if (_mode == mode_e::full) {
+        // 試回去之後活滿 PROBE_OK 且沒有再進 LIGHT：這次試探成功，等待重置回下限。
+        if (_full_was_probe && _full_since_us != 0 && now_us >= _full_since_us &&
+            now_us - _full_since_us >= LIGHT_PROBE_OK_US) {
+          _probe_wait_us = LIGHT_PROBE_MIN_US;
+          _full_was_probe = false;
+        }
+        bool queue_cond = false;
+        if (least > LIGHT_QUEUEING_US) {
+          if (_queue_since_us == 0) {
+            _queue_since_us = now_us;
+          }
+          queue_cond = now_us - _queue_since_us >= LIGHT_SUSTAINED_US;
+        } else {
+          _queue_since_us = 0;
+        }
+        bool drop_cond = false;
+        if (!_drop_window_active) {
+          _drop_window_active = true;
+          _drop_window_start_us = now_us;
+          _drop_window_base = all_dropped_total;
+        } else if (all_dropped_total < _drop_window_base || now_us < _drop_window_start_us) {
+          _drop_window_start_us = now_us;
+          _drop_window_base = all_dropped_total;
+        } else if (now_us - _drop_window_start_us >= LIGHT_ALL_DROPPED_WINDOW_US) {
+          _drop_window_start_us = now_us;
+          _drop_window_base = all_dropped_total;
+        } else {
+          drop_cond = all_dropped_total - _drop_window_base >= LIGHT_ALL_DROPPED_MIN;
+        }
+        if (queue_cond || drop_cond) {
+          // 試回去後很快又進 LIGHT：下一次等待加倍（本段 LIGHT 就用加倍後的等待）。
+          if (_full_was_probe && _full_since_us != 0 && now_us >= _full_since_us &&
+              now_us - _full_since_us < LIGHT_PROBE_FAST_FAIL_US) {
+            _probe_wait_us = std::min(LIGHT_PROBE_MAX_US,
+                                      _probe_wait_us > LIGHT_PROBE_MAX_US / 2 ? LIGHT_PROBE_MAX_US : _probe_wait_us * 2);
+          }
+          _mode = mode_e::light;
+          _full_was_probe = false;
+          _light_since_us = now_us;
+          _calm_since_us = 0;
+          _queue_since_us = 0;
+          _drop_window_active = false;
+          return finish(true, mode_e::light, queue_cond ? reason_e::queueing : reason_e::all_dropped);
+        }
+        return finish(false, mode_e::full, reason_e::none);
+      }
+
+      // LIGHT：主載通暢一段時間、且待滿這次的等待，才試回 FULL（通暢不代表放得下兩份，要靠試）。
+      const sample_t *prim = _has_primary ? find(samples, _primary_id) : nullptr;
+      const std::int64_t prim_q = prim != nullptr ? prim->queueing_us : -1;
+      if (prim_q >= 0 && prim_q <= LIGHT_QUEUEING_US) {
+        if (_calm_since_us == 0 || all_dropped_total != _calm_all_dropped) {
+          _calm_since_us = now_us;
+          _calm_all_dropped = all_dropped_total;
+        }
+      } else {
+        _calm_since_us = 0;
+      }
+      if (_light_since_us != 0 && now_us >= _light_since_us && now_us - _light_since_us >= _probe_wait_us &&
+          _calm_since_us != 0 && now_us >= _calm_since_us && now_us - _calm_since_us >= LIGHT_CALM_US) {
+        _mode = mode_e::full;
+        _full_was_probe = true;
+        _full_since_us = now_us;
+        _light_since_us = 0;
+        _calm_since_us = 0;
+        _queue_since_us = 0;
+        _drop_window_active = false;
+        return finish(true, mode_e::full, reason_e::probe_calm);
+      }
+      return finish(false, mode_e::light, reason_e::none);
+    }
+
+  private:
+    static const sample_t *find(std::span<const sample_t> samples, std::uint64_t id) {
+      for (const auto &s : samples) {
+        if (s.id == id) {
+          return &s;
+        }
+      }
+      return nullptr;
+    }
+
+    static std::int64_t queueing_or_huge(std::int64_t queueing_us) {
+      return queueing_us < 0 ? std::numeric_limits<std::int64_t>::max() / 4 : queueing_us;
+    }
+
+    /// 排隊最少、其次 RTT 最低、再其次 id 最小（結果不隨陣列順序抖動）；exclude_id 不為 0 時跳過那條
+    static const sample_t *best_sample(std::span<const sample_t> samples, std::uint64_t exclude_id) {
+      const sample_t *best = nullptr;
+      for (const auto &s : samples) {
+        if (exclude_id != 0 && s.id == exclude_id) {
+          continue;
+        }
+        if (best == nullptr || queueing_or_huge(s.queueing_us) < queueing_or_huge(best->queueing_us) ||
+            (queueing_or_huge(s.queueing_us) == queueing_or_huge(best->queueing_us) &&
+             (s.smoothed_rtt_us < best->smoothed_rtt_us ||
+              (s.smoothed_rtt_us == best->smoothed_rtt_us && s.id < best->id)))) {
+          best = &s;
+        }
+      }
+      return best;
+    }
+
+    /// 候選是否「明顯比現主載好」：排隊時間少超過遲滯，或排隊不差、RTT 明顯比較低。
+    static bool better(const sample_t &cand, const sample_t &cur) {
+      const std::int64_t cq = queueing_or_huge(cand.queueing_us);
+      const std::int64_t uq = queueing_or_huge(cur.queueing_us);
+      if (cq + PRIMARY_HYST_US < uq) {
+        return true;
+      }
+      if (cand.queueing_us >= 0 && cur.queueing_us >= 0 && cand.queueing_us <= cur.queueing_us &&
+          cand.smoothed_rtt_us < cur.smoothed_rtt_us &&
+          cur.smoothed_rtt_us - cand.smoothed_rtt_us > (std::uint64_t) PRIMARY_HYST_RTT_US) {
+        return true;
+      }
+      return false;
+    }
+
+    void select_primary(const sample_t &s, std::uint64_t now_us) {
+      _has_primary = true;
+      _primary_id = s.id;
+      _primary_since_us = now_us;
+      _primary_progress = s.progress_bytes;
+      _primary_progress_us = now_us;
+    }
+
+    mode_e _mode = mode_e::full;
+    bool _has_primary = false;
+    std::uint64_t _primary_id = 0;
+    std::uint64_t _primary_since_us = 0;
+    std::uint64_t _primary_progress = 0;
+    std::uint64_t _primary_progress_us = 0;
+    std::uint64_t _opened_us = 0;
+    std::uint64_t _queue_since_us = 0;       // least 持續超過門檻的起點（0＝沒在累積）
+    std::uint64_t _drop_window_start_us = 0; // allDropped 視窗起點與基準
+    std::uint64_t _drop_window_base = 0;
+    bool _drop_window_active = false;
+    std::uint64_t _light_since_us = 0;  // 進 LIGHT 的時刻
+    std::uint64_t _calm_since_us = 0;   // 主載通暢的起點（0＝沒在累積）
+    std::uint64_t _calm_all_dropped = 0;
+    std::uint64_t _full_since_us = 0;   // 回 FULL 的時刻（試探成功/失敗的計時起點）
+    bool _full_was_probe = false;       // 現在的 FULL 是「通暢後試回去」的，不是開場/救援
+    std::uint64_t _rescue_until_us = 0; // 救援回 FULL 的這一小段結束時刻（0＝沒有）
+    std::uint64_t _probe_wait_us = LIGHT_PROBE_MIN_US;
+    std::uint64_t _last_us = 0;
+  };
 }  // namespace quic_dup_policy
