@@ -616,6 +616,7 @@ namespace {
     bool b_recording = false;
     int eye = -2;
     uint64_t tick = 0;
+    uint32_t vrs_layer = 0;  // §ASYM-VRS-GAZE：這一幀選的密度附件層（BeginCB 在幀開頭寫一次）
     bool has_draw = false;
     VkImage color = VK_NULL_HANDLE;
     VkQueryPool qpool = VK_NULL_HANDLE;
@@ -1600,6 +1601,7 @@ namespace {
   void asym_module_gone(uint64_t b);
   void vrs_enable_b(VkDeviceCreateInfo &ci, VkPhysicalDeviceFragmentShadingRateFeaturesKHR &f);
   void vrs_pipe(VkGraphicsPipelineCreateInfo &bi, std::vector<std::vector<uint8_t>> &store);
+  void vrs_frame_begin(Cb *c);
   void vrs_attach(Cb *c, const VkRenderingInfo *info, VkRenderingInfo &bi, VkRenderingFragmentShadingRateAttachmentInfoKHR &fsr);
   void vrs_flush(VkQueue queue, VkQueue qb);
   void vrs_stats(double df);
@@ -5565,6 +5567,7 @@ namespace {
         g.frame_t0 = t0;
       }
       note_tick(c->tick);
+      if (vrs_ok()) vrs_frame_begin(c);  // §ASYM-VRS-GAZE：同一幀所有繪圖層用同一個中心
       c->has_draw = false;
       c->pv_a = g.pv_on, c->pv_old = false, c->pv_n = 0;  // §DUAL-VERIFY：整條用開始錄時的值
       c->vs_taint = 0;  // §DUAL-TAINT
