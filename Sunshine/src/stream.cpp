@@ -8440,6 +8440,10 @@ namespace stream {
     if (gate->session->state.load(std::memory_order_acquire) != session::state_e::RUNNING) {
       return false;
     }
+    // §Q-DUP：三個註冊點（session start／QUIC 連線建立／video 迴圈安全網）都會經過這裡，
+    // 在這裡把場次的協商結果設到 QuicSession 上。/resume 換了 client 設定（新場次、同一個 qs）時
+    // 跟著更新或清掉（false 也要設，不然舊場次的複製模式會殘留）；已裝過 handler 時也要設，所以放在 owner 判斷之前。
+    qs->setDupMode(gate->session->config.quicDup);
     const void *cur = qs->recvHandlerOwner();
     if (cur == gate.get()) {
       return false;  // 已註冊，不重複
@@ -11826,6 +11830,7 @@ namespace stream {
       session->relay_peer_uuids = launch_session.relay_peer_uuids;
 
       session->config = config;
+      session->config.quicDup = launch_session.quic_dup;  // §Q-DUP：協商結果帶進場次設定，quic_f3_install_locked 據此設 QuicSession
 
       session->control.connect_data = launch_session.control_connect_data;
       session->control.feedback_queue = mail->queue<platf::gamepad_feedback_msg_t>(mail::gamepad_feedback);

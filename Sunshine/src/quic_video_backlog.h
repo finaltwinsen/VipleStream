@@ -48,6 +48,11 @@ namespace quic_video_backlog {
       _count += video_datagrams;
     }
 
+    /// §Q-DUP：逐路徑複本上限照產出速率換算（quic_dup_policy::cap_for_rate 共用這一個速率）
+    [[nodiscard]] std::int64_t per_second() const {
+      return _per_second;
+    }
+
     [[nodiscard]] std::int64_t blocked() const {
       return std::max(BLOCKED_FLOOR, _per_second * BLOCKED_MS / 1000);
     }

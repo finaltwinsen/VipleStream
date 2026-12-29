@@ -53,6 +53,9 @@ namespace stream {
     std::optional<quic_session_proof::proof_t> quicSessionProof;
     // §Q-SESSION-TOKEN v2：client 宣告 v2＝證明內含 QUIC 憑證指紋（舊 client 走 v1、此值為 false）
     bool quicSessionProofCertBound = false;
+
+    // §Q-DUP：這場協商了 MPQUIC 內「每條可用路徑各送一份」（由 launch_session 複製）；quic_f3_install_locked 據此設 QuicSession 的 dup 模式
+    bool quicDup = false;
   };
 
   /// §STREAM-MENU：請控制迴圈對所有已連線的 client 送一次「正常結束」通知（不收 session；約一個迴圈週期內送出）。
