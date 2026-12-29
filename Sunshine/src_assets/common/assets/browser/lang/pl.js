@@ -65,6 +65,7 @@ export default {
   tbMouse: 'Blokuj mysz',
   tbFull: 'Pełny ekran',
   tbFullExit: 'Wyjdź z pełnego ekranu',
+  fullLost: 'Pełny ekran został zamknięty. Klawisz Esc przechwytuje teraz najpierw przeglądarka. Naciśnij {key}, aby wrócić do pełnego ekranu.',
   tbStats: 'Stan',
   tbSettings: 'Ustawienia',
   toastPad: 'Touchpad: przesuń palcem, aby ruszyć kursorem, dotknij, aby kliknąć, dotknij dwoma palcami, aby kliknąć prawym przyciskiem, przesuń dwoma palcami, aby przewinąć',

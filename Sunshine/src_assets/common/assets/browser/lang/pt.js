@@ -65,6 +65,7 @@ export default {
   tbMouse: 'Fixar rato',
   tbFull: 'Ecrã inteiro',
   tbFullExit: 'Sair do ecrã inteiro',
+  fullLost: 'Saiu do ecrã inteiro. Agora o navegador recebe o Esc primeiro. Prima {key} para voltar ao ecrã inteiro.',
   tbStats: 'Estado',
   tbSettings: 'Definições',
   toastPad: 'Touchpad: deslize para mover, toque para clicar, toque com dois dedos para o botão direito, deslize com dois dedos para percorrer',

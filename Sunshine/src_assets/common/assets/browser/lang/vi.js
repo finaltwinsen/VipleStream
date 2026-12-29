@@ -65,6 +65,7 @@ export default {
   tbMouse: 'Khóa chuột',
   tbFull: 'Toàn màn hình',
   tbFullExit: 'Thoát toàn màn hình',
+  fullLost: 'Đã thoát toàn màn hình. Giờ trình duyệt sẽ nhận phím Esc trước. Nhấn {key} để quay lại toàn màn hình.',
   tbStats: 'Trạng thái',
   tbSettings: 'Cài đặt',
   toastPad: 'Bàn di chuột: vuốt để di chuyển, chạm để nhấp, chạm hai ngón để nhấp chuột phải, vuốt hai ngón để cuộn',

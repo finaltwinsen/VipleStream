@@ -405,6 +405,7 @@ export class SurfaceInput {
       if (!this.unlocking && document.hasFocus() && performance.now() - this.escAt > 300) {
         this.keys.combo([ESC]);
         this.relock = true;
+        this.o.note?.(`mouse unlocked by browser full=${this.o.full?.() ? 1 : 0}`);
       }
       this.unlocking = false;
     });

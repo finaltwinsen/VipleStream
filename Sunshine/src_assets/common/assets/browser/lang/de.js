@@ -65,6 +65,7 @@ export default {
   tbMouse: 'Maus fixieren',
   tbFull: 'Vollbild',
   tbFullExit: 'Vollbild beenden',
+  fullLost: 'Vollbild wurde beendet. Esc geht jetzt zuerst an den Browser. Mit {key} zurück zum Vollbild.',
   tbStats: 'Status',
   tbSettings: 'Optionen',
   toastPad: 'Touchpad: Wischen bewegt den Zeiger, Tippen klickt, Tippen mit zwei Fingern ist ein Rechtsklick, Wischen mit zwei Fingern scrollt',

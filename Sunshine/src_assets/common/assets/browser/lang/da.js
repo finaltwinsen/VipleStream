@@ -65,6 +65,7 @@ export default {
   tbMouse: 'Lås mus',
   tbFull: 'Fuld skærm',
   tbFullExit: 'Afslut fuld skærm',
+  fullLost: 'Fuld skærm er afsluttet. Browseren tager nu Esc først. Tryk på {key} for at vende tilbage til fuld skærm.',
   tbStats: 'Status',
   tbSettings: 'Indstillinger',
   toastPad: 'Touchpad: stryg for at flytte, tryk for at klikke, tryk med to fingre for at højreklikke, stryg med to fingre for at rulle',

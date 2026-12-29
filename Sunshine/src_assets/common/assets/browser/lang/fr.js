@@ -65,6 +65,7 @@ export default {
   tbMouse: 'Bloquer souris',
   tbFull: 'Plein écran',
   tbFullExit: 'Quitter le plein écran',
+  fullLost: 'Vous avez quitté le plein écran. Le navigateur intercepte maintenant Échap. Appuyez sur {key} pour revenir en plein écran.',
   tbStats: 'État',
   tbSettings: 'Réglages',
   toastPad: 'Pavé tactile : glissez pour déplacer le pointeur, touchez pour cliquer, touchez à deux doigts pour un clic droit, glissez à deux doigts pour défiler',

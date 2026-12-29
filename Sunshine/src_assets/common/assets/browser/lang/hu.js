@@ -65,6 +65,7 @@ export default {
   tbMouse: 'Egérzár',
   tbFull: 'Teljes kép',
   tbFullExit: 'Kilépés a teljes képernyőből',
+  fullLost: 'Kiléptél a teljes képernyőből. Az Esc billentyűt most először a böngésző kapja meg. Vissza a teljes képernyőre: {key}.',
   tbStats: 'Állapot',
   tbSettings: 'Beállítások',
   toastPad: 'Érintőpad: húzással mozgathatod az egérmutatót, koppintással kattinthatsz, kétujjas koppintással jobb gombbal kattinthatsz, kétujjas húzással görgethetsz',

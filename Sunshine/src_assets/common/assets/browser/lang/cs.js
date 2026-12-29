@@ -65,6 +65,7 @@ export default {
   tbMouse: 'Zamknout myš',
   tbFull: 'Celá obrazovka',
   tbFullExit: 'Ukončit celou obrazovku',
+  fullLost: 'Celá obrazovka byla ukončena. Klávesu Esc teď nejdřív zachytí prohlížeč. Zpět na celou obrazovku: {key}.',
   tbStats: 'Stav',
   tbSettings: 'Nastavení',
   toastPad: 'Touchpad: tažením posouváte kurzor, klepnutím kliknete, klepnutím dvěma prsty kliknete pravým tlačítkem, tažením dvěma prsty posouváte obsah',

@@ -65,6 +65,7 @@ export default {
   tbMouse: 'Muis vast',
   tbFull: 'Vol scherm',
   tbFullExit: 'Volledig scherm sluiten',
+  fullLost: 'Volledig scherm is gesloten. De browser vangt Esc nu eerst op. Druk op {key} om terug te gaan naar volledig scherm.',
   tbStats: 'Status',
   tbSettings: 'Instellingen',
   toastPad: 'Touchpad: veeg om te bewegen, tik om te klikken, tik met twee vingers voor een rechtermuisklik, veeg met twee vingers om te scrollen',

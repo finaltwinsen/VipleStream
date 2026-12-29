@@ -65,6 +65,7 @@ export default {
   tbMouse: 'Fare kilidi',
   tbFull: 'Tam ekran',
   tbFullExit: 'Tam ekrandan çık',
+  fullLost: 'Tam ekrandan çıkıldı. Artık Esc tuşunu önce tarayıcı alıyor. Tam ekrana dönmek için {key} tuşlarına basın.',
   tbStats: 'Durum',
   tbSettings: 'Ayarlar',
   toastPad: 'Touchpad: imleci oynatmak için kaydırın, tıklamak için dokunun, sağ tıklamak için iki parmakla dokunun, sayfayı kaydırmak için iki parmağınızı kaydırın',

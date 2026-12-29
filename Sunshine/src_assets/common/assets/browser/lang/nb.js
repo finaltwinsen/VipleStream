@@ -65,6 +65,7 @@ export default {
   tbMouse: 'Lås mus',
   tbFull: 'Fullskjerm',
   tbFullExit: 'Avslutt fullskjerm',
+  fullLost: 'Fullskjerm er avsluttet. Nettleseren tar nå Esc først. Trykk {key} for å gå tilbake til fullskjerm.',
   tbStats: 'Status',
   tbSettings: 'Innstillinger',
   toastPad: 'Styreflate: dra for å flytte pekeren, trykk for å klikke, trykk med to fingre for å høyreklikke, dra med to fingre for å rulle',

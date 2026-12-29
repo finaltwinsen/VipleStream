@@ -65,6 +65,7 @@ export default {
   tbMouse: 'Fijar ratón',
   tbFull: 'Pant. completa',
   tbFullExit: 'Salir de pantalla completa',
+  fullLost: 'Has salido de la pantalla completa. Ahora el navegador recibe Esc primero. Pulsa {key} para volver a la pantalla completa.',
   tbStats: 'Estado',
   tbSettings: 'Ajustes',
   toastPad: 'Panel táctil: desliza para mover el puntero, toca para hacer clic, toca con dos dedos para el clic derecho y desliza con dos dedos para desplazarte',

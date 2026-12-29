@@ -65,6 +65,7 @@ export default {
   tbMouse: '锁定鼠标',
   tbFull: '全屏',
   tbFullExit: '退出全屏',
+  fullLost: '已退出全屏。现在按 Esc 会先被浏览器拿走，按 {key} 可以回到全屏。',
   tbStats: '状态',
   tbSettings: '设置',
   toastPad: '触控板：滑动移动光标，轻点单击，双指轻点右键单击，双指滑动滚动',

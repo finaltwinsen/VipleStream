@@ -65,6 +65,7 @@ export default {
   tbMouse: '마우스 고정',
   tbFull: '전체 화면',
   tbFullExit: '전체 화면 종료',
+  fullLost: '전체 화면이 종료되었습니다. 이제 Esc를 브라우저가 먼저 받습니다. {key}를 누르면 전체 화면으로 돌아갑니다.',
   tbStats: '상태',
   tbSettings: '설정',
   toastPad: '터치패드: 밀어서 이동, 탭하여 클릭, 두 손가락으로 탭하여 오른쪽 클릭, 두 손가락으로 밀어서 스크롤',

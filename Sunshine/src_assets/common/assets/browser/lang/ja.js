@@ -65,6 +65,7 @@ export default {
   tbMouse: 'マウス固定',
   tbFull: '全画面',
   tbFullExit: '全画面を終了',
+  fullLost: '全画面が終了しました。Esc は先にブラウザが受け取ります。{key} で全画面に戻れます。',
   tbStats: '状態',
   tbSettings: '設定',
   toastPad: 'タッチパッド：スライドで移動、タップでクリック、2本指タップで右クリック、2本指スライドでスクロール',

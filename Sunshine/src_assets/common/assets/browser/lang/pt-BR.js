@@ -65,6 +65,7 @@ export default {
   tbMouse: 'Travar mouse',
   tbFull: 'Tela cheia',
   tbFullExit: 'Sair da tela cheia',
+  fullLost: 'Você saiu da tela cheia. Agora o navegador recebe o Esc primeiro. Pressione {key} para voltar à tela cheia.',
   tbStats: 'Status',
   tbSettings: 'Ajustes',
   toastPad: 'Touchpad: deslize para mover, toque para clicar, toque com dois dedos para o botão direito, deslize com dois dedos para rolar',

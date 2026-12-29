@@ -65,6 +65,7 @@ export default {
   tbMouse: 'Blocca mouse',
   tbFull: 'Schermo intero',
   tbFullExit: 'Esci da schermo intero',
+  fullLost: 'Schermo intero chiuso. Ora Esc viene intercettato prima dal browser. Premi {key} per tornare a schermo intero.',
   tbStats: 'Stato',
   tbSettings: 'Impostazioni',
   toastPad: 'Touchpad: trascina per muovere il puntatore, tocca per fare clic, tocca con due dita per il clic destro, trascina con due dita per scorrere',

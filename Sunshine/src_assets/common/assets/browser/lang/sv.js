@@ -65,6 +65,7 @@ export default {
   tbMouse: 'Lås mus',
   tbFull: 'Helskärm',
   tbFullExit: 'Avsluta helskärm',
+  fullLost: 'Helskärmsläget avslutades. Webbläsaren tar nu Esc först. Tryck på {key} för att gå tillbaka till helskärm.',
   tbStats: 'Status',
   tbSettings: 'Inställningar',
   toastPad: 'Styrplatta: dra för att flytta pekaren, tryck för att klicka, tryck med två fingrar för att högerklicka, dra med två fingrar för att rulla',

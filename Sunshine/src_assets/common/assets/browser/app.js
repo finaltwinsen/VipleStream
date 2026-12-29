@@ -525,20 +525,29 @@ async function notice() {
 }
 
 let launching = false;
+let wasFull = false; // 上一場離開時是不是全螢幕（這一頁還開著的時候才記得）
+
+/** 按 F11 進的全螢幕：畫面一樣滿，但網頁鎖不到鍵盤，Esc 會先被瀏覽器拿走 */
+const browserFull = () => !document.fullscreenElement && document.fullscreenEnabled && matchMedia('(display-mode: fullscreen)').matches;
 
 async function launch(app) {
   if (launching || stream) return;
   launching = true;
   wakeAudio(); // 還在使用者點擊的手勢裡：把清單頁先建好的 AudioContext 叫起來
+  // 離開串流時會退出全螢幕；再開一場就回到原本的樣子，不然 Esc 會從這一場起被瀏覽器拿走。
+  // 只能在這個手勢裡要，鎖鍵盤在 fullscreenchange 裡做
+  if (wasFull && !document.fullscreenElement) enterFullscreen(document.documentElement).catch(() => {});
   const seen = await notice();
   const me = seen ? await api.me(2000).catch(() => ({})) : {};
   const go = seen && !outdated(me, app);
   launching = false;
   if (!go) {
+    if (wasFull && document.fullscreenElement) document.exitFullscreen().catch(() => {});
     suspendAudio();
     return;
   }
   stream = new StreamView(app, me.host?.off);
+  if (document.fullscreenElement) stream.keysToHost(); // 進全螢幕的那個事件可能已經過了
   await stream.start();
 }
 
@@ -574,6 +583,7 @@ class StreamView {
     this.stage = 'stLaunching';
     this.panel = null; // 'keys' | 'text'
     this.wake = null;
+    this.leavingFull = false; // 使用者自己按按鈕離開全螢幕
     this.ended = false;
     this.lostTime = new LostTime();
     this.abort = new AbortController();
@@ -622,6 +632,7 @@ class StreamView {
       onActivity: () => {
         this.session.audio.resume();
         this.setTools(false);
+        if (browserFull()) this.enterFull(); // 換成網頁的全螢幕，畫面大小不變
         // 正在打字時點畫面，鍵盤才會收起來
         if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur();
       },
@@ -694,6 +705,8 @@ class StreamView {
       this.paintTools();
       this.input.checkRelease();
       // 進全螢幕後版面要一下子才定下來。離開時不換：縮在視窗裡看就好，不要打斷遊戲
+      if (document.fullscreenElement) this.keysToHost();
+      else this.onFullLost();
       if (document.fullscreenElement) setTimeout(() => document.fullscreenElement && this.live && this.session.refit() && this.setLive(false), 500);
     }, s);
     this.lockScreen();
@@ -944,7 +957,8 @@ class StreamView {
     clearToast();
     document.body.classList.remove('streaming');
     document.querySelectorAll('dialog').forEach((d) => d.remove());
-    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    wasFull = !!document.fullscreenElement;
+    if (wasFull) document.exitFullscreen().catch(() => {});
     if (!fromHistory && history.state?.stream) history.back();
     stream = null;
   }
@@ -1042,14 +1056,46 @@ class StreamView {
   async toggleFull() {
     try {
       if (document.fullscreenElement) {
+        this.leavingFull = true;
         await document.exitFullscreen();
         return;
       }
-      await enterFullscreen(document.documentElement);
-      await lockKeys();
     } catch {
-      // 使用者或系統拒絕
+      this.leavingFull = false;
+      return;
     }
+    await this.enterFull();
+  }
+
+  /** 要在使用者手勢裡呼叫；鎖鍵盤等 fullscreenchange */
+  async enterFull() {
+    try {
+      await enterFullscreen(document.documentElement);
+    } catch (e) {
+      this.session.note(`full failed ${(e && e.name) || ''}`); // 使用者或系統拒絕
+    }
+  }
+
+  /** 每次進全螢幕都要重新鎖：不管是按鈕、快速鍵還是上一場帶過來的 */
+  async keysToHost() {
+    let r = 'none';
+    try {
+      if (navigator.keyboard?.lock) {
+        await lockKeys();
+        r = 'ok';
+      }
+    } catch (e) {
+      r = (e && e.name) || 'failed';
+    }
+    this.session.note(`full on keys=${r}`);
+  }
+
+  /** 離開全螢幕。不是從我們的按鈕離開的（長按 Esc、瀏覽器自己的操作），要說一聲：之後 Esc 會先被瀏覽器拿走 */
+  onFullLost() {
+    const ours = this.leavingFull;
+    this.leavingFull = false;
+    this.session.note(`full off by=${ours ? 'page' : 'browser'}`);
+    if (!ours && this.live && matchMedia('(any-pointer: fine)').matches) toast(t('fullLost', { key: combo('X') }), 8000);
   }
 
   async openSettings() {
