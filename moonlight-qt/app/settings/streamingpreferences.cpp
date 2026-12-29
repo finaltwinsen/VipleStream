@@ -283,7 +283,9 @@ void StreamingPreferences::reload()
     gamepadMouse = settings.value(SER_GAMEPADMOUSE, true).toBool();
     detectNetworkBlocking = settings.value(SER_DETECTNETBLOCKING, true).toBool();
     enableMpQuic = settings.value(SER_ENABLEMPQUIC, false).toBool();
-    mpQuicScheduler = settings.value(SER_MPQUICSCHEDULER, 0).toInt();
+    // §Q-DUP：排程只剩兩個真的有作用的值：0＝一次走一條（預設）、3＝每條路同時送。
+    // 舊設定的 1／2／4（從未生效的選路字樣）讀進來一律當 0。
+    mpQuicScheduler = settings.value(SER_MPQUICSCHEDULER, 0).toInt() == 3 ? 3 : 0;
     showPerformanceOverlay = settings.value(SER_SHOWPERFOVERLAY, false).toBool();
     packetSize = settings.value(SER_PACKETSIZE, 0).toInt();
     swapMouseButtons = settings.value(SER_SWAPMOUSEBUTTONS, false).toBool();

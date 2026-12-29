@@ -7,6 +7,7 @@
 #include "QuicFailoverPolicy.h"  // §REVIEW-1213 H25
 #include "QuicLossPolicy.h"      // §Q-LOSS-ACKONLY
 #include "QuicRttPick.h"         // §Q-RTT-PICK
+#include "QuicDup.h"             // §Q-DUP
 #include "AudioHeartbeat.h"      // §LOGFIX-1215 LD-038／LD-007
 #include "QuicSessionProof.h"    // §Q-SESSION-TOKEN（R020）
 
@@ -380,6 +381,18 @@ typedef struct _QUIC_TRANSPORT_CTX {
     // rttMs 的同回圈寫入（取所有 active non-deleted subflow 的最大 RTT）。
     // 讀寫都在單一 IO thread，volatile 即可（比照 g_dgramsRecvByFlow）。
     volatile uint32_t jitterReorderRttUs;
+
+    // §Q-DUP：dup 模式狀態（quicSetDupMode 設定，每場在連線前決定，不中途切換）。
+    bool dupMode;
+    uint32_t dupLagP95Us;    // 近窗 lag p95 快取（微秒），dupLagHave=0 時無效
+    int dupLagHave;
+    uint64_t dupLagP95AtUs;  // 快取時刻（250ms 重算一次，p95 計算不便宜）
+    // §Q-DUP 10s 彙總 log 的上次基準（IO thread，與 tracker 同一執行緒讀寫）
+    uint64_t dupLogLastUs;
+    uint64_t dupLogPrevFirst[QUIC_DUP_MAX_PATHS];
+    uint64_t dupLogPrevDup;
+    uint64_t dupLogPrevLateFill;
+    uint64_t dupLogPrevTimedOut;
 } QUIC_TRANSPORT_CTX;
 
 static QUIC_TRANSPORT_CTX g_ctx;
@@ -427,8 +440,8 @@ static void quicDiagAppend(char *buf, size_t cap, int *off, const char *fmt, ...
 // In single-path (§MP-PRIMARY) mode, packets arrive in order and
 // the fast path (seq == deliverNextSeq) adds near-zero overhead.
 
-#define QUIC_JITTER_BUF_SIZE    256   // slots per flow (power of 2)
-#define QUIC_JITTER_BUF_MASK    (QUIC_JITTER_BUF_SIZE - 1)
+// §Q-DUP：格數改走配置後的 slots（影像 flow 在 dup 模式 1024 格、其餘 256 格，
+// 見 quicDupJitterSlotCount）；舊寫死 256 在高碼率＋長 lag 時缺口期間會爆。
 #define QUIC_JITTER_MAX_PKT     1500  // max datagram size
 // §Q-IDR-JITTER-RELAX v1.5.177：正常 10ms，failover 期間 200ms。
 // WiFi cwnd 冷啟動只有 ~0.45 Mbps（根因 E），IDR shard 到達間距
@@ -451,10 +464,15 @@ typedef struct _QUIC_JITTER_SLOT {
     unsigned char data[QUIC_JITTER_MAX_PKT];
     int len;            // 0 = empty
     uint64_t arrivalUs;
+    int pathKey;        // §Q-DUP：這格由哪條路徑先到（subflow slot；FEC 重建為 -1）
 } QUIC_JITTER_SLOT;
 
 typedef struct _QUIC_JITTER_BUF {
-    QUIC_JITTER_SLOT slots[QUIC_JITTER_BUF_SIZE];
+    // §Q-DUP：配置的格子陣列（大小見 slotCount，2 的次方）。NULL＝尚未配置，
+    // quicJitterEnsureSlots 在第一封包進來時配置；自由由 quicJitterFreeAll 負責。
+    QUIC_JITTER_SLOT* slots;
+    int slotCount;
+    int slotMask;
     uint16_t deliverNextSeq;
     int initialized;
     uint64_t lastDeliverUs;
@@ -485,6 +503,10 @@ typedef struct _QUIC_JITTER_BUF {
     // 與 lateAfterSkip（真實封包遲到）分開，T2 實測 906/910 全是這類，
     // 混在一起會誤判 timeout 過於激進。
     uint64_t fecRecoveredLate;
+    // §Q-DUP：缺口由另一條路徑補上的數量（彙總 log 用）與最後交付封包的路徑
+    //（gapOpen 時來的首到若 pathKey 不同才算 lateFill）。只在影像 flow 計數。
+    uint64_t dupLateFill;
+    int lastDeliverPathKey;
 } QUIC_JITTER_BUF;
 
 static QUIC_JITTER_BUF g_jitterBufs[QUIC_FLOW_COUNT]; // per flow type
@@ -499,7 +521,10 @@ static QUIC_JITTER_BUF g_jitterBufs[QUIC_FLOW_COUNT]; // per flow type
 // （server 端 parity 不消耗 seq）→ gcd(4,8)=4，8 個 bucket 實際只用 2 個，
 // 高碼率下晚到 >1 群組時間（~0.5ms）的 shard 就會發現群組已被驅逐。
 // 32 群組 × ~9KB ≈ 290KB 靜態記憶體，換 128 個 data shard 的 in-flight 窗。
-#define QUIC_FEC_MAX_GROUPS    32
+// §Q-DUP：群組改配置（上限 QUIC_FEC_GROUPS_CAP），實際生效數 g_fecGroupCount
+// 跟等待時間成比例往上放大（quicDupFecGroupCount）、只放大不縮小（避免在飛
+// 群組換 bucket），非 dup 維持 32。
+#define QUIC_FEC_GROUPS_CAP    256
 #define QUIC_FEC_SHARD_MAX     1500
 #define QUIC_FEC_PARITY_FLAG   0x80
 #define QUIC_FEC_META_SIZE     (QUIC_FEC_DATA_SHARDS * 2) // 4 × uint16_t BE
@@ -517,7 +542,10 @@ typedef struct _QUIC_FEC_GROUP {
     uint64_t recovered;
 } QUIC_FEC_GROUP;
 
-static QUIC_FEC_GROUP g_fecGroups[QUIC_FEC_MAX_GROUPS];
+static QUIC_FEC_GROUP* g_fecGroups = NULL; // 配置 QUIC_FEC_GROUPS_CAP 個；NULL＝尚未配置
+static int g_fecGroupCount = QUIC_DUP_FEC_GROUPS_NORMAL; // 目前生效的 bucket 數（<= CAP）
+// §Q-DUP：複本首到／第二份到達的 tracker（只在 dup 模式餵資料；欄位給 QuicDup.h）
+static QUIC_DUP_TRACKER g_dupTracker;
 static reed_solomon* g_fecRs = NULL;
 static uint64_t g_fecRecovered = 0;
 static uint64_t g_fecFailed = 0;
@@ -542,7 +570,11 @@ static void quicCheckPathHealth(void);
 static void quicApplyCongestionAlgo(picoquic_quic_t* quic);
 static void quicJitterDeliver(QUIC_TRANSPORT_CTX* ctx, QUIC_JITTER_BUF* jb, unsigned char ft);
 static void quicJitterFlush(QUIC_TRANSPORT_CTX* ctx, QUIC_JITTER_BUF* jb, unsigned char ft);
-static void quicJitterInsert(QUIC_TRANSPORT_CTX* ctx, unsigned char ft, uint8_t* bytes, size_t length);
+// §Q-DUP：pathKey＝收到的路徑識別（subflow slot）；FEC 重建插入傳 -1（不進 tracker）。
+static void quicJitterInsert(QUIC_TRANSPORT_CTX* ctx, unsigned char ft, uint8_t* bytes, size_t length, int pathKey);
+static int quicJitterEnsureSlots(QUIC_JITTER_BUF* jb, unsigned char ft);
+static void quicJitterResetAll(void);
+static void quicJitterFreeAll(void);
 static int  quicJitterComputeMaxWait(QUIC_TRANSPORT_CTX* ctx);
 static void quicJitterCheckTimeout(QUIC_TRANSPORT_CTX* ctx, QUIC_JITTER_BUF* jb,
     unsigned char ft, uint64_t now);
@@ -797,11 +829,18 @@ int quicTransportInit(void) {
     g_audioRxStallStartUs = 0;
     g_audioRxStarved = 0;
 
-    // §5a: reset jitter buffers
-    memset(g_jitterBufs, 0, sizeof(g_jitterBufs));
+    // §5a: reset jitter buffers（格子配置保留，只清內容與計數；大小在首封包時依 dup 模式定）
+    quicJitterResetAll();
 
-    // §5b: init FEC decoder
-    memset(g_fecGroups, 0, sizeof(g_fecGroups));
+    // §Q-DUP：tracker 每場重新開始（dupMode 由稍後的 quicSetDupMode 決定）
+    quicDupTrackerInit(&g_dupTracker);
+
+    // §5b: init FEC decoder（群組配置保留、只清內容；生效bucket數回到 32）
+    if (!g_fecGroups)
+        g_fecGroups = (QUIC_FEC_GROUP*)calloc(QUIC_FEC_GROUPS_CAP, sizeof(QUIC_FEC_GROUP));
+    if (g_fecGroups)
+        memset(g_fecGroups, 0, QUIC_FEC_GROUPS_CAP * sizeof(QUIC_FEC_GROUP));
+    g_fecGroupCount = QUIC_DUP_FEC_GROUPS_NORMAL;
     g_fecRecovered = 0;
     g_fecFailed = 0;
     if (!g_fecRs) {
@@ -828,10 +867,13 @@ void quicTransportCleanup(void) {
     // from a clean slate (avoids stale subflowCount / seqCounters /
     // sessionTicket carrying over into the next session).
     memset(&g_ctx, 0, sizeof(g_ctx));
-    memset(g_jitterBufs, 0, sizeof(g_jitterBufs));
+    quicJitterFreeAll();
 
     // §5b: release FEC decoder
-    memset(g_fecGroups, 0, sizeof(g_fecGroups));
+    free(g_fecGroups);
+    g_fecGroups = NULL;
+    g_fecGroupCount = QUIC_DUP_FEC_GROUPS_NORMAL;
+    quicDupTrackerInit(&g_dupTracker);
     if (g_fecRs) {
         reed_solomon_release(g_fecRs);
         g_fecRs = NULL;
@@ -1939,14 +1981,16 @@ int quicAddSubflowEx(int interfaceIndex,
     sf->icmpRttMs = icmpRtt;
     sf->keepAsStandby = false;
 
-    if (interfaceType == LC_NETIF_TYPE_VPN &&
+    // §Q-DUP：dup 模式第二條以後不設 standby（每條可用路徑都要載複本）——
+    // 下面 VPN／Wi-Fi／ICMP RTT 的 standby 分類整段跳過，keepAsStandby 維持 false。
+    if (!g_ctx.dupMode && interfaceType == LC_NETIF_TYPE_VPN &&
         g_ctx.subflowCount > 0 &&
         g_ctx.subflows[0].type != LC_NETIF_TYPE_VPN) {
         sf->keepAsStandby = true;
         Limelog("[VIPLE-MPQUIC] §Q-MP-STANDBY: subflow %d (if %d) "
                 "marked standby (VPN path, primary is non-VPN)\n",
                 sf->id, interfaceIndex);
-    } else if (interfaceType == LC_NETIF_TYPE_WIFI &&
+    } else if (!g_ctx.dupMode && interfaceType == LC_NETIF_TYPE_WIFI &&
                g_ctx.subflowCount > 0 &&
                g_ctx.subflows[0].type == LC_NETIF_TYPE_ETHERNET) {
         // §Q-MP-WIFI-STANDBY v1.5.179: WiFi 在 Ethernet primary 存在時
@@ -1960,7 +2004,7 @@ int quicAddSubflowEx(int interfaceIndex,
                 "marked standby (WiFi path, primary is Ethernet — "
                 "WiFi jitter risk exceeds 10ms timeout)\n",
                 sf->id, interfaceIndex);
-    } else if (icmpRtt > 0 && g_ctx.subflows[0].rttMs > 0.0f) {
+    } else if (!g_ctx.dupMode && icmpRtt > 0 && g_ctx.subflows[0].rttMs > 0.0f) {
         if ((float)icmpRtt - g_ctx.subflows[0].rttMs >
             (float)STANDBY_RTT_EXCESS_MS) {
             sf->keepAsStandby = true;
@@ -1970,7 +2014,7 @@ int quicAddSubflowEx(int interfaceIndex,
                     sf->id, interfaceIndex, icmpRtt,
                     g_ctx.subflows[0].rttMs, STANDBY_RTT_EXCESS_MS);
         }
-    } else if (icmpRtt > (unsigned int)STANDBY_RTT_EXCESS_MS) {
+    } else if (!g_ctx.dupMode && icmpRtt > (unsigned int)STANDBY_RTT_EXCESS_MS) {
         sf->keepAsStandby = true;
         Limelog("[VIPLE-MPQUIC] §Q-MP-STANDBY: subflow %d (if %d) "
                 "marked standby (ICMP RTT=%u ms > %d ms absolute)\n",
@@ -2026,6 +2070,26 @@ int quicSetScheduler(unsigned char flowType, int strategy) {
     Limelog("[VIPLE-MPQUIC] Scheduler for flow %d set to %d\n",
             flowType, strategy);
     return 0;
+}
+
+// §Q-DUP：dup 模式開關。每場在 quicTransportInit 後、quicConnect 前由 Connection.c
+// 照 StreamConfig.quicDup 設定。開啟時：第二條以後不設 standby、健康檢查不因 RTT／
+// loss 把路徑降級、不進 failover 狀態；真的死掉的路徑照舊標 INACTIVE，恢復後直接
+// available。關閉（0）時 tracker 清空、不餵資料，行為與以往相同。
+void quicSetDupMode(int on)
+{
+    g_ctx.dupMode = on != 0;
+    quicDupTrackerInit(&g_dupTracker);
+    g_ctx.dupLagHave = 0;
+    g_ctx.dupLagP95Us = 0;
+    g_ctx.dupLagP95AtUs = 0;
+    g_ctx.dupLogLastUs = 0;
+    memset(g_ctx.dupLogPrevFirst, 0, sizeof(g_ctx.dupLogPrevFirst));
+    g_ctx.dupLogPrevDup = 0;
+    g_ctx.dupLogPrevLateFill = 0;
+    g_ctx.dupLogPrevTimedOut = 0;
+    if (g_ctx.dupMode)
+        Limelog("[VIPLE-MPQUIC] §Q-DUP: on\n");
 }
 
 void quicSetCongestionAlgo(int algo) {
@@ -2447,6 +2511,10 @@ static void quicNoteRegainFlap(int ifIdx, uint64_t now) {
 // backup=dead 而放行切換 → 視訊回到本路徑。單邊部署（新 client +
 // 舊 server）即有效。
 static void quicMaybeRegainStandby(QUIC_SUBFLOW* sf, int slot, uint64_t now) {
+    // §Q-DUP：dup 路徑沒有 standby 身份（恢復直接 available），REGAIN 的
+    // 「升自己、降別人」整組動作不適用——其他載著複本的路徑不可被降級。
+    if (g_ctx.dupMode)
+        return;
     // §Q-REGAIN-BREAKER：斷路中不評估
     if (g_ctx.regainSuspendedUntil != 0) {
         if (now < g_ctx.regainSuspendedUntil)
@@ -2782,7 +2850,8 @@ static void quicCheckPathHealth(void) {
                     // primary——促升自己不算 failover（設 0 會讓
                     // §Q-FALSE-POSITIVE-FAILBACK 與 quicIsFailoverActive()
                     // 語意錯亂）。
-                    if (i > 0)
+                    // §Q-DUP：一條斷、另一條還在收時不可進 failover 狀態
+                    if (i > 0 && !g_ctx.dupMode)
                         g_ctx.failoverPromotedSlot = i;
                     Limelog("[VIPLE-MPQUIC] §Q-DYN-STANDBY-ALIVE: subflow %d "
                             "(if %d, slot %d, %s) → active (no valid reference "
@@ -2867,7 +2936,10 @@ static void quicCheckPathHealth(void) {
         // 「zombie primary + 只剩 standby」的事故場景永遠不降級）→ 走
         // 同一個 INACTIVE 序列。無替代路徑不降（爛路徑也比沒路徑好）。
         bool lossCritical = false;
-        if (sf->active && !stalled && sf->lossBadSinceUs != 0) {
+        // §Q-DUP：loss 降級動作跳過（lossBadSinceUs 的武裝仍由統計迴圈做，
+        // quicIsPrimaryPathUnhealthy 的控制面判定不受影響）。真的收不到才由
+        // stall 準則標 INACTIVE，不因上行 loss 把還在載影像的路徑踢掉。
+        if (!g_ctx.dupMode && sf->active && !stalled && sf->lossBadSinceUs != 0) {
             uint64_t hold = LOSS_DEMOTE_HOLD_US;
             if (sf->lastPromotedAtUs != 0 &&
                 (now - sf->lastPromotedAtUs) < LOSS_PROBATION_US)
@@ -2929,9 +3001,12 @@ static void quicCheckPathHealth(void) {
                 // available、§Q-INTERFACE-FAILBACK 也隨即放行，dwell 與
                 // cwnd 暖身全被繞過（2026-07-06 三次停格事故根因）。補上
                 // 旗標，讓復活統一走 §Q-STANDBY-REGAIN 的 dwell+liveness。
-                sf->keepAsStandby = true;
-                sf->regainEligibleAt = 0;     // 新 standby episode
-                sf->lastStandbyProbeOk = 0;   // 章重蓋
+                // §Q-DUP：INACTIVE 後不再強制 standby——恢復收包時直接 available 回複本集。
+                if (!g_ctx.dupMode) {
+                    sf->keepAsStandby = true;
+                    sf->regainEligibleAt = 0;     // 新 standby episode
+                    sf->lastStandbyProbeOk = 0;   // 章重蓋
+                }
                 sf->lossBadSinceUs = 0;       // §Q-LOSS-DEMOTE 計時歸零
 
                 // §Q-MP-FAILOVER: 主路徑失效 → 升級 standby 路徑頂上。
@@ -3014,8 +3089,10 @@ static void quicCheckPathHealth(void) {
                                              picoquic_path_status_available);
                     // §REVIEW-1213 H25：促升的是 slot 0（primary 回歸）就清成
                     // -1，不記成 failover，見 QuicFailoverPolicy.h。
-                    g_ctx.failoverPromotedSlot =
-                        quicFailoverSlotAfterPromote(bestJ);
+                    // §Q-DUP：健康路徑都在載複本，不進 failover 狀態。
+                    if (!g_ctx.dupMode)
+                        g_ctx.failoverPromotedSlot =
+                            quicFailoverSlotAfterPromote(bestJ);
                     Limelog("[VIPLE-MPQUIC] §Q-MP-FAILOVER: promoted "
                             "standby subflow %d (if %d, slot %d, %s, "
                             "RTT=%.1fms) to available (primary if %d "
@@ -3082,8 +3159,10 @@ static void quicCheckPathHealth(void) {
                             quicSetPathStatusTracked(cand,
                                 picoquic_path_status_available);
                             // §REVIEW-1213 H25：slot 0 回歸不算 failover。
-                            g_ctx.failoverPromotedSlot =
-                                quicFailoverSlotAfterPromote(secBestJ);
+                            // §Q-DUP：同上，不進 failover 狀態。
+                            if (!g_ctx.dupMode)
+                                g_ctx.failoverPromotedSlot =
+                                    quicFailoverSlotAfterPromote(secBestJ);
                             Limelog("[VIPLE-MPQUIC] §Q-MP-SECONDARY-"
                                     "FAILOVER: all available paths dead"
                                     " — promoting standby subflow %d "
@@ -3106,7 +3185,9 @@ static void quicCheckPathHealth(void) {
         // 最快路徑 + STANDBY_RTT_EXCESS_MS，改為 standby 避免 jitter
         // buffer timeout（10ms）被高 RTT 路徑拖垮。
         // 恢復條件：RTT 降回閾值 50% 以下（滯後，防抖動）。
-        if (sf->active && sf->rttMs > 0 && i > 0) {
+        // §Q-DUP：整段（含 Wi-Fi re-demote、VPN re-demote）跳過——dup 的等待窗
+        // 改由量到的雙路 lag 決定，慢的那條不降級、照樣載複本先到先用。
+        if (!g_ctx.dupMode && sf->active && sf->rttMs > 0 && i > 0) {
             // 找最快的 non-standby active path（通常是 slot 0）
             // §Q-DYN-STANDBY-ALIVE 2026-05-27: 排除已超時或近期無收到
             // 資料的路徑。死亡路徑保留快取的低 RTT（如乙太網路 0.5ms），
@@ -3262,15 +3343,19 @@ static void quicCheckPathHealth(void) {
             (now - sf->lastRecvTime) < stallThreshold) {
             sf->active = true;
             sf->consecutiveTimeouts = 0;
-            if (!sf->keepAsStandby) {
+            // §Q-DUP：恢復路徑直接 available（不經 standby dwell），立即回複本集。
+            if (!sf->keepAsStandby && !g_ctx.dupMode) {
                 sf->keepAsStandby = true;
                 sf->regainEligibleAt = 0;
                 sf->lastStandbyProbeOk = 0;
             }
-            quicSetPathStatusTracked(sf, picoquic_path_status_backup);
-            Limelog("[VIPLE-MPQUIC] Subflow %d (if %d) re-activated into "
-                    "standby (promotion gated by REGAIN)\n",
-                    sf->id, sf->interfaceIndex);
+            quicSetPathStatusTracked(sf, g_ctx.dupMode
+                    ? picoquic_path_status_available
+                    : picoquic_path_status_backup);
+            Limelog("[VIPLE-MPQUIC] Subflow %d (if %d) re-activated %s\n",
+                    sf->id, sf->interfaceIndex,
+                    g_ctx.dupMode ? "directly available (§Q-DUP)"
+                                  : "into standby (promotion gated by REGAIN)");
 
             if (g_ctx.failoverCallback) {
                 g_ctx.failoverCallback(sf->id, sf->interfaceIndex,
@@ -3288,7 +3373,7 @@ static void quicCheckPathHealth(void) {
         // 修正：在 slot 0 的 health check 中，若 failoverPromotedSlot 已
         // 設定但 slot 0 仍然健康，就清除 failover 狀態並還原 promoted
         // 路徑為 standby。
-        if (i == 0 && g_ctx.failoverPromotedSlot >= 0 &&
+        if (i == 0 && !g_ctx.dupMode && g_ctx.failoverPromotedSlot >= 0 &&
             sf->active && !sf->keepAsStandby &&
             sf->consecutiveTimeouts == 0 &&
             sf->lastRecvTime > 0 &&
@@ -3351,6 +3436,49 @@ static void quicCheckPathHealth(void) {
     } else {
         g_ctx.failoverHealthySinceUs = 0;
     }
+
+    // §Q-DUP 10s 彙總：first 依路徑計首到數、dup 計第二份、lateFill 計缺口由
+    // 另一條補上、lagP95／wait 是這一刻的等待依據、timedOut 是影像逾時跳過數。
+    // 數字全是這 10 秒的增量（lagP95/wait 除外）。tracker 與 jb 計數只在 IO
+    // thread 讀寫（callback 也在 IO thread 觸發），不用加鎖。
+    if (g_ctx.dupMode) {
+        if (g_ctx.dupLogLastUs == 0) {
+            g_ctx.dupLogLastUs = now;
+        } else if (now - g_ctx.dupLogLastUs >= 10000000ull) {
+            char firstBuf[160];
+            int foff = 0;
+            firstBuf[0] = '\0';
+            for (int p = 0; p < QUIC_DUP_MAX_PATHS; p++) {
+                uint64_t d = g_dupTracker.firstByPath[p] - g_ctx.dupLogPrevFirst[p];
+                if (d > 0) {
+                    int w = snprintf(firstBuf + foff, sizeof(firstBuf) - (size_t)foff,
+                                     "%s%d:%llu", foff ? " " : "", p,
+                                     (unsigned long long)d);
+                    if (w > 0)
+                        foff += w;
+                    if (foff < 0 || (size_t)foff >= sizeof(firstBuf))
+                        break;
+                }
+            }
+            QUIC_JITTER_BUF* vjb = &g_jitterBufs[QUIC_FLOW_VIDEO];
+            uint32_t lagP95Us = 0;
+            int lagHave = quicDupLagP95(&g_dupTracker, now, &lagP95Us);
+            Limelog("[VIPLE-MPQUIC] §Q-DUP 10s: first=[%s] dup=%llu lateFill=%llu "
+                    "lagP95=%ums wait=%dms timedOut=%llu\n",
+                    firstBuf,
+                    (unsigned long long)(g_dupTracker.dupCount - g_ctx.dupLogPrevDup),
+                    (unsigned long long)(vjb->dupLateFill - g_ctx.dupLogPrevLateFill),
+                    (unsigned)(lagHave ? lagP95Us / 1000 : 0),
+                    quicJitterComputeMaxWait(&g_ctx) / 1000,
+                    (unsigned long long)(vjb->timedOut - g_ctx.dupLogPrevTimedOut));
+            for (int p = 0; p < QUIC_DUP_MAX_PATHS; p++)
+                g_ctx.dupLogPrevFirst[p] = g_dupTracker.firstByPath[p];
+            g_ctx.dupLogPrevDup = g_dupTracker.dupCount;
+            g_ctx.dupLogPrevLateFill = vjb->dupLateFill;
+            g_ctx.dupLogPrevTimedOut = vjb->timedOut;
+            g_ctx.dupLogLastUs = now;
+        }
+    }
 }
 
 // ── §Q-DYN-PATH: 定期路徑重掃（v1.5.54+ 僅診斷模式） ─────────
@@ -3389,6 +3517,20 @@ static void quicArmRecoveredStandby(int subflowId) {
     PltLockMutex(&g_ctx.picoquicMutex);
     for (int s = 0; s < g_ctx.subflowCount; s++) {
         if (g_ctx.subflows[s].id == subflowId) {
+            // §Q-DUP：恢復路徑不經 standby 寬限，直接 available 回複本集
+            if (g_ctx.dupMode) {
+                g_ctx.subflows[s].keepAsStandby = false;
+                g_ctx.subflows[s].recoveryStandbyUntil = 0;
+                g_ctx.subflows[s].regainEligibleAt = 0;
+                if (g_ctx.cnx) {
+                    quicSetPathStatusTracked(&g_ctx.subflows[s],
+                                             picoquic_path_status_available);
+                }
+                Limelog("[VIPLE-MPQUIC] §Q-DUP: subflow %d recovered — "
+                        "directly available\n",
+                        subflowId);
+                break;
+            }
             g_ctx.subflows[s].keepAsStandby = true;
             g_ctx.subflows[s].recoveryStandbyUntil =
                 picoquic_current_time() +
@@ -3710,24 +3852,29 @@ static void quicTryRecoverPaths(int* rejectedIfs, int* rejectedCount) {
                   (g_ctx.regainSuspendedUntil == 0 ||
                    nowP >= g_ctx.regainSuspendedUntil)))) {
                 // §Q-REVIVE-STANDBY (Fix A2)：以 standby 身份復活。
+                // §Q-DUP：改直接 available——dup 路徑沒有 standby 階段，
+                // dwell 只會讓這條白白閒置（host 端複本集也跟著少一條）。
                 sf->active = true;
-                sf->keepAsStandby = true;
+                sf->keepAsStandby = !g_ctx.dupMode;
                 sf->consecutiveTimeouts = 0;
                 sf->lastRecvTime = nowP;
                 sf->regainEligibleAt = 0;  // REGAIN 第一次評估時武裝 dwell
                 if (g_ctx.cnx) {
-                    quicSetPathStatusTracked(sf, picoquic_path_status_backup);
+                    quicSetPathStatusTracked(sf, g_ctx.dupMode
+                            ? picoquic_path_status_available
+                            : picoquic_path_status_backup);
                 }
                 // revive 也計入 flap 帳（若它稍後又死，quicNoteRegainFlap
                 // 才有基準；純 revive 循環也要能觸發斷路器）
                 g_ctx.lastRegainTime = nowP;
                 g_ctx.lastRegainIf = sf->interfaceIndex;
                 Limelog("[VIPLE-MPQUIC] §Q-REVIVE-STANDBY: subflow %d "
-                        "(if %d, slot %d) ICMP OK %s (RTT=%ums) — revived "
-                        "into standby, promotion gated by REGAIN\n",
+                        "(if %d, slot %d) ICMP OK %s (RTT=%ums) — revived %s\n",
                         sf->id, sf->interfaceIndex, s,
                         anyAliveRef ? "twice" : "once (no alive ref — last resort)",
-                        rtt);
+                        rtt,
+                        g_ctx.dupMode ? "directly available (§Q-DUP)"
+                                      : "into standby, promotion gated by REGAIN");
             }
         } else {
             sf->lastStandbyProbeOk = 0;
@@ -4168,6 +4315,18 @@ int quicIsFailoverActive(void) {
     // 因殘留的 failoverPromotedSlot 而繼續 suppress connectionTerminated。
     if (g_ctx.ioDead)
         return 0;
+    // §Q-DUP：影像不進 failover 狀態（等待時間不看這裡），但鍵盤滑鼠與控制訊息仍走一條：主路徑死了、
+    // 還有別條活著時要回 1，它們才會改走 QUIC，不會卡到 ENet 重連完
+    if (g_ctx.dupMode) {
+        if (g_ctx.subflowCount < 2 ||
+            (g_ctx.subflows[0].active && !g_ctx.subflows[0].picoquicDeleted))
+            return 0;
+        for (int i = 1; i < g_ctx.subflowCount; i++) {
+            if (g_ctx.subflows[i].active && !g_ctx.subflows[i].picoquicDeleted)
+                return 1;
+        }
+        return 0;
+    }
     // §REVIEW-1215 R090：不修——被升級的那條路徑之後又被降成 standby（§Q-MP-DYN-STANDBY、WIFI re-demote）或被 picoquic
     // 刪掉時，failoverPromotedSlot 沒有跟著清，slot 0 又一直不健康的話這裡會持續回 1（jitter 等待維持 failover 的值，
     // 直到 REGAIN 或連線結束）。在降級點或這裡清旗標等於改 failover 狀態機的轉移，新的副作用也要放進 isRealFailover
@@ -4221,16 +4380,74 @@ static uint64_t quicElapsedUs(uint64_t now, uint64_t then) {
     return now > then ? now - then : 0;
 }
 
+// §Q-DUP：jitter 格數配置。配置只在第一封包進來時發生（dupMode 已由
+// quicSetDupMode 定好）；之後不會變（重配置只在格數需求與現有不同時，多半是
+// 換場的 dupMode 不同，那時 bufs 已在 init 裡 ResetAll 清過）。
+static int quicJitterEnsureSlots(QUIC_JITTER_BUF* jb, unsigned char ft)
+{
+    int want = quicDupJitterSlotCount(g_ctx.dupMode ? 1 : 0,
+                                      ft == QUIC_FLOW_VIDEO ? 1 : 0);
+    if (jb->slots != NULL && jb->slotCount == want)
+        return 1;
+    free(jb->slots);
+    jb->slots = (QUIC_JITTER_SLOT*)calloc((size_t)want, sizeof(QUIC_JITTER_SLOT));
+    if (jb->slots == NULL) {
+        jb->slotCount = 0;
+        jb->slotMask = 0;
+        return 0;
+    }
+    jb->slotCount = want;
+    jb->slotMask = want - 1;
+    jb->lastDeliverPathKey = -1;
+    return 1;
+}
+
+// §Q-DUP：重置所有 jitter buf 的內容與計數，但保留已配置的格子（避免每場
+// 反覆配置 1.5MB）。lastDeliverPathKey 回到 -1（尚無交付）。
+static void quicJitterResetAll(void)
+{
+    for (int ft = 0; ft < QUIC_FLOW_COUNT; ft++) {
+        QUIC_JITTER_BUF* jb = &g_jitterBufs[ft];
+        QUIC_JITTER_SLOT* keepSlots = jb->slots;
+        int keepCount = jb->slotCount;
+        int keepMask = jb->slotMask;
+        memset(jb, 0, sizeof(*jb));
+        jb->slots = keepSlots;
+        jb->slotCount = keepCount;
+        jb->slotMask = keepMask;
+        jb->lastDeliverPathKey = -1;
+        if (keepSlots != NULL)
+            memset(keepSlots, 0, (size_t)keepCount * sizeof(QUIC_JITTER_SLOT));
+    }
+}
+
+static void quicJitterFreeAll(void)
+{
+    for (int ft = 0; ft < QUIC_FLOW_COUNT; ft++) {
+        QUIC_JITTER_BUF* jb = &g_jitterBufs[ft];
+        free(jb->slots);
+        jb->slots = NULL;
+        jb->slotCount = 0;
+        jb->slotMask = 0;
+    }
+    memset(g_jitterBufs, 0, sizeof(g_jitterBufs));
+    for (int ft = 0; ft < QUIC_FLOW_COUNT; ft++)
+        g_jitterBufs[ft].lastDeliverPathKey = -1;
+}
+
 static void quicJitterDeliver(QUIC_TRANSPORT_CTX* ctx,
                               QUIC_JITTER_BUF* jb,
                               unsigned char ft) {
+    if (jb->slots == NULL)
+        return;
     while (1) {
-        int idx = jb->deliverNextSeq & QUIC_JITTER_BUF_MASK;
+        int idx = jb->deliverNextSeq & jb->slotMask;
         if (jb->slots[idx].len == 0)
             break;
 
         uint8_t* pkt = jb->slots[idx].data;
         int pktLen = jb->slots[idx].len;
+        int pktPathKey = jb->slots[idx].pathKey; // §Q-DUP：交付路徑（lateFill 判斷用）
 
         if (pktLen >= QUIC_DGRAM_HEADER_SIZE && ft < QUIC_FLOW_COUNT && ctx->recvCallbacks[ft]) {
             ctx->recvCallbacks[ft](
@@ -4242,6 +4459,7 @@ static void quicJitterDeliver(QUIC_TRANSPORT_CTX* ctx,
 
         jb->delivered++;
         jb->slots[idx].len = 0;
+        jb->lastDeliverPathKey = pktPathKey; // §Q-DUP
         if (jb->bufferedCount > 0) jb->bufferedCount--; // §Q-PERF.4
         jb->lastDeliverUs = picoquic_current_time();
         jb->deliverNextSeq++;
@@ -4251,9 +4469,11 @@ static void quicJitterDeliver(QUIC_TRANSPORT_CTX* ctx,
 static void quicJitterFlush(QUIC_TRANSPORT_CTX* ctx,
                             QUIC_JITTER_BUF* jb,
                             unsigned char ft) {
-    for (int i = 0; i < QUIC_JITTER_BUF_SIZE; i++) {
+    if (jb->slots == NULL)
+        return;
+    for (int i = 0; i < jb->slotCount; i++) {
         uint16_t trySeq = (uint16_t)(jb->deliverNextSeq + i);
-        int idx = trySeq & QUIC_JITTER_BUF_MASK;
+        int idx = trySeq & jb->slotMask;
         if (jb->slots[idx].len > 0) {
             uint8_t* pkt = jb->slots[idx].data;
             int pktLen = jb->slots[idx].len;
@@ -4273,7 +4493,7 @@ static void quicJitterFlush(QUIC_TRANSPORT_CTX* ctx,
 
 static void quicJitterInsert(QUIC_TRANSPORT_CTX* ctx,
                              unsigned char ft,
-                             uint8_t* bytes, size_t length) {
+                             uint8_t* bytes, size_t length, int pathKey) {
     // §REVIEW-1215 R080：不成立——ft >= 4 排除 QUIC_FLOW_INPUT 不會丟鍵鼠：flow 4 只有 client 往 server 送，收端是
     // Sunshine 自己的實作（不經過這裡）；server 往 client 只送影像與音訊，client 也沒替 flow 4 註冊接收 callback
     if (ft >= 4 || length < QUIC_DGRAM_HEADER_SIZE || length > QUIC_JITTER_MAX_PKT)
@@ -4288,6 +4508,8 @@ static void quicJitterInsert(QUIC_TRANSPORT_CTX* ctx,
     // adaptive expiration reorder buffer 處理即時串流的多路徑亂序。
 
     QUIC_JITTER_BUF* jb = &g_jitterBufs[ft];
+    if (!quicJitterEnsureSlots(jb, ft))
+        return; // 配置失敗（OOM）：丟棄本包，不讓 NULL 格子往下走
     PQUIC_DGRAM_HEADER hdr = (PQUIC_DGRAM_HEADER)bytes;
     uint16_t seq = ntohs(hdr->seq);
     uint64_t now = picoquic_current_time();
@@ -4305,7 +4527,7 @@ static void quicJitterInsert(QUIC_TRANSPORT_CTX* ctx,
     // 會被當遲到全丟，要等 seq 再繞回來才恢復（凍結時間最多加倍）。真正的
     // 遲到封包只會落在最近交付附近；距離超過整個 buffer、且已經
     // QUIC_JITTER_MAX_WAIT_CAP_US 沒交付任何東西，就視為中斷後重新對齊。
-    if (diff <= -QUIC_JITTER_BUF_SIZE &&
+    if (diff <= -jb->slotCount &&
         quicElapsedUs(now, jb->lastDeliverUs) >= (uint64_t)QUIC_JITTER_MAX_WAIT_CAP_US) {
         Limelog("[VIPLE-MPQUIC] jitter resync flow=%u expected=%u got=%u idle=%llums\n",
                 (unsigned)ft, (unsigned)jb->deliverNextSeq, (unsigned)seq,
@@ -4316,7 +4538,28 @@ static void quicJitterInsert(QUIC_TRANSPORT_CTX* ctx,
         diff = 0;
     }
 
+    // §Q-DUP：複本判斷與 lag 量測。tracker 記每個 seq 的首到路徑與時刻（見
+    // QuicDup.h）：第二份到時回報複本並量兩份到達差（只對影像取樣本）；首到
+    // 若正好補上前方 buffered 的缺口且來自另一條路徑，計一次 lateFill。
+    // FEC 重建的插入不是網路封包（pathKey=-1），不進 tracker。
+    int dupCopy = 0;
+    if (ctx->dupMode && !g_fecInsertingRecovered) {
+        uint32_t dupLagUs = 0;
+        dupCopy = quicDupTrackerObserve(&g_dupTracker, ft, seq, pathKey, now,
+                                        ft == QUIC_FLOW_VIDEO ? 1 : 0, &dupLagUs);
+        if (!dupCopy && ft == QUIC_FLOW_VIDEO && diff == 0 &&
+            jb->bufferedCount > 0 &&
+            jb->slots[jb->deliverNextSeq & jb->slotMask].len == 0 &&
+            jb->lastDeliverPathKey >= 0 && pathKey != jb->lastDeliverPathKey) {
+            jb->dupLateFill++;
+        }
+    }
+
     if (diff < 0) {
+        // §Q-DUP：已交付的 seq 又由另一條路徑送到一份是正常複本——不計
+        // dropped、不計 lateAfterSkip／fecRedundantLate。
+        if (dupCopy)
+            return;
         jb->dropped++;
         // §Q-PERF.8：FEC 重建插入但該 seq 已被跳過/交付——獨立計數，
         // 不汙染 lateAfterSkip（「timeout 過於激進」訊號）。
@@ -4342,20 +4585,23 @@ static void quicJitterInsert(QUIC_TRANSPORT_CTX* ctx,
         return;
     }
 
-    if (diff >= QUIC_JITTER_BUF_SIZE) {
+    if (diff >= jb->slotCount) {
         quicJitterFlush(ctx, jb, ft);
         jb->deliverNextSeq = seq;
     }
 
-    int idx = seq & QUIC_JITTER_BUF_MASK;
+    int idx = seq & jb->slotMask;
     if (jb->slots[idx].len == 0) {
         memcpy(jb->slots[idx].data, bytes, length);
         jb->slots[idx].len = (int)length;
         jb->slots[idx].arrivalUs = now;
+        jb->slots[idx].pathKey = pathKey; // §Q-DUP（FEC 重建為 -1）
         jb->bufferedCount++; // §Q-PERF.4
     }
 
-    if (diff > 0) {
+    // §Q-DUP：緩衝中的複本（slot 已佔）不計 reordered——它是另一條路徑的
+    // 正常第二份，不是亂序。
+    if (diff > 0 && !dupCopy) {
         jb->reordered++;
         // §5a.r3 Fix Q 診斷：記錄最大 reorder 距離（diff 峰值）
         if ((uint32_t)diff > jb->maxReorderDist)
@@ -4374,15 +4620,49 @@ static void quicJitterInsert(QUIC_TRANSPORT_CTX* ctx,
 // §Q-PERF.4：從 quicJitterInsert 抽出共用——FEC 群組過期窗（§Q-PERF.3）
 // 與 quicJitterPoll 也需要同一個自適應值。
 static int quicJitterComputeMaxWait(QUIC_TRANSPORT_CTX* ctx) {
-    if (quicIsFailoverActive())
+    if (!ctx->dupMode && quicIsFailoverActive())
         return QUIC_JITTER_MAX_WAIT_FAILOVER_US;
     uint32_t rttUs = ctx->jitterReorderRttUs;
-    if (rttUs == 0)
-        return QUIC_JITTER_MAX_WAIT_NORMAL_US;
-    uint64_t w = (uint64_t)rttUs * 3 / 2; // 1.5× RTT
-    if (w < QUIC_JITTER_MAX_WAIT_NORMAL_US) w = QUIC_JITTER_MAX_WAIT_NORMAL_US;
-    if (w > QUIC_JITTER_MAX_WAIT_CAP_US)    w = QUIC_JITTER_MAX_WAIT_CAP_US;
-    return (int)w;
+    uint64_t normalW = QUIC_JITTER_MAX_WAIT_NORMAL_US;
+    if (rttUs != 0) {
+        normalW = (uint64_t)rttUs * 3 / 2; // 1.5× RTT
+        if (normalW < QUIC_JITTER_MAX_WAIT_NORMAL_US) normalW = QUIC_JITTER_MAX_WAIT_NORMAL_US;
+        if (normalW > QUIC_JITTER_MAX_WAIT_CAP_US)    normalW = QUIC_JITTER_MAX_WAIT_CAP_US;
+    }
+    if (!ctx->dupMode)
+        return (int)normalW;
+
+    // §Q-DUP：還有兩條以上路徑在送時，等待改由量到的雙路 lag 決定（p95＋餘裕）；
+    // 還沒樣本時用兩條 smoothed RTT 的整個差。只剩一條在送時退回正常等待——
+    // 那條的複本不會再來，等它只是白等。這裡的等待只在有缺口時生效（見
+    // quicJitterCheckTimeout），乾淨依序到達完全不受影響、不加延遲。
+    uint64_t now = picoquic_current_time();
+    int sending = 0;
+    float minRttMs = 0.0f, maxRttMs = 0.0f;
+    for (int i = 0; i < ctx->subflowCount; i++) {
+        QUIC_SUBFLOW* sf = &ctx->subflows[i];
+        if (!sf->active || sf->picoquicDeleted || sf->rttMs <= 0.0f ||
+            sf->lastRecvTime == 0 || now < sf->lastRecvTime ||
+            now - sf->lastRecvTime >= 2000000)
+            continue;
+        if (sending == 0 || sf->rttMs < minRttMs)
+            minRttMs = sf->rttMs;
+        if (sending == 0 || sf->rttMs > maxRttMs)
+            maxRttMs = sf->rttMs;
+        sending++;
+    }
+    if (sending < 2)
+        return (int)normalW;
+    if (!ctx->dupLagHave || now < ctx->dupLagP95AtUs ||
+        now - ctx->dupLagP95AtUs >= 250000) {
+        uint32_t p95Us = 0;
+        ctx->dupLagHave = quicDupLagP95(&g_dupTracker, now, &p95Us);
+        ctx->dupLagP95Us = p95Us;
+        ctx->dupLagP95AtUs = now;
+    }
+    uint32_t rttDiffUs = (uint32_t)((maxRttMs - minRttMs) * 1000.0f);
+    uint32_t dupWait = quicDupWaitUs(ctx->dupLagHave, ctx->dupLagP95Us, rttDiffUs);
+    return dupWait > (uint32_t)normalW ? (int)dupWait : (int)normalW;
 }
 
 static void quicJitterCheckTimeout(QUIC_TRANSPORT_CTX* ctx, QUIC_JITTER_BUF* jb,
@@ -4398,9 +4678,9 @@ static void quicJitterCheckTimeout(QUIC_TRANSPORT_CTX* ctx, QUIC_JITTER_BUF* jb,
     // 把 now 夾到不早於 lastDeliverUs，下面的相減就不會下溢。
     if (now < jb->lastDeliverUs)
         now = jb->lastDeliverUs;
-    for (int i = 0; i < QUIC_JITTER_BUF_SIZE; i++) {
+    for (int i = 0; i < jb->slotCount; i++) {
         uint16_t trySeq = (uint16_t)(jb->deliverNextSeq + i);
-        int tidx = trySeq & QUIC_JITTER_BUF_MASK;
+        int tidx = trySeq & jb->slotMask;
         if (jb->slots[tidx].len > 0) {
             // §Q-JITTER-GAP-AGE (ultrareview #4)：等待從缺口後第一個
             // 封包到達（＝缺口被看見）起算。只看 lastDeliverUs 的話，
@@ -4487,7 +4767,9 @@ static void quicJitterPoll(QUIC_TRANSPORT_CTX* ctx) {
 static int quicFecGapStillCompletable(uint16_t startSeq, int count,
                                       uint64_t now, int jitterMaxWaitUs) {
     uint64_t ageCap = (uint64_t)jitterMaxWaitUs * 2;
-    for (int g = 0; g < QUIC_FEC_MAX_GROUPS; g++) {
+    if (g_fecGroups == NULL)
+        return 0; // 配置失敗：沒有群組可等
+    for (int g = 0; g < g_fecGroupCount; g++) {
         QUIC_FEC_GROUP* grp = &g_fecGroups[g];
         if (!grp->active || quicElapsedUs(now, grp->createTimeUs) > ageCap)
             continue;
@@ -4562,7 +4844,7 @@ static void quicFecTryRecover(QUIC_TRANSPORT_CTX* ctx, unsigned char ft, QUIC_FE
 
             g_fecInsertingRecovered = 1; // §Q-PERF.8
             quicJitterInsert(ctx, ft, recoveredPkt,
-                             QUIC_DGRAM_HEADER_SIZE + origLen);
+                             QUIC_DGRAM_HEADER_SIZE + origLen, -1); // §Q-DUP：重建封包無路徑
             g_fecInsertingRecovered = 0;
             g_fecRecovered++;
             grp->recovered++;
@@ -4599,15 +4881,27 @@ static void quicFecOnShard(QUIC_TRANSPORT_CTX* ctx, unsigned char ft,
     // parity 用 baseSeq、不消耗 seq）下 gcd(4,8)=4 → 只用到 2 個 bucket，
     // in-flight 窗僅 8 個封包。改 (baseSeq >> 2) 讓相鄰群組必落不同
     // bucket、32 槽全用上。reinject 造成的 baseSeq 偏移不影響（僅 hash）。
-    int gi = (int)((uint16_t)(baseSeq >> 2) % QUIC_FEC_MAX_GROUPS);
+    // §Q-DUP：群組數跟等待成比例放大（只放大不縮小：縮小會讓在飛群組換
+    // bucket）。等待由 quicJitterComputeMaxWait 決定（dup 時是雙路 lag），
+    // 所以慢路徑複本要等多久，群組就先放大到撐得住。
+    int fecWaitUs = quicJitterComputeMaxWait(ctx);
+    if (g_ctx.dupMode) {
+        int wantGroups = quicDupFecGroupCount(1, (uint32_t)fecWaitUs);
+        if (wantGroups > g_fecGroupCount)
+            g_fecGroupCount = wantGroups;
+    }
+    if (g_fecGroups == NULL)
+        return; // 配置失敗：本 shard 不進 FEC（data shard 仍會由 jitter 那條路進去）
+    int gi = (int)((uint16_t)(baseSeq >> 2) % (uint16_t)g_fecGroupCount);
     QUIC_FEC_GROUP* grp = &g_fecGroups[gi];
     uint64_t now = picoquic_current_time();
 
     // §Q-PERF.3: 過期窗從寫死 50ms 改為跟隨 §5a 自適應 jitter timeout
     // （2×，下限 50ms）。failover 期間 jitter 願意等 200ms，FEC 群組卻
     // 50ms 就作廢——WiFi 冷啟動 IDR shard 間距 >50ms 時 FEC 完全幫不上。
+    // §Q-DUP：dup 的等待本就跟著 lag 走，過期窗自動放大到 2×lag 等待。
     {
-        uint64_t expiryUs = (uint64_t)quicJitterComputeMaxWait(ctx) * 2;
+        uint64_t expiryUs = (uint64_t)fecWaitUs * 2;
         if (expiryUs < 50000) expiryUs = 50000;
         if (grp->active && (grp->baseSeq != baseSeq ||
                             quicElapsedUs(now, grp->createTimeUs) > expiryUs)) {
@@ -4671,6 +4965,22 @@ static void quicFecOnShard(QUIC_TRANSPORT_CTX* ctx, unsigned char ft,
 
 // ── picoquic callbacks ──────────────────────────────────────
 
+// §Q-DUP：datagram 的 stream_id 在啟用 path callbacks 時是 picoquic 的
+// unique_path_id（frames.c 的 datagram frame 解碼把 path_x->unique_path_id
+// 放在 stream_id 欄位；本檔在 quicConnect／quicServerStart 都呼叫了
+// picoquic_enable_path_callbacks_default）。對應到 subflow slot 當 pathKey。
+// 對不到（路徑已刪／slot 回收）時用 picoquic id 加偏移保持可分辨；若哪天
+// path callbacks 被關，全部會對到 path 0，lag 量不到就退回 RTT 差（不猜測）。
+static int quicDupPathKeyFor(uint64_t picoquicPathId)
+{
+    for (int i = 0; i < g_ctx.subflowCount; i++) {
+        if (g_ctx.subflows[i].picoquicPathId == picoquicPathId &&
+            !g_ctx.subflows[i].picoquicDeleted)
+            return i;
+    }
+    return 64 + (int)(picoquicPathId & 0x3f);
+}
+
 static int quicDgramCallback(picoquic_cnx_t* cnx,
     uint64_t stream_id, uint8_t* bytes, size_t length,
     picoquic_call_back_event_t fin_or_event, void* callback_ctx,
@@ -4698,9 +5008,11 @@ static int quicDgramCallback(picoquic_cnx_t* cnx,
                             (int)ft, (int)length, (unsigned)ntohs(hdr->seq));
                 }
             }
+            // §Q-DUP：這封包從哪條路徑來（stream_id＝unique_path_id，見上方 helper）
+            int dupPathKey = ctx->dupMode ? quicDupPathKeyFor(stream_id) : -1;
             // §5b FEC + §5a jitter buffer dispatch
             if (hdr->reserved == 0 || ft != QUIC_FLOW_VIDEO) {
-                quicJitterInsert(ctx, ft, bytes, (int)length);
+                quicJitterInsert(ctx, ft, bytes, (int)length, dupPathKey);
             } else if (hdr->reserved & QUIC_FEC_PARITY_FLAG) {
                 uint8_t* payload = bytes + QUIC_DGRAM_HEADER_SIZE;
                 int payloadLen = (int)(length - QUIC_DGRAM_HEADER_SIZE);
@@ -4711,14 +5023,14 @@ static int quicDgramCallback(picoquic_cnx_t* cnx,
                 int payloadLen = (int)(length - QUIC_DGRAM_HEADER_SIZE);
                 quicFecOnShard(ctx, ft, hdr->reserved,
                                ntohs(hdr->seq), payload, payloadLen);
-                quicJitterInsert(ctx, ft, bytes, (int)length);
+                quicJitterInsert(ctx, ft, bytes, (int)length, dupPathKey);
             }
         }
         // Per-subflow lastRecvTime is updated by the I/O thread directly
         // when recvfrom returns on a given socket (the I/O thread knows
-        // which subflow socket fired); the picoquic datagram callback
-        // has no way to identify the receiving path. We DO bump global
-        // health here as a coarse "the connection is alive" signal.
+        // which subflow socket fired). §Q-DUP 的路徑身分走 callback 的
+        // stream_id（unique_path_id，見 quicDupPathKeyFor）。這裡另 bump
+        // 全域存活訊號當粗略的「連線還活著」判據。
         break;
 
     case picoquic_callback_stream_data:
@@ -4864,9 +5176,12 @@ static int quicDgramCallback(picoquic_cnx_t* cnx,
                     // §Q-REVIVE-STANDBY (Fix A5): suspended（未刪除）的
                     // 路徑之後可能復活——與 INACTIVE 標記一致，先進
                     // standby，促升走 REGAIN 的 dwell + liveness。
-                    ctx->subflows[i].keepAsStandby = true;
-                    ctx->subflows[i].regainEligibleAt = 0;
-                    ctx->subflows[i].lastStandbyProbeOk = 0;
+                    // §Q-DUP：不進 standby，復活時 path_available 直接回 available。
+                    if (!ctx->dupMode) {
+                        ctx->subflows[i].keepAsStandby = true;
+                        ctx->subflows[i].regainEligibleAt = 0;
+                        ctx->subflows[i].lastStandbyProbeOk = 0;
+                    }
                 }
                 // §Q-STANDBY-REGAIN: 剛 regain 的介面被 picoquic 判死
                 // → flap 退避
@@ -4939,8 +5254,10 @@ static int quicDgramCallback(picoquic_cnx_t* cnx,
                     quicSetPathStatusTracked(candidate,
                                              picoquic_path_status_available);
                     // §REVIEW-1213 H25：slot 0 回歸不算 failover。
-                    ctx->failoverPromotedSlot =
-                        quicFailoverSlotAfterPromote(j);
+                    // §Q-DUP：不進 failover 狀態。
+                    if (!ctx->dupMode)
+                        ctx->failoverPromotedSlot =
+                            quicFailoverSlotAfterPromote(j);
                     Limelog("[VIPLE-MPQUIC] §Q-MP-EMERGENCY-PROMOTE: "
                             "primary if %d killed by picoquic, no other "
                             "active non-standby paths — promoting "

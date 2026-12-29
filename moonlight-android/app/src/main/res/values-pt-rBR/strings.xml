@@ -242,13 +242,6 @@
     <string name="summary_enable_fruc">Dobra a taxa de quadros exibida interpolando entre quadros do servidor no dispositivo. Mesma suavidade com metade da largura de banda. Adiciona um pouco de latência.\n\nRecomendado: defina o FPS do host para metade da taxa de atualização da sua tela (ex. 45 para 90 Hz, 60 para 120 Hz).</string>
 
     <!-- 2026-10-23：補齊缺漏的翻譯 -->
-    <string-array name="mpquic_scheduler_names">
-        <item>Automático (por tipo de fluxo)</item>
-        <item>Menor latência</item>
-        <item>Agregação de largura de banda</item>
-        <item>Redundante (todos os caminhos)</item>
-        <item>Conclusão mais rápida</item>
-    </string-array>
     <string name="pcview_menu_eol">Fim do serviço NVIDIA GameStream</string>
     <string name="pair_pairing_help">Se o PC host estiver executando o VipleStream-Server (ou o Sunshine, no qual ele se baseia), acesse a interface web do servidor para inserir o PIN.</string>
     <string name="sc_hid_bt_unsupported">Não é possível repassar o Steam Controller via Bluetooth no Android (o sistema controla o HID Bluetooth). Conecte-o com um cabo USB-C ou conecte o receptor Puck via OTG.</string>

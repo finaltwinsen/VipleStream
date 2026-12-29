@@ -211,6 +211,11 @@ const struct sockaddr_storage* quicGetAltPeer(int idx, SOCKADDR_LEN* lenOut);
 // or for all flows if flowType == 0.
 int quicSetScheduler(unsigned char flowType, int strategy);
 
+// §Q-DUP：設定 dup 模式（MPQUIC 內每條可用路徑各送一份）。在 quicTransportInit()
+// 之後、quicConnect() 之前呼叫（Connection.c 照 StreamConfig.quicDup 設定，每場）。
+// 開啟時第二條以後不再設 standby、不進 failover 狀態；關閉時行為與以往相同。
+void quicSetDupMode(int on);
+
 // Set the congestion control algorithm. Must be called before
 // quicConnect() or quicServerStart(). Default is QUIC_CC_BBR.
 void quicSetCongestionAlgo(int algo);

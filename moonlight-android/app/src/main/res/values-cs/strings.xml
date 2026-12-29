@@ -235,13 +235,6 @@
     <string name="summary_enable_fruc">Zdvojnásobí zobrazenou snímkovou frekvenci interpolací mezi snímky serveru v zařízení. Stejná plynulost při polovičním datovém toku. Mírně zvyšuje latenci.\n\nDoporučeno: nastavte FPS hostitele na polovinu obnovovací frekvence vašeho displeje (např. 45 pro 90 Hz, 60 pro 120 Hz).</string>
 
     <!-- 2026-10-23：補齊缺漏的翻譯 -->
-    <string-array name="mpquic_scheduler_names">
-        <item>Automaticky (podle typu proudu)</item>
-        <item>Nejnižší zpoždění</item>
-        <item>Agregace šířky pásma</item>
-        <item>Redundantní (všechny cesty)</item>
-        <item>Nejdřívější dokončení</item>
-    </string-array>
     <string name="pcview_menu_eol">Ukončení služby NVIDIA GameStream</string>
     <string name="pair_pairing_help">Pokud na hostitelském PC běží VipleStream-Server (nebo jeho předloha Sunshine), zadejte PIN ve webovém rozhraní serveru.</string>
     <string name="sc_hid_bt_unsupported">Steam Controller přes Bluetooth nelze na Androidu předávat (Bluetooth HID ovládá systém). Připojte ho kabelem USB-C nebo zapojte přijímač Puck přes OTG.</string>

@@ -248,13 +248,6 @@
     <string name="summary_enable_fruc">Удваивает отображаемую частоту кадров путём интерполяции между кадрами сервера на устройстве. Та же плавность при половинной пропускной способности. Немного увеличивает задержку.\n\nРекомендуется: установите FPS хоста на половину частоты обновления вашего дисплея (например, 45 для 90 Hz, 60 для 120 Hz).</string>
 
     <!-- 2026-10-23：補齊缺漏的翻譯 -->
-    <string-array name="mpquic_scheduler_names">
-        <item>Авто (по типу потока)</item>
-        <item>Минимальная задержка</item>
-        <item>Объединение пропускной способности</item>
-        <item>Резервирование (все пути)</item>
-        <item>Самое раннее завершение</item>
-    </string-array>
     <string name="pcview_menu_eol">Прекращение поддержки NVIDIA GameStream</string>
     <string name="pair_pairing_help">Если на вашем хост-компьютере работает VipleStream-Server (или исходный Sunshine), откройте веб-интерфейс сервера, чтобы ввести PIN.</string>
     <string name="sc_hid_bt_unsupported">Steam Controller, подключённый по Bluetooth, нельзя передать на Android (Bluetooth HID занят системой). Подключите его кабелем USB-C или вставьте приёмник Puck через OTG.</string>

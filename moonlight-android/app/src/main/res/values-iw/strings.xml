@@ -141,13 +141,6 @@
     <string name="summary_enable_fruc">מכפיל את קצב הפריימים המוצג על ידי אינטרפולציה בין פריימי השרת במכשיר. אותה חלקות עם חצי מרוחב הפס. מוסיף מעט השהיה.\n\nמומלץ: הגדר את ה-FPS של המארח לחצי מקצב הרענון של המסך שלך (למשל 45 ל-90 Hz, 60 ל-120 Hz).</string>
 
     <!-- 2026-10-23：補齊缺漏的翻譯 -->
-    <string-array name="mpquic_scheduler_names">
-        <item>אוטומטי (לפי סוג הזרם)</item>
-        <item>השהיה נמוכה ביותר</item>
-        <item>צבירת רוחב פס</item>
-        <item>יתירות (כל הנתיבים)</item>
-        <item>השלמה מוקדמת ביותר</item>
-    </string-array>
     <string name="sc_hid_bt_unsupported">לא ניתן להעביר Steam Controller דרך Bluetooth ב-Android (ה-Bluetooth HID בשליטת המערכת). חבר אותו בכבל USB-C או חבר את מקלט ה-Puck דרך OTG.</string>
     <string name="error_code_prefix">קוד שגיאה:</string>
     <string name="perf_overlay_hostprocessinglatency">השהיית עיבוד במארח מינימום/מקסימום/ממוצע: %1$.1f/%2$.1f/%3$.1f אלפיות שנייה</string>

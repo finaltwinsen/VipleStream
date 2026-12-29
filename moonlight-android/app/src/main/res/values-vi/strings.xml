@@ -221,13 +221,6 @@
     <string name="summary_enable_fruc">Nhân đôi tốc độ khung hình hiển thị bằng cách nội suy giữa các khung hình của máy chủ trên thiết bị. Cùng độ mượt với một nửa băng thông. Tăng độ trễ một chút.\n\nKhuyến nghị: đặt FPS của máy chủ bằng một nửa tần số làm mới màn hình của bạn (ví dụ: 45 cho màn 90 Hz, 60 cho 120 Hz).</string>
 
     <!-- 2026-10-23：補齊缺漏的翻譯 -->
-    <string-array name="mpquic_scheduler_names">
-        <item>Tự động (theo loại luồng)</item>
-        <item>Độ trễ thấp nhất</item>
-        <item>Gộp băng thông</item>
-        <item>Dự phòng (mọi đường)</item>
-        <item>Hoàn thành sớm nhất</item>
-    </string-array>
     <string name="pcview_menu_eol">NVIDIA GameStream ngừng hoạt động</string>
     <string name="pair_pairing_help">Nếu PC máy chủ đang chạy VipleStream-Server (hoặc Sunshine gốc), hãy mở giao diện web của máy chủ để nhập mã PIN.</string>
     <string name="sc_hid_bt_unsupported">Không thể chuyển tiếp Steam Controller qua Bluetooth trên Android (hệ thống nắm quyền Bluetooth HID). Hãy kết nối bằng cáp USB-C hoặc cắm bộ thu Puck qua OTG.</string>

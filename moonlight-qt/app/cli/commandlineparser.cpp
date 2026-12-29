@@ -720,15 +720,15 @@ StreamCommandLineParser::StreamCommandLineParser()
         {"vulkan", StreamingPreferences::RS_VULKAN},
         {"d3d11",  StreamingPreferences::RS_D3D11},
     };
-    // VipleStream §K — MP-QUIC scheduler. Values match QuicTransport.h
-    // QUIC_SCHED_* constants (auto=0, min-rtt=1, aggregate=2, redundant=3,
-    // ecf=4). Names mirror the GUI dropdown in Settings → Network.
+    // VipleStream §Q-DUP — MP-QUIC path mode. 舊字保留（自動捷徑不壞），但值只剩
+    // 兩個真的有作用的：redundant＝3（每條路同時送），其餘（auto／min-rtt／
+    // aggregate／ecf）＝0（一次走一條，斷了才切換）。
     m_QuicSchedulerMap = {
         {"auto",      0},
-        {"min-rtt",   1},
-        {"aggregate", 2},
+        {"min-rtt",   0},
+        {"aggregate", 0},
         {"redundant", 3},
-        {"ecf",       4},
+        {"ecf",       0},
     };
 }
 
@@ -796,7 +796,7 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
     // <VipleStreamMPQUIC>1</...>). Hard-coded congestion control (BBR);
     // expose --quic-cc only if observation reveals BBR underperforming.
     parser.addToggleOption("quic", "MP-QUIC multipath transport");
-    parser.addChoiceOption("quic-scheduler", "MP-QUIC scheduler",
+    parser.addChoiceOption("quic-scheduler", "MP-QUIC path mode when there is more than one path: redundant sends on all paths at once (about twice the data); every other value is one path at a time",
                            m_QuicSchedulerMap.keys());
 
     // VipleStream 2.0 §VR（M1a）— PCVR 協定驗證。這些值只存在這次行程，

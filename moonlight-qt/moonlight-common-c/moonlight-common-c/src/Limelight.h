@@ -135,6 +135,10 @@ typedef struct _STREAM_CONFIGURATION {
     int useQuicTransport;
     int quicPort;
     int quicScheduler;
+    // §Q-DUP：host 在 /launch、/resume 回應帶 <VipleStreamQuicDup>1 而且使用者選了
+    // 「每條路同時送」時才設為 1（影像、聲音在每條可用路徑各送一份、先到先用）。
+    // 0（預設）＝照舊一次一條、備援切換，行為不變。
+    int quicDup;
     int quicCongestion; // QUIC_CC_NEWRENO=0, QUIC_CC_BBR=1, QUIC_CC_CUBIC=2
 
     // Alt peer addresses for multipath — server 的所有可用 IP。

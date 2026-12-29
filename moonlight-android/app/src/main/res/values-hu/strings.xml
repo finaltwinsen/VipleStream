@@ -247,13 +247,6 @@
     <string name="summary_enable_fruc">Megduplázza a megjelenített képkockasebességet a kiszolgáló képkockái közötti interpolációval az eszközön. Ugyanaz a simaság fele sávszélességgel. Kissé növeli a késleltetést.\n\nJavasolt: állítsa a host FPS-ét a kijelző frissítési gyakoriságának felére (pl. 45 a 90 Hz-hez, 60 a 120 Hz-hez).</string>
 
     <!-- 2026-10-23：補齊缺漏的翻譯 -->
-    <string-array name="mpquic_scheduler_names">
-        <item>Automatikus (adatfolyam-típusonként)</item>
-        <item>Legkisebb késleltetés</item>
-        <item>Sávszélesség-összevonás</item>
-        <item>Redundáns (minden útvonal)</item>
-        <item>Leghamarabbi befejezés</item>
-    </string-array>
     <string name="sc_hid_bt_unsupported">A Bluetooth-on csatlakoztatott Steam Controller nem adható át Androidon (a Bluetooth HID-et a rendszer kezeli). Csatlakoztasd USB-C kábellel, vagy dugd be a Puck vevőt OTG-n keresztül.</string>
     <string name="error_code_prefix">Hibakód:</string>
     <string name="perf_overlay_fruc_separator">--- Képkocka-interpoláció (FRUC) ---</string>

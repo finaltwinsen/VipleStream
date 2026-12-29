@@ -275,13 +275,6 @@
     <string name="summary_enable_fruc">Подвоює відображувану частоту кадрів шляхом інтерполяції між кадрами сервера на пристрої. Така ж плавність за половини пропускної здатності. Трохи збільшує затримку.\n\nРекомендовано: встановіть FPS хоста на половину частоти оновлення вашого дисплея (напр. 45 для 90 Hz, 60 для 120 Hz).</string>
 
     <!-- 2026-10-23：補齊缺漏的翻譯 -->
-    <string-array name="mpquic_scheduler_names">
-        <item>Авто (за типом потоку)</item>
-        <item>Найменша затримка</item>
-        <item>Агрегація пропускної здатності</item>
-        <item>Резервування (усі шляхи)</item>
-        <item>Найшвидше завершення</item>
-    </string-array>
     <string name="sc_hid_bt_unsupported">Steam Controller через Bluetooth не можна передавати на Android (Bluetooth HID контролює система). Підключіть його кабелем USB-C або під\'єднайте приймач Puck через OTG.</string>
     <string name="perf_overlay_fruc_separator">--- Інтерполяція кадрів (FRUC) ---</string>
     <string name="perf_overlay_fruc_active">Стан: активна (%1$s)</string>

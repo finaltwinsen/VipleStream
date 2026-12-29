@@ -3029,41 +3029,40 @@ Flickable {
                     ToolTip.delay: 1000
                     ToolTip.timeout: 5000
                     ToolTip.visible: hovered
-                    ToolTip.text: qsTr("Uses QUIC multipath (RFC 9443) for streaming. Enables WiFi + cellular failover and dual-NIC bandwidth aggregation. Requires server support.")
+                    ToolTip.text: qsTr("Uses QUIC multipath (RFC 9443) for streaming. Enables WiFi + cellular failover. Requires server support.")
                 }
 
+                // §Q-DUP：有多條網路路徑時怎麼走。啟用 MP-QUIC 就顯示（不藏進階設定）；
+                // 值 0＝一次走一條（預設），3＝每條路同時送。舊的 1／2／4 在讀取時已歸 0。
                 Label {
                     width: parent.width
-                    text: qsTr("Path scheduler")
+                    text: qsTr("When there is more than one network path")
                     font.pointSize: 12
                     wrapMode: Text.Wrap
-                    visible: enableMpQuicCheck.checked && StreamingPreferences.showAdvancedSettings  // §SETTINGS-ADV
+                    visible: enableMpQuicCheck.checked
                 }
 
                 AutoResizingComboBox {
-                    visible: enableMpQuicCheck.checked && StreamingPreferences.showAdvancedSettings
+                    visible: enableMpQuicCheck.checked
                     Component.onCompleted: {
-                        currentIndex = StreamingPreferences.mpQuicScheduler
+                        currentIndex = StreamingPreferences.mpQuicScheduler === 3 ? 1 : 0
                         // 跟 resolution / fps dropdown 一樣顯式量寬, 不然
                         // textWidth=0 → dropdown 只剩 padding+indicator,
                         // 文字被截掉看不到內容.
                         recalculateWidth()
                     }
                     model: [
-                        qsTr("Auto (per stream type)"),
-                        qsTr("Lowest latency"),
-                        qsTr("Bandwidth aggregation"),
-                        qsTr("Redundant (all paths)"),
-                        qsTr("Earliest completion")
+                        qsTr("One path at a time (switch when it fails)"),
+                        qsTr("Send on all paths at once (uses about twice the data)")
                     ]
                     onActivated: {
-                        StreamingPreferences.mpQuicScheduler = currentIndex
+                        StreamingPreferences.mpQuicScheduler = currentIndex === 1 ? 3 : 0
                     }
 
                     ToolTip.delay: 1000
                     ToolTip.timeout: 5000
                     ToolTip.visible: hovered
-                    ToolTip.text: qsTr("Auto: video=ECF, audio=redundant, control=min-RTT. Aggregation: round-robin across all NICs for maximum bandwidth.")
+                    ToolTip.text: qsTr("Sending on all paths at once means the picture barely pauses when a path drops, but it uses about twice the data — take care on metered connections. If the host is too old it automatically uses one path at a time.")
                 }
             }
         }

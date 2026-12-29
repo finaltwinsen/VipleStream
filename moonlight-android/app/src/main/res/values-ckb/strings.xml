@@ -4,13 +4,6 @@
     <string name="summary_enable_fruc">ڕێژەی فرەیمی پیشاندراو دووبەر دەکات بە تێکچوون لە نێوان فرەیمەکانی سێرڤەر لەسەر ئامێرەکە. هەمان نەرمی بە نیوەی پانی باند. کەمێک دواکەوتن زیاد دەکات.\n\nپێشنیار دەکرێت: FPSی هۆست لە نیوەی ڕێژەی نوێکردنەوەی پەردەکەت دابنێ (نموونە 45 بۆ 90 Hz، 60 بۆ 120 Hz).</string>
 
     <!-- 2026-10-23：補齊缺漏的翻譯 -->
-    <string-array name="mpquic_scheduler_names">
-        <item>خۆکار (بەپێی جۆری پەخش)</item>
-        <item>کەمترین دواکەوتن</item>
-        <item>کۆکردنەوەی پانی باند</item>
-        <item>دووبارە (هەموو ڕێڕەوەکان)</item>
-        <item>زووترین تەواوبوون</item>
-    </string-array>
     <string name="scut_deleted_pc">کۆمپیوتەر سڕایەوە</string>
     <string name="scut_not_paired">کۆمپیوتەر جووت نەکراوە</string>
     <string name="scut_pc_not_found">کۆمپیوتەر نەدۆزرایەوە</string>

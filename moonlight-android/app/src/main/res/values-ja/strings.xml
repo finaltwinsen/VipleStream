@@ -142,13 +142,6 @@
     <string name="summary_enable_fruc">サーバーフレーム間を端末側で補間し、表示フレームレートを2倍にします。同じ滑らかさで帯域は半分。遅延がわずかに増えます。\n\n推奨：ホストの FPS をディスプレイ更新レートの半分に設定（例：90 Hz は 45 FPS、120 Hz は 60 FPS）。</string>
 
     <!-- 2026-10-23：補齊缺漏的翻譯 -->
-    <string-array name="mpquic_scheduler_names">
-        <item>自動（ストリームの種類ごと）</item>
-        <item>最低遅延</item>
-        <item>帯域幅の集約</item>
-        <item>冗長（全経路）</item>
-        <item>最速完了</item>
-    </string-array>
     <string name="nettest_text_failure">このデバイスの現在のネットワーク接続は VipleStream をブロックしているようです。このネットワークに接続している間は、インターネット経由のストリーミングが機能しない可能性があります。\n\n次のネットワークポートがブロックされていました:\n</string>
     <string name="nettest_text_blocked">このデバイスの現在のネットワーク接続は VipleStream をブロックしています。このネットワークに接続している間は、インターネット経由のストリーミングが機能しない可能性があります。</string>
     <string name="pair_pairing_help">ホスト PC で VipleStream-Server（またはその上流の Sunshine）を実行している場合は、サーバーの Web UI を開いて PIN を入力してください。</string>

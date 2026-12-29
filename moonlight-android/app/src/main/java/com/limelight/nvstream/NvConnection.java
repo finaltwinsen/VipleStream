@@ -935,6 +935,14 @@ public class NvConnection {
                     LimeLog.warning("[VIPLE-QUIC-PIN] ignoring the fingerprint from an unverified relay response - "
                             + "the QUIC connection stays unverified");
                 }
+                // §Q-DUP（中繼）：回 <VipleStreamQuicDup>1 才啟用；未驗證的中繼回應不採信（比照指紋）
+                String dupReply = extractXmlTag(launchResp, "VipleStreamQuicDup");
+                ctx.quicDup = quicDupAsked(ctx) && relayTlsVerified[0]
+                        && dupReply != null && "1".equals(dupReply.trim());
+                LimeLog.info("[VIPLE-MPQUIC] §Q-DUP: " + (ctx.quicDup ? "on" : "off")
+                        + " (asked=" + quicDupAsked(ctx) + ", scheduler="
+                        + ctx.streamConfig.getMpQuicScheduler()
+                        + ", relayVerified=" + relayTlsVerified[0] + ")");
                 // Extract RTSP session URL from XML response
                 ctx.rtspSessionUrl = extractXmlTag(launchResp, "sessionUrl0");
 
@@ -1007,6 +1015,14 @@ public class NvConnection {
                 ctx.streamConfig.getFrucServerAssist(), ctx.serverVipleStreamVr);
     }
 
+    // §Q-DUP：每條路同時送要使用者選了排程值 3、啟用 MPQUIC、非 VR。Android
+    // 沒有平面多連線，host 支不支援由回應的 <VipleStreamQuicDup>1 決定。
+    private static boolean quicDupAsked(ConnectionContext ctx) {
+        return ctx.streamConfig.getVrLaunch() == null
+                && ctx.streamConfig.getMpQuicEnabled()
+                && ctx.streamConfig.getMpQuicScheduler() == 3;
+    }
+
     private String buildRelayLaunchPath(String verb, int appId, ConnectionContext ctx) {
         // §REVIEW-1104：relay launch 參數組改與 NvHTTP.launchApp 一致（FPS、SOPS、HDR、音訊模式與聲道等）
         int fps = ctx.isNvidiaServerSoftware && ctx.streamConfig.getLaunchRefreshRate() > 60 ?
@@ -1042,7 +1058,8 @@ public class NvConnection {
                         ? "&" + RelayTunnelPeers.PARAM_NAME + "=" + ctx.relayTcpPeerUuid
                         : "") +
                 FlatFrucLaunch.query(asksFlatFruc(ctx), ctx.streamConfig.getFrucServerAssistCodec(),
-                        ctx.streamConfig.getFrucServerAssistRatio());
+                        ctx.streamConfig.getFrucServerAssistRatio()) +
+                (quicDupAsked(ctx) ? "&quicDup=1" : ""); // §Q-DUP
     }
 
     private static String bytesToHex(byte[] bytes) {
@@ -1473,6 +1490,8 @@ public class NvConnection {
 
                     // §REVIEW-1213 H4：host 的 QUIC 憑證指紋（舊 host 沒有＝null，不驗證）。每一場都要設一次
                     MoonBridge.setQuicPeerCertSha256(context.quicCertSha256);
+                    // §Q-DUP：協商結果（host 回 <VipleStreamQuicDup>1 才 true）。每一場都要設一次，開或關。
+                    MoonBridge.setQuicDup(context.quicDup);
                     LimeLog.info("[VIPLE-INPUT] relative mouse: " + (relMouseCumulative ? "cumulative packets" : "legacy reliable packets")
                             + " (host VipleStreamInput=" + context.serverVipleStreamInput + ")");
 

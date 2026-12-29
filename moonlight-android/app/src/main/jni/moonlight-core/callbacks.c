@@ -17,6 +17,9 @@ extern void quicSetTicketStorePath(const char* path);
 // §REVIEW-1213 H4：Java 在 startConnection 之前設的 host QUIC 憑證指紋；startConnection 複製進 STREAM_CONFIGURATION 後清掉，
 // 不會留到下一場。同一條執行緒（NvConnection 的連線執行緒）先後呼叫，不必上鎖。
 static char s_quicPeerCertSha256[sizeof(((STREAM_CONFIGURATION*)0)->quicPeerCertSha256)];
+// §Q-DUP：Java 在 startConnection 之前設的 dup 協商結果；startConnection 複製進
+// STREAM_CONFIGURATION 後清掉，每一場都要重新設（開或關）。
+static int s_quicDup;
 #endif
 #endif
 
@@ -813,6 +816,7 @@ Java_com_limelight_nvstream_jni_MoonBridge_startConnection(JNIEnv *env, jclass c
             .useQuicTransport = enableMpQuic ? 1 : 0,
             .quicPort = mpQuicPort,
             .quicScheduler = mpQuicScheduler,
+            .quicDup = s_quicDup ? 1 : 0, // §Q-DUP：setQuicDup 設的協商結果，預設 0
             .quicCongestion = 1, // BBR default, optimal for streaming
 #endif
     };
@@ -821,6 +825,7 @@ Java_com_limelight_nvstream_jni_MoonBridge_startConnection(JNIEnv *env, jclass c
     memcpy(streamConfig.quicPeerCertSha256, s_quicPeerCertSha256, sizeof(streamConfig.quicPeerCertSha256));
     streamConfig.quicPeerCertSha256[sizeof(streamConfig.quicPeerCertSha256) - 1] = '\0';
     memset(s_quicPeerCertSha256, 0, sizeof(s_quicPeerCertSha256));
+    s_quicDup = 0; // §Q-DUP：用完清掉，下一場沒設就回到 0
 #endif
 
     // §QUEST-VR：一般場次傳 0，與指定初始化器清掉的值相同，線上封包不變。
@@ -838,9 +843,11 @@ Java_com_limelight_nvstream_jni_MoonBridge_startConnection(JNIEnv *env, jclass c
 #ifdef VIPLE_MPQUIC
         // 為什麼關掉：Qt 開 QUIC 視訊的條件排除了 VR（session.cpp）。Java 也已把 enableMpQuic 傳成 false。
         streamConfig.useQuicTransport = 0;
+        // §Q-DUP：VR 場次不協商 dup（Java 端 vrLaunch 非 null 時根本不會提）。
+        streamConfig.quicDup = 0;
 #endif
         __android_log_print(ANDROID_LOG_INFO, "moonlight-common-c",
-                            "[VIPLE-VR-SESSION] vrFlags=0x%x repair hold=0 ab=0 idle=0 ahead=on quicVideo=0 flatMultilink=0",
+                            "[VIPLE-VR-SESSION] vrFlags=0x%x repair hold=0 ab=0 idle=0 ahead=on quicVideo=0 flatMultilink=0 quicDup=0",
                             vrFlags);
     }
 
@@ -1159,6 +1166,17 @@ Java_com_limelight_nvstream_jni_MoonBridge_setQuicPeerCertSha256(JNIEnv *env, jc
     }
 #else
     (void)env; (void)clazz; (void)hex;
+#endif
+}
+
+// §Q-DUP：Java 端依 /launch、/resume 回應的 <VipleStreamQuicDup> 決定，
+// 每一場在 startConnection() 之前設一次（開或關）。
+JNIEXPORT void JNICALL
+Java_com_limelight_nvstream_jni_MoonBridge_setQuicDup(JNIEnv *env, jclass clazz,
+                                                      jboolean quicDup) {
+    (void)env; (void)clazz;
+#ifdef VIPLE_MPQUIC
+    s_quicDup = quicDup ? 1 : 0;
 #endif
 }
 

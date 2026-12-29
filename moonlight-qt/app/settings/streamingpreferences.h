@@ -367,7 +367,7 @@ public:
     bool gamepadMouse;
     bool detectNetworkBlocking;
     bool enableMpQuic;
-    int mpQuicScheduler;
+    int mpQuicScheduler; // §Q-DUP：0＝一次走一條（預設）、3＝每條路同時送；舊的 1／2／4 讀取時歸 0
     bool showPerformanceOverlay;
     bool swapMouseButtons;
     bool muteOnFocusLoss;

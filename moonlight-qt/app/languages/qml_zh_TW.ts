@@ -3464,44 +3464,29 @@ Bold: magazine-cover energy, oversized display titles.</source>
         <translation>啟用 MP-QUIC 多路徑傳輸</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3271"/>
-        <source>Uses QUIC multipath (RFC 9443) for streaming. Enables WiFi + cellular failover and dual-NIC bandwidth aggregation. Requires server support.</source>
-        <translation>使用 QUIC 多路徑（RFC 9443）串流。可在 Wi-Fi 與行動網路之間容錯切換，並合併雙網卡頻寬。需要伺服器支援。</translation>
+        <location filename="../gui/SettingsView.qml" line="3032"/>
+        <source>Uses QUIC multipath (RFC 9443) for streaming. Enables WiFi + cellular failover. Requires server support.</source>
+        <translation>使用 QUIC 多路徑（RFC 9443）串流。可在 Wi-Fi 與行動網路之間容錯切換。需要伺服器支援。</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3276"/>
-        <source>Path scheduler</source>
-        <translation>路徑排程</translation>
+        <location filename="../gui/SettingsView.qml" line="3039"/>
+        <source>When there is more than one network path</source>
+        <translation>有多條網路路徑時</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3292"/>
-        <source>Auto (per stream type)</source>
-        <translation>自動（依串流類型）</translation>
+        <location filename="../gui/SettingsView.qml" line="3055"/>
+        <source>One path at a time (switch when it fails)</source>
+        <translation>一次走一條（斷了才切換）</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3293"/>
-        <source>Lowest latency</source>
-        <translation>最低延遲</translation>
+        <location filename="../gui/SettingsView.qml" line="3056"/>
+        <source>Send on all paths at once (uses about twice the data)</source>
+        <translation>每條路同時送（流量約兩倍）</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3294"/>
-        <source>Bandwidth aggregation</source>
-        <translation>頻寬合併</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="3295"/>
-        <source>Redundant (all paths)</source>
-        <translation>備援（所有路徑）</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="3296"/>
-        <source>Earliest completion</source>
-        <translation>最早完成</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="3305"/>
-        <source>Auto: video=ECF, audio=redundant, control=min-RTT. Aggregation: round-robin across all NICs for maximum bandwidth.</source>
-        <translation>自動：影像＝ECF、音訊＝備援、控制＝最低 RTT。頻寬合併：在所有網卡之間輪流傳送，取得最大頻寬。</translation>
+        <location filename="../gui/SettingsView.qml" line="3065"/>
+        <source>Sending on all paths at once means the picture barely pauses when a path drops, but it uses about twice the data — take care on metered connections. If the host is too old it automatically uses one path at a time.</source>
+        <translation>每條路同時送時，一條路斷掉畫面幾乎不會停，但會用掉約兩倍的流量，按流量計費的網路要留意。主機版本太舊時，會自動照一次走一條。</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="3325"/>

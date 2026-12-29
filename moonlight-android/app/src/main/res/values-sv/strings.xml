@@ -270,13 +270,6 @@
     <string name="summary_enable_fruc">Dubblerar visad bildfrekvens genom att interpolera mellan serverbilder på enheten. Samma jämnhet med halva bandbredden. Ger lite extra fördröjning.\n\nRekommenderat: ställ in värd-FPS till hälften av din skärmuppdateringsfrekvens (t.ex. 45 för 90 Hz, 60 för 120 Hz).</string>
 
     <!-- 2026-10-23：補齊缺漏的翻譯 -->
-    <string-array name="mpquic_scheduler_names">
-        <item>Auto (per strömtyp)</item>
-        <item>Lägsta latens</item>
-        <item>Bandbreddsaggregering</item>
-        <item>Redundant (alla vägar)</item>
-        <item>Tidigast slutförd</item>
-    </string-array>
     <string name="sc_hid_bt_unsupported">Steam Controller via Bluetooth kan inte vidarebefordras på Android (systemet äger Bluetooth HID). Anslut den med en USB-C-kabel eller koppla in Puck-mottagaren via OTG.</string>
     <string name="perf_overlay_fruc_separator">--- Bildinterpolering (FRUC) ---</string>
     <string name="perf_overlay_fruc_active">Status: Aktiv (%1$s)</string>

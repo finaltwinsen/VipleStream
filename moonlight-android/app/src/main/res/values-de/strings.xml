@@ -261,13 +261,6 @@
     <string name="summary_enable_fruc">Verdoppelt die angezeigte Bildrate, indem zwischen Server-Bildern auf dem Gerät interpoliert wird. Gleiche Glätte bei halber Bandbreite. Erhöht die Latenz etwas.\n\nEmpfohlen: Setze die Host-FPS auf die Hälfte deiner Display-Aktualisierungsrate (z. B. 45 für 90 Hz, 60 für 120 Hz).</string>
 
     <!-- 2026-10-23：補齊缺漏的翻譯 -->
-    <string-array name="mpquic_scheduler_names">
-        <item>Automatisch (je Stream-Typ)</item>
-        <item>Geringste Latenz</item>
-        <item>Bandbreitenbündelung</item>
-        <item>Redundant (alle Pfade)</item>
-        <item>Früheste Fertigstellung</item>
-    </string-array>
     <string name="pcview_menu_eol">NVIDIA GameStream – Ende des Dienstes</string>
     <string name="sc_hid_bt_unsupported">Ein über Bluetooth verbundener Steam Controller kann unter Android nicht durchgereicht werden (das System beansprucht Bluetooth-HID). Verbinde ihn per USB-C-Kabel oder schließe den Puck-Empfänger über OTG an.</string>
     <string name="error_code_prefix">Fehlercode:</string>

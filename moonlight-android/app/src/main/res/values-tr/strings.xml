@@ -161,13 +161,6 @@
     <string name="summary_enable_fruc">Sunucu kareleri arasında cihaz üzerinde ara değerleme yaparak görüntülenen kare hızını iki katına çıkarır. Yarısı bant genişliğinde aynı pürüzsüzlük. Gecikmeyi biraz artırır.\n\nÖnerilen: ana bilgisayar FPS\'sini ekran yenileme hızınızın yarısına ayarlayın (örn. 90 Hz için 45, 120 Hz için 60).</string>
 
     <!-- 2026-10-23：補齊缺漏的翻譯 -->
-    <string-array name="mpquic_scheduler_names">
-        <item>Otomatik (akış türüne göre)</item>
-        <item>En düşük gecikme</item>
-        <item>Bant genişliği birleştirme</item>
-        <item>Yedekli (tüm yollar)</item>
-        <item>En erken tamamlanma</item>
-    </string-array>
     <string name="pcview_menu_eol">NVIDIA GameStream Hizmet Sonu</string>
     <string name="pair_pairing_help">Ana bilgisayarınızda VipleStream-Server (veya onun temel aldığı Sunshine) çalışıyorsa, PIN\'i girmek için sunucunun web arayüzüne gidin.</string>
     <string name="sc_hid_bt_unsupported">Bluetooth ile bağlı Steam Controller, Android\'de aktarılamaz (Bluetooth HID sistemin denetimindedir). Kumandayı USB-C kablosuyla bağlayın veya Puck alıcısını OTG ile takın.</string>
