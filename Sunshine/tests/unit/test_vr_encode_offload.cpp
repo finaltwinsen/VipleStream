@@ -223,6 +223,15 @@ TEST(EncodeOffload, EncoderReopenKeepsCounters) {
   EXPECT_EQ(ring.acquire(3), 0);
 }
 
+TEST(EncodeOffload, StageTimeout) {
+  EXPECT_FALSE(exceeded_timeout(12.0));
+  EXPECT_TRUE(exceeded_timeout(251.0));
+  EXPECT_TRUE(exceeded_timeout(100.0, 99.5));
+  const auto d = decide_fallback(failure_e::timeout, false, true);
+  EXPECT_TRUE(d.fallback);
+  EXPECT_STREQ(d.reason, "second GPU timed out");
+}
+
 TEST(EncodeOffload, FallbackDecisionOncePerSession) {
   EXPECT_FALSE(decide_fallback(failure_e::none, false, true).fallback);
   const auto d = decide_fallback(failure_e::weak_encode, false, true);

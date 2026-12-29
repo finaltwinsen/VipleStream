@@ -2287,6 +2287,10 @@ namespace platf::linux_vr {
               fail(vr::encode_offload::failure_e::weak_encode, dev.eye[1].out.error.empty() ? "second GPU encode failed" : dev.eye[1].out.error);
               return;
             }
+            if (vr::encode_offload::exceeded_timeout(j.offload_weak_encode_ms)) {
+              fail(vr::encode_offload::failure_e::timeout, "second GPU pattern encode took " + std::to_string(j.offload_weak_encode_ms) + " ms");
+              return;
+            }
             j.offload_used = true;
             return;
           }
@@ -2317,6 +2321,11 @@ namespace platf::linux_vr {
             fail(vr::encode_offload::failure_e::copy_to_staging, error.empty() ? "copy to staging failed" : error);
             return;
           }
+          if (vr::encode_offload::exceeded_timeout(copy_ms)) {
+            dev.offload_ring.mark_failed(slot);
+            fail(vr::encode_offload::failure_e::timeout, "copy to staging took " + std::to_string(copy_ms) + " ms");
+            return;
+          }
           if (!dev.offload_ring.mark_filled(slot) || !dev.offload_ring.begin_move(slot)) {
             dev.offload_ring.mark_failed(slot);
             fail(vr::encode_offload::failure_e::copy_to_staging, "staging ring state error");
@@ -2327,6 +2336,11 @@ namespace platf::linux_vr {
           if (!ok) {
             dev.offload_ring.mark_failed(slot);
             fail(vr::encode_offload::failure_e::copy_to_weak, error.empty() ? "copy to second GPU failed" : error);
+            return;
+          }
+          if (vr::encode_offload::exceeded_timeout(upload_ms)) {
+            dev.offload_ring.mark_failed(slot);
+            fail(vr::encode_offload::failure_e::timeout, "copy to second GPU took " + std::to_string(upload_ms) + " ms");
             return;
           }
           dev.offload_ring.finish_move(slot);
@@ -2342,6 +2356,10 @@ namespace platf::linux_vr {
           j.offload_weak_encode_ms = j.times.encode_ms[1];
           if (!dev.eye[1].out.ok || dev.eye[1].out.bitstream.empty()) {
             fail(vr::encode_offload::failure_e::weak_encode, dev.eye[1].out.error.empty() ? "second GPU encode failed" : dev.eye[1].out.error);
+            return;
+          }
+          if (vr::encode_offload::exceeded_timeout(j.offload_weak_encode_ms)) {
+            fail(vr::encode_offload::failure_e::timeout, "second GPU encode took " + std::to_string(j.offload_weak_encode_ms) + " ms");
             return;
           }
           j.offload_bytes = static_cast<uint64_t>(dev.offload_stage_width) * dev.offload_stage_rows * 2u;  // 去、回各一份

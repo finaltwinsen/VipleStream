@@ -24,6 +24,13 @@ namespace vr::encode_offload {
   /// 至少兩塊中繼輪流用（§VR-ENC-OFFLOAD）
   inline constexpr int kMinStagingSlots = 2;
 
+  /// 單一階段（搬運到中繼、搬進第二張卡、第二張卡編碼）超過這麼久就當成第二張卡逾時，退回強卡
+  inline constexpr double kStageTimeoutMs = 250.0;
+
+  inline bool exceeded_timeout(double elapsed_ms, double limit_ms = kStageTimeoutMs) {
+    return elapsed_ms > limit_ms;
+  }
+
   /// dual-test.conf 的三個開發鍵。沒有這個檔或沒有這些鍵時全部保持關閉／預設值。
   struct config_t {
     bool enabled = false;       ///< encode_offload = 1：弱卡接手右眼編碼（預設關）
