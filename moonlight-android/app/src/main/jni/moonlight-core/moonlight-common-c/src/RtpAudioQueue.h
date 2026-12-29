@@ -84,7 +84,5 @@ typedef struct _RTP_AUDIO_QUEUE {
 
 void RtpaInitializeQueue(PRTP_AUDIO_QUEUE queue);
 void RtpaCleanupQueue(PRTP_AUDIO_QUEUE queue);
-// §Q-DUP：另一條路的那一份通常晚多少。缺包時多等這麼久（上限 100 ms）；0＝原本的規則
-void RtpaSetPathLagUs(uint32_t lagUs);
 int RtpaAddPacket(PRTP_AUDIO_QUEUE queue, PRTP_PACKET packet, uint16_t length);
 PRTP_PACKET RtpaGetQueuedPacket(PRTP_AUDIO_QUEUE queue, uint16_t customHeaderLength, uint16_t* length);
