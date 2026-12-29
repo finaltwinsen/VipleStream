@@ -8627,6 +8627,7 @@ namespace stream {
     // 在這裡把場次的協商結果設到 QuicSession 上。/resume 換了 client 設定（新場次、同一個 qs）時
     // 跟著更新或清掉（false 也要設，不然舊場次的複製模式會殘留）；已裝過 handler 時也要設，所以放在 owner 判斷之前。
     qs->setDupMode(gate->session->config.quicDup);
+    qs->setPunchMode(gate->session->config.quicPunch);  // §Q-PUNCH：同上，false 也要設（/resume 換設定不能殘留）
     const void *cur = qs->recvHandlerOwner();
     if (cur == gate.get()) {
       return false;  // 已註冊，不重複
@@ -12015,6 +12016,7 @@ namespace stream {
       session->config = config;
       session->config.quicDup = launch_session.quic_dup;  // §Q-DUP：協商結果帶進場次設定，quic_f3_install_locked 據此設 QuicSession
       session->config.quicDupInput = launch_session.quic_dup_input;  // §Q-DUP-INPUT：輸入去重的收端 filter 據此開關（IDX_ENCRYPTED handler 讀）
+      session->config.quicPunch = launch_session.quic_punch;  // §Q-PUNCH：協商結果帶進場次設定，quic_f3_install_locked 據此設 QuicSession
 
       session->control.connect_data = launch_session.control_connect_data;
       session->control.feedback_queue = mail->queue<platf::gamepad_feedback_msg_t>(mail::gamepad_feedback);

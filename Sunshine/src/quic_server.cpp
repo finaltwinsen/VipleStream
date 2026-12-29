@@ -15,6 +15,7 @@
 #include <picoquic_utils.h>
 #include <algorithm>
 #include <filesystem>
+#include <random>  // §Q-PUNCH：STUN 交易編號在 RAND_bytes 失敗時的後備
 #include <iomanip>
 #include <string>
 
@@ -96,6 +97,7 @@ static constexpr size_t DGRAM_HDR_SIZE = sizeof(QuicDgramHeader);
 static constexpr uint8_t FLOW_VIDEO   = 0x01;
 static constexpr uint8_t FLOW_AUDIO   = 0x02;
 static constexpr uint8_t FLOW_CONTROL = 0x03;
+static constexpr uint8_t FLOW_PUNCH   = 0x05;  // §Q-PUNCH：必須和 client QUIC_FLOW_PUNCH（QuicPunch.h）相同
 
 // SignCertProxy 已移除 — §K.3 診斷完畢、§K.4 握手成功。
 
@@ -129,6 +131,21 @@ namespace quic_server {
       v4 = ntohl(v4);
     }
     return (v4 & 0xFFC00000u) == 0x64400000u;
+  }
+
+  // §Q-PUNCH：IPv4 目的位址在雙棧監聽 socket 上要包成 IPv4-mapped IPv6 才能 sendto（和 ioLoop 送 QUIC 封包同一招）。
+  // 回傳填好的 sockaddr 長度。
+  static int punchMappedDest(std::uint32_t ipv4HostOrder, std::uint16_t portHostOrder,
+                             struct sockaddr_storage &out) {
+    std::memset(&out, 0, sizeof(out));
+    auto *v6 = reinterpret_cast<struct sockaddr_in6 *>(&out);
+    v6->sin6_family = AF_INET6;
+    v6->sin6_port = htons(portHostOrder);
+    v6->sin6_addr.s6_addr[10] = 0xFF;
+    v6->sin6_addr.s6_addr[11] = 0xFF;
+    const std::uint32_t netIp = htonl(ipv4HostOrder);
+    std::memcpy(&v6->sin6_addr.s6_addr[12], &netIp, sizeof(netIp));
+    return static_cast<int>(sizeof(struct sockaddr_in6));
   }
 
   // ── QuicSession ──────────────────────────────────────────
@@ -210,6 +227,14 @@ namespace quic_server {
     const bool was = _dupMode.exchange(on, std::memory_order_acq_rel);
     if (on && !was) {
       BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-DUP: on (client asked)";
+    }
+  }
+
+  // §Q-PUNCH（同 setDupMode 的三個註冊點會呼叫）：只在 false → true 那一刻印一行。
+  void QuicSession::setPunchMode(bool on) {
+    const bool was = _punchMode.exchange(on, std::memory_order_acq_rel);
+    if (on && !was) {
+      BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-PUNCH: on (client asked)";
     }
   }
 
@@ -3145,6 +3170,51 @@ namespace quic_server {
         break;
     }
 
+    // §Q-PUNCH：打洞查 host 對外位址用的 STUN 伺服器（現有設定，同 stun.cpp 的解析）。
+    // 在執行緒建立前（串流執行緒）先解好位址，IO 執行緒送查詢時不再做 DNS（不阻塞收包）；
+    // 解不到只記不可用，打洞那條路失敗，正常串流不受影響。
+    {
+      _punchStunServerValid = false;
+      std::memset(&_punchStunServer, 0, sizeof(_punchStunServer));
+      std::string stunHost = config::stream.stun_server;
+      std::uint16_t stunPort = 19302;
+      if (stunHost.empty()) {
+        stunHost = "stun.l.google.com";
+      } else {
+        const auto colon = stunHost.rfind(':');
+        if (colon != std::string::npos) {
+          try {
+            const int parsedPort = std::stoi(stunHost.substr(colon + 1));
+            if (parsedPort > 0 && parsedPort <= 65535) {
+              stunPort = static_cast<std::uint16_t>(parsedPort);
+              stunHost = stunHost.substr(0, colon);
+            }
+          } catch (...) {
+          }
+        }
+      }
+      struct addrinfo hints = {};
+      hints.ai_family = AF_INET;
+      hints.ai_socktype = SOCK_DGRAM;
+      char portStr[8] = {};
+      std::snprintf(portStr, sizeof(portStr), "%u", stunPort);
+      struct addrinfo *res = nullptr;
+      if (getaddrinfo(stunHost.c_str(), portStr, &hints, &res) == 0 && res != nullptr) {
+        for (struct addrinfo *it = res; it != nullptr; it = it->ai_next) {
+          if (it->ai_family == AF_INET && it->ai_addr != nullptr) {
+            std::memcpy(&_punchStunServer, it->ai_addr, sizeof(_punchStunServer));
+            _punchStunServerValid = true;
+            break;
+          }
+        }
+      }
+      if (res != nullptr) {
+        freeaddrinfo(res);
+      }
+      BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-PUNCH: stun server "
+                      << (_punchStunServerValid ? "ready" : "unavailable (punch address lookup will fail)");
+    }
+
     _port = port;
     _bindState.store(0);
     _running.store(true);
@@ -3508,6 +3578,321 @@ namespace quic_server {
     }
   }
 
+  // ── §Q-PUNCH ──────────────────────────────────────────────
+  // 全部只在 IO 執行緒執行：REQ 在 picoquic callback 裡進來，只做判斷與入列（不等待、不做 DNS）；
+  // STUN 查詢的等待／重送、探測封包的節拍都在 ioLoop 每輪的 servicePunchJobs 裡推進。
+
+  bool QuicListener::sendPunchRsp(const PunchJob &job) {
+    if (!job.session) {
+      return false;
+    }
+    std::array<std::uint8_t, quic_punch_policy::kMsgLen> buf{};
+    const int len = quic_punch_policy::encode_msg(quic_punch_policy::kMsgRsp, job.nonce,
+                                                  _punchExtIpHost, _punchExtPortHost, buf);
+    if (len < 0) {
+      return false;
+    }
+    return job.session->sendDatagram(FLOW_PUNCH, buf.data(), static_cast<std::size_t>(len));
+  }
+
+  bool QuicListener::startPunchStunQuery(std::uint64_t nowUs, std::intptr_t sock) {
+    if (sock < 0 || !_punchStunServerValid) {
+      return false;
+    }
+    if (RAND_bytes(_punchStunTxn.data(), static_cast<int>(_punchStunTxn.size())) != 1) {
+      std::random_device rd;
+      for (auto &b : _punchStunTxn) {
+        b = static_cast<std::uint8_t>(rd());
+      }
+    }
+    std::array<std::uint8_t, 20> req{};
+    const int reqLen = quic_punch_policy::build_stun_request(_punchStunTxn, req);
+    if (reqLen < 0) {
+      return false;
+    }
+    struct sockaddr_storage dest{};
+    const int destLen = punchMappedDest(ntohl(_punchStunServer.sin_addr.s_addr),
+                                        ntohs(_punchStunServer.sin_port), dest);
+    const int sent = ::sendto(static_cast<SOCKET>(sock), reinterpret_cast<const char *>(req.data()),
+                              reqLen, 0, reinterpret_cast<struct sockaddr *>(&dest), destLen);
+    if (sent < 0) {
+      return false;
+    }
+    _punchStunPending = true;
+    _punchStunSentUs = nowUs;
+    _punchStunResends = 0;
+    return true;
+  }
+
+  void QuicListener::completePunchJobsWithExt(std::uint64_t nowUs) {
+    for (auto &job : _punchJobs) {
+      if (!job.active || !job.waitingExt) {
+        continue;
+      }
+      if (!job.session || !job.session->isReady()) {
+        job.active = false;
+        continue;
+      }
+      if (sendPunchRsp(job)) {
+        job.waitingExt = false;
+        job.rspSent = true;
+        job.nextProbeUs = nowUs;
+        BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-PUNCH: response sent"
+                        << " (elapsed="
+                        << (nowUs >= job.startedUs ? (nowUs - job.startedUs) / 1000 : 0)
+                        << " ms)";
+      } else {
+        job.active = false;
+        BOOST_LOG(warning) << "[VIPLE-MPQUIC] §Q-PUNCH: failed (rsp_send_failed)";
+      }
+    }
+  }
+
+  void QuicListener::failWaitingPunchJobs(const char *reason, std::uint64_t /*nowUs*/) {
+    int failed = 0;
+    for (auto &job : _punchJobs) {
+      if (job.active && job.waitingExt) {
+        job.active = false;
+        failed++;
+      }
+    }
+    if (failed > 0) {
+      BOOST_LOG(warning) << "[VIPLE-MPQUIC] §Q-PUNCH: failed (" << reason << ")";
+    }
+  }
+
+  // 在收包迴圈攔 STUN 回應：前兩個 bit 是 00 且 cookie 正確才進來（QUIC 封包 fixed bit 是 1，不會混淆），
+  // 交易編號還要跟送出的查詢比對（比對不上就丟掉，不丟給 picoquic）。
+  bool QuicListener::handlePunchStunPacket(const std::uint8_t *data, std::size_t len,
+                                           std::uint64_t nowUs, std::intptr_t /*sock*/) {
+    const std::span<const std::uint8_t> packet(data, len);
+    if (!quic_punch_policy::stun_candidate(packet)) {
+      return false;
+    }
+    if (len < 20 || !_punchStunPending ||
+        std::memcmp(data + 8, _punchStunTxn.data(), _punchStunTxn.size()) != 0) {
+      return true;  // 不是我們這次查詢的回應：吞掉，不進 picoquic
+    }
+    quic_punch_policy::mapped_t mapped;
+    const auto status = quic_punch_policy::parse_stun_response(packet, _punchStunTxn, mapped);
+    _punchStunPending = false;
+    if (status != quic_punch_policy::stun_status_e::ok) {
+      BOOST_LOG(warning) << "[VIPLE-MPQUIC] §Q-PUNCH: failed (stun_parse_failed)";
+      failWaitingPunchJobs("stun_parse_failed", nowUs);
+      return true;
+    }
+    _punchExtIpHost = mapped.ipv4HostOrder;
+    _punchExtPortHost = mapped.portHostOrder;
+    _punchExtAtUs = nowUs;
+    _punchExtValid = true;
+    BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-PUNCH: host mapped address learned";
+    completePunchJobsWithExt(nowUs);
+    return true;
+  }
+
+  // client 的打洞探測封包（原始 UDP、格式不像 QUIC）：找到對應的工作就回一包帶 nonce 的 ACK。
+  // 探測的工作之後仍照表送滿（client 收到探測或 ACK 都算通，ACK 丟了還有探測）。
+  bool QuicListener::handlePunchProbePacket(const std::uint8_t *data, std::size_t len,
+                                            const struct sockaddr_storage &peer, std::intptr_t sock) {
+    quic_punch_policy::probe_t probe;
+    if (!quic_punch_policy::decode_probe(std::span<const std::uint8_t>(data, len), probe)) {
+      return true;  // 外形像探測就吞掉，不丟給 picoquic
+    }
+    if (probe.kind != quic_punch_policy::kProbeClient || sock < 0) {
+      return true;
+    }
+    PunchJob *job = nullptr;
+    for (auto &candidate : _punchJobs) {
+      if (candidate.active && candidate.nonce == probe.nonce) {
+        job = &candidate;
+        break;
+      }
+    }
+    if (job == nullptr) {
+      return true;
+    }
+    std::array<std::uint8_t, quic_punch_policy::kProbeLen> ack{};
+    const int ackLen = quic_punch_policy::encode_probe(quic_punch_policy::kProbeAck, probe.nonce,
+                                                       probe.seq, ack);
+    if (ackLen >= 0) {
+      const int destLen = peer.ss_family == AF_INET6 ? static_cast<int>(sizeof(struct sockaddr_in6))
+                          : peer.ss_family == AF_INET ? static_cast<int>(sizeof(struct sockaddr_in))
+                                                      : 0;
+      if (destLen > 0) {
+        ::sendto(static_cast<SOCKET>(sock), reinterpret_cast<const char *>(ack.data()), ackLen, 0,
+                 reinterpret_cast<const struct sockaddr *>(&peer), destLen);
+      }
+    }
+    if (!job->ackLogged) {
+      job->ackLogged = true;
+      BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-PUNCH: client probe seen, ack sent";
+    }
+    return true;
+  }
+
+  // 每輪 ioLoop 推進一次：STUN 查詢逾時重送一次、探測封包每 100ms 一個共 20 個。都不等待。
+  void QuicListener::servicePunchJobs(std::uint64_t nowUs, std::intptr_t sock) {
+    if (sock < 0) {
+      return;
+    }
+    namespace qpp = quic_punch_policy;
+    if (_punchStunPending && nowUs >= _punchStunSentUs &&
+        nowUs - _punchStunSentUs >= static_cast<std::uint64_t>(qpp::kStunWaitMs) * 1000ULL) {
+      if (_punchStunResends < 1 && _punchStunServerValid) {
+        std::array<std::uint8_t, 20> req{};
+        const int reqLen = qpp::build_stun_request(_punchStunTxn, req);
+        struct sockaddr_storage dest{};
+        const int destLen = punchMappedDest(ntohl(_punchStunServer.sin_addr.s_addr),
+                                            ntohs(_punchStunServer.sin_port), dest);
+        if (reqLen >= 0) {
+          (void) ::sendto(static_cast<SOCKET>(sock), reinterpret_cast<const char *>(req.data()), reqLen, 0,
+                          reinterpret_cast<struct sockaddr *>(&dest), destLen);
+        }
+        _punchStunResends++;  // 這一次重送機會用掉（送失敗也一樣，下一個節拍就逾時收尾）
+        _punchStunSentUs = nowUs;
+      } else {
+        _punchStunPending = false;
+        BOOST_LOG(warning) << "[VIPLE-MPQUIC] §Q-PUNCH: failed (stun_timeout)";
+        failWaitingPunchJobs("stun_timeout", nowUs);
+      }
+    }
+    for (auto &job : _punchJobs) {
+      if (!job.active || job.waitingExt) {
+        continue;
+      }
+      if (!job.session || !job.session->isReady()) {
+        job.active = false;
+        continue;
+      }
+      if (job.probesSent >= qpp::kHostProbeCount) {
+        job.active = false;
+        continue;
+      }
+      if (nowUs < job.nextProbeUs) {
+        continue;
+      }
+      std::array<std::uint8_t, qpp::kProbeLen> probe{};
+      const int probeLen = qpp::encode_probe(qpp::kProbeHost, job.nonce,
+                                             static_cast<std::uint16_t>(job.probesSent), probe);
+      if (probeLen >= 0) {
+        struct sockaddr_storage dest{};
+        const int destLen = punchMappedDest(job.clientIpv4Host, job.clientPortHost, dest);
+        ::sendto(static_cast<SOCKET>(sock), reinterpret_cast<const char *>(probe.data()), probeLen, 0,
+                 reinterpret_cast<struct sockaddr *>(&dest), destLen);
+      }
+      job.probesSent++;
+      job.nextProbeUs = nowUs + qpp::kProbeIntervalUs;
+      if (job.probesSent >= qpp::kHostProbeCount) {
+        job.active = false;
+        BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-PUNCH: host probes sent"
+                        << " (elapsed="
+                        << (nowUs >= job.startedUs ? (nowUs - job.startedUs) / 1000 : 0)
+                        << " ms)";
+      }
+    }
+  }
+
+  bool QuicListener::punchWorkPending() const {
+    if (_punchStunPending) {
+      return true;
+    }
+    for (const auto &job : _punchJobs) {
+      if (job.active) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // 收到 PUNCH_REQ：只接受場次登記表裡、已驗證且協商了打洞的連線；目的位址要公網單播；
+  // 每場限流（重送同一次不佔額度）。不印任何位址。回應與探測都由 IO 執行緒的節拍送出。
+  void QuicListener::handlePunchReq(picoquic_cnx_t *cnx, const std::uint8_t *payload, std::size_t len) {
+    namespace qpp = quic_punch_policy;
+    qpp::msg_t msg;
+    if (!qpp::decode_msg(std::span<const std::uint8_t>(payload, len), msg) ||
+        msg.type != qpp::kMsgReq) {
+      return;
+    }
+    const std::uint64_t nowUs = picoquic_current_time();
+    if (!qpp::is_public_unicast_ipv4(msg.ipv4HostOrder)) {
+      BOOST_LOG(warning) << "[VIPLE-MPQUIC] §Q-PUNCH: rejected request to a non-public address";
+      return;
+    }
+    std::shared_ptr<QuicSession> session;
+    bool inSessions = false;
+    bool proofBound = false;
+    {
+      std::lock_guard<std::mutex> lock(_sessionMutex);
+      for (const auto &entry : _sessions.entries()) {
+        if (entry.cnx == cnx) {
+          inSessions = true;
+          proofBound = entry.proof_bound;
+          session = entry.session;
+          break;
+        }
+      }
+    }
+    if (!qpp::host_may_serve(inSessions, proofBound,
+                             session && session->proofVerified(),
+                             session && session->punchMode(),
+                             session && session->isReady())) {
+      BOOST_LOG(warning) << "[VIPLE-MPQUIC] §Q-PUNCH: rejected request from an unverified "
+                            "or non-punch session";
+      return;
+    }
+    const auto admitted = session->_punchLimiter.admit(nowUs, msg.nonce, msg.ipv4HostOrder,
+                                                       msg.portHostOrder);
+    if (admitted == qpp::admit_e::reject_window || admitted == qpp::admit_e::reject_total) {
+      BOOST_LOG(warning) << "[VIPLE-MPQUIC] §Q-PUNCH: rejected request (rate limited)";
+      return;
+    }
+    // 同一次交換的重送：等位址中就繼續等；已回過就重回一次（第一次的 RSP 可能掉了）
+    for (auto &job : _punchJobs) {
+      if (job.active && job.session == session && job.nonce == msg.nonce &&
+          job.clientIpv4Host == msg.ipv4HostOrder && job.clientPortHost == msg.portHostOrder) {
+        if (job.rspSent) {
+          (void) sendPunchRsp(job);
+        }
+        return;
+      }
+    }
+    PunchJob *job = nullptr;
+    for (auto &candidate : _punchJobs) {
+      if (!candidate.active) {
+        job = &candidate;
+        break;
+      }
+    }
+    if (job == nullptr) {
+      BOOST_LOG(warning) << "[VIPLE-MPQUIC] §Q-PUNCH: rejected request (busy)";
+      return;
+    }
+    *job = PunchJob{};
+    job->active = true;
+    job->session = session;
+    job->nonce = msg.nonce;
+    job->clientIpv4Host = msg.ipv4HostOrder;
+    job->clientPortHost = msg.portHostOrder;
+    job->startedUs = nowUs;
+    BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-PUNCH: request accepted";
+    if (qpp::ext_cache_fresh(_punchExtAtUs, nowUs, _punchExtValid)) {
+      if (sendPunchRsp(*job)) {
+        job->rspSent = true;
+        job->nextProbeUs = nowUs;
+        BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-PUNCH: response sent (elapsed=0 ms)";
+      } else {
+        job->active = false;
+        BOOST_LOG(warning) << "[VIPLE-MPQUIC] §Q-PUNCH: failed (rsp_send_failed)";
+      }
+      return;
+    }
+    job->waitingExt = true;
+    if (!_punchStunPending &&
+        !startPunchStunQuery(nowUs, _listenSockForPunch)) {
+      failWaitingPunchJobs("stun_unavailable", nowUs);
+    }
+  }
+
   std::shared_ptr<QuicSession> QuicListener::getSession(
       const boost::asio::ip::address &clientAddr,
       std::size_t unprovenSessionsOnIp) {
@@ -3669,6 +4054,7 @@ namespace quic_server {
       return;
     }
     _bindState.store(1);  // §REVIEW-1103
+    _listenSockForPunch = static_cast<std::intptr_t>(sock);  // §Q-PUNCH：打洞查詢／探測與 QUIC 共用這條 socket
 
     // §Q-SOCK-NONBLOCK (ultrareview #6)：所有路徑共用這一個 socket 與一條 IO
     // 執行緒。阻塞的 sendto 碰上卡住的 Wi-Fi 介面（實測一次可卡 10 s，見
@@ -3813,7 +4199,7 @@ namespace quic_server {
           std::lock_guard<std::mutex> lock(_sessionMutex);
           noSessions = _sessions.empty();
         }
-        if (noSessions) {
+        if (noSessions && !punchWorkPending()) {  // §Q-PUNCH：還有打洞工作時照 1ms 節拍推進（探測每 100ms 要準時）
           const int64_t delayUs = picoquic_get_next_wake_delay(_quic, currentTime, 50000);
           if (delayUs > 1000) {
             tv.tv_sec = 0;
@@ -3929,26 +4315,38 @@ namespace quic_server {
           // §REVIEW-1127 net N1：currentTime 是 select 之前取的，select 等掉的時間（有 session 最多 1 ms、
           // 握手期最多 50 ms）會讓接收時間偏早、RTT 樣本系統性偏低（BBR min_rtt 剛好挑到偏最多的）。收到後重取。
           currentTime = picoquic_current_time();
-          int pktRet = picoquic_incoming_packet(
-              _quic, recvBuf, (size_t)recvLen,
-              (struct sockaddr *)&peerAddr,
-              (struct sockaddr *)&localDest,
-              recvIfIndex, 0, currentTime);
-          if (pktRet != 0) {
-            // §REVIEW-1215 R020：節流，每 5 秒最多印一次並帶累計筆數
-            invalidPktCount++;
-            if (lastInvalidPktLogTime == 0 || currentTime - lastInvalidPktLogTime >= 5000000) {
-              BOOST_LOG(warning) << "[VIPLE-MPQUIC] picoquic_incoming_packet failed: "
-                                 << pktRet << " (" << invalidPktCount
-                                 << " invalid packet(s) since last report)";
-              invalidPktCount = 0;
-              lastInvalidPktLogTime = currentTime;
-            }
+          // §Q-PUNCH：先在收包迴圈攔截共用這條 socket 的非 QUIC 封包。STUN 回應（前兩 bit 00＋cookie＋交易編號）
+          // 與打洞探測封包（格式不可像 QUIC）攔下處理，不丟給 picoquic；其餘照舊。
+          bool punchConsumed = handlePunchStunPacket(recvBuf, (size_t) recvLen, currentTime,
+                                                     static_cast<std::intptr_t>(sock));
+          if (!punchConsumed &&
+              quic_punch_policy::looks_like_probe(
+                  std::span<const std::uint8_t>(recvBuf, static_cast<std::size_t>(recvLen)))) {
+            punchConsumed = handlePunchProbePacket(recvBuf, (size_t) recvLen, peerAddr,
+                                                   static_cast<std::intptr_t>(sock));
           }
-          // 簡短 log 前幾封封包（不存取 picoquic 內部欄位）
-          if (totalRecv <= 5) {
-            BOOST_LOG(info) << "[VIPLE-MPQUIC] Recv #" << totalRecv
-                            << " len=" << recvLen;
+          if (!punchConsumed) {
+            int pktRet = picoquic_incoming_packet(
+                _quic, recvBuf, (size_t)recvLen,
+                (struct sockaddr *)&peerAddr,
+                (struct sockaddr *)&localDest,
+                recvIfIndex, 0, currentTime);
+            if (pktRet != 0) {
+              // §REVIEW-1215 R020：節流，每 5 秒最多印一次並帶累計筆數
+              invalidPktCount++;
+              if (lastInvalidPktLogTime == 0 || currentTime - lastInvalidPktLogTime >= 5000000) {
+                BOOST_LOG(warning) << "[VIPLE-MPQUIC] picoquic_incoming_packet failed: "
+                                   << pktRet << " (" << invalidPktCount
+                                   << " invalid packet(s) since last report)";
+                invalidPktCount = 0;
+                lastInvalidPktLogTime = currentTime;
+              }
+            }
+            // 簡短 log 前幾封封包（不存取 picoquic 內部欄位）
+            if (totalRecv <= 5) {
+              BOOST_LOG(info) << "[VIPLE-MPQUIC] Recv #" << totalRecv
+                              << " len=" << recvLen;
+            }
           }
         }
       }
@@ -3972,6 +4370,7 @@ namespace quic_server {
         }
       }
       expirePendingProofs(picoquic_current_time());  // §Q-SESSION-TOKEN
+      servicePunchJobs(picoquic_current_time(), static_cast<std::intptr_t>(sock));  // §Q-PUNCH：STUN 重送與探測節拍
 
       // Process outgoing packets.
       // picoquic_prepare_next_packet takes the QUIC context (not a cnx)
@@ -4107,6 +4506,7 @@ namespace quic_server {
     if (wakeSock != INVALID_SOCKET) {
       closesocket(wakeSock);
     }
+    _listenSockForPunch = -1;  // §Q-PUNCH：socket 即將關，先讓要求處理看不到它
     closesocket(sock);
   }
 
@@ -4369,6 +4769,12 @@ namespace quic_server {
       if (length < DGRAM_HDR_SIZE)
         break;
       auto *hdr = reinterpret_cast<const QuicDgramHeader *>(bytes);
+      // §Q-PUNCH：打洞交換走專用 flow，在分派給場次 handler 之前處理（沒協商的場次不會送這種 flow；
+      // 送了也會在 handlePunchReq 裡被已驗證／協商檢查擋下）。
+      if (hdr->flowType == FLOW_PUNCH) {
+        listener->handlePunchReq(cnx, bytes + DGRAM_HDR_SIZE, length - DGRAM_HDR_SIZE);
+        break;
+      }
       auto session = findSession(cnx);
       if (session) {
         // §Q-INPUT-DIAG v1.5.195 Fix N: server 端 QUIC input 接收計數
