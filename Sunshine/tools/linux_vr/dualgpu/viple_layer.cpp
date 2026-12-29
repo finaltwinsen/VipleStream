@@ -4219,12 +4219,16 @@ namespace {
     VkBufferCreateInfo c2 = *ci;
     // §DUAL-READBACK：layer 要把 GPU 寫過的主機可見記憶體用 vkCmdCopyBuffer 抄到暫存，應用程式 buffer 需要 TRANSFER_SRC。
     // 兩張卡用同一份 c2（usage 一樣），記憶體需求各自照建立後的 buffer 查；layer 自己的內部 buffer 走 Disp 不經過這裡。
-    c2.usage |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+    // 可匯出／匯入的 buffer 兩邊的 usage 要一致，不改；pNext 帶 64 位元 usage 時 usage 欄位不算數，也不當成有。
+    bool rb_src = true;
+    for (auto *p = (const VkBaseInStructure *) ci->pNext; p; p = p->pNext)
+      if (p->sType == VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO || p->sType == (VkStructureType) 1000470006 /* BUFFER_USAGE_FLAGS_2 */) rb_src = false;
+    if (rb_src) c2.usage |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
     const bool addr = g.bda && (c2.usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) && g.dev_b;
     if (addr) c2.flags |= VK_BUFFER_CREATE_DEVICE_ADDRESS_CAPTURE_REPLAY_BIT;
     VkResult r = g.A.create_buffer(dev, &c2, ac, out);
     if (r == VK_SUCCESS) {
-      s1b_note_buf(*out, ci->size, c2.usage);
+      s1b_note_buf(*out, ci->size, rb_src ? c2.usage : 0);
       obj_new(0, K(*out));
       if (ci->usage & VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT) g.buf_ind.insert(K(*out));
       else g.buf_ind.erase(K(*out));

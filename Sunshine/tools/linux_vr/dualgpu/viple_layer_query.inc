@@ -310,6 +310,7 @@ void s2b_finish_copies(S1bSub &s) {
     if (g.prescan_busy.load(std::memory_order_acquire) > 0) snap_lk.lock();
     for (void *p : {m.shadow, m.last, m.ptr_a, m.ptr_b})
       if (p) memcpy((uint8_t *) p + q.at, &x, n);
+    s1b_rb_stale(m.key, q.at, q.at + n);
     g.q_copies++;
   }
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // §DUAL-READBACK：GPU 寫過的內容改由顯示卡抄到暫存、再從暫存讀回（純邏輯，不依賴 Vulkan）。
 // 這個標頭放可以獨立測試的部分：範圍合併、暫存環的配置與回收、抄寫範圍切塊、
-// 同一張卡前後筆送出的版本順序，以及影子／last 的位元組融合規則。
+// 舊快照的切除，以及影子／last 的位元組融合規則。
 #pragma once
 
 #include <algorithm>
@@ -227,107 +227,39 @@ namespace viple_dual_rb {
     uint32_t next_;
   };
 
-  struct VersionSeg {
-    uint64_t end = 0;
-    uint64_t seq = 0;
-  };
-
-  /// 每張卡、每塊記憶體「已經讀回影子的是哪一筆送出」的版本表。
-  /// 最新的那一筆先做完、先讀回之後，舊的那一筆晚做完也不可以蓋掉新的內容。
-  /// set() 只把版本往上調（max），不會把比較新的版本降回舊的；allowed_parts() 只回傳目前版本 <= seq 的段。
-  class VersionMap {
-   public:
-    void clear() { m_.clear(); }
-    bool empty() const { return m_.empty(); }
-
-    void set(uint64_t a, uint64_t b, uint64_t seq) {
-      if (a >= b) return;
-      split_at(a);
-      split_at(b);
-      std::vector<std::pair<uint64_t, uint64_t>> gaps;
-      uint64_t cur = a;
-      auto it = m_.lower_bound(a);
-      while (it != m_.end() && it->first < b) {
-        if (it->first > cur) gaps.push_back({cur, std::min(it->first, b)});
-        it->second.seq = std::max(it->second.seq, seq);
-        cur = std::max<uint64_t>(cur, std::min(it->second.end, b));
-        ++it;
+  /// 暫存是「那一筆送出做完當時」的快照。[lo,hi) 之後又被更新過（CPU 上傳、查詢結果、比較新的送出已經讀回）就把這段從
+  /// 清單切掉：沒有暫存涵蓋的部分由 CPU 讀映射的現值，一定不會比較舊。保持原本的順序。回傳有沒有切到。
+  template<class Piece>
+  bool cut_pieces(std::vector<Piece> &v, uint64_t mem, uint64_t lo, uint64_t hi) {
+    if (lo >= hi) return false;
+    bool hit = false;
+    for (size_t i = 0; i < v.size();) {
+      const uint64_t a = v[i].off, b = v[i].off + v[i].size;
+      if (v[i].mem != mem || b <= lo || a >= hi) {
+        i++;
+        continue;
       }
-      if (cur < b) gaps.push_back({cur, b});
-      for (auto &gp : gaps)
-        if (gp.second > gp.first && seq > 0) m_[gp.first] = {gp.second, seq};
-
-      std::map<uint64_t, VersionSeg> n;
-      for (auto &kv : m_) {
-        if (kv.second.seq == 0 || kv.second.end <= kv.first) continue;
-        if (!n.empty()) {
-          auto last = std::prev(n.end());
-          if (last->second.end == kv.first && last->second.seq == kv.second.seq) {
-            last->second.end = kv.second.end;
-            continue;
-          }
-        }
-        n[kv.first] = kv.second;
+      hit = true;
+      Piece tail = v[i];
+      const bool has_head = a < lo, has_tail = b > hi;
+      if (has_tail) {
+        tail.off = hi;
+        tail.size = b - hi;
+        tail.slot_off += hi - a;
       }
-      m_.swap(n);
-    }
-
-    /// 把 [a,b) 的版本清回預設值 0（解除映射、釋放記憶體用）。
-    void erase_range(uint64_t a, uint64_t b) {
-      if (a >= b || m_.empty()) return;
-      split_at(a);
-      split_at(b);
-      auto it = m_.lower_bound(a);
-      while (it != m_.end() && it->first < b) it = m_.erase(it);
-    }
-
-    /// 收集 [a,b) 裡尚未被更新的版本蓋過（目前版本 <= seq）的子區間，依序寫進 out。
-    void allowed_parts(uint64_t a, uint64_t b, uint64_t seq, std::vector<std::pair<uint64_t, uint64_t>> &out) const {
-      out.clear();
-      if (a >= b) return;
-      uint64_t p = a;
-      if (!m_.empty()) {
-        auto it = m_.upper_bound(a);
-        if (it != m_.begin()) --it;
-        for (; it != m_.end() && it->first < b; ++it) {
-          if (it->second.end <= p) continue;
-          const uint64_t s = std::max(p, it->first);
-          const uint64_t e = std::min(b, it->second.end);
-          if (s > p) out.push_back({p, s});
-          if (it->second.seq <= seq && e > s) out.push_back({s, e});
-          p = e;
-          if (p >= b) return;
-        }
+      if (has_head) {
+        v[i].size = lo - a;
+        i++;
+        if (has_tail) v.insert(v.begin() + (std::ptrdiff_t) i, tail), i++;
+      } else if (has_tail) {
+        v[i] = tail;
+        i++;
+      } else {
+        v.erase(v.begin() + (std::ptrdiff_t) i);
       }
-      if (p < b) out.push_back({p, b});
     }
-
-    uint64_t max_seq(uint64_t a, uint64_t b) const {
-      if (a >= b || m_.empty()) return 0;
-      uint64_t best = 0;
-      auto it = m_.upper_bound(a);
-      if (it != m_.begin()) --it;
-      for (; it != m_.end() && it->first < b; ++it) {
-        if (it->second.end <= a) continue;
-        best = std::max(best, it->second.seq);
-      }
-      return best;
-    }
-
-   private:
-    void split_at(uint64_t x) {
-      if (x == 0 || m_.empty()) return;
-      auto it = m_.upper_bound(x);
-      if (it == m_.begin()) return;
-      auto p = std::prev(it);
-      if (p->first == x || p->second.end <= x) return;
-      VersionSeg old = p->second;
-      p->second.end = x;
-      m_[x] = old;
-    }
-
-    std::map<uint64_t, VersionSeg> m_;
-  };
+    return hit;
+  }
 
   /// 讀回時把一段 GPU 內容融合進影子與 last，保留應用程式（CPU）在送出之後改過的位元組。
   /// 跟原來的 s1b_pull 每一塊的規則相同：

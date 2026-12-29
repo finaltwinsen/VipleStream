@@ -25,9 +25,6 @@ struct S1bRange {
 struct S1bStagePiece {  // §DUAL-READBACK：這個送出在某一張卡上抄進暫存的一段
   uint64_t mem = 0;
   VkDeviceSize off = 0, size = 0;
-  uint64_t src = 0;       // 來源 VkBuffer（該張卡的 handle key）
-  VkDeviceSize src_base = 0;
-  VkDeviceSize src_off = 0;
   int slot = -1;          // 暫存環的實體槽
   VkDeviceSize slot_off = 0;
 };
@@ -158,7 +155,6 @@ struct DevState {
   bool rb_gpu_on = true, cmp_out_on = true;  // §DUAL-READBACK 開發開關（VIPLE_MIRROR_RB_GPU／VIPLE_MIRROR_CMP_OUT）
   RbStageGpu rb_stage[2];                    // 兩張卡各自的暫存環
   std::map<uint32_t, RbPool> rb_pools[2];    // (卡, queue family) → layer 的 pool 與抄寫 CB
-  std::unordered_map<uint64_t, viple_dual_rb::VersionMap> rb_ver[2];  // 每張卡、每塊記憶體已讀回的提交版本
   std::mutex rb_snap_mu;                     // §DUAL-READBACK 工作 2：鎖外比對讀影子／last 時保護
   std::unordered_map<uint64_t, S1bPts> s1b_fence;  // 應用程式 fence → 它觸發時代表哪些提交做完
   std::unordered_map<uint64_t, std::vector<S1bSig>> s1b_sem;  // semaphore → 每次觸發代表哪些提交做完

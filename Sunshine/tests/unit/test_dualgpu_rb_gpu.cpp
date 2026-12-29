@@ -122,40 +122,28 @@ TEST(DualGpuRbGpu, RingReserveReleaseOutOfOrder) {
   EXPECT_EQ(ring.free_count(), 4u);
 }
 
-TEST(DualGpuRbGpu, VersionMapNeverLetsOlderOverwriteNewer) {
-  VersionMap v;
-  std::vector<std::pair<uint64_t, uint64_t>> parts;
-  v.allowed_parts(0, 100, 1, parts);
-  ASSERT_EQ(parts.size(), 1u);
-  EXPECT_EQ(parts[0].first, 0u);
-  EXPECT_EQ(parts[0].second, 100u);
-
-  v.set(0, 100, 2);
-  v.allowed_parts(0, 100, 1, parts);  // 舊的一筆：全部被 2 蓋過
-  EXPECT_TRUE(parts.empty());
-  v.allowed_parts(0, 100, 2, parts);
-  ASSERT_EQ(parts.size(), 1u);
-  v.allowed_parts(0, 100, 3, parts);
-  ASSERT_EQ(parts.size(), 1u);
-
-  // 只更新中間：兩邊還是舊版本，可以被 seq 3 的送出更新
-  v.set(40, 60, 10);
-  v.allowed_parts(0, 100, 3, parts);
-  ASSERT_EQ(parts.size(), 2u);
-  EXPECT_EQ(parts[0], (std::pair<uint64_t, uint64_t> {0, 40}));
-  EXPECT_EQ(parts[1], (std::pair<uint64_t, uint64_t> {60, 100}));
-  EXPECT_EQ(v.max_seq(0, 100), 10u);
-  EXPECT_EQ(v.max_seq(40, 60), 10u);
-  EXPECT_EQ(v.max_seq(0, 40), 2u);
-
-  // set 不會把比較新的版本降回去
-  v.set(50, 70, 1);
-  EXPECT_EQ(v.max_seq(50, 60), 10u);
-  EXPECT_EQ(v.max_seq(60, 70), 2u);
-
-  v.erase_range(30, 80);
-  EXPECT_EQ(v.max_seq(30, 80), 0u);
-  EXPECT_EQ(v.max_seq(10, 20), 2u);
+TEST(DualGpuRbGpu, CutPiecesKeepsBothSidesAndSlotOffsets) {
+  auto mk = [](uint64_t mem, uint64_t off, uint64_t size, uint64_t slot_off) {
+    CopyPiece p;
+    p.mem = mem, p.off = off, p.size = size, p.slot_off = slot_off;
+    return p;
+  };
+  std::vector<CopyPiece> v {mk(1, 0, 100, 0), mk(1, 100, 50, 500), mk(2, 0, 100, 900)};
+  EXPECT_FALSE(cut_pieces(v, 3, 0, 1000));
+  EXPECT_FALSE(cut_pieces(v, 1, 150, 200));
+  EXPECT_TRUE(cut_pieces(v, 1, 40, 60));
+  ASSERT_EQ(v.size(), 4u);
+  EXPECT_EQ(v[0].size, 40u);
+  EXPECT_EQ(v[1].off, 60u);
+  EXPECT_EQ(v[1].size, 40u);
+  EXPECT_EQ(v[1].slot_off, 60u);
+  EXPECT_TRUE(cut_pieces(v, 1, 90, 120));  // 前一塊去尾、後一塊去頭
+  EXPECT_EQ(v[1].size, 30u);
+  EXPECT_EQ(v[2].off, 120u);
+  EXPECT_EQ(v[2].slot_off, 520u);
+  EXPECT_TRUE(cut_pieces(v, 1, 0, 1000));
+  ASSERT_EQ(v.size(), 1u);
+  EXPECT_EQ(v[0].mem, 2u);
 }
 
 TEST(DualGpuRbGpu, FuseBlockKeepsCpuBytes) {
@@ -184,141 +172,81 @@ TEST(DualGpuRbGpu, FuseBlockKeepsCpuBytes) {
   EXPECT_EQ(kept, 1u);
 }
 
-// 模擬兩張卡、多筆送出、每個送出在兩張卡上的讀回事件亂序發生、同一段連續改寫。
-// 每筆送出在送出當下就更新屬主；GPU 依提交順序執行，每一筆各自的暫存快照被保留；
-// 讀回事件照隨機順序跑，靠 Ring（回收）與 VersionMap（同卡新蓋舊）保證影子最後等於參考模型。
-TEST(DualGpuRbGpu, RandomTwoGpuOutOfOrderMatchesReference) {
-  struct Write {
-    int mem;
-    uint32_t off, size;
-    uint8_t owner;  // 1=A, 2=B, 3=BOTH
-  };
-  struct Sub {
-    uint64_t seq;
-    std::vector<Write> writes;
-    struct Staged {
-      uint32_t mem, off, size, local_slot;
-      std::vector<std::pair<uint8_t, std::vector<uint8_t>>> snap;  // per gpu
+// 送出、兩張卡各自的讀回（亂序）、CPU 上傳三種事件隨機交錯。暫存是送出當時的快照；最後影子、last 要等於「最後一個寫的人」。
+// 驗證兩件事：較新的送出先讀回、以及 CPU 之後又改寫過，都不會被較早那筆的快照蓋回去。
+TEST(DualGpuRbGpu, RandomSubmitReadbackAndUploadMatchesReference) {
+  constexpr uint32_t kSize = 1024;
+  uint64_t cuts = 0;
+  for (uint32_t seed = 1; seed <= 400; seed++) {
+    std::mt19937 rng(seed);
+    std::vector<uint8_t> mem[2], ref(kSize, 0), sh(kSize, 0), ls(kSize, 0), owner(kSize, 0);  // owner 0=CPU 1=A 2=B
+    mem[0].assign(kSize, 0);
+    mem[1].assign(kSize, 0);
+    struct Sub {
+      std::vector<std::pair<uint32_t, uint32_t>> ranges;
+      std::vector<CopyPiece> stage[2];
+      std::vector<uint8_t> slot[2];
+      bool done[2] {};
     };
-    std::vector<Staged> staged;
-  };
-  constexpr uint32_t kMemCount = 2;
-  constexpr uint32_t kMemSize = 8192;
-
-  for (uint32_t seed = 1; seed <= 60; seed++) {
-    std::mt19937 rng(seed * 2654435761u + 12345u);
     std::vector<Sub> subs;
-    const uint32_t nsubs = 7;
-    std::vector<uint8_t> mem[2][2];  // [mem][gpu]
-    std::vector<uint8_t> owner[kMemCount];
-    std::vector<uint8_t> ref[kMemCount];
-    std::vector<uint8_t> shadow[kMemCount], last[kMemCount];
-    for (uint32_t m = 0; m < kMemCount; m++) {
-      owner[m].assign(kMemSize, 0);
-      ref[m].assign(kMemSize, 0);
-      shadow[m].assign(kMemSize, 0);
-      last[m].assign(kMemSize, 0);
-      mem[m][0].assign(kMemSize, 0);
-      mem[m][1].assign(kMemSize, 0);
-    }
-    VersionMap ver[2][kMemCount];
-    Ring rings[2] = {Ring(16), Ring(16)};
-    std::vector<std::pair<uint64_t, uint8_t>> events;
-
-    for (uint32_t i = 0; i < nsubs; i++) {
-      Sub s;
-      s.seq = i + 1;
-      const int nw = 1 + (int) (rng() % 3);
-      for (int k = 0; k < nw; k++) {
-        Write w;
-        w.mem = (int) (rng() % kMemCount);
-        if (rng() % 3 == 0) {
-          // 固定熱段：驗證同一段連續改寫
-          w.off = 0;
-          w.size = 512;
-        } else {
-          w.off = ((rng() % (kMemSize - 64)) / 4) * 4;
-          w.size = 4 * (1 + rng() % 16);
+    auto readback = [&](size_t i, int g) {
+      Sub &s = subs[i];
+      s.done[g] = true;
+      for (auto &r : s.ranges)
+        for (uint32_t x = r.first; x < r.second; x++) {
+          if ((owner[x] == 2) != (g == 1)) continue;
+          uint8_t val = mem[g][x];  // 沒有暫存涵蓋：讀現值
+          for (auto &p : s.stage[g])
+            if (x >= p.off && x < p.off + p.size) val = s.slot[g][p.slot_off + (x - p.off)];
+          fuse_block(&sh[x], &ls[x], &val, 1);
+          for (size_t k = 0; k < i; k++) cuts += cut_pieces(subs[k].stage[g], 0, x, x + 1);
         }
-        if (w.off + w.size > kMemSize) w.size = kMemSize - w.off;
-        w.owner = (uint8_t) (1 + rng() % 3);
-        s.writes.push_back(w);
-      }
-      // 送出時（execution）：依提交順序更新屬主、兩張卡記憶體、參考模型
-      std::vector<CopyRange> ranges;
-      for (size_t k = 0; k < s.writes.size(); k++) {
-        const Write &w = s.writes[k];
-        for (uint32_t x = 0; x < w.size; x++) {
-          const uint32_t at = w.off + x;
-          const uint8_t val = (uint8_t) ((s.seq * 31u + (uint32_t) w.mem * 17u + at * 7u + x) & 0xffu);
-          ref[w.mem][at] = val;
-          owner[w.mem][at] = w.owner;
-          if (w.owner & 1) mem[w.mem][0][at] = val;
-          if (w.owner & 2) mem[w.mem][1][at] = val;
-        }
-        ranges.push_back({(uint64_t) w.mem, w.off, w.size, 0x1000u + k, 0});
-      }
-      CopyPlan plan = plan_copies(ranges, kSlotBytes, kSlotCount);
-      ASSERT_TRUE(plan.ok);
-      std::vector<uint32_t> phys[2];
-      for (int g = 0; g < 2; g++) ASSERT_TRUE(rings[g].reserve(s.seq, plan.slots_used, phys[g]));
-      // 每筆送出在兩張卡上各有一份暫存快照（從當時的 GPU 記憶體抄）
-      for (const auto &piece : plan.pieces) {
-        Sub::Staged st;
-        st.mem = (uint32_t) piece.mem;
-        st.off = (uint32_t) piece.off;
-        st.size = (uint32_t) piece.size;
-        st.local_slot = piece.local_slot;
-        for (int g = 0; g < 2; g++) {
-          std::vector<uint8_t> snap(piece.size);
-          std::copy(mem[piece.mem][g].begin() + piece.off, mem[piece.mem][g].begin() + piece.off + piece.size, snap.begin());
-          st.snap.push_back({(uint8_t) g, std::move(snap)});
-        }
-        s.staged.push_back(std::move(st));
-      }
-      subs.push_back(std::move(s));
-      for (int g = 0; g < 2; g++) events.push_back({subs.back().seq, (uint8_t) g});
-    }
-
-    std::shuffle(events.begin(), events.end(), rng);
-    uint64_t kept_total = 0;
-    for (auto &ev : events) {
-      Sub &s = subs[ev.first - 1];
-      const int g = ev.second;
-      for (const auto &st : s.staged) {
-        const std::vector<uint8_t> &snap = st.snap[g].second;
-        // 目前屬主：A 讀 A 或 BOTH；B 只讀 B
-        uint32_t p = 0;
-        while (p < st.size) {
-          const uint32_t at = st.off + p;
-          const uint8_t o = owner[st.mem][at];
-          const bool mine = (g == 0) ? (o != 2) : (o == 2);  // OWN_CPU 也可能，但寫過的位元組 owner 已設
-          uint32_t q = p + 1;
-          while (q < st.size) {
-            const uint8_t o2 = owner[st.mem][st.off + q];
-            const bool mine2 = (g == 0) ? (o2 != 2) : (o2 == 2);
-            if (mine2 != mine) break;
-            q++;
+      s.stage[g].clear();
+    };
+    for (int step = 0; step < 60; step++) {
+      const uint32_t a = rng() % kSize, b = std::min<uint32_t>(kSize, a + 1 + rng() % 200);
+      switch (rng() % 3) {
+        case 0: {
+          Sub s;
+          const uint8_t who = (uint8_t) (1 + rng() % 2);
+          for (uint32_t x = a; x < b; x++) owner[x] = who, mem[who - 1][x] = ref[x] = (uint8_t) rng();
+          s.ranges.push_back({a, b});
+          for (int g = 0; g < 2; g++) {
+            CopyPiece p;
+            p.off = a, p.size = b - a;
+            s.stage[g].push_back(p);
+            s.slot[g].assign(mem[g].begin() + a, mem[g].begin() + b);
           }
-          if (mine) {
-            std::vector<std::pair<uint64_t, uint64_t>> parts;
-            ver[g][st.mem].allowed_parts(st.off + p, st.off + q, s.seq, parts);
-            for (auto &part : parts) {
-              const uint32_t a = (uint32_t) part.first, b = (uint32_t) part.second;
-              fuse_block(shadow[st.mem].data() + a, last[st.mem].data() + a, snap.data() + (p + (a - (st.off + p))), b - a, &kept_total);
-              ver[g][st.mem].set(a, b, s.seq);
-            }
-          }
-          p = q;
+          subs.push_back(std::move(s));
+          break;
         }
+        case 1:
+          if (!subs.empty()) {
+            const size_t i = rng() % subs.size();
+            const int g = (int) (rng() % 2);
+            if (!subs[i].done[g]) readback(i, g);
+          }
+          break;
+        default:
+          for (uint32_t x = a; x < b; x++) {
+            const uint8_t val = (uint8_t) rng();
+            sh[x] = val;
+            if (sh[x] == ls[x]) continue;  // 跟 last 一樣：不上傳（GPU 的內容留著）
+            ls[x] = mem[0][x] = mem[1][x] = ref[x] = val;
+            owner[x] = 0;
+            for (auto &s : subs)
+              for (auto &v : s.stage) cuts += cut_pieces(v, 0, x, x + 1);
+          }
       }
-      ASSERT_EQ(rings[g].release(s.seq), 1u);
     }
-    EXPECT_EQ(kept_total, 0u) << "seed=" << seed;
-    for (uint32_t m = 0; m < kMemCount; m++) {
-      ASSERT_EQ(shadow[m], ref[m]) << "seed=" << seed << " mem=" << m;
-      ASSERT_EQ(last[m], ref[m]) << "seed=" << seed << " mem=" << m;
-    }
-    for (int g = 0; g < 2; g++) EXPECT_EQ(rings[g].free_count(), 16u);
+    std::vector<std::pair<size_t, int>> rest;
+    for (size_t i = 0; i < subs.size(); i++)
+      for (int g = 0; g < 2; g++)
+        if (!subs[i].done[g]) rest.push_back({i, g});
+    std::shuffle(rest.begin(), rest.end(), rng);
+    for (auto &e : rest) readback(e.first, e.second);
+    ASSERT_EQ(sh, ref) << "seed=" << seed;
+    ASSERT_EQ(ls, ref) << "seed=" << seed;
   }
+  EXPECT_GT(cuts, 1000u);  // 真的有走到過期的情況
 }
