@@ -264,6 +264,46 @@ namespace quic_dup_policy {
     }
     return std::max(PRIMARY_STALL_MIN_US, smoothed_rtt_us * 2);
   }
+
+  /// §Q-DUP-CUT 主路靜默下限（µs）：LIGHT 時主載有資料在途中、送達量超過門檻沒有任何進步、
+  /// 而另一條這段期間有進步，就先把影像同時送到那條（見 light_mode_t 的 cutaway）。
+  /// 下限 60ms 擋 ACK 合併的延遲（client 可能把 ACK 攢一批再送；每張約 16ms，60ms 是約 4 張），
+  /// 高 RTT 時改看 3 倍 smoothed_rtt。
+  constexpr std::uint64_t CUT_MIN_US = 60000;
+  /// §Q-DUP-CUT 切到存活路徑時碼率上限的保守比例（%）：bandwidth_estimate 是估計值，留餘裕給聲音與標頭。
+  constexpr std::int64_t CUT_CEILING_PCT = 85;
+
+  /// 主載靜默（送達量沒有進步）超過多久算「沒有任何 ACK」（µs）：max(3×smoothed_rtt, CUT_MIN_US)；溢位時飽和。
+  [[nodiscard]] inline std::uint64_t cut_threshold_us(std::uint64_t smoothed_rtt_us) {
+    if (smoothed_rtt_us > std::numeric_limits<std::uint64_t>::max() / 3) {
+      return std::numeric_limits<std::uint64_t>::max();
+    }
+    return std::max(3 * smoothed_rtt_us, CUT_MIN_US);
+  }
+
+  /// §Q-DUP-CUT 存活路徑能承受的碼率上限（kbps）：該路徑 bandwidth_estimate（bytes/sec）換 kbps 再打 CUT_CEILING_PCT。
+  /// 量不到（0）回 0＝不夾，呼叫端不套用。
+  [[nodiscard]] inline std::int64_t cut_ceiling_kbps(std::uint64_t bandwidth_bytes_per_sec) {
+    if (bandwidth_bytes_per_sec == 0) {
+      return 0;
+    }
+    if (bandwidth_bytes_per_sec > (std::uint64_t) std::numeric_limits<std::int64_t>::max() / 8) {
+      return std::numeric_limits<std::int64_t>::max();
+    }
+    const std::uint64_t kbps = bandwidth_bytes_per_sec * 8 / 1000 * (std::uint64_t) CUT_CEILING_PCT / 100;
+    return (std::int64_t) std::min<std::uint64_t>(kbps, (std::uint64_t) std::numeric_limits<std::int64_t>::max());
+  }
+
+  /// §Q-DUP-CUT 純判定：主載有資料在途中（有在送）、送達量自 quiet_since_us 起超過門檻沒有進步、
+  /// 且另一條合格路徑在這段期間有進步（other_progressed_since）時回 true。
+  /// quiet_since_us 是「主載上次進步或閒置重置的時刻」（由 light_mode_t 維護；bytes_in_transit=0 時
+  /// 每次重置，所以靜止畫面／閒置沒東西送時不會誤判）。
+  [[nodiscard]] inline bool primary_cut(std::uint64_t now_us, std::uint64_t quiet_since_us,
+                                        std::uint64_t smoothed_rtt_us, bool has_in_transit,
+                                        bool other_progressed_since) {
+    return has_in_transit && other_progressed_since && quiet_since_us != 0 && now_us >= quiet_since_us &&
+           now_us - quiet_since_us > cut_threshold_us(smoothed_rtt_us);
+  }
   /// 主載路徑遲滯：換人至少隔這麼久（避免每張換），而且候選要比現主載好超過下一項才算更好。
   constexpr std::uint64_t PRIMARY_MIN_DWELL_US = 5000000;
   constexpr std::int64_t PRIMARY_HYST_US = 10000;
@@ -324,6 +364,10 @@ namespace quic_dup_policy {
     std::uint64_t all_dropped = 0;          ///< 呼叫端傳入的 allDropped 累計
     std::uint64_t primary_id = 0;           ///< 主載路徑 id；has_primary 為假時無意義
     bool has_primary = false;
+    bool cut_active = false;              ///< §Q-DUP-CUT：主路靜默超過門檻、影像同時送到存活路徑（不換模式、不換主載）
+    bool cut_changed = false;             ///< 這次 update cutaway 開／關或存活路徑換人（給 log 用，不算模式改變）
+    std::uint64_t cut_survivor_id = 0;    ///< §Q-DUP-CUT 存活路徑 id；cut_active 為假時無意義
+    std::int64_t cut_queueing_us = -1;    ///< §Q-DUP-CUT 存活路徑的排隊時間（cut 時自動碼率改看這條）
     std::uint64_t probe_wait_us = LIGHT_PROBE_MIN_US;  ///< 這段 LIGHT（或下次 LIGHT）試回去前的等待
   };
 
@@ -362,6 +406,14 @@ namespace quic_dup_policy {
     /// §CELL-BIND：standby 是否正在代班（呼叫端這時要把全部影像也排給它）
     [[nodiscard]] bool standby_carry() const {
       return _standby_carry;
+    }
+
+    /// §Q-DUP-CUT：主路靜默時影像是否同時送到存活路徑（呼叫端以最近一次 update 的 transition 為準）
+    [[nodiscard]] bool cutaway() const {
+      return _cut_active;
+    }
+    [[nodiscard]] std::uint64_t cut_survivor_id() const {
+      return _cut_active ? _cut_survivor_id : 0;
     }
 
     /// 試探加量中：非主載路徑這時要多收四分之幾的影像（0＝沒在試探）
@@ -421,6 +473,10 @@ namespace quic_dup_policy {
         _forced_stable_since_us = 0;
         _rescue_until_us = 0;
         _carry_ok_since_us = 0;
+        _cut_active = false;  // §Q-DUP-CUT：時鐘倒退全部重算，cutaway 不留舊狀態
+        _cut_survivor_id = 0;
+        _cut_prev_active = false;
+        _cut_prev_survivor_id = 0;
         _opened_us = now_us;
       }
       _last_us = now_us;
@@ -470,6 +526,20 @@ namespace quic_dup_policy {
         tr.primary_queueing_us = p != nullptr ? p->queueing_us : -1;
         tr.has_primary = _has_primary;
         tr.primary_id = _has_primary ? _primary_id : 0;
+        // §Q-DUP-CUT：cutaway 只在 LIGHT 存在（回 FULL 的這一拍就收掉）；cut_changed 與模式改變分開：
+        // 誤判進出 cutaway 只多／少送一份複本，不可讓呼叫端當成換模式（也不要求 IDR）。
+        if (_mode != mode_e::light) {
+          _cut_active = false;
+          _cut_survivor_id = 0;
+        }
+        tr.cut_active = _cut_active;
+        tr.cut_survivor_id = _cut_active ? _cut_survivor_id : 0;
+        const sample_t *surv = _cut_active ? find(samples, _cut_survivor_id) : nullptr;
+        tr.cut_queueing_us = surv != nullptr ? surv->queueing_us : -1;
+        tr.cut_changed = (_cut_active != _cut_prev_active) ||
+                         (_cut_active && _cut_survivor_id != _cut_prev_survivor_id);
+        _cut_prev_active = _cut_active;
+        _cut_prev_survivor_id = _cut_active ? _cut_survivor_id : 0;
         tr.probe_wait_us = _probe_wait_us;
         return tr;
       };
@@ -484,6 +554,8 @@ namespace quic_dup_policy {
                             (primary_was_nonstandby && samples.size() == 1 && samples[0].standby &&
                              samples[0].id != old_primary_id);
         _standby_carry = false;  // 只有一條時本來就全送
+        _cut_active = false;     // §Q-DUP-CUT：樣本不到兩條沒有存活路徑可送，cutaway 收掉
+        _cut_survivor_id = 0;
         _mode = mode_e::full;
         _full_was_probe = false;
         _full_since_us = now_us;
@@ -572,6 +644,24 @@ namespace quic_dup_policy {
             now_us - _primary_since_us >= PRIMARY_MIN_DWELL_US && better(*cand, *primary_before) &&
             (_mode == mode_e::full || primary_before->queueing_us > queueing_threshold_us(primary_before->rtt_min_us))) {
           select_primary(*cand, now_us);
+        }
+      }
+
+      // §Q-DUP-CUT：LIGHT 時主載有資料在途中但送達量超過門檻（max(3×RTT, 60ms)）沒有進步、
+      // 另一條合格路徑這段期間有進步 → 影像同時送到那條（路由在 quic_server.cpp）。不換主載、
+      // 不回 FULL、不要求 IDR；主載恢復進步的下一拍就不再成立（上面的進步計時已重置），
+      // 照現有選路（遲滯＋駐留）決定主載歸屬，不另立一套切換規則。
+      // primary_stalled 救援（換主載＋FULL＋IDR）仍在 primary_stall_us 到時照舊——RTT 4ms 時
+      // cutaway 在約 60ms 先接上，救援的 300ms 不必先付（IDR 留給真的救援與 client 的既有要求）。
+      _cut_active = false;
+      _cut_survivor_id = 0;
+      if (_mode == mode_e::light && !_standby_carry && !opening && primary_before != nullptr &&
+          primary_before->id == _primary_id && !primary_before->standby) {
+        if (const sample_t *surv = cut_survivor(samples, _primary_id, _primary_progress_us); surv != nullptr &&
+            primary_cut(now_us, _primary_progress_us, primary_before->smoothed_rtt_us,
+                        primary_before->bytes_in_transit > 0, true)) {
+          _cut_active = true;
+          _cut_survivor_id = surv->id;
         }
       }
 
@@ -796,6 +886,30 @@ namespace quic_dup_policy {
       return nullptr;
     }
 
+    /// §Q-DUP-CUT 存活路徑：在 quiet_since_us 之後有送達進步的非 standby 路徑裡，排隊最少、其次 RTT 最低、
+    /// 再其次 id 最小（和 best_sample 同一排序，不隨陣列順序抖動）。找不到回 nullptr：
+    /// 兩條都沒進步（整條連線可能都停了）或只剩 standby（計量路徑不可多送非關鍵影像）都不算存活路徑。
+    const sample_t *cut_survivor(std::span<const sample_t> samples, std::uint64_t primary_id,
+                                 std::uint64_t quiet_since_us) const {
+      const sample_t *best = nullptr;
+      for (const auto &s : samples) {
+        if (s.id == primary_id || s.standby) {
+          continue;
+        }
+        const auto it = _progress_changed_us.find(s.id);
+        if (it == _progress_changed_us.end() || it->second <= quiet_since_us) {
+          continue;
+        }
+        if (best == nullptr || queueing_or_huge(s.queueing_us) < queueing_or_huge(best->queueing_us) ||
+            (queueing_or_huge(s.queueing_us) == queueing_or_huge(best->queueing_us) &&
+             (s.smoothed_rtt_us < best->smoothed_rtt_us ||
+              (s.smoothed_rtt_us == best->smoothed_rtt_us && s.id < best->id)))) {
+          best = &s;
+        }
+      }
+      return best;
+    }
+
     /// 別的合格路徑是否「活著」：在 since_us 之後有送達進步，或現在沒有資料在途中（閒置但沒證據說它死了）。
     /// 全部別的路徑都有資料在途中又都沒進步時不算停住（整條連線可能都停了，換主載也救不了，先不誤判）。
     bool other_path_active_or_idle(std::span<const sample_t> samples, std::uint64_t primary_id,
@@ -894,6 +1008,10 @@ namespace quic_dup_policy {
     std::uint64_t _full_since_us = 0;   // 回 FULL 的時刻（試探成功/失敗的計時起點）
     bool _full_was_probe = false;       // 現在的 FULL 是「通暢後試回去」的，不是開場/救援
     std::uint64_t _rescue_until_us = 0; // 救援回 FULL 的這一小段結束時刻（0＝沒有）
+    bool _cut_active = false;           ///< §Q-DUP-CUT：這次 update 後影像要同時送到存活路徑
+    std::uint64_t _cut_survivor_id = 0; ///< §Q-DUP-CUT 存活路徑 id
+    bool _cut_prev_active = false;      ///< §Q-DUP-CUT：上次 update 的 cutaway 狀態（cut_changed 判定用）
+    std::uint64_t _cut_prev_survivor_id = 0;
     std::uint64_t _probe_wait_us = LIGHT_PROBE_MIN_US;
     std::uint64_t _last_us = 0;
   };

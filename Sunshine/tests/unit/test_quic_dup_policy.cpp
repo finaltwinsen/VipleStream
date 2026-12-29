@@ -1040,3 +1040,291 @@ TEST(QuicDupLightTest, RampStopsOnDrop) {
   EXPECT_EQ(rig.step(calm(rig.now)).ramp_stopped_at, 1u);
   EXPECT_EQ(rig.machine.mode(), mode_e::light);
 }
+
+namespace {
+  /// §Q-DUP-CUT 測試台：100 = 主路（smoothed RTT 4ms）、101 = 存活路（34ms），進 LIGHT 後以 10ms 手動推進，
+  /// 讓 60ms 門檻的邊界（60ms 不算、70ms 算）數得準。
+  struct cut_rig_t {
+    quic_dup_policy::light_mode_t machine;
+    std::uint64_t now = 100000000;
+    std::uint64_t opened = 90000000;
+
+    /// 兩條一起塞（排隊 40ms，對 rtt_min=0 的門檻 25ms 超標）每 100ms 一步，約 1 秒進 LIGHT，主載是最通暢的 100
+    void enter_light() {
+      for (int i = 0; i < 20; ++i) {
+        const quic_dup_policy::sample_t samples[] = {dup_sample(100, 40000, 4000, now, 0, 4096),
+                                                     dup_sample(101, 40000, 34000, now, 0, 4096)};
+        machine.update(now, samples, 0, opened);
+        now += 100000;
+      }
+    }
+
+    /// 活速一拍：主路 progress 跳到 prog（記下進步時刻 t0），存活路 progress=t0；回傳 t0，之後 rig.now=t0+10ms
+    std::uint64_t go_live(std::uint64_t prog = 777000) {
+      const std::uint64_t t0 = now;
+      const quic_dup_policy::sample_t samples[] = {dup_sample(100, 1000, 4000, prog, 0, 4096),
+                                                   dup_sample(101, 1000, 34000, t0, 0, 4096)};
+      machine.update(t0, samples, 0, opened);
+      now = t0 + 10000;
+      return t0;
+    }
+
+    quic_dup_policy::transition_t step10(const std::vector<quic_dup_policy::sample_t> &samples) {
+      auto tr = machine.update(now, samples, 0, opened);
+      now += 10000;
+      return tr;
+    }
+  };
+}  // namespace
+
+// §Q-DUP-CUT 門檻與純判定：max(3×RTT, 60ms)、溢位飽和、邊界（剛好等於不算超過）、碼率上限換算
+TEST(QuicDupCutTest, CutThresholdAndCeiling) {
+  using namespace quic_dup_policy;
+  EXPECT_EQ(cut_threshold_us(0), 60000u);
+  EXPECT_EQ(cut_threshold_us(4000), 60000u);    // RTT 4ms：3 倍才 12ms，取下限
+  EXPECT_EQ(cut_threshold_us(20000), 60000u);   // 剛好下限
+  EXPECT_EQ(cut_threshold_us(21000), 63000u);
+  EXPECT_EQ(cut_threshold_us(200000), 600000u); // RTT 200ms
+  EXPECT_EQ(cut_threshold_us(std::numeric_limits<std::uint64_t>::max()),
+            std::numeric_limits<std::uint64_t>::max());
+
+  const std::uint64_t q = 1000000;
+  EXPECT_FALSE(primary_cut(q + 60000, q, 4000, true, true));  // 剛好門檻不算超過
+  EXPECT_TRUE(primary_cut(q + 60001, q, 4000, true, true));
+  EXPECT_FALSE(primary_cut(q + 60001, q, 4000, false, true));  // 沒資料在途中（閒置）不算
+  EXPECT_FALSE(primary_cut(q + 60001, q, 4000, true, false));  // 別條也沒進步不算
+  EXPECT_FALSE(primary_cut(q + 60001, 0, 4000, true, true));   // 還沒量到進步時刻不算
+
+  EXPECT_EQ(cut_ceiling_kbps(0), 0);              // 量不到＝不夾
+  EXPECT_EQ(cut_ceiling_kbps(125000), 850);       // 1 Mbps × 85%
+  EXPECT_EQ(cut_ceiling_kbps(1250000), 8500);     // 10 Mbps × 85%
+  EXPECT_EQ(cut_ceiling_kbps(std::numeric_limits<std::uint64_t>::max()),
+            std::numeric_limits<std::int64_t>::max());
+}
+
+// §Q-DUP-CUT 真斷線：LIGHT 主路凍結（有資料在途中、存活路持續進步），超過 60ms 就同時送存活路；
+// 不換主載、不回 FULL（changed 只在模式改變時為真，cutaway 另看 cut_active）
+TEST(QuicDupCutTest, TrueCutDuplicatesToSurvivorInLight) {
+  using namespace quic_dup_policy;
+  cut_rig_t rig;
+  rig.enter_light();
+  ASSERT_TRUE(rig.machine.in_light());
+  ASSERT_EQ(rig.machine.primary_id(), 100u);
+  rig.go_live();
+
+  for (int k = 1; k <= 10; ++k) {
+    const auto tr = rig.step10({dup_sample(100, 1000, 4000, 777000, 0, 4096),
+                                dup_sample(101, 1000, 34000, rig.now, 0, 4096)});
+    EXPECT_FALSE(tr.changed) << "k=" << k;
+    if (k <= 6) {
+      EXPECT_FALSE(tr.cut_active) << "k=" << k;  // 靜默 10～60ms 還不算（邊界：60ms 不超過門檻）
+    } else {
+      ASSERT_TRUE(tr.cut_active) << "k=" << k;
+      EXPECT_EQ(tr.cut_survivor_id, 101u);
+      EXPECT_EQ(tr.cut_queueing_us, 1000);
+      EXPECT_EQ(tr.cut_changed, k == 7) << "k=" << k;  // 只在進入那一拍報一次
+    }
+  }
+  EXPECT_TRUE(rig.machine.in_light());
+  EXPECT_EQ(rig.machine.primary_id(), 100u);  // cutaway 不換主載（主載歸屬照現有選路）
+}
+
+// §Q-DUP-CUT 存活路徑要真的有進步：主路與另一條都凍結、第三條有進步 → 選第三條，不選排隊更低的凍結路徑
+TEST(QuicDupCutTest, CutSurvivorMustBeTheProgressingPath) {
+  using namespace quic_dup_policy;
+  light_mode_t m;
+  std::uint64_t now = 100000000;
+  const std::uint64_t opened = 90000000;
+  for (int i = 0; i < 20; ++i) {
+    const sample_t samples[] = {dup_sample(100, 40000, 4000, now, 0, 4096), dup_sample(101, 45000, 34000, now, 0, 4096),
+                                dup_sample(102, 50000, 50000, now, 0, 4096)};
+    m.update(now, samples, 0, opened);
+    now += 100000;
+  }
+  ASSERT_TRUE(m.in_light());
+  ASSERT_EQ(m.primary_id(), 100u);
+
+  const std::uint64_t t0 = now;
+  {
+    const sample_t samples[] = {dup_sample(100, 1000, 4000, 777000, 0, 4096), dup_sample(101, 500, 34000, t0, 0, 4096),
+                                dup_sample(102, 2000, 50000, t0, 0, 4096)};
+    m.update(t0, samples, 0, opened);
+  }
+  now = t0 + 10000;
+  transition_t tr;
+  for (int k = 1; k <= 8; ++k) {
+    const sample_t samples[] = {dup_sample(100, 1000, 4000, 777000, 0, 4096), dup_sample(101, 500, 34000, t0, 0, 4096),
+                                dup_sample(102, 2000, 50000, now, 0, 4096)};
+    tr = m.update(now, samples, 0, opened);
+    now += 10000;
+  }
+  ASSERT_TRUE(tr.cut_active);
+  EXPECT_EQ(tr.cut_survivor_id, 102u);  // 101 排隊最低但凍結，只有 102 在這段期間有進步
+  EXPECT_TRUE(m.in_light());
+}
+
+// §Q-DUP-CUT ACK 合併：主路 RTT 4ms 但送達量每 50ms 才跳一次（攢一批 ACK）→ 靜默最長 50ms，不超過 60ms 下限，不誤判
+TEST(QuicDupCutTest, AckCoalescingDoesNotCut) {
+  using namespace quic_dup_policy;
+  cut_rig_t rig;
+  rig.enter_light();
+  ASSERT_TRUE(rig.machine.in_light());
+  rig.go_live(555000);
+  for (int k = 1; k <= 30; ++k) {
+    const std::uint64_t prog = 555000 + (std::uint64_t) (k / 5) * 1000;
+    const auto tr = rig.step10({dup_sample(100, 1000, 4000, prog, 0, 4096),
+                                dup_sample(101, 1000, 34000, rig.now, 0, 4096)});
+    EXPECT_FALSE(tr.cut_active) << "k=" << k;
+  }
+  EXPECT_TRUE(rig.machine.in_light());
+}
+
+// §Q-DUP-CUT 閒置：沒有資料在途中（bytes_in_transit=0）時凍結多久都不算斷線；閒置後恢復有資料在途中，
+// 重新累積滿門檻才 cut（不把閒置前的靜默算進來）
+TEST(QuicDupCutTest, IdleDoesNotCutAndTimerRestarts) {
+  using namespace quic_dup_policy;
+  cut_rig_t rig;
+  rig.enter_light();
+  ASSERT_TRUE(rig.machine.in_light());
+  rig.go_live();
+  for (int k = 1; k <= 20; ++k) {
+    const auto tr = rig.step10({dup_sample(100, 1000, 4000, 777000, 0, 0),
+                                dup_sample(101, 1000, 34000, rig.now, 0, 4096)});
+    EXPECT_FALSE(tr.cut_active) << "idle k=" << k;
+  }
+  EXPECT_TRUE(rig.machine.in_light());
+  for (int k = 1; k <= 8; ++k) {
+    const auto tr = rig.step10({dup_sample(100, 1000, 4000, 777000, 0, 4096),
+                                dup_sample(101, 1000, 34000, rig.now, 0, 4096)});
+    if (k <= 6) {
+      EXPECT_FALSE(tr.cut_active) << "resume k=" << k;
+    } else {
+      EXPECT_TRUE(tr.cut_active) << "resume k=" << k;
+    }
+  }
+}
+
+// §Q-DUP-CUT 20～40ms 抖動：主路短暫凍結 30ms 就恢復，反覆三次都不 cut（只是晚到，不是斷線）
+TEST(QuicDupCutTest, ShortJitterDoesNotCut) {
+  using namespace quic_dup_policy;
+  cut_rig_t rig;
+  rig.enter_light();
+  ASSERT_TRUE(rig.machine.in_light());
+  rig.go_live(100000);
+  std::uint64_t prog = 100000;
+  for (int cycle = 0; cycle < 3; ++cycle) {
+    for (int k = 0; k < 3; ++k) {
+      const auto tr = rig.step10({dup_sample(100, 1000, 4000, prog, 0, 4096),
+                                  dup_sample(101, 1000, 34000, rig.now, 0, 4096)});
+      EXPECT_FALSE(tr.cut_active) << "cycle=" << cycle << " k=" << k;
+    }
+    prog += 1000;
+    const auto tr = rig.step10({dup_sample(100, 1000, 4000, prog, 0, 4096),
+                                dup_sample(101, 1000, 34000, rig.now, 0, 4096)});
+    EXPECT_FALSE(tr.cut_active);
+  }
+  EXPECT_TRUE(rig.machine.in_light());
+}
+
+// §Q-DUP-CUT 兩條都斷：另一條這段期間也沒有進步 → 不 cut（換到它也送不到），LIGHT 原地不動也不救援
+TEST(QuicDupCutTest, BothPathsFrozenDoesNotCut) {
+  using namespace quic_dup_policy;
+  cut_rig_t rig;
+  rig.enter_light();
+  ASSERT_TRUE(rig.machine.in_light());
+  const std::uint64_t t0 = rig.go_live();
+  for (int k = 1; k <= 20; ++k) {
+    const auto tr = rig.step10({dup_sample(100, 1000, 4000, 777000, 0, 4096),
+                                dup_sample(101, 1000, 34000, t0, 0, 4096)});
+    EXPECT_FALSE(tr.cut_active) << "k=" << k;
+    EXPECT_FALSE(tr.changed);
+  }
+  EXPECT_TRUE(rig.machine.in_light());
+  EXPECT_EQ(rig.machine.primary_id(), 100u);
+}
+
+// §Q-DUP-CUT 斷了又好：主路恢復進步的下一拍 cut 就收掉，模式與主載不變（照現有規則，不另立切換）；之後真的又斷超過門檻還能再 cut
+TEST(QuicDupCutTest, CutEndsWhenPrimaryRecovers) {
+  using namespace quic_dup_policy;
+  cut_rig_t rig;
+  rig.enter_light();
+  ASSERT_TRUE(rig.machine.in_light());
+  rig.go_live();
+  transition_t tr;
+  for (int k = 1; k <= 8; ++k) {
+    tr = rig.step10({dup_sample(100, 1000, 4000, 777000, 0, 4096), dup_sample(101, 1000, 34000, rig.now, 0, 4096)});
+  }
+  ASSERT_TRUE(tr.cut_active);
+
+  tr = rig.step10({dup_sample(100, 1000, 4000, 888000, 0, 4096), dup_sample(101, 1000, 34000, rig.now, 0, 4096)});
+  EXPECT_FALSE(tr.cut_active);
+  EXPECT_TRUE(tr.cut_changed);
+  EXPECT_FALSE(tr.changed);
+  EXPECT_TRUE(rig.machine.in_light());
+  EXPECT_EQ(rig.machine.primary_id(), 100u);
+
+  bool cut_again = false;
+  for (int k = 1; k <= 10; ++k) {
+    tr = rig.step10({dup_sample(100, 1000, 4000, 888000, 0, 4096), dup_sample(101, 1000, 34000, rig.now, 0, 4096)});
+    cut_again = cut_again || tr.cut_active;
+  }
+  EXPECT_TRUE(cut_again);
+}
+
+// §Q-DUP-CUT RTT 200ms 正常：主路 RTT 高、送達量持續進步時不 cut（門檻跟著 RTT 放大到約 690ms）；
+// 排隊 40ms 對自己的門檻 47.5ms 算通暢，待在 LIGHT 等試探
+TEST(QuicDupCutTest, HighRttNormalDoesNotCut) {
+  using namespace quic_dup_policy;
+  light_mode_t m;
+  std::uint64_t now = 100000000;
+  const std::uint64_t opened = 90000000;
+  for (int i = 0; i < 20; ++i) {
+    const sample_t samples[] = {dup_sample(100, 90000, 230000, now, 190000, 4096),
+                                dup_sample(101, 90000, 231000, now, 190000, 4096)};
+    ASSERT_FALSE(m.update(now, samples, 0, opened).cut_active);
+    now += 100000;
+  }
+  ASSERT_TRUE(m.in_light());
+  for (int i = 0; i < 30; ++i) {
+    const sample_t samples[] = {dup_sample(100, 40000, 230000, now, 190000, 4096),
+                                dup_sample(101, 40000, 231000, now, 190000, 4096)};
+    const auto tr = m.update(now, samples, 0, opened);
+    EXPECT_FALSE(tr.cut_active) << "i=" << i;
+    now += 100000;
+  }
+  EXPECT_TRUE(m.in_light());
+}
+
+// §Q-DUP-CUT FULL 與單路徑不套用：FULL 時主路凍結再久也不 cut（影像本來就每條都送）；只剩一條時回 FULL 收掉，cut 恆關
+TEST(QuicDupCutTest, FullAndSinglePathNeverCut) {
+  using namespace quic_dup_policy;
+  {
+    light_mode_t m;
+    std::uint64_t now = 100000000;
+    const auto live = [&now](std::uint64_t prog100) {
+      return std::vector<sample_t> {dup_sample(100, 0, 4000, prog100, 0, 4096), dup_sample(101, 0, 34000, now, 0, 4096)};
+    };
+    for (int i = 0; i < 10; ++i) {
+      EXPECT_FALSE(m.update(now, live(now), 0, 90000000).cut_active);
+      now += 100000;
+    }
+    ASSERT_EQ(m.mode(), mode_e::full);
+    for (int i = 0; i < 10; ++i) {
+      const auto tr = m.update(now, live(777000), 0, 90000000);
+      EXPECT_FALSE(tr.cut_active);
+      EXPECT_FALSE(tr.changed);
+      now += 10000;
+    }
+    EXPECT_EQ(m.mode(), mode_e::full);
+  }
+  {
+    cut_rig_t rig;
+    rig.enter_light();
+    ASSERT_TRUE(rig.machine.in_light());
+    const sample_t one[] = {dup_sample(100, 1000, 4000, rig.now, 0, 4096)};
+    const auto tr = rig.machine.update(rig.now, one, 0, rig.opened);
+    EXPECT_EQ(tr.to, mode_e::full);
+    EXPECT_FALSE(tr.cut_active);
+    EXPECT_FALSE(rig.machine.cutaway());
+  }
+}
