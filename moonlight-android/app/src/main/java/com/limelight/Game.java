@@ -8369,6 +8369,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             pref.enableMpQuic = intent.getBooleanExtra("cli_enableMpQuic", false);
             LimeLog.info("[VIPLE-CLI] enableMpQuic=" + pref.enableMpQuic);
         }
+        if (intent.hasExtra("cli_quicAllPaths")) {
+            pref.mpQuicScheduler = intent.getBooleanExtra("cli_quicAllPaths", false) ? 3 : 0;  // §Q-DUP：只管這一場
+            LimeLog.info("[VIPLE-CLI] quicAllPaths=" + (pref.mpQuicScheduler == 3));
+        }
         if (intent.hasExtra("cli_enableFruc")) {
             pref.enableFruc = intent.getBooleanExtra("cli_enableFruc", false);
             LimeLog.info("[VIPLE-CLI] enableFruc=" + pref.enableFruc);

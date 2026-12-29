@@ -54,6 +54,7 @@ import java.util.concurrent.atomic.AtomicReference;
  *     [--ei codec 1]                 # 0=H264 1=HEVC 2=AV1
  *     [--ez autoAdjustBitrate true]  # ABR on/off
  *     [--ez enableMpQuic true]       # QUIC multipath on/off
+ *     [--ez quicAllPaths true]       # §Q-DUP: send on all paths at once
  *     [--ez enableFruc true]         # FRUC frame interpolation on/off
  *     [--ez perfOverlay true]        # performance overlay on/off
  *     [--ez external_display true]   # 有外接顯示器時把串流畫面放到外接顯示器；false 維持只畫在手機
@@ -334,6 +335,8 @@ public class CliStreamActivity extends Activity {
             gameIntent.putExtra("cli_autoAdjustBitrate", in.getBooleanExtra("autoAdjustBitrate", true));
         if (in.hasExtra("enableMpQuic"))
             gameIntent.putExtra("cli_enableMpQuic", in.getBooleanExtra("enableMpQuic", false));
+        if (in.hasExtra("quicAllPaths"))
+            gameIntent.putExtra("cli_quicAllPaths", in.getBooleanExtra("quicAllPaths", false));
         // §QXR-VIDEO-TEST：開發用，見 Game.startQxrVideoTestIfRequested。
         if (in.hasExtra("qxr_video_test"))
             gameIntent.putExtra("qxr_video_test", in.getBooleanExtra("qxr_video_test", false));
