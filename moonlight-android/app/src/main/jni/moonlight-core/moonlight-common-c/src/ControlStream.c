@@ -588,6 +588,65 @@ static short* payloadLengths;
 static char**preconstructedPayloads;
 static bool supportsIdrFrameRequest;
 
+#ifdef VIPLE_MPQUIC
+// §Q-DUP-INPUT：輸入複製的送出端計數（10 秒彙總 log 用，只有 lossStats 執行緒歸零）。
+// volatile 只是比照這支檔案既有的 g_ 計數寫法：讀到的數字可能少最後一兩筆，
+// 只影響 log，不影響送出。
+static volatile uint64_t dupInputEnetSent = 0;
+static volatile uint64_t dupInputQuicCopies = 0;
+static volatile uint64_t dupInputFallbacks = 0;
+static uint64_t dupInputLogLastMs = 0;
+
+// §Q-DUP-INPUT：輸入類訊息改走 QUIC 時的共用送出點（ENet 不可用／送失敗／failover 繞道三處）。
+// dupInput 開啟且是輸入（IDX_INPUT_DATA）就用逐路徑佇列在每條可用路徑各排一份；
+// 其餘情況（非輸入、未協商）維持原本的 quicSendDatagram 單選路徑，行為不變。
+// 回 0＝至少一份排進去了、-1＝失敗（與 quicSendDatagram 相同的回傳語意）。
+// 注意：呼叫端都已放掉 enetMutex 才呼叫這裡（鎖序：enetMutex 先放、picoquicMutex 後拿）。
+static int quicSendInputAware(short ptype, unsigned char* data, int dataLen, bool isFallback) {
+    if (packetTypes != NULL && ptype == packetTypes[IDX_INPUT_DATA] &&
+        quicDupInputEnabled()) {
+        int copies = quicSendDatagramAllPaths(QUIC_FLOW_INPUT, data, dataLen);
+        if (copies > 0) {
+            dupInputQuicCopies += (uint64_t)copies;
+            if (isFallback) {
+                dupInputFallbacks++;
+            }
+            return 0;
+        }
+        return -1;
+    }
+    return quicSendDatagram(QUIC_FLOW_INPUT, data, dataLen);
+}
+
+// §Q-DUP-INPUT 10 秒彙總（lossStats 執行緒每 100ms 呼叫一次）。
+// client 看不到 host 的「先到」結果，這裡記的是送出端：
+// enetSent＝有做副本嘗試的 ENet 送出數、quicCopies＝QUIC 逐路徑排進去的副本總數、
+// fallback＝ENet 不可用改走 QUIC 的輸入數。不記按鍵內容。
+static void dupInputLogTick(void) {
+    uint64_t nowMs;
+    uint64_t e, q, f;
+    if (!quicDupInputEnabled()) {
+        return;
+    }
+    nowMs = PltGetMillis();
+    if (dupInputLogLastMs == 0) {
+        dupInputLogLastMs = nowMs;
+        return;
+    }
+    if (nowMs - dupInputLogLastMs < 10000) {
+        return;
+    }
+    dupInputLogLastMs = nowMs;
+    e = dupInputEnetSent; q = dupInputQuicCopies; f = dupInputFallbacks;
+    if (e == 0 && q == 0 && f == 0) {
+        return;
+    }
+    dupInputEnetSent = 0; dupInputQuicCopies = 0; dupInputFallbacks = 0;
+    Limelog("[VIPLE-MPQUIC] §Q-DUP-INPUT 10s: enetSent=%llu quicCopies=%llu fallback=%llu\n",
+            (unsigned long long)e, (unsigned long long)q, (unsigned long long)f);
+}
+#endif
+
 #define LOSS_REPORT_INTERVAL_MS 50
 #define PERIODIC_PING_INTERVAL_MS 100
 
@@ -683,6 +742,8 @@ int initializeControlStream(void) {
     enetAckQuietSnap = -1;
     controlStreamStarted = 0;
     startupControlFailed = 0;
+    dupInputEnetSent = 0; dupInputQuicCopies = 0; dupInputFallbacks = 0;  // §Q-DUP-INPUT
+    dupInputLogLastMs = 0;
 #endif
     usePeriodicPing = APP_VERSION_AT_LEAST(7, 1, 415);
     encryptionCtx = PltCreateCryptoContext();
@@ -2250,6 +2311,16 @@ static bool isPacketSentWaitingForAck(ENetPacket* packet) {
 static bool sendMessageEnet(short ptype, short paylen, const void* payload, uint8_t channelId, uint32_t flags, bool moreData) {
     ENetPacket* enetPacket;
     int err;
+#ifdef VIPLE_MPQUIC
+    // §Q-DUP-INPUT：協商了輸入去重時，在加密完成、還持 enetMutex 的那一刻把同一份已加密
+    // bytes 複製一份（dupCopy）。必須在 enet_peer_send 之前複製：送進 ENet 後封包歸 ENet，
+    // 可能在我們放鎖睡眠（可靠封包的等待迴圈）期間就被 ACK 釋放，之後再讀是 use-after-free。
+    // QUIC 副本只在最後成功路徑、enetMutex 已放掉之後才送（鎖序：enetMutex 先放、
+    // picoquicMutex 後拿；送出只是排進 picoquic 記憶體佇列，不在輸入執行緒上阻塞）。
+    // NULL＝這則不做副本（非輸入、未協商、未加密或 malloc 失敗）。
+    unsigned char* dupCopy = NULL;
+    int dupCopyLen = 0;
+#endif
 
     LC_ASSERT(AppVersionQuad[0] >= 5);
 
@@ -2326,6 +2397,19 @@ static bool sendMessageEnet(short ptype, short paylen, const void* payload, uint
             return false;
         }
 
+#ifdef VIPLE_MPQUIC
+        // §Q-DUP-INPUT 快照：同一份密文（同一個 seq 決定 IV）之後原樣重送到每條 QUIC 路徑，
+        // 沒有拿同一個 IV 去加密不同明文。只複製、不拿任何新鎖；malloc 失敗就跳過副本。
+        if (packetTypes != NULL && ptype == packetTypes[IDX_INPUT_DATA] &&
+            quicDupInputEnabled() && controlStreamStarted) {
+            dupCopy = (unsigned char*)malloc(enetPacket->dataLength);
+            if (dupCopy != NULL) {
+                memcpy(dupCopy, enetPacket->data, enetPacket->dataLength);
+                dupCopyLen = (int)enetPacket->dataLength;
+            }
+        }
+#endif
+
         // enetMutex still locked here
     }
     else {
@@ -2383,10 +2467,10 @@ static bool sendMessageEnet(short ptype, short paylen, const void* payload, uint
                                         : "ENet reconnect in progress (§M01-C)",
                         ++nullGuardLogCount);
             }
-            int ret = quicSendDatagram(QUIC_FLOW_INPUT,
-                                        enetPacket->data,
-                                        (int)enetPacket->dataLength);
+            int ret = quicSendInputAware(ptype, enetPacket->data,
+                                         (int)enetPacket->dataLength, true);
             enet_packet_destroy(enetPacket);
+            free(dupCopy);  // §Q-DUP-INPUT：已走 fallback 就不再多送一份變三份
             if (ret == 0) {
                 return true;
             }
@@ -2396,6 +2480,7 @@ static bool sendMessageEnet(short ptype, short paylen, const void* payload, uint
             return false;
         }
         enet_packet_destroy(enetPacket);
+        free(dupCopy);
         return false;
     }
 #endif
@@ -2421,6 +2506,7 @@ static bool sendMessageEnet(short ptype, short paylen, const void* payload, uint
                 Limelog("[VIPLE-CTRL] QUIC control fallback suppressed before stream start\n");
             }
             enet_packet_destroy(enetPacket);
+            free(dupCopy);  // §Q-DUP-INPUT
             return false;
         }
         // Fix L.2 v1.5.193: diagnostic log（one-shot，避免每封包都印）
@@ -2430,10 +2516,10 @@ static bool sendMessageEnet(short ptype, short paylen, const void* payload, uint
                     "ENet zombie bypass, sending via QUIC datagram "
                     "(count=%d)\n", ++bypassLogCount);
         }
-        int ret = quicSendDatagram(QUIC_FLOW_INPUT,
-                                    enetPacket->data,
-                                    (int)enetPacket->dataLength);
+        int ret = quicSendInputAware(ptype, enetPacket->data,
+                                     (int)enetPacket->dataLength, true);
         enet_packet_destroy(enetPacket);
+        free(dupCopy);  // §Q-DUP-INPUT：已走 bypass 就不再多送一份變三份
         if (ret != 0) {
             Limelog("[VIPLE-MPQUIC] §Q-FAILOVER-BYPASS: QUIC send failed "
                     "(ret=%d)\n", ret);
@@ -2526,10 +2612,10 @@ static bool sendMessageEnet(short ptype, short paylen, const void* payload, uint
         // enet_peer_send 才是實際失敗點。enetMutex 已在上方 unlock。
         // §Q-REMOTE Fix R.3：放寬到「QUIC 活著」即可（不限 failover）。
         if (!packetQueued && controlStreamStarted && quicControlFallbackAvailable()) {
-            int ret = quicSendDatagram(QUIC_FLOW_INPUT,
-                                        enetPacket->data,
-                                        (int)enetPacket->dataLength);
+            int ret = quicSendInputAware(ptype, enetPacket->data,
+                                         (int)enetPacket->dataLength, true);
             enet_packet_destroy(enetPacket);
+            free(dupCopy);  // §Q-DUP-INPUT：已走 fallback 就不再多送一份變三份
             if (ret == 0) {
                 return true;  // 走 QUIC 成功 → inputSendThread 繼續正常跑
             }
@@ -2539,6 +2625,9 @@ static bool sendMessageEnet(short ptype, short paylen, const void* payload, uint
         if (!packetQueued) {
             enet_packet_destroy(enetPacket);
         }
+#ifdef VIPLE_MPQUIC
+        free(dupCopy);  // §Q-DUP-INPUT
+#endif
         return false;
     }
 
@@ -2551,7 +2640,24 @@ static bool sendMessageEnet(short ptype, short paylen, const void* payload, uint
             preStartDropLog++;
             Limelog("[VIPLE-CTRL] control send failed before stream start (ENet down)\n");
         }
+        free(dupCopy);  // §Q-DUP-INPUT
         return false;
+    }
+#endif
+#ifdef VIPLE_MPQUIC
+    // §Q-DUP-INPUT：ENet 那份已排進佇列，且 enetMutex 已在上方放掉（鎖序不倒：
+    // 這裡才第一次拿 picoquicMutex）。同一份已加密 bytes 用逐路徑佇列在每條可用
+    // 路徑各排一份，host 以加密 seq 去重只執行一次。副本只在這條成功路徑送：
+    // ENet 不可用／送失敗的分支已在上面用 quicSendInputAware 走完 fallback 並 return，
+    // 不會再多送變三份；非輸入訊息的 dupCopy 是 NULL，到不了這裡。
+    if (dupCopy != NULL) {
+        int copies = quicSendDatagramAllPaths(QUIC_FLOW_INPUT, dupCopy, dupCopyLen);
+        dupInputEnetSent++;
+        if (copies > 0) {
+            dupInputQuicCopies += (uint64_t)copies;
+        }
+        free(dupCopy);
+        dupCopy = NULL;
     }
 #endif
     return true;
@@ -4405,6 +4511,9 @@ static void lossStatsThreadMain(void* context) {
             // §VR-SEND-FALLBACK (ultrareview #5)：VrSend 執行緒沒起來時，恢復狀態機的
             // 逾時（重送 LOSS、500 ms 退回 IDR）只能在這裡跑，否則永遠不重試
             vrSendTickIfNoSender();
+#ifdef VIPLE_MPQUIC
+            dupInputLogTick();  // §Q-DUP-INPUT 10 秒彙總
+#endif
             // For Sunshine servers, send the more detailed per-frame FEC messages
             if (IS_SUNSHINE()) {
                 PQUEUED_FRAME_FEC_STATUS queuedFrameStatus;

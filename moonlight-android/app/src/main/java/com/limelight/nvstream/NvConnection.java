@@ -939,10 +939,14 @@ public class NvConnection {
                 String dupReply = extractXmlTag(launchResp, "VipleStreamQuicDup");
                 ctx.quicDup = quicDupAsked(ctx) && relayTlsVerified[0]
                         && dupReply != null && "1".equals(dupReply.trim());
+                // §Q-DUP-INPUT：另一個元素才算，規則與上面相同（未驗證不採信、每次先清）
+                String dupInputReply = extractXmlTag(launchResp, "VipleStreamQuicDupInput");
+                ctx.quicDupInput = ctx.quicDup && dupInputReply != null && "1".equals(dupInputReply.trim());
                 LimeLog.info("[VIPLE-MPQUIC] §Q-DUP: " + (ctx.quicDup ? "on" : "off")
                         + " (asked=" + quicDupAsked(ctx) + ", scheduler="
                         + ctx.streamConfig.getMpQuicScheduler()
-                        + ", relayVerified=" + relayTlsVerified[0] + ")");
+                        + ", relayVerified=" + relayTlsVerified[0]
+                        + ", dupInput=" + ctx.quicDupInput + ")");
                 // Extract RTSP session URL from XML response
                 ctx.rtspSessionUrl = extractXmlTag(launchResp, "sessionUrl0");
 
@@ -1059,7 +1063,7 @@ public class NvConnection {
                         : "") +
                 FlatFrucLaunch.query(asksFlatFruc(ctx), ctx.streamConfig.getFrucServerAssistCodec(),
                         ctx.streamConfig.getFrucServerAssistRatio()) +
-                (quicDupAsked(ctx) ? "&quicDup=1" : ""); // §Q-DUP
+                (quicDupAsked(ctx) ? "&quicDup=1&quicDupInput=1" : ""); // §Q-DUP、§Q-DUP-INPUT
     }
 
     private static String bytesToHex(byte[] bytes) {
@@ -1492,6 +1496,8 @@ public class NvConnection {
                     MoonBridge.setQuicPeerCertSha256(context.quicCertSha256);
                     // §Q-DUP：協商結果（host 回 <VipleStreamQuicDup>1 才 true）。每一場都要設一次，開或關。
                     MoonBridge.setQuicDup(context.quicDup);
+                    // §Q-DUP-INPUT：輸入去重的協商結果，每一場也設一次（開或關）
+                    MoonBridge.setQuicDupInput(context.quicDupInput);
                     LimeLog.info("[VIPLE-INPUT] relative mouse: " + (relMouseCumulative ? "cumulative packets" : "legacy reliable packets")
                             + " (host VipleStreamInput=" + context.serverVipleStreamInput + ")");
 

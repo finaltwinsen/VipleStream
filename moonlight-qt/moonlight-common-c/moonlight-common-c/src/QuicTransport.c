@@ -401,6 +401,8 @@ typedef struct _QUIC_TRANSPORT_CTX {
 
     // §Q-DUP：dup 模式狀態（quicSetDupMode 設定，每場在連線前決定，不中途切換）。
     bool dupMode;
+    // §Q-DUP-INPUT：輸入複製狀態（quicSetDupInputMode 設定，dupMode 沒開時自動關閉）
+    bool dupInputMode;
     uint32_t dupLagP95Us;    // 近窗 lag p95 快取（微秒），dupLagHave=0 時無效
     int dupLagHave;
     uint64_t dupLagP95AtUs;  // 快取時刻（250ms 重算一次，p95 計算不便宜）
@@ -2124,6 +2126,21 @@ void quicSetDupMode(int on)
         Limelog("[VIPLE-MPQUIC] §Q-DUP: on\n");
 }
 
+// §Q-DUP-INPUT：輸入複製開關。每場在 quicSetDupMode 之後、quicConnect 前呼叫（Connection.c
+// 照 StreamConfig.quicDupInput 設定）。輸入複製要跟影音 dup 同一場協商才有意義（每條路徑
+// 都在載複本的前提），所以 dupMode 沒開時一律當關閉；關閉時行為與以往逐項相同。
+void quicSetDupInputMode(int on)
+{
+    g_ctx.dupInputMode = on != 0 && g_ctx.dupMode;
+    if (g_ctx.dupInputMode)
+        Limelog("[VIPLE-MPQUIC] §Q-DUP-INPUT: on\n");
+}
+
+bool quicDupInputEnabled(void)
+{
+    return g_ctx.dupInputMode && g_ctx.dupMode;
+}
+
 void quicSetCongestionAlgo(int algo) {
     if (algo < QUIC_CC_NEWRENO || algo > QUIC_CC_CUBIC)
         algo = QUIC_CC_BBR;
@@ -2261,6 +2278,86 @@ int quicSendDatagram(unsigned char flowType,
     }
 
     return quicSendOnPath(pathIdx, flowType, data, dataLen);
+}
+
+// §Q-DUP-INPUT：同一份 datagram（同一個外層 seq、同樣的 bytes）在每條合格路徑各排一份，
+// 與 host 端影像／聲音的逐路徑複製（quic_server.cpp 的 dupHandled 分支）對稱。
+// 合格路徑的條件逐項對照 host 的複製集規則（quic_dup_policy.h 的 eligible）：
+// 已驗證（index 0 除外）、沒有 demoted、沒有 backup、cwin 不是 0。
+// 只取 picoquicMutex 一次；queue 只是把 frame 排進 picoquic 的路徑佇列（記憶體操作），
+// 不做網路 I/O、不等待，輸入執行緒不會因此卡住。呼叫端不可同時持有 enetMutex
+// （鎖序：先放 enetMutex 再進這裡，見 ControlStream.c 的 §Q-DUP-INPUT 送出點）。
+int quicSendDatagramAllPaths(unsigned char flowType,
+                             const unsigned char* data, int dataLen) {
+    unsigned char frame[2048];
+    QUIC_DGRAM_HEADER hdr;
+    int frameLen;
+    int queued = 0;
+    int eligible = 0;
+
+    if (!quicIsConnected())
+        return -1;
+
+    if (flowType >= QUIC_FLOW_COUNT || dataLen < 0)
+        return -1;
+
+    frameLen = QUIC_DGRAM_HEADER_SIZE + dataLen;
+    if (frameLen > (int)sizeof(frame))
+        return -1;
+
+    memcpy(frame + QUIC_DGRAM_HEADER_SIZE, data, dataLen);
+
+    PltLockMutex(&g_ctx.picoquicMutex);
+
+    if (g_ctx.cnx == NULL) {
+        PltUnlockMutex(&g_ctx.picoquicMutex);
+        return -1;
+    }
+
+    hdr.flowType = flowType;
+    hdr.reserved = 0;
+    hdr.seq = htons(g_ctx.seqCounters[flowType]++);
+    memcpy(frame, &hdr, QUIC_DGRAM_HEADER_SIZE);
+
+    for (int i = 0; i < g_ctx.cnx->nb_paths; i++) {
+        picoquic_path_t* path = g_ctx.cnx->path[i];
+        if (path == NULL) {
+            continue;
+        }
+        // challenge_verified 在 path 的 first_tuple 上（與 host 端複製集的 candidate.verified
+        // 讀法相同：quic_server.cpp 讀 p->first_tuple->challenge_verified）
+        if (!((i == 0 || (path->first_tuple != NULL && path->first_tuple->challenge_verified)) &&
+              !path->path_is_demoted && !path->path_is_backup && path->cwin > 0)) {
+            continue;
+        }
+        eligible++;
+        if (picoquic_queue_datagram_frame_on_path(g_ctx.cnx, i, frameLen, frame) == 0) {
+            queued++;
+            for (int j = 0; j < g_ctx.subflowCount; j++) {
+                if (g_ctx.subflows[j].picoquicPathId == path->unique_path_id) {
+                    g_ctx.subflows[j].bytesSent += dataLen;
+                    break;
+                }
+            }
+        }
+    }
+
+    if (eligible == 0) {
+        // 沒有合格路徑（開場競態）時退回連線層佇列排一份，與 quicSendOnPath 同一條路
+        if (picoquic_queue_datagram_frame(g_ctx.cnx, frameLen, frame) == 0) {
+            queued = 1;
+        }
+    }
+
+    PltUnlockMutex(&g_ctx.picoquicMutex);
+
+    // §Q-INPUT-DIAG: 與 quicSendOnPath 同一組計數（這裡以實際排進去的副本數計）
+    if (flowType == QUIC_FLOW_INPUT) {
+        if (queued > 0) g_quicInputQueued += queued;
+        else g_quicInputFailed++;
+    }
+
+    return queued > 0 ? queued : -1;
 }
 
 void quicSetRecvCallback(QuicRecvCallback callback, void* context) {

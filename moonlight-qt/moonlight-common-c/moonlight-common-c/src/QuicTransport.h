@@ -216,6 +216,15 @@ int quicSetScheduler(unsigned char flowType, int strategy);
 // 開啟時第二條以後不再設 standby、不進 failover 狀態；關閉時行為與以往相同。
 void quicSetDupMode(int on);
 
+// §Q-DUP-INPUT：輸入複製模式開關，語意同 quicSetDupMode（每場在 quicConnect 前呼叫）。
+// 開啟時輸入類訊息除了 ENet 也用 QUIC datagram 在每條可用路徑各送一份（同一份已加密 bytes、
+// 同一個加密 seq，host 以 seq 去重只執行一次）；dupMode 沒開時自動當作關閉。
+// 關閉（0）時行為與以往逐項相同（ENet 送失敗才走既有的 QUIC fallback）
+void quicSetDupInputMode(int on);
+
+// §Q-DUP-INPUT：目前輸入複製是否開啟（ControlStream 判斷要不要多送一份）
+bool quicDupInputEnabled(void);
+
 // §Q-MISSED-ALT：開場的額外路徑都試過了；之後復原執行緒才重試探測逾時的位址。
 void quicSubflowSetupDone(void);
 
@@ -230,6 +239,14 @@ void quicSetCongestionAlgo(int algo);
 // Returns 0 on success, -1 on failure.
 int quicSendDatagram(unsigned char flowType,
                      const unsigned char* data, int dataLen);
+
+// §Q-DUP-INPUT：同一份 datagram（同一個外層 seq、同樣的 bytes）在每條合格路徑
+// （已驗證、未 demoted、未 backup、cwin≠0，與 host 端 §Q-DUP 複製集同一條規則）
+// 各用 picoquic 的 per-path 佇列排一份。回傳實際排進去的副本數（>=1），
+// 一份都排不進去回 -1；沒有合格路徑時退回連線層佇列排一份。
+// 只取 picoquicMutex 一次、不做網路 I/O、不睡覺；呼叫端不可同時持有 enetMutex（鎖序見 ControlStream.c）
+int quicSendDatagramAllPaths(unsigned char flowType,
+                             const unsigned char* data, int dataLen);
 
 // Register a callback for incoming datagrams (all flow types).
 // Called on the QUIC I/O thread; must be non-blocking.

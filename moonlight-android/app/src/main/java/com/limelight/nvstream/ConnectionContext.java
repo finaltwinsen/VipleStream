@@ -65,4 +65,6 @@ public class ConnectionContext {
     // §Q-DUP：這次 /launch 或 /resume 的協商結果（host 回 <VipleStreamQuicDup>1）。
     // 使用者沒選每條路同時送、或舊 host 沒回就是 false＝照舊備援切換。
     public boolean quicDup;
+    // §Q-DUP-INPUT：host 另回 <VipleStreamQuicDupInput>1 的協商結果（輸入也逐路徑複製、host 去重）。
+    public boolean quicDupInput;
 }
