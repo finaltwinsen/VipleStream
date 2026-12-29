@@ -7099,8 +7099,10 @@ namespace stream {
   }
 
   // §Q-DUP-INPUT：解密後依內層 magic 分類（規則在 input_dup_filter.h）。
-  // 狀態型（絕對座標、手把狀態、觸控／筆、累計位移、SC-HID 回報）後到的舊資料不可蓋掉新的；
+  // 狀態型（絕對座標、觸控／筆、累計位移、SC-HID 回報）後到的舊資料不可蓋掉新的；
   // 其餘輸入（按下／放開、文字、滾輪、相對位移、按鈕…）當有序事件，缺號時短暫等。
+  // 多手把狀態（MULTI_CONTROLLER）改當有序：按一下再放開只有兩則，掉一則
+  // 就少一次按鍵，不可用「新狀態蓋舊狀態」跳過；逾時後才到的也照有序丟掉。
   static ::input_dup::kind_e dup_input_kind_of(std::uint16_t type, const std::vector<std::uint8_t> &plaintext) {
     if (type != packetTypes[IDX_INPUT_DATA]) {
       return ::input_dup::kind_e::other;
@@ -7112,7 +7114,6 @@ namespace stream {
     std::memcpy(&magic, plaintext.data() + 4, sizeof(magic));
     switch (util::endian::little(magic)) {
       case MOUSE_MOVE_ABS_MAGIC:
-      case MULTI_CONTROLLER_MAGIC_GEN5:
       case SS_TOUCH_MAGIC:
       case SS_PEN_MAGIC:
       case SS_CONTROLLER_TOUCH_MAGIC:
@@ -7124,6 +7125,22 @@ namespace stream {
       default:
         return ::input_dup::kind_e::ordered;
     }
+  }
+
+  // §Q-DUP-INPUT：這則是不是放開事件（分類在這裡，filter 只收旗標）。
+  // 只有按鍵放開與滑鼠鍵放開算；按下、文字、滾輪、相對位移與多手把
+  // 狀態都不算，逾時跳過之後才到照舊丟掉。
+  static bool dup_input_is_release_of(std::uint16_t type, const std::vector<std::uint8_t> &plaintext) {
+    if (type != packetTypes[IDX_INPUT_DATA]) {
+      return false;
+    }
+    if (plaintext.size() < sizeof(std::uint16_t) + sizeof(std::uint32_t) + sizeof(std::uint32_t)) {
+      return false;
+    }
+    std::uint32_t magic = 0;
+    std::memcpy(&magic, plaintext.data() + 4, sizeof(magic));
+    const auto little_magic = util::endian::little(magic);
+    return little_magic == KEY_UP_EVENT_MAGIC || little_magic == MOUSE_BUTTON_UP_EVENT_MAGIC_GEN5;
   }
 
   // §Q-DUP-INPUT：把一則已認證的輸入交給 input 佇列（跟原本 IDX_INPUT_DATA 分支同一件事：
@@ -7900,17 +7917,19 @@ namespace stream {
       // seq 已見（缺號可能是它們佔的）。未協商的場次走下面原本的路徑，行為不變。
       if (session->config.quicDupInput) {
         const auto dup_kind = dup_input_kind_of(type, plaintext);
+        const auto dup_is_release = dup_input_is_release_of(type, plaintext);
         const auto dup_via = t_ctrl_via_quic ? ::input_dup::via_e::quic : ::input_dup::via_e::enet;
         const auto dup_now_us = static_cast<std::uint64_t>(
           std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count());
         bool dispatch_current_other = false;
+        bool wake_control_after_buffered = false;
         {
           std::lock_guard<std::mutex> lk(session->control.dupInputMutex);
           if (dup_kind != ::input_dup::kind_e::other) {
             session->control.dupInputPending[seq] = {plaintext, t_ctrl_via_quic};
           }
-          auto outcome = session->control.dupInputFilter.admit(seq, dup_kind, dup_via, dup_now_us);
+          auto outcome = session->control.dupInputFilter.admit(seq, dup_kind, dup_via, dup_now_us, dup_is_release);
           for (auto rel_seq : outcome.release) {
             auto it = session->control.dupInputPending.find(rel_seq);
             if (it == session->control.dupInputPending.end()) {
@@ -7931,11 +7950,21 @@ namespace stream {
                 dup_input_dispatch(session, type, std::move(item.plaintext), item.via_quic);
               }
             }
-            // ordered 的 execute：本次 seq 已在 release 清單裡依序送出（放在 pending 才有這個保證）
+            // ordered 的 execute：本次 seq 已在 release 清單裡依序送出（放在 pending 才有這個保證）；
+            // 逾時後才到的放開也走這條（filter 把它放進 release），送出後不會再被當按下補執行
           } else if (outcome.decision != ::input_dup::decision_e::buffered) {
             session->control.dupInputPending.erase(seq);  // drop：副本／過舊不可執行
           }
           // buffered：payload 留在 pending，等補齊缺號或逾時放行（dup_input_tick）
+          wake_control_after_buffered = outcome.decision == ::input_dup::decision_e::buffered;
+        }
+        if (wake_control_after_buffered) {
+          // §Q-DUP-INPUT：QUIC 執行緒先把輸入緩衝起來時，控制迴圈可能正等在
+          // enet_host_service 裡（預設逾時 150 ms）。叫醒它回去跑 dup_input_tick，
+          // 看到還有緩衝就把等待縮到 10 ms，逾時放行才不會多等一整輪迴圈。
+          // 喚醒走 ctrl_wake 既有的本機權杖封包（ctrl_wake.h），ENet 執行緒
+          // 被叫回只是空跑一輪，不碰這一則的順序；鎖已在上方放掉才呼叫。
+          wake_control_loop();
         }
         if (dispatch_current_other) {
           server->call(type, session, next_payload, true);
@@ -8240,7 +8269,8 @@ namespace stream {
           }
 
           // §Q-DUP-INPUT：逾時放行緩衝中的輸入（沒有新封包時不會有 admit 來觸發 poll），
-          // 順便每 10 秒印一行彙總。還有緩衝時把本輪逾時縮到 10ms，不要等滿預設的 150ms
+          // 順便每 10 秒印一行彙總。還有緩衝時把本輪逾時縮到 10ms，不要等滿預設的 150ms；
+          // 緩衝是 QUIC 執行緒先建立的時由 admit 那側 wake_control_loop() 叫醒（見上方）
           if (dup_input_tick(session, now)) {
             loop_timeout = std::min(loop_timeout, std::chrono::milliseconds {10});
           }
