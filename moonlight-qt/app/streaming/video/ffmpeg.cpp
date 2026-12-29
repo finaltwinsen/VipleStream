@@ -1099,9 +1099,12 @@ void FFmpegVideoDecoder::log2DPerfSummary(uint64_t nowUs)
     formatP50P95Max(renderCopy, renderBuf, sizeof(renderBuf));
     formatP50P95Max(totalCopy, totalBuf, sizeof(totalBuf));
 
+    const double gapMaxMs = (double)m_2DPerfGapMaxUs / 1000.0;
+    m_2DPerfGapMaxUs = 0;
+
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-2D-PERF] 10s: frames=%u fps=%.1f | host %s | rtt %s | decode %s | queue %s | render %s | total(recv->present) %s | netDrop=%u pacerDrop=%u",
-                framesCount, fps, hostBuf, rttBuf, decodeBuf, queueBuf, renderBuf, totalBuf, netDropCount, pacerDropCount);
+                "[VIPLE-2D-PERF] 10s: frames=%u fps=%.1f | host %s | rtt %s | decode %s | queue %s | render %s | total(recv->present) %s | netDrop=%u pacerDrop=%u gapMax=%.0fms",
+                framesCount, fps, hostBuf, rttBuf, decodeBuf, queueBuf, renderBuf, totalBuf, netDropCount, pacerDropCount, gapMaxMs);
 }
 
 FFmpegVideoDecoder::FFmpegVideoDecoder(bool testOnly)
@@ -6423,6 +6426,14 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
     }
     m_ActiveWndVideoStats.maxHostProcessingLatency = qMax(m_ActiveWndVideoStats.maxHostProcessingLatency, du->frameHostProcessingLatency);
     m_ActiveWndVideoStats.totalHostProcessingLatency += du->frameHostProcessingLatency;
+
+    if (!isVrSession()) {
+        const uint64_t frameUs = LiGetMicroseconds();
+        if (m_2DPerfLastFrameUs != 0 && frameUs > m_2DPerfLastFrameUs) {
+            m_2DPerfGapMaxUs = qMax(m_2DPerfGapMaxUs, frameUs - m_2DPerfLastFrameUs);
+        }
+        m_2DPerfLastFrameUs = frameUs;
+    }
 
     m_ActiveWndVideoStats.receivedFrames++;
     m_ActiveWndVideoStats.totalFrames++;

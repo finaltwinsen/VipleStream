@@ -402,6 +402,9 @@ private:
     uint32_t m_2DPerfNetDrop = 0;
     uint32_t m_2DPerfPacerDrop = 0;
     uint64_t m_2DPerfWindowStartUs = 0;
+    // 相鄰兩張收齊的最長間隔（送解碼的執行緒才會碰）：平均張數看不出換路時停了多久
+    uint64_t m_2DPerfLastFrameUs = 0;
+    uint64_t m_2DPerfGapMaxUs = 0;
     // 每張真實畫面的收到時間（pts→時間表）；只有解碼執行緒寫、Pacer 呈現執行緒讀取後消耗
     FrameRecvTable::Table m_FrameRecvTable;
 
