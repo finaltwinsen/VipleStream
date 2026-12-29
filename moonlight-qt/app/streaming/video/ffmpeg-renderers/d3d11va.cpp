@@ -1966,10 +1966,8 @@ void D3D11VARenderer::renderOverlay(Overlay::OverlayType type)
         return;
     }
 
-    // If the overlay is being updated, just skip rendering it this frame
-    if (!SDL_AtomicTryLock(&m_OverlayLock)) {
-        return;
-    }
+    // 鎖裡只換幾個指標，等一下就好；跳過的話這張畫面就沒有浮層（§HUD-FLICKER）
+    SDL_AtomicLock(&m_OverlayLock);
 
     // Reference these objects so they don't immediately go away if the
     // overlay update thread tries to release them.
@@ -2424,14 +2422,15 @@ void D3D11VARenderer::notifyOverlayUpdated(Overlay::OverlayType type)
         return;
     }
 
-    SDL_AtomicLock(&m_OverlayLock);
-    ComPtr<ID3D11Texture2D> oldTexture = std::move(m_OverlayTextures[type]);
-    ComPtr<ID3D11Buffer> oldVertexBuffer = std::move(m_OverlayVertexBuffers[type]);
-    ComPtr<ID3D11ShaderResourceView> oldTextureResourceView = std::move(m_OverlayTextureResourceViews[type]);
-    SDL_AtomicUnlock(&m_OverlayLock);
-
+    // §HUD-FLICKER：舊的留到新的做好才換。以前先清掉再建新的，中間還要等繪製鎖（等於等一次 Present），
+    // 每次更新文字都有一兩張畫面沒有浮層，看起來在閃
     // If the overlay is disabled, we're done
     if (!overlayEnabled) {
+        SDL_AtomicLock(&m_OverlayLock);
+        ComPtr<ID3D11Texture2D> oldTexture = std::move(m_OverlayTextures[type]);
+        ComPtr<ID3D11Buffer> oldVertexBuffer = std::move(m_OverlayVertexBuffers[type]);
+        ComPtr<ID3D11ShaderResourceView> oldTextureResourceView = std::move(m_OverlayTextureResourceViews[type]);
+        SDL_AtomicUnlock(&m_OverlayLock);
         SDL_FreeSurface(newSurface);
         return;
     }
@@ -2492,10 +2491,11 @@ void D3D11VARenderer::notifyOverlayUpdated(Overlay::OverlayType type)
     SDL_FreeSurface(newSurface);
     newSurface = nullptr;
 
+    // 換成新的；舊的跟著區域變數在鎖外釋放
     SDL_AtomicLock(&m_OverlayLock);
-    m_OverlayVertexBuffers[type] = std::move(newVertexBuffer);
-    m_OverlayTextures[type] = std::move(newTexture);
-    m_OverlayTextureResourceViews[type] = std::move(newTextureResourceView);
+    m_OverlayVertexBuffers[type].Swap(newVertexBuffer);
+    m_OverlayTextures[type].Swap(newTexture);
+    m_OverlayTextureResourceViews[type].Swap(newTextureResourceView);
     SDL_AtomicUnlock(&m_OverlayLock);
     SDL_UnlockMutex(m_RenderLock);
 }

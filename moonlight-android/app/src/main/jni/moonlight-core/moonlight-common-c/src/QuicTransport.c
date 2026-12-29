@@ -49,6 +49,9 @@
 #define HEALTH_CHECK_INTERVAL_US 500000 // 500ms between health checks
 #define STATS_UPDATE_INTERVAL_US 100000 // 100ms between stats refresh
 #define PATH_RECHECK_INTERVAL_US 30000000 // 30s between interface re-enumeration
+#define MISSED_ALT_PROBE_MS      1000     // §Q-MISSED-ALT：重試時多等一點，VPN 閒置後第一個封包要先重新交握
+#define MISSED_ALT_FAST_TRIES    3        // 前幾次跟著復原週期重試，之後放慢
+#define MISSED_ALT_SLOW_US       60000000ULL
 #define ICMP_PROBE_TIMEOUT_MS    200      // ICMP probe timeout for reachability check
 #define RECOVERY_POLL_INTERVAL_S 10       // §Q.path-recovery: seconds between recovery checks
 #define RECOVERY_POLL_DUP_S 5             // §Q-DUP：每條路同時送時，斷掉的那條要快點補回來，這段時間沒有保護
@@ -374,6 +377,18 @@ typedef struct _QUIC_TRANSPORT_CTX {
     // ICMP + quicAddSubflowEx（已 thread-safe via picoquicMutex）。
     PLT_THREAD recoveryThread;
     bool recoveryRunning;
+    // §Q-MISSED-ALT：開場時路由有通、只是探測逾時的（網卡，替代位址）。沒有建成 subflow，原本的復原清單
+    // 看不到它，整場不會再試（VPN 閒置後第一次要重新交握＋走中繼，常超過 200 ms）。讀寫都持 picoquicMutex
+    struct {
+        int ifIndex;
+        struct sockaddr_storage peer;
+        SOCKADDR_LEN len;
+        int tries;
+        uint64_t nextTryUs;
+    } missedAlt[QUIC_MAX_SUBFLOWS];
+    int missedAltCount;
+    volatile bool subflowSetupDone;  // Connection.c 的開場建路徑跑完了
+    bool probePatient;               // 只有復原執行緒重試 missedAlt 時設，探測用較長的逾時
     // §M01-E：復原執行緒已建立、尚未 join。recoveryRunning 只代表「請繼續跑」，
     // §K.13 bail 會把它設成 false 卻不 join，所以是否需要 join 要另外記。
     bool recoveryThreadStarted;
@@ -1672,6 +1687,19 @@ static bool quicPathBudgetSpent(void) {
     return true;
 }
 
+// §Q-MISSED-ALT：記下路由有通、探測逾時的替代位址，給復原執行緒重試
+static void quicNoteMissedAlt(int ifIndex, const struct sockaddr_storage* peer, SOCKADDR_LEN len) {
+    PltLockMutex(&g_ctx.picoquicMutex);
+    if (g_ctx.missedAltCount < QUIC_MAX_SUBFLOWS && len > 0 && len <= (SOCKADDR_LEN)sizeof(*peer)) {
+        memset(&g_ctx.missedAlt[g_ctx.missedAltCount], 0, sizeof(g_ctx.missedAlt[0]));
+        g_ctx.missedAlt[g_ctx.missedAltCount].ifIndex = ifIndex;
+        memcpy(&g_ctx.missedAlt[g_ctx.missedAltCount].peer, peer, len);
+        g_ctx.missedAlt[g_ctx.missedAltCount].len = len;
+        g_ctx.missedAltCount++;
+    }
+    PltUnlockMutex(&g_ctx.picoquicMutex);
+}
+
 int quicAddSubflowEx(int interfaceIndex,
                      const char* interfaceName,
                      int interfaceType,
@@ -1898,8 +1926,10 @@ int quicAddSubflowEx(int interfaceIndex,
         // path 0 不做此檢查（它是 handshake 用的初始路徑）。
         if (g_ctx.subflowCount > 0) {
             icmpRtt = quicProbeReachable(localAddr, effPeer,
-                                         ICMP_PROBE_TIMEOUT_MS, NULL);
+                                         g_ctx.probePatient ? MISSED_ALT_PROBE_MS : ICMP_PROBE_TIMEOUT_MS, NULL);
             if (icmpRtt == 0) {
+                if (peerOverride != NULL && !g_ctx.subflowSetupDone)
+                    quicNoteMissedAlt(interfaceIndex, peerOverride, peerOverrideLen);
                 Limelog("[VIPLE-MPQUIC] Subflow on if %d cannot reach peer "
                         "(ICMP probe failed); skipping path\n",
                         interfaceIndex);
@@ -3691,6 +3721,67 @@ static bool quicDeadIfShouldWait(const LC_NET_INTERFACE* iface, const struct soc
     return false;
 }
 
+// §Q-MISSED-ALT：重試開場時探測逾時的替代位址。只在復原執行緒跑
+static void quicRetryMissedAlt(void) {
+    LC_NET_INTERFACE interfaces[LC_NETIF_MAX_COUNT];
+    int ifCount = -1;
+
+    if (!g_ctx.cnx || g_ctx.missedAltCount == 0)
+        return;
+    for (int k = 0; k < QUIC_MAX_SUBFLOWS; k++) {
+        struct sockaddr_storage peer;
+        SOCKADDR_LEN len;
+        int ifIndex;
+        bool covered = false;
+        PltLockMutex(&g_ctx.picoquicMutex);
+        if (k >= g_ctx.missedAltCount || g_ctx.missedAlt[k].len == 0 ||
+            picoquic_current_time() < g_ctx.missedAlt[k].nextTryUs) {
+            PltUnlockMutex(&g_ctx.picoquicMutex);
+            continue;
+        }
+        ifIndex = g_ctx.missedAlt[k].ifIndex;
+        peer = g_ctx.missedAlt[k].peer;
+        len = g_ctx.missedAlt[k].len;
+        if (++g_ctx.missedAlt[k].tries >= MISSED_ALT_FAST_TRIES)
+            g_ctx.missedAlt[k].nextTryUs = picoquic_current_time() + MISSED_ALT_SLOW_US;
+        for (int s = 0; s < g_ctx.subflowCount; s++) {
+            if (g_ctx.subflows[s].interfaceIndex == ifIndex && !g_ctx.subflows[s].picoquicDeleted &&
+                quicSamePeer(&g_ctx.subflows[s].peerUsed, &peer))
+                covered = true;
+        }
+        PltUnlockMutex(&g_ctx.picoquicMutex);
+
+        int ret = -1;
+        if (!covered) {
+            if (ifCount < 0)
+                ifCount = lcEnumNetInterfaces(interfaces, LC_NETIF_MAX_COUNT);
+            for (int i = 0; i < ifCount; i++) {
+                if (interfaces[i].index != ifIndex || !interfaces[i].up || interfaces[i].family != peer.ss_family)
+                    continue;
+                g_ctx.probePatient = true;
+                ret = quicAddSubflowEx(interfaces[i].index, interfaces[i].name, interfaces[i].type,
+                                       &interfaces[i].addr, interfaces[i].addrLen, &peer, len);
+                g_ctx.probePatient = false;
+                Limelog("[VIPLE-MPQUIC] §Q-MISSED-ALT: retry if %d '%s' to an address that did not answer at start: %s\n",
+                        interfaces[i].index, interfaces[i].name, ret >= 0 ? "joined" : "still no answer");
+                if (ret >= 0)
+                    quicArmRecoveredStandby(ret);
+                break;
+            }
+        }
+        if (covered || ret >= 0) {
+            // 建成之後斷線由原本的復原清單接手（收過包的才重建）
+            PltLockMutex(&g_ctx.picoquicMutex);
+            g_ctx.missedAlt[k].len = 0;
+            PltUnlockMutex(&g_ctx.picoquicMutex);
+        }
+    }
+}
+
+void quicSubflowSetupDone(void) {
+    g_ctx.subflowSetupDone = true;
+}
+
 static void quicTryRecoverPaths(int* rejectedIfs, int* rejectedCount) {
     if (!g_ctx.cnx)
         return;
@@ -4092,13 +4183,22 @@ static void quicRecoveryThreadProc(void* context) {
     const int initialDelayS = ctx->dupMode ? RECOVERY_INITIAL_DELAY_DUP_S : RECOVERY_INITIAL_DELAY_S;
     const int pollS = ctx->dupMode ? RECOVERY_POLL_DUP_S : RECOVERY_POLL_INTERVAL_S;
 
-    for (int i = 0; i < initialDelayS && ctx->recoveryRunning; i++)
+    bool missedRetried = false;
+    for (int i = 0; i < initialDelayS && ctx->recoveryRunning; i++) {
+        // §Q-MISSED-ALT：開場的探測已經把 VPN 叫醒，建完路徑後隔一秒就重試，不必等整段復原延遲
+        const bool setupDone = ctx->subflowSetupDone;
         PltSleepMs(1000);
+        if (setupDone && ctx->recoveryRunning && !missedRetried) {
+            missedRetried = true;
+            quicRetryMissedAlt();
+        }
+    }
 
     Limelog("[VIPLE-MPQUIC] §Q.path-recovery: thread started "
             "(poll every %d s)\n", pollS);
 
     while (ctx->recoveryRunning) {
+        quicRetryMissedAlt();
         quicTryRecoverPaths(rejectedIfs, &rejectedCount);
 
         for (int i = 0; i < pollS && ctx->recoveryRunning; i++)

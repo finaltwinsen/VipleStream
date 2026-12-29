@@ -916,6 +916,7 @@ int LiStartConnection(PSERVER_INFORMATION serverInfo, PSTREAM_CONFIGURATION stre
                             }
                         }
                     }
+                    quicSubflowSetupDone();
                     Limelog("[VIPLE-MPQUIC] QUIC connected with %d subflow(s) (family=%s)\n",
                             added, serverFamily == AF_INET6 ? "IPv6" : "IPv4");
                 }

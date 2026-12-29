@@ -703,13 +703,14 @@ void DXVA2Renderer::notifyOverlayUpdated(Overlay::OverlayType type)
         return;
     }
 
-    SDL_AtomicLock(&m_OverlayLock);
-    ComPtr<IDirect3DTexture9> oldTexture = std::move(m_OverlayTextures[type]);
-    ComPtr<IDirect3DVertexBuffer9> oldVertexBuffer = std::move(m_OverlayVertexBuffers[type]);
-    SDL_AtomicUnlock(&m_OverlayLock);
-
+    // §HUD-FLICKER：舊的留到新的做好才換。以前先清掉再建新的，中間還要等繪製鎖（等於等一次 Present），
+    // 每次更新文字都有一兩張畫面沒有浮層，看起來在閃
     // If the overlay is disabled, we're done
     if (!overlayEnabled) {
+        SDL_AtomicLock(&m_OverlayLock);
+        ComPtr<IDirect3DTexture9> oldTexture = std::move(m_OverlayTextures[type]);
+        ComPtr<IDirect3DVertexBuffer9> oldVertexBuffer = std::move(m_OverlayVertexBuffers[type]);
+        SDL_AtomicUnlock(&m_OverlayLock);
         SDL_FreeSurface(newSurface);
         return;
     }
@@ -806,8 +807,8 @@ void DXVA2Renderer::notifyOverlayUpdated(Overlay::OverlayType type)
     newVertexBuffer->Unlock();
 
     SDL_AtomicLock(&m_OverlayLock);
-    m_OverlayVertexBuffers[type] = std::move(newVertexBuffer);
-    m_OverlayTextures[type] = std::move(newTexture);
+    m_OverlayVertexBuffers[type].Swap(newVertexBuffer);
+    m_OverlayTextures[type].Swap(newTexture);
     SDL_AtomicUnlock(&m_OverlayLock);
 }
 
@@ -819,10 +820,8 @@ void DXVA2Renderer::renderOverlay(Overlay::OverlayType type)
         return;
     }
 
-    // If the overlay is being updated, just skip rendering it this frame
-    if (!SDL_AtomicTryLock(&m_OverlayLock)) {
-        return;
-    }
+    // 鎖裡只換幾個指標，等一下就好；跳過的話這張畫面就沒有浮層（§HUD-FLICKER）
+    SDL_AtomicLock(&m_OverlayLock);
 
     // Reference these objects so they don't immediately go away if the
     // overlay update thread tries to release them.

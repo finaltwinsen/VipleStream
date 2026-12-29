@@ -216,6 +216,9 @@ int quicSetScheduler(unsigned char flowType, int strategy);
 // 開啟時第二條以後不再設 standby、不進 failover 狀態；關閉時行為與以往相同。
 void quicSetDupMode(int on);
 
+// §Q-MISSED-ALT：開場的額外路徑都試過了；之後復原執行緒才重試探測逾時的位址。
+void quicSubflowSetupDone(void);
+
 // Set the congestion control algorithm. Must be called before
 // quicConnect() or quicServerStart(). Default is QUIC_CC_BBR.
 void quicSetCongestionAlgo(int algo);
