@@ -819,11 +819,14 @@ namespace quic_server {
     bool dupLightNow = false;       // §Q-DUP LIGHT：這一輪的狀態（狀態機在下面 dup 區塊裡更新）
     uint64_t dupPrimaryId = 0;      // §Q-DUP LIGHT：主載路徑 id（dupHasPrimary 為假時無意義）
     bool dupHasPrimary = false;
+    bool dupCutNow = false;             // §Q-DUP-CUT：這一輪主路靜默，LIGHT 非關鍵幀同時送存活路徑
+    uint64_t dupCutSurvivorId = 0;      // §Q-DUP-CUT 存活路徑 id（dupCutNow 為假時無意義）
     std::vector<char> dupStandbyByIdx;  // §CELL-BIND：path 陣列 index → 這條是不是 standby（latch 後）
     bool dupOnlyStandby = false;        // §CELL-BIND：合格路徑只剩 standby（接手全部影像）
     if (!dupMode) {
       _dupLight.reset();       // §Q-DUP LIGHT：dup 關掉就回 FULL，下次協商不帶舊狀態
       _dupGroupSnap = {};
+      _dupCutCeilingKbps.store(0, std::memory_order_relaxed);  // §Q-DUP-CUT：不夾碼率
     }
     if (!dupMode) {
       _dupPrevEligibleIds.clear();
@@ -942,13 +945,39 @@ namespace quic_server {
       dupLightNow = _dupLight.in_light();
       dupHasPrimary = _dupLight.has_primary();
       dupPrimaryId = _dupLight.primary_id();
+      dupCutNow = dupTransition.cut_active;              // §Q-DUP-CUT
+      dupCutSurvivorId = dupTransition.cut_survivor_id;  // §Q-DUP-CUT
       // 給自動碼率的排隊時間：FULL 看最通暢那條（既有行為不變）；LIGHT 改看主載那條——LIGHT 後別條只載
       // 關鍵幀與聲音，排隊時間本來就低，看最小值會以為線路沒塞、碼率不會降。主載那條才是「一份放不放得下」
       // 的真相：先進 LIGHT 減掉一份複本，連一份都塞不下時再由自動碼率動作。
-      _dupQueueingUs.store(dupLightNow && dupTransition.primary_queueing_us >= 0
-                               ? dupTransition.primary_queueing_us
-                               : dupTransition.least_queueing_us,
+      _dupQueueingUs.store(dupLightNow && dupCutNow && dupTransition.cut_queueing_us >= 0
+                               ? dupTransition.cut_queueing_us  // §Q-DUP-CUT：主路凍結的排隊時間是舊數字，改看存活路
+                               : dupLightNow && dupTransition.primary_queueing_us >= 0
+                                     ? dupTransition.primary_queueing_us
+                                     : dupTransition.least_queueing_us,
                            std::memory_order_relaxed);
+      // §Q-DUP-CUT：cutaway 這段時間把存活路徑的碼率上限（既有 bandwidth_estimate）告訴自動碼率夾目標，
+      // 否則照主路碼率送、關鍵幀在窄路上排很久；主路恢復進步 cut 收掉就不再夾。量不到（估計 0）不夾。
+      {
+        std::int64_t cutCeiling = 0;
+        if (dupCutNow) {
+          for (int idx : dupEligibleIdx) {
+            auto *p = _cnx->path[idx];
+            if (p != nullptr && p->unique_path_id == dupCutSurvivorId) {
+              cutCeiling = quic_dup_policy::cut_ceiling_kbps(p->bandwidth_estimate);
+              break;
+            }
+          }
+        }
+        _dupCutCeilingKbps.store((int) std::min<std::int64_t>(cutCeiling, std::numeric_limits<int>::max()),
+                                 std::memory_order_relaxed);
+      }
+      if (dupTransition.cut_changed) {
+        BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-DUP-CUT: " << (dupCutNow ? "on" : "off")
+                        << " survivor=" << (dupCutNow ? std::to_string(dupCutSurvivorId) : std::string("-"))
+                        << " primary=" << (dupHasPrimary ? std::to_string(dupPrimaryId) : std::string("-"))
+                        << " ceilingKbps=" << _dupCutCeilingKbps.load(std::memory_order_relaxed);
+      }
       if (dupTransition.ramp_stopped_at != 0) {
         BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-DUP: probe stopped at " << dupTransition.ramp_stopped_at
                         << "/4 (primaryQueueingUs=" << dupTransition.primary_queueing_us
@@ -976,6 +1005,8 @@ namespace quic_server {
           // 預期停頓：停住判定（300–700ms，primary_gone 為離開複製集當下）＋下一幀編碼（≤1 幀）＋
           // 存活路徑佇列（上限約 150ms 份、滿了完整畫面開頭先清舊影像）＋單程時間；
           // 第一張 IDR 若遺失，light loop 每 500ms 重送（2 秒窗內數次）。
+          // §Q-DUP-CUT 在救援之前先接：主路靜默超過 max(3×RTT, 60ms) 就同時送存活路徑，
+          // RTT 小時畫面在救援的 IDR 到達前已由存活路徑的非關鍵幀接上（缺口幀仍要等 IDR）。
           _pathSwitchIdrKind.store(2, std::memory_order_release);
         }
       }
@@ -2363,6 +2394,8 @@ namespace quic_server {
         bool effLight = dupLightNow;
         bool effHasPrimary = dupHasPrimary;
         std::uint64_t effPrimaryId = dupPrimaryId;
+        bool effCut = dupCutNow;  // §Q-DUP-CUT：非 FEC 群組看這一輪，FEC 群組看開始時的快照
+        std::uint64_t effCutSurvivorId = dupCutSurvivorId;
         bool groupAnyKey = false;
         if (isVid && dg.data.size() >= DGRAM_HDR_SIZE) {
           const auto *hdr = reinterpret_cast<const QuicDgramHeader *>(dg.data.data());
@@ -2372,13 +2405,16 @@ namespace quic_server {
             const uint16_t fecSeq = ntohs(hdr->seq);
             const uint16_t groupBase = fecParity ? fecSeq : (uint16_t) (fecSeq - (fecShard - 1));
             if ((!fecParity && fecShard == 1) || !_dupGroupSnap.valid || _dupGroupSnap.baseSeq != groupBase) {
-              _dupGroupSnap = {true, groupBase, lightForNext(), dupPrimaryId, dupHasPrimary, dg.keyFrame};
+              _dupGroupSnap = {true, groupBase, lightForNext(), dupPrimaryId, dupHasPrimary, dg.keyFrame,
+                               dupCutNow, dupCutSurvivorId};
             } else if (!fecParity && dg.keyFrame) {
               _dupGroupSnap.anyKey = true;
             }
             effLight = _dupGroupSnap.light;
             effHasPrimary = _dupGroupSnap.hasPrimary;
             effPrimaryId = _dupGroupSnap.primaryId;
+            effCut = _dupGroupSnap.cut;  // §Q-DUP-CUT：同一群組用開始時快照（同 LIGHT 的理由）
+            effCutSurvivorId = _dupGroupSnap.cutSurvivorId;
             groupAnyKey = _dupGroupSnap.anyKey;
           } else {
             effLight = lightForNext();
@@ -2427,8 +2463,17 @@ namespace quic_server {
           if (found >= 0) {
             routeIdx = {found};
             routePrimaryId = _cnx->path[found]->unique_path_id;
+            // §Q-DUP-CUT：主路靜默超過門檻時同一份也排存活路徑（主載不動；主路恢復進步
+            // cutaway 收掉就回到只送主載）。存活路徑不在複製集就不多送，照原本主載一條。
+            if (effCut) {
+              const int survIdx = findRouteIdx(effCutSurvivorId);
+              if (survIdx >= 0 && survIdx != found) {
+                routeIdx.push_back(survIdx);
+              }
+            }
             for (int idx : dupEligibleIdx) {
-              if (idx != found && idx >= 0 && idx < _cnx->nb_paths && _cnx->path[idx] != nullptr) {
+              if (std::find(routeIdx.begin(), routeIdx.end(), idx) == routeIdx.end() && idx >= 0 &&
+                  idx < _cnx->nb_paths && _cnx->path[idx] != nullptr) {
                 _dupPaths[_cnx->path[idx]->unique_path_id].lightSkips++;
               }
             }

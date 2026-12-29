@@ -107,6 +107,12 @@ namespace quic_server {
     int64_t dupQueueingUs() const {
       return _dupMode.load(std::memory_order_acquire) ? _dupQueueingUs.load(std::memory_order_relaxed) : -1;
     }
+
+    /// §Q-DUP-CUT：主路靜默切到存活路徑時，該路徑能承受的碼率上限（kbps，bandwidth_estimate×85%）。
+    /// 沒有 cutaway 或量不到回 0（不夾）；自動碼率在 cutaway 期間用它夾目標碼率，否則關鍵幀會排很久。
+    int dupCutCeilingKbps() const {
+      return _dupMode.load(std::memory_order_acquire) ? _dupCutCeilingKbps.load(std::memory_order_relaxed) : 0;
+    }
     bool dupMode() const {
       return _dupMode.load(std::memory_order_acquire);
     }
@@ -585,6 +591,7 @@ namespace quic_server {
     quic_punch_policy::host_limiter_t _punchLimiter;  // §Q-PUNCH：限流狀態，只有 IO 執行緒會碰
     std::atomic<bool> _dupShedding{false};  // 塞車正由減量處理，自動碼率先不降
     std::atomic<int64_t> _dupQueueingUs{-1};  // 最通暢那條的排隊時間（給自動碼率），沒有合格路徑是 -1
+    std::atomic<int> _dupCutCeilingKbps{0};   // §Q-DUP-CUT：cutaway 時存活路徑的碼率上限（kbps），平時 0
     uint64_t _dupOpenedUs = 0;                 // 複製集第一次有路徑的時刻
     struct DupPathState {
       uint64_t id = 0;
@@ -610,6 +617,7 @@ namespace quic_server {
     quic_dup_policy::light_mode_t _dupLight;  // §Q-DUP LIGHT 狀態機（只有 IO 執行緒會碰；dup 關著時在 drain 裡 reset）
     // §Q-DUP LIGHT：FEC 群組開始時的決定快照（LIGHT 與否、主載是誰、群組裡是否出現過關鍵幀）。
     // 同一群組的資料與 parity 用同一份，中途切換狀態或主載時不會一半在這條一半在那條解不回來。
+    // §Q-DUP-CUT：cutaway 與存活路徑也進快照，同群組的 shard/parity 不會一半有存活路複本、一半沒有。
     struct DupGroupSnap {
       bool valid = false;
       uint16_t baseSeq = 0;
@@ -617,6 +625,8 @@ namespace quic_server {
       uint64_t primaryId = 0;
       bool hasPrimary = false;
       bool anyKey = false;
+      bool cut = false;                 // §Q-DUP-CUT：這組開始時主路靜默、要同時送存活路徑
+      uint64_t cutSurvivorId = 0;       // §Q-DUP-CUT 存活路徑 id
     };
     DupGroupSnap _dupGroupSnap;
     unsigned _dupRampSeq = 0;  // 加量試探：每四個群組挑幾個多送一份（見 light_mode_t::ramp_quarters）
