@@ -74,7 +74,7 @@ namespace vr::dualgpu {
         in.failed_reason = by == ::vr::compat::blocked_by_e::interfaces ? why : why + "; clear it on the web UI's VR tab to try again";
       }
     }
-    if (!in.dev_switch && env.query_gpus && detail::should_query_gpus(in)) {
+    if (env.query_gpus && detail::should_query_gpus(in)) {
       const pair_state_t pair = env.query_gpus();
       in.gpus_usable = pair.usable;
       in.gpus_suitable = pair.suitable;
@@ -82,14 +82,13 @@ namespace vr::dualgpu {
     }
     if (env.linux_host) {
       in.platform_ok = true;
-      if (env.query_linux_game && !in.dev_switch && in.client_mode == client_mode_e::automatic && !in.known_game && decide(in).dual) {
+      if (env.query_linux_game && in.client_mode == client_mode_e::automatic && !in.known_game && decide(in).dual) {
         const ::vr::win_runtime::decision_t g = env.query_linux_game();
         in.platform_ok = g.use;
         in.platform_code = g.code;
         in.platform_why = g.reason;
       }
     } else if ((env.query_runtime_codec || env.query_runtime) && detail::should_query_runtime(in)) {
-      // 開發開關 vr_dual_eye 也問：它成立時一卡一眼不看平台，但走不走 runtime 路徑照樣要知道
       r.runtime = env.query_runtime_codec ? env.query_runtime_codec(hevc, dual_av1) : env.query_runtime(hevc);
       in.platform_ok = r.runtime.use;
       in.platform_code = r.runtime.code;
@@ -104,7 +103,7 @@ namespace vr::dualgpu {
   }
 
   /// 協商先選了 AV1：改成 HEVC 這一場會不會用兩張卡（Linux 的 VR 擷取本來就不收 AV1）。
-  /// 只有開發開關成立、runtime 路徑不收的不算（那是 SteamVR 路徑同一張卡編兩次的開發用途，維持原本的格式）
+  /// Windows 還要 runtime 路徑收才算（沒走成的場次在協商時退回一張卡）
   inline bool dual_if_hevc(const negotiate_env_t &env, const negotiate_result_t &assumed_hevc) {
     return assumed_hevc.decision.dual && (env.linux_host || assumed_hevc.runtime.use);
   }

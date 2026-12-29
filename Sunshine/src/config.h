@@ -524,9 +524,6 @@ namespace config {
     /// 調校用：vr_av1_recovery = idr_wait｜idr_feed｜idr_hold（預設）｜rfi_hold｜wave，AV1 的 VR 場次丟幀後怎麼恢復（見 vr/vr_av1_policy.h）。
     ::vr::av1_recovery_e av1_recovery = ::vr::av1_recovery_default;
 
-    /// §VR-DUAL-EYE（2026-12-05）開發用：vr_dual_eye = disabled（預設）｜enabled。enabled 而且 client 解得了時，左右眼各編一段
-    /// 位元流、接在同一幀裡送（格式見 VipleVr.h）。Linux：兩張顯示卡各畫、各編一隻眼；Windows：同一張卡編兩次，只用來驗 client。
-    bool dual_eye = false;
     /// §VR-DUALGPU（2026-12-07）：vr_dual_gpu = auto（預設）｜disabled。auto＝照頭盔選的模式（自動｜啟用｜關閉）；
     /// disabled＝頭盔選「啟用」也只用一張卡。規則在 vr/vr_dualgpu_decision.h。
     bool dual_gpu_auto = true;

@@ -70,7 +70,7 @@ TEST(DualTiles, PlanWindowsUnchanged) {
   p = plan(false, false, 0);
   EXPECT_TRUE(p.fovea_allowed);  // 不懂分塊的 client 照舊用變形曲線（分塊由 vr_tiles_of 擋）
   p = plan(false, true, kTiles | kDualTiles);
-  EXPECT_FALSE(p.fovea_allowed);  // Windows 的一卡一眼（開發用）照舊不做
+  EXPECT_FALSE(p.fovea_allowed);  // Windows SteamVR 的兩段位元流照舊不做注視點
   EXPECT_FALSE(p.tiles_allowed);
 }
 

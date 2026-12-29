@@ -54,7 +54,6 @@ namespace {
     bool client_dual = true;
     bool pcvr = true;
     bool hevc = true;
-    bool dev_switch = false;
     std::string host_disabled;
     dg::pair_state_t gpus = pair(kCard, kCard);
     wr::decision_t runtime {true, "ok"};
@@ -69,7 +68,6 @@ namespace {
       e.base.client_dual = client_dual;
       e.base.client_mode = mode;
       e.base.pcvr = pcvr;
-      e.base.dev_switch = dev_switch;
       e.base.host_disabled = host_disabled;
       e.base.steam_appid = appid;
       e.base.auto_all_games = auto_all_games;
@@ -448,24 +446,6 @@ TEST(VrDualGpuNegotiate, Av1PredictionMatchesTheFinalDecision) {
   const auto assumed = dg::evaluate(env, true);
   EXPECT_FALSE(dg::dual_if_hevc(env, assumed));
   expect_single(assumed.decision, VIPLE_VR_DUAL_UNAVAIL_CLOSE_STEAMVR, "assumed");
-}
-
-TEST(VrDualGpuNegotiate, DevSwitchIgnoresRulesButKnowsTheRuntimePath) {
-  host_t h;
-  h.linux_host = false;
-  h.dev_switch = true;
-  h.host_disabled = "vr_dual_gpu is disabled";
-  h.runtime = {false, "nope", VIPLE_VR_DUAL_UNAVAIL_HOST_CONDITION};
-  const auto env = h.env();
-  const auto r = dg::evaluate(env, true);
-  EXPECT_TRUE(r.decision.dual);
-  EXPECT_FALSE(r.runtime.use);
-  EXPECT_FALSE(dg::dual_if_hevc(env, r));  // 只有開發開關成立：AV1 不改成 HEVC
-  EXPECT_EQ(h.gpu_queries, 0);
-  // 只有開發開關成立、沒有已知設定：不放 layer；client 選「啟用」的場次（known_only=false）照放試用設定
-  EXPECT_TRUE(dg::select_layer_profile(kUnknownGame, true).layer_profile.empty());
-  EXPECT_FALSE(dg::select_layer_profile(kUnknownGame, false).layer_profile.empty());
-  EXPECT_FALSE(dg::select_layer_profile(kEtt, true).layer_profile.empty());
 }
 
 // ── /resume ────────────────────────────────────────────────────────────────

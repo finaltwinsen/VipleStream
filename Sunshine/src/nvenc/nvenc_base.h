@@ -56,7 +56,7 @@ namespace nvenc {
   /**
    * @brief Abstract platform-agnostic base of standalone NVENC encoder.
    *        Derived classes perform platform-specific operations.
-   *        標成 virtual 的公開函式只有 §VR-DUAL-EYE 的 nvenc_d3d11_dual 會覆寫（一幀兩張影像，轉交給兩個編碼器）。
+   *        子類別會依平台覆寫其中一部分。
    */
   class nvenc_base {
   public:

@@ -11,7 +11,6 @@
  * 遊戲不看名單：「自動」也給沒有已知設定的遊戲（§AUTO-ALL，auto_all_games＝viple_vr_ipc::kAutoDualAllGames）。false 時才只給
  * 有已知設定的（vr_dualgpu_profiles.h）。「啟用」不受那個常數影響。Linux 的「自動」另外略過帶反作弊的遊戲（vr_dualgpu_negotiate.h）。
  * 每個「一張卡」都帶 VIPLE_VR_DUAL_UNAVAIL_* 代碼（NOTICE 7 與 STATS.gpuReason 直接用），不再拿英文字串反推。
- * 開發用的 vr_dual_eye = enabled 照舊直接成立（Windows 用它驗 client 的兩路解碼）。
  * 失敗紀錄（failed_before）由相容性階梯（vr_compat.h 的 step_blocked）填，「啟用」與「自動」擋的種類不同。
  * 組輸入與 /resume 在 vr_dualgpu_negotiate.h。
  */
@@ -467,7 +466,6 @@ namespace vr::dualgpu {
     client_mode_e client_mode = client_mode_e::automatic;  ///< client 帶的 vrDualGpu（auto｜on｜off）
     bool pcvr = false;
     bool hevc = false;
-    bool dev_switch = false;  ///< vr_dual_eye = enabled（開發用）
     std::string host_disabled;  ///< 主機設定關掉了這個功能：放那個設定的說明；空＝沒關
     uint32_t steam_appid = 0;
     bool gpus_usable = false;  ///< pair_state_t::usable
@@ -506,9 +504,6 @@ namespace vr::dualgpu {
     }
     if (!in.hevc && !in.dual_av1) {
       return single(VIPLE_VR_DUAL_UNAVAIL_HOST_CONDITION, "needs HEVC");
-    }
-    if (in.dev_switch) {
-      return {true, 0, "development switch vr_dual_eye is on"};
     }
     if (!in.host_disabled.empty()) {
       return single(VIPLE_VR_DUAL_UNAVAIL_DISABLED, in.host_disabled);
