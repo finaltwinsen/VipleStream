@@ -143,6 +143,10 @@ typedef struct _STREAM_CONFIGURATION {
     // 輸入類訊息除了 ENet，也用 QUIC datagram 在每條可用路徑各送一份（同一份已加密 bytes）。
     // 0（預設，舊 host 或舊協商）＝輸入照舊只走 ENet（或既有 fallback），行為不變。
     int quicDupInput;
+    // §Q-PUNCH：host 在 /launch、/resume 回應帶 <VipleStreamQuicPunch>1 而且這場會走 MPQUIC 時才設為 1：
+    // 某張網卡所有位址都建不成路徑、但主連線還通時，經主連線交換兩邊對外位址並打洞。
+    // 0（預設，舊 host 或舊協商）＝加開的路只試固定位址，行為不變；不要求 quicDup。
+    int quicPunch;
     // §CELL-CAP：計量（行動）路徑每場收＋送的位元組上限。0（預設）＝不限。
     // 只有 Android 從設定傳進來；桌面端介面不標 metered，這個值不會被用到。
     uint64_t quicMeteredCapBytes;

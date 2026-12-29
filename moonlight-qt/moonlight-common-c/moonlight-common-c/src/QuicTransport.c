@@ -8,6 +8,10 @@
 #include "QuicLossPolicy.h"      // §Q-LOSS-ACKONLY
 #include "QuicRttPick.h"         // §Q-RTT-PICK
 #include "QuicDup.h"             // §Q-DUP
+#include "QuicPunch.h"           // §Q-PUNCH
+#if QUIC_FLOW_PUNCH != QUIC_PUNCH_FLOW_TYPE
+#error "§Q-PUNCH flow type mismatch between QuicTransport.h and QuicPunch.h"
+#endif
 #include "AudioHeartbeat.h"      // §LOGFIX-1215 LD-038／LD-007
 #include "QuicSessionProof.h"    // §Q-SESSION-TOKEN（R020）
 
@@ -246,6 +250,21 @@ typedef struct _QUIC_SUBFLOW {
     uint64_t lastInactiveAtUs;
 } QUIC_SUBFLOW;
 
+// §Q-PUNCH：一張網卡「所有位址都建不成路徑」的打洞紀錄（key 是網卡＋本機位址；present=false 是空槽）。
+typedef struct _QUIC_PUNCH_IF_ENTRY {
+    int ifIndex;
+    char name[LC_NETIF_MAX_NAME];
+    int type;
+    struct sockaddr_storage localAddr;
+    SOCKADDR_LEN len;
+    uint64_t netHandle;  // §CELL-BIND
+    bool metered;        // §CELL-BIND
+    int fails;           // 已失敗的打洞次數（退避與最多 4 次用）
+    uint64_t nextTryUs;  // 下次可試的時刻（µs，UINT64_MAX 全 1＝等網路變動）
+    bool inProgress;     // 復原執行緒正在打洞中（避免開場執行緒重複記錄）
+    bool present;
+} QUIC_PUNCH_IF_ENTRY;
+
 typedef struct _QUIC_TRANSPORT_CTX {
     picoquic_quic_t* quic;
     picoquic_cnx_t* cnx;
@@ -397,6 +416,9 @@ typedef struct _QUIC_TRANSPORT_CTX {
         uint64_t nextTryUs;
     } missedAlt[QUIC_MAX_SUBFLOWS];
     int missedAltCount;
+    // §Q-PUNCH：打洞紀錄與進行中交換的暫存（entries 只由開場執行緒記錄、復原執行緒執行，picoquicMutex 保護）
+    QUIC_PUNCH_IF_ENTRY punchIfs[QUIC_MAX_SUBFLOWS];
+    uint32_t punchIfFingerprint;  // 上一輪介面集合指紋（變了就重置退避計數）
     volatile bool subflowSetupDone;  // Connection.c 的開場建路徑跑完了
     bool probePatient;               // 只有復原執行緒重試 missedAlt 時設，探測用較長的逾時
     // §M01-E：復原執行緒已建立、尚未 join。recoveryRunning 只代表「請繼續跑」，
@@ -413,6 +435,16 @@ typedef struct _QUIC_TRANSPORT_CTX {
     bool dupMode;
     // §Q-DUP-INPUT：輸入複製狀態（quicSetDupInputMode 設定，dupMode 沒開時自動關閉）
     bool dupInputMode;
+    // §Q-PUNCH：打洞開關（quicSetPunchMode 設定，每場在連線前決定，不中途切換；不要求 dupMode）
+    bool punchMode;
+    // §Q-PUNCH：進行中那次交換的 nonce 與回應暫存。寫入端是復原執行緒（pending）與
+    // IO 執行緒的 datagram callback（rsp，只在 callback 裡寫、欄位先寫旗標後寫）；讀端在復原執行緒。
+    volatile uint64_t punchPendingAttempt;  // 0＝沒有進行中的交換
+    unsigned char punchPendingNonce[QUIC_PUNCH_NONCE_LEN];
+    volatile uint64_t punchRspAttempt;      // callback 已填好回應的那次交換編號（0＝還沒有）
+    uint32_t punchRspIpv4Host;
+    unsigned short punchRspPortHost;
+    uint64_t punchAttemptCounter;  // 只由復原執行緒遞增的交換編號來源（uint64_t 溢位回繞時跳過 0）
     uint32_t dupLagP95Us;    // 近窗 lag p95 快取（微秒），dupLagHave=0 時無效
     int dupLagHave;
     uint64_t dupLagP95AtUs;  // 快取時刻（250ms 重算一次，p95 計算不便宜）
@@ -1090,6 +1122,11 @@ int quicConnect(const QUIC_CONNECT_PARAMS* params) {
     g_ctx.nextPicoquicPathId = 0;
     g_ctx.pathBudgetLogged = false;
     g_ctx.deadIfCount = 0;
+    memset(g_ctx.punchIfs, 0, sizeof(g_ctx.punchIfs));  // §Q-PUNCH：每條連線重新計數
+    g_ctx.punchIfFingerprint = 0;
+    g_ctx.punchPendingAttempt = 0;
+    g_ctx.punchRspAttempt = 0;
+    g_ctx.punchAttemptCounter = 0;
     g_ctx.lastHealthCheck = currentTime;
     g_ctx.lastStatsUpdate = currentTime;
     g_ctx.lastPathRecheck = currentTime;  // 避免 IO thread 立刻觸發重掃，
@@ -1163,6 +1200,7 @@ void quicDisconnect(void) {
         g_ctx.recoveryThreadStarted = false;
         Limelog("[VIPLE-MPQUIC] §Q.path-recovery: thread joined\n");
     }
+    g_ctx.punchPendingAttempt = 0;  // §Q-PUNCH：復原執行緒已停，之後的 RSP 不再收（IO 還沒停）
 
     if (g_ctx.cnx) {
         // §K.13 UAF fix 2026-05-26 — stop and JOIN the IO thread BEFORE
@@ -1766,6 +1804,67 @@ static bool quicPathBudgetSpent(void) {
     return true;
 }
 
+// §Q-PUNCH：開場（Connection.c Phase B）或復原執行緒那一輪，某張網卡所有位址都建不成路徑時呼叫。
+// 只記錄（刷指紋／退避由復原執行緒的 quicProcessPunchAttempts 處理），真正的打洞不在呼叫端等，
+// 所以開場時間不會變長。punchMode 沒開、或本地位址不是 IPv4（打洞只做 IPv4）直接略過。
+void quicNotePunchInterface(int interfaceIndex,
+                            const char* interfaceName,
+                            int interfaceType,
+                            const struct sockaddr_storage* localAddr,
+                            SOCKADDR_LEN addrLen,
+                            uint64_t netHandle,
+                            bool metered) {
+    if (!g_ctx.punchMode || localAddr == NULL ||
+        addrLen != (SOCKADDR_LEN)sizeof(struct sockaddr_in) ||
+        localAddr->ss_family != AF_INET) {
+        return;
+    }
+    {
+        const uint32_t ip = ntohl(((const struct sockaddr_in*)localAddr)->sin_addr.s_addr);
+        if ((ip & 0xFFFF0000u) == 0xA9FE0000u) {
+            return;  // link-local：quicAddSubflowImpl 本來就拒絕，不必記
+        }
+    }
+    if (!g_ctx.picoquicMutexCreated) {
+        return;  // quicConnect 建好 mutex 之前沒有路徑可言（開場呼叫都在握手就緒後）
+    }
+    PltLockMutex(&g_ctx.picoquicMutex);
+    QUIC_PUNCH_IF_ENTRY* slot = NULL;
+    for (int i = 0; i < QUIC_MAX_SUBFLOWS; i++) {
+        QUIC_PUNCH_IF_ENTRY* e = &g_ctx.punchIfs[i];
+        if (e->present && e->ifIndex == interfaceIndex &&
+            e->localAddr.ss_family == AF_INET &&
+            ((const struct sockaddr_in*)&e->localAddr)->sin_addr.s_addr ==
+                ((const struct sockaddr_in*)localAddr)->sin_addr.s_addr) {
+            slot = e;  // 更新欄位，保留失敗次數與下次時刻（網路變動重置由復原執行緒掃指紋處理）
+            break;
+        }
+        if (slot == NULL && !e->present) {
+            slot = e;
+        }
+    }
+    if (slot != NULL) {
+        const bool wasPresent = slot->present;
+        const int fails = wasPresent ? slot->fails : 0;
+        const uint64_t nextTryUs = wasPresent ? slot->nextTryUs : 0;
+        const bool inProgress = wasPresent ? slot->inProgress : false;
+        memset(slot, 0, sizeof(*slot));
+        slot->present = true;
+        slot->ifIndex = interfaceIndex;
+        if (interfaceName)
+            PltSafeStrcpy(slot->name, sizeof(slot->name), interfaceName);
+        slot->type = interfaceType;
+        memcpy(&slot->localAddr, localAddr, addrLen);
+        slot->len = addrLen;
+        slot->netHandle = netHandle;
+        slot->metered = metered;
+        slot->fails = fails;
+        slot->nextTryUs = nextTryUs;
+        slot->inProgress = inProgress;
+    }
+    PltUnlockMutex(&g_ctx.picoquicMutex);
+}
+
 // §Q-MISSED-ALT：記下路由有通、探測逾時的替代位址，給復原執行緒重試
 static void quicNoteMissedAlt(int ifIndex, const struct sockaddr_storage* peer, SOCKADDR_LEN len) {
     PltLockMutex(&g_ctx.picoquicMutex);
@@ -1787,22 +1886,33 @@ static int quicAddSubflowImpl(int interfaceIndex,
                               const struct sockaddr_storage* peerOverride,
                               SOCKADDR_LEN peerOverrideLen,
                               uint64_t netHandle,
-                              bool metered) {
+                              bool metered,
+                              SOCKET premadeSock,
+                              bool skipProbes) {
+    // §Q-PUNCH：premadeSock 不為 INVALID_SOCKET 時，這條 socket 的所有權從呼叫起移交給本函式
+    //（成功變 subflow 的 socket；任何失敗路徑都由本函式關掉，呼叫端不可再用、不可重複關）。
+    // skipProbes=true 時略過 connect 路由檢查與 ICMP/TCP 探測（打洞已證明雙向通 reachability）。
     QUIC_SUBFLOW* sf;
-    SOCKET sock;
+    SOCKET sock = premadeSock;
+    const bool premade = premadeSock != INVALID_SOCKET;
     unsigned int icmpRtt = 0;  // §Q-MP-STANDBY: 記錄 ICMP RTT 供 standby 判斷
 
-    if (!g_ctx.cnx)
+    if (!g_ctx.cnx) {
+        if (premade) closeSocket(premadeSock);
         return -1;
+    }
     // §CELL-CAP：這場用量到頂被關掉的介面不再重連（開場建路徑列表是空的，不受影響；
     // 擋在 slot 選擇之前，死 slot 回收也不會把 capped 旗標洗掉——旗標在 g_ctx 層）
     for (int i = 0; i < g_ctx.cappedIfCount; i++) {
         if (g_ctx.cappedIfs[i] == interfaceIndex) {
+            if (premade) closeSocket(premadeSock);
             return -1;
         }
     }
-    if (quicPathBudgetSpent())
+    if (quicPathBudgetSpent()) {
+        if (premade) closeSocket(premadeSock);
         return -1;
+    }
 
     // §Q.link-local: WiFi enabled 但未連接 AP 時，Windows 分配 APIPA
     // 169.254.x.x。connect() 路由檢查和 ICMP 探測都會透過 Ethernet NIC
@@ -1814,6 +1924,7 @@ static int quicAddSubflowImpl(int interfaceIndex,
         if ((ip & 0xFFFF0000) == 0xA9FE0000) {
             Limelog("[VIPLE-MPQUIC] Rejecting if %d: link-local 169.254.x.x "
                     "(no real connectivity)\n", interfaceIndex);
+            if (premade) closeSocket(premadeSock);
             return -1;
         }
     }
@@ -1866,8 +1977,10 @@ static int quicAddSubflowImpl(int interfaceIndex,
             }
         }
     }
-    if (slotIdx < 0)
+    if (slotIdx < 0) {
+        if (premade) closeSocket(premadeSock);
         return -1;  // all slots occupied by live paths
+    }
 
     // Resolve effective peer for reachability probe + probe_new_path.
     // Caller-supplied override takes precedence (path 1+ on alternate
@@ -1890,6 +2003,7 @@ static int quicAddSubflowImpl(int interfaceIndex,
                     "private address; skipping path (logged once)\n",
                     interfaceIndex, interfaceName ? interfaceName : "");
         }
+        if (premade) closeSocket(premadeSock);
         return -1;
     }
 
@@ -1907,10 +2021,12 @@ static int quicAddSubflowImpl(int interfaceIndex,
                     "reachable through it; skipping path\n",
                     interfaceIndex, interfaceName ? interfaceName : "");
         }
+        if (premade) closeSocket(premadeSock);
         return -1;
     }
 
-    sock = createSocket(localAddr->ss_family, SOCK_DGRAM, IPPROTO_UDP, true);
+    if (!premade)
+        sock = createSocket(localAddr->ss_family, SOCK_DGRAM, IPPROTO_UDP, true);  // §Q-PUNCH：打洞 socket 已建好（含綁定），不重建
     if (sock == INVALID_SOCKET) {
         Limelog("[VIPLE-MPQUIC] Failed to create subflow socket for if %d\n",
                 interfaceIndex);
@@ -1938,7 +2054,7 @@ static int quicAddSubflowImpl(int interfaceIndex,
     // GetAdaptersAddresses / picoquic_probe_new_path 時會短暫停滯，
     // 如果 buffer 太小就會溢出丟封包。2 MB 足以容納 >1400 個
     // 1412-byte datagram，能撐過 >1 秒的 IO 停滯。
-    {
+    if (!premade) {
         int rcvBufSize = 2 * 1024 * 1024; // 2 MB
         setsockopt(sock, SOL_SOCKET, SO_RCVBUF,
                    (const char*)&rcvBufSize, sizeof(rcvBufSize));
@@ -1946,12 +2062,12 @@ static int quicAddSubflowImpl(int interfaceIndex,
 
     // §CELL-BIND：Android 先把 socket 綁到指定 Network 再 bind 本機位址，失敗就放棄這條路
     //（綁不到還硬送會從預設網路出去，變成假的第二條）。
-    if (quicBindSocketToNetwork(sock, netHandle, interfaceName, metered, true) != 0) {
+    if (!premade && quicBindSocketToNetwork(sock, netHandle, interfaceName, metered, true) != 0) {
         closeSocket(sock);
         return -1;
     }
 
-    if (bind(sock, (const struct sockaddr*)localAddr, addrLen) != 0) {
+    if (!premade && bind(sock, (const struct sockaddr*)localAddr, addrLen) != 0) {
         Limelog("[VIPLE-MPQUIC] Failed to bind subflow socket to if %d\n",
                 interfaceIndex);
         closeSocket(sock);
@@ -1965,7 +2081,7 @@ static int quicAddSubflowImpl(int interfaceIndex,
     // 建成路徑、吃掉 path ID；Steam Frame 在 host 適配器沒連上時就是這樣。
     // 只看 main table（/proc/net/route）：VPN 介面（Tailscale 用 table 52）不套用；
     // Android 讀不到 /proc/net/route 且用 policy routing，整段排除；讀檔失敗也放行。
-    if (interfaceName && interfaceName[0] &&
+    if (!premade && interfaceName && interfaceName[0] &&
         interfaceType != LC_NETIF_TYPE_VPN &&
         effPeer && effPeer->ss_family == AF_INET &&
         !quicLinuxIfHasRoute(interfaceName,
@@ -1986,7 +2102,7 @@ static int quicAddSubflowImpl(int interfaceIndex,
     // SO_BINDTODEVICE 把路由查詢限定在這張網卡上，沒有經由它的路由就在
     // connect() 回 ENETUNREACH。失敗（名稱對不上核心介面、權限）時保留
     // 原本行為，只記一行。
-    if (interfaceName && interfaceName[0]) {
+    if (!premade && interfaceName && interfaceName[0]) {
         if (setsockopt(sock, SOL_SOCKET, SO_BINDTODEVICE,
                        interfaceName, (socklen_t)strlen(interfaceName) + 1) != 0) {
             Limelog("[VIPLE-MPQUIC] §MP-BINDDEV: SO_BINDTODEVICE '%s' failed (errno %d); "
@@ -2008,7 +2124,8 @@ static int quicAddSubflowImpl(int interfaceIndex,
     // any Tailscale subnet.  Probe against the EFFECTIVE peer (peerOverride
     // for cross-endpoint subflows, otherwise the global path-0 peer).
     // Server-mode subflows skip this check (effPeer family will be 0).
-    if (effPeer && effPeer->ss_family != 0 && effPeerLen > 0) {
+    // §Q-PUNCH：略過探測——打洞成功本身已證明那條路雙向通（收到正確 nonce 的封包）。
+    if (!skipProbes && effPeer && effPeer->ss_family != 0 && effPeerLen > 0) {
         if (connect(sock, (const struct sockaddr*)effPeer, effPeerLen) != 0) {
             Limelog("[VIPLE-MPQUIC] Subflow on if %d cannot reach peer "
                     "(route check failed); skipping path\n",
@@ -2206,7 +2323,7 @@ int quicAddSubflowEx(int interfaceIndex,
                      const struct sockaddr_storage* peerOverride,
                      SOCKADDR_LEN peerOverrideLen) {
     return quicAddSubflowImpl(interfaceIndex, interfaceName, interfaceType, localAddr, addrLen,
-                             peerOverride, peerOverrideLen, 0, false);
+                             peerOverride, peerOverrideLen, 0, false, INVALID_SOCKET, false);
 }
 
 int quicAddSubflowEx2(int interfaceIndex,
@@ -2219,7 +2336,24 @@ int quicAddSubflowEx2(int interfaceIndex,
                       uint64_t netHandle,
                       bool metered) {
     return quicAddSubflowImpl(interfaceIndex, interfaceName, interfaceType, localAddr, addrLen,
-                             peerOverride, peerOverrideLen, netHandle, metered);
+                             peerOverride, peerOverrideLen, netHandle, metered,
+                             INVALID_SOCKET, false);
+}
+
+// §Q-PUNCH：打洞成功後把同一個 socket 交進來（不可重建，NAT 映射會變），略過 ICMP/TCP 探測，
+// peer 用打洞封包實際收到的來源位址。其餘處理（slot、standby 分類、計量旗標）跟一般建路徑完全相同。
+static int quicAddSubflowWithSocket(int interfaceIndex,
+                                    const char* interfaceName,
+                                    int interfaceType,
+                                    const struct sockaddr_storage* localAddr,
+                                    SOCKADDR_LEN addrLen,
+                                    const struct sockaddr_storage* peerAddr,
+                                    SOCKADDR_LEN peerAddrLen,
+                                    uint64_t netHandle,
+                                    bool metered,
+                                    SOCKET sock) {
+    return quicAddSubflowImpl(interfaceIndex, interfaceName, interfaceType, localAddr, addrLen,
+                             peerAddr, peerAddrLen, netHandle, metered, sock, true);
 }
 
 int quicRemoveSubflow(int subflowId) {
@@ -2285,6 +2419,15 @@ void quicSetDupInputMode(int on)
 bool quicDupInputEnabled(void)
 {
     return g_ctx.dupInputMode && g_ctx.dupMode;
+}
+
+// §Q-PUNCH：打洞開關。每場在 quicDupInputMode 之後、quicConnect 前呼叫（Connection.c
+// 照 StreamConfig.quicPunch 設定）。不要求 dupMode：備援模式的第二條路也要能打洞。
+void quicSetPunchMode(int on)
+{
+    g_ctx.punchMode = on != 0;
+    if (g_ctx.punchMode)
+        Limelog("[VIPLE-MPQUIC] §Q-PUNCH: on\n");
 }
 
 // §CELL-CAP：上限設定（每場在 quicConnect 前呼叫，含桌面端——桌面介面不標 metered，
@@ -4127,6 +4270,11 @@ static void quicRetryMissedAlt(void) {
                         interfaces[i].index, interfaces[i].name, ret >= 0 ? "joined" : "still no answer");
                 if (ret >= 0)
                     quicArmRecoveredStandby(ret);
+                else
+                    quicNotePunchInterface(interfaces[i].index, interfaces[i].name,
+                                           interfaces[i].type, &interfaces[i].addr,
+                                           interfaces[i].addrLen, interfaces[i].netHandle,
+                                           interfaces[i].metered);  // §Q-PUNCH：這個位址也試完了，記下讓復原執行緒打洞
                 break;
             }
         }
@@ -4448,6 +4596,11 @@ static void quicTryRecoverPaths(int* rejectedIfs, int* rejectedCount) {
                 Limelog("[VIPLE-MPQUIC] §Q.path-recovery: recovered alt-peer subflow %d "
                         "on if %d '%s'\n", ret, interfaces[ii].index, interfaces[ii].name);
                 quicArmRecoveredStandby(ret);
+            } else {
+                quicNotePunchInterface(interfaces[ii].index, interfaces[ii].name,
+                                       interfaces[ii].type, &interfaces[ii].addr,
+                                       interfaces[ii].addrLen, interfaces[ii].netHandle,
+                                       interfaces[ii].metered);  // §Q-PUNCH
             }
         }
     }
@@ -4527,6 +4680,10 @@ static void quicTryRecoverPaths(int* rejectedIfs, int* rejectedCount) {
                 }
             }
         } else {
+            // §Q-PUNCH：這一輪所有位址都沒建成（on-link 的那個也失敗），記下讓後面的打洞處理接手
+            quicNotePunchInterface(interfaces[i].index, interfaces[i].name, interfaces[i].type,
+                                   &interfaces[i].addr, interfaces[i].addrLen,
+                                   interfaces[i].netHandle, interfaces[i].metered);
             if (*rejectedCount < QUIC_MAX_SUBFLOWS) {
                 rejectedIfs[(*rejectedCount)++] = interfaces[i].index;
                 Limelog("[VIPLE-MPQUIC] §Q.path-recovery: if %d '%s' rejected, "
@@ -4539,6 +4696,470 @@ static void quicTryRecoverPaths(int* rejectedIfs, int* rejectedCount) {
     if (recovered > 0) {
         Limelog("[VIPLE-MPQUIC] §Q.path-recovery: %d path(s) recovered this cycle\n",
                 recovered);
+    }
+}
+
+// ── §Q-PUNCH（只在復原執行緒執行；等待都不持有 picoquicMutex、都在 50ms 切片裡看停止旗標）──
+
+#define QPUNCH_OUT_JOINED   0
+#define QPUNCH_OUT_FAILED   1
+#define QPUNCH_OUT_ABORTED  2
+
+static bool quicPunchShouldStop(void) {
+    // quicDisconnect 先把 recoveryRunning 設 false 再 join，join 要在 2 秒內回來：
+    // 所有等待都以 50ms 切片輪詢，看到停止旗標就立刻放棄（DNS 本身無法打斷，見 quicPunchStunQuery）。
+    return !g_ctx.recoveryRunning || g_ctx.cnx == NULL || g_ctx.ioDead != 0;
+}
+
+static int quicPunchPollReadable(SOCKET sock, int timeoutMs) {
+    fd_set readSet;
+    struct timeval tv;
+    if (sock == INVALID_SOCKET) {
+        return -1;
+    }
+    FD_ZERO(&readSet);
+    FD_SET(sock, &readSet);
+    tv.tv_sec = timeoutMs / 1000;
+    tv.tv_usec = (timeoutMs % 1000) * 1000;
+    int ret = select((int)(sock + 1), &readSet, NULL, NULL, &tv);
+    return (ret > 0 && FD_ISSET(sock, &readSet)) ? 1 : 0;
+}
+
+// 用打洞 socket 本身（已綁網卡）向一台 STUN 查對外位址：等最多 1 秒、重送一次。
+static int quicPunchStunQuery(SOCKET sock, const char* stunHost, unsigned short stunPort,
+                              QUIC_PUNCH_MAPPED* outMapped) {
+    struct addrinfo hints, *res = NULL;
+    char portStr[8];
+    uint8_t txn[12];
+    int attempt;
+
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_DGRAM;
+    hints.ai_protocol = IPPROTO_UDP;
+    snprintf(portStr, sizeof(portStr), "%u", stunPort);
+    if (getaddrinfo(stunHost, portStr, &hints, &res) != 0 || res == NULL) {
+        return -1;
+    }
+    PltGenerateRandomData(txn, (int)sizeof(txn));
+    for (attempt = 0; attempt < QUIC_PUNCH_STUN_SENDS; attempt++) {
+        uint8_t req[20];
+        uint64_t attemptStartMs;
+        int sent = 0;
+        struct addrinfo* current;
+        if (quicPunchShouldStop()) {
+            break;
+        }
+        if (quicPunchBuildStunRequest(txn, req, (int)sizeof(req)) < 0) {
+            break;
+        }
+        for (current = res; current != NULL; current = current->ai_next) {
+            if (sendto(sock, (const char*)req, (int)sizeof(req), 0,
+                       current->ai_addr, (SOCKADDR_LEN)current->ai_addrlen) >= 0) {
+                sent++;
+            }
+        }
+        if (sent == 0) {
+            continue;
+        }
+        attemptStartMs = PltGetMillis();
+        while (PltGetMillis() - attemptStartMs < (uint64_t)QUIC_PUNCH_STUN_WAIT_MS) {
+            uint8_t buf[2048];
+            struct sockaddr_storage src;
+            SOCKADDR_LEN srcLen = sizeof(src);
+            SOCK_RET n;
+            if (quicPunchShouldStop()) {
+                freeaddrinfo(res);
+                return -1;
+            }
+            if (quicPunchPollReadable(sock, 50) <= 0) {
+                continue;
+            }
+            n = recvfrom(sock, (char*)buf, (int)sizeof(buf), 0,
+                         (struct sockaddr*)&src, &srcLen);
+            if (n <= 0) {
+                continue;
+            }
+            if (quicPunchParseStunResponse(buf, (int)n, txn, outMapped) == QUIC_PUNCH_STUN_OK) {
+                freeaddrinfo(res);
+                return 0;
+            }
+        }
+    }
+    freeaddrinfo(res);
+    return -1;
+}
+
+// 照既有 subflow socket 的順序建打洞 socket：綁 Network → bind 本機位址 → 選項（recv 緩衝、Linux 綁定裝置）。
+static int quicPunchCreateSocket(const QUIC_PUNCH_IF_ENTRY* entry, SOCKET* outSock) {
+    SOCKET sock = createSocket(AF_INET, SOCK_DGRAM, IPPROTO_UDP, true);
+    if (sock == INVALID_SOCKET) {
+        return -1;
+    }
+#if !defined(LC_WINDOWS)
+    if ((int)sock >= (int)FD_SETSIZE) {
+        closeSocket(sock);
+        return -1;
+    }
+#endif
+    if (quicBindSocketToNetwork(sock, entry->netHandle, entry->name, entry->metered, true) != 0) {
+        closeSocket(sock);
+        return -1;
+    }
+    if (bind(sock, (const struct sockaddr*)&entry->localAddr, entry->len) != 0) {
+        Limelog("[VIPLE-MPQUIC] §Q-PUNCH: failed to bind socket to if %d '%s'\n",
+                entry->ifIndex, entry->name);
+        closeSocket(sock);
+        return -1;
+    }
+    {
+        int rcvBufSize = 2 * 1024 * 1024;  // 2 MB（和 subflow socket 相同，交棒後不變）
+        setsockopt(sock, SOL_SOCKET, SO_RCVBUF, (const char*)&rcvBufSize, sizeof(rcvBufSize));
+    }
+#if defined(__linux__)
+    if (entry->name[0] != '\0') {
+        // 和建一般路徑時相同：把出口限定在這張網卡（失敗只記一行，STUN 送不出去自然失敗）
+        if (setsockopt(sock, SOL_SOCKET, SO_BINDTODEVICE,
+                       entry->name, (socklen_t)strlen(entry->name) + 1) != 0) {
+            Limelog("[VIPLE-MPQUIC] §Q-PUNCH: SO_BINDTODEVICE '%s' failed (errno %d)\n",
+                    entry->name, errno);
+        }
+    }
+#endif
+    *outSock = sock;
+    return 0;
+}
+
+static void quicPunchLogDone(const QUIC_PUNCH_IF_ENTRY* entry, bool joined, const char* reason,
+                             int symmetric, int mappedKnown, uint64_t startMs) {
+    const uint64_t elapsedMs = PltGetMillis() - startMs;
+    const char* symText = symmetric > 0 ? "yes" : symmetric == 0 ? "no" : "unknown";
+    if (joined) {
+        Limelog("[VIPLE-MPQUIC] §Q-PUNCH: if '%s' joined mapped=%s symmetric=%s elapsed=%llu ms\n",
+                entry->name[0] != '\0' ? entry->name : "?",
+                mappedKnown ? "yes" : "none", symText,
+                (unsigned long long)elapsedMs);
+    } else {
+        Limelog("[VIPLE-MPQUIC] §Q-PUNCH: if '%s' failed reason=%s mapped=%s symmetric=%s elapsed=%llu ms\n",
+                entry->name[0] != '\0' ? entry->name : "?",
+                reason != NULL ? reason : "unknown",
+                mappedKnown ? "yes" : "none", symText,
+                (unsigned long long)elapsedMs);
+    }
+}
+
+// 一次完整的打洞嘗試（復原執行緒專用）。log 不印任何 IP 位址。
+static int quicPunchAttempt(const QUIC_PUNCH_IF_ENTRY* entry) {
+    // client 找現有用的那一台（computermanager 的 stun.moonlight-stream.org），
+    // 另一台用 host 端 stun.cpp 的預設第二台（stun1.l.google.com:19302）。
+    static const char* const kStunHost1 = "stun.moonlight-stream.org";
+    static const unsigned short kStunPort1 = 3478;
+    static const char* const kStunHost2 = "stun1.l.google.com";
+    static const unsigned short kStunPort2 = 19302;
+
+    SOCKET sock = INVALID_SOCKET;
+    const uint64_t startMs = PltGetMillis();
+    int outcome = QPUNCH_OUT_FAILED;
+    const char* reason = "unknown";
+    int symmetric = -1;
+    int mappedKnown = 0;
+    QUIC_PUNCH_MAPPED mapped1 = {0, 0}, mapped2 = {0, 0};
+    uint32_t clientIpHost = 0;
+    uint16_t clientPortHost = 0;
+    int have1 = 0, have2 = 0;
+    unsigned char nonce[QUIC_PUNCH_NONCE_LEN];
+    uint64_t attemptId;
+    bool gotRsp = false;
+    uint32_t hostIpHost = 0;
+    uint16_t hostPortHost = 0;
+    int sendIdx;
+
+    Limelog("[VIPLE-MPQUIC] §Q-PUNCH: if '%s' start\n",
+            entry->name[0] != '\0' ? entry->name : "?");
+
+    if (quicPunchCreateSocket(entry, &sock) != 0) {
+        reason = "socket";
+        goto done;
+    }
+    have1 = quicPunchStunQuery(sock, kStunHost1, kStunPort1, &mapped1) == 0;
+    if (quicPunchShouldStop()) {
+        outcome = QPUNCH_OUT_ABORTED;
+        reason = "aborted";
+        goto done;
+    }
+    have2 = quicPunchStunQuery(sock, kStunHost2, kStunPort2, &mapped2) == 0;
+    symmetric = quicPunchSymmetric(mapped1.portHostOrder, mapped2.portHostOrder, have1, have2);
+    if (!have1 && !have2) {
+        reason = "stun";
+        goto done;
+    }
+    if (have1) {
+        clientIpHost = mapped1.ipv4HostOrder;
+        clientPortHost = mapped1.portHostOrder;
+    } else {
+        clientIpHost = mapped2.ipv4HostOrder;
+        clientPortHost = mapped2.portHostOrder;
+    }
+    mappedKnown = 1;
+
+    do {
+        PltGenerateRandomData(nonce, (int)sizeof(nonce));
+    } while (quicPunchNonceZero(nonce));
+    attemptId = ++g_ctx.punchAttemptCounter;
+    if (attemptId == 0) {
+        attemptId = ++g_ctx.punchAttemptCounter;
+    }
+    g_ctx.punchRspAttempt = 0;
+    memcpy(g_ctx.punchPendingNonce, nonce, QUIC_PUNCH_NONCE_LEN);
+    g_ctx.punchPendingAttempt = attemptId;  // 最後才設旗標（callback 以此認領回應）
+
+    for (sendIdx = 0; sendIdx < QUIC_PUNCH_REQ_MAX_SENDS && !gotRsp; sendIdx++) {
+        uint8_t req[QUIC_PUNCH_MSG_LEN];
+        uint64_t waitStartMs;
+        int reqLen;
+        if (quicPunchShouldStop()) {
+            outcome = QPUNCH_OUT_ABORTED;
+            reason = "aborted";
+            goto done;
+        }
+        reqLen = quicPunchEncodeMsg(QUIC_PUNCH_MSG_REQ, nonce, clientIpHost, clientPortHost,
+                                    req, (int)sizeof(req));
+        if (reqLen < 0) {
+            reason = "encode";
+            goto done;
+        }
+        (void) quicSendDatagram(QUIC_FLOW_PUNCH, req, reqLen);
+        waitStartMs = PltGetMillis();
+        while (PltGetMillis() - waitStartMs < (uint64_t)QUIC_PUNCH_REQ_RETRY_MS) {
+            if (quicPunchShouldStop()) {
+                outcome = QPUNCH_OUT_ABORTED;
+                reason = "aborted";
+                goto done;
+            }
+            if (g_ctx.punchRspAttempt == attemptId) {
+                hostIpHost = g_ctx.punchRspIpv4Host;
+                hostPortHost = g_ctx.punchRspPortHost;
+                gotRsp = true;
+                break;
+            }
+            PltSleepMs(50);
+        }
+    }
+    g_ctx.punchPendingAttempt = 0;
+    if (!gotRsp) {
+        reason = "no_response";
+        goto done;
+    }
+    if (!quicPunchIsPublicUnicastIPv4(hostIpHost) || hostPortHost == 0) {
+        reason = "bad_response_address";
+        goto done;
+    }
+    {
+        struct sockaddr_in hostAddr;
+        uint64_t probeStartMs = PltGetMillis();
+        uint16_t seq = 0;
+        bool punched = false;
+        struct sockaddr_storage peerActual;
+        SOCKADDR_LEN peerActualLen = 0;
+
+        memset(&hostAddr, 0, sizeof(hostAddr));
+        memset(&peerActual, 0, sizeof(peerActual));
+        hostAddr.sin_family = AF_INET;
+        hostAddr.sin_addr.s_addr = htonl(hostIpHost);
+        hostAddr.sin_port = htons(hostPortHost);
+
+        while (!punched &&
+               PltGetMillis() - probeStartMs < QUIC_PUNCH_CLIENT_WAIT_US / 1000ULL) {
+            uint8_t probe[QUIC_PUNCH_PROBE_LEN];
+            int probeLen;
+            uint64_t sliceEndMs;
+            if (quicPunchShouldStop()) {
+                outcome = QPUNCH_OUT_ABORTED;
+                reason = "aborted";
+                goto done;
+            }
+            probeLen = quicPunchEncodeProbe(QUIC_PUNCH_PROBE_CLIENT, nonce, seq++,
+                                            probe, (int)sizeof(probe));
+            if (probeLen >= 0) {
+                (void) sendto(sock, (const char*)probe, probeLen, 0,
+                              (const struct sockaddr*)&hostAddr, (SOCKADDR_LEN)sizeof(hostAddr));
+            }
+            sliceEndMs = PltGetMillis() + QUIC_PUNCH_PROBE_INTERVAL_US / 1000ULL;
+            while (!punched && PltGetMillis() < sliceEndMs) {
+                uint8_t buf[2048];
+                struct sockaddr_storage src;
+                SOCKADDR_LEN srcLen = sizeof(src);
+                SOCK_RET n;
+                if (quicPunchShouldStop()) {
+                    outcome = QPUNCH_OUT_ABORTED;
+                    reason = "aborted";
+                    goto done;
+                }
+                if (quicPunchPollReadable(sock, 50) <= 0) {
+                    continue;
+                }
+                n = recvfrom(sock, (char*)buf, (int)sizeof(buf), 0,
+                             (struct sockaddr*)&src, &srcLen);
+                if (n <= 0 || src.ss_family != AF_INET) {
+                    continue;
+                }
+                {
+                    QUIC_PUNCH_PROBE decoded;
+                    if (quicPunchDecodeProbe(buf, (int)n, &decoded) != 0) {
+                        continue;
+                    }
+                    if ((decoded.kind == QUIC_PUNCH_PROBE_HOST ||
+                         decoded.kind == QUIC_PUNCH_PROBE_ACK) &&
+                        memcmp(decoded.nonce, nonce, QUIC_PUNCH_NONCE_LEN) == 0) {
+                        peerActual = src;  // 來源位址以實際收到的為準（可能跟 RSP 的埠不同）
+                        peerActualLen = (SOCKADDR_LEN)sizeof(struct sockaddr_in);
+                        punched = true;
+                    }
+                }
+            }
+        }
+        if (!punched) {
+            reason = "probe_timeout";
+            goto done;
+        }
+        {
+            const int subflowId = quicAddSubflowWithSocket(entry->ifIndex, entry->name, entry->type,
+                                                           &entry->localAddr, entry->len,
+                                                           &peerActual, peerActualLen,
+                                                           entry->netHandle, entry->metered, sock);
+            sock = INVALID_SOCKET;  // 不管成敗都已移交（失敗時建路徑程序已關掉它）
+            if (subflowId < 0) {
+                reason = "path_add_failed";
+                goto done;
+            }
+            quicArmRecoveredStandby(subflowId);  // 跟其他復原路徑一樣：dup 直接可用、計量 standby、其餘 standby 寬限
+            quicPunchLogDone(entry, true, "ok", symmetric, mappedKnown, startMs);
+            return QPUNCH_OUT_JOINED;
+        }
+    }
+
+done:
+    g_ctx.punchPendingAttempt = 0;
+    if (sock != INVALID_SOCKET) {
+        closeSocket(sock);
+    }
+    quicPunchLogDone(entry, false, reason, symmetric, mappedKnown, startMs);
+    return outcome;
+}
+
+// 掃描到期（且主連線還通、這張網卡還沒有路徑）的打洞紀錄，逐張做完。只在復原執行緒呼叫。
+static void quicProcessPunchAttempts(void) {
+    LC_NET_INTERFACE interfaces[LC_NETIF_MAX_COUNT];
+    int ifCount;
+    uint32_t fingerprint = 1;
+    int serverFamily;
+    int k;
+
+    if (!g_ctx.punchMode || !g_ctx.cnx) {
+        return;
+    }
+    // 網路變動（介面集合改變）時退避重新起算：一場最多 4 次的上限也跟著重置。
+    serverFamily = g_ctx.peerAddr.ss_family;
+    ifCount = lcEnumNetInterfaces(interfaces, LC_NETIF_MAX_COUNT);
+    for (int i = 0; i < ifCount; i++) {
+        if (interfaces[i].up && interfaces[i].family == serverFamily &&
+            interfaces[i].type != LC_NETIF_TYPE_LOOPBACK &&
+            interfaces[i].type != LC_NETIF_TYPE_VIRTUAL &&
+            interfaces[i].type != LC_NETIF_TYPE_UNKNOWN) {
+            fingerprint = fingerprint * 31 + (uint32_t)interfaces[i].index;
+        }
+    }
+    if (ifCount > 0 && fingerprint != g_ctx.punchIfFingerprint) {
+        const bool hadFingerprint = g_ctx.punchIfFingerprint != 0;
+        g_ctx.punchIfFingerprint = fingerprint;
+        if (hadFingerprint) {
+            PltLockMutex(&g_ctx.picoquicMutex);
+            for (int i = 0; i < QUIC_MAX_SUBFLOWS; i++) {
+                if (g_ctx.punchIfs[i].present && !g_ctx.punchIfs[i].inProgress) {
+                    g_ctx.punchIfs[i].fails = 0;
+                    g_ctx.punchIfs[i].nextTryUs = 0;
+                }
+            }
+            PltUnlockMutex(&g_ctx.picoquicMutex);
+        }
+    }
+
+    for (k = 0; k < QUIC_MAX_SUBFLOWS; k++) {
+        QUIC_PUNCH_IF_ENTRY entry;
+        bool covered = false;
+        bool capped = false;
+        bool budgetSpent = false;
+        int outcome;
+
+        if (quicPunchShouldStop()) {
+            return;
+        }
+        PltLockMutex(&g_ctx.picoquicMutex);
+        if (!g_ctx.punchIfs[k].present || g_ctx.punchIfs[k].inProgress ||
+            picoquic_current_time() < g_ctx.punchIfs[k].nextTryUs) {
+            PltUnlockMutex(&g_ctx.picoquicMutex);
+            continue;
+        }
+        entry = g_ctx.punchIfs[k];
+        g_ctx.punchIfs[k].inProgress = true;
+        for (int s = 0; s < g_ctx.subflowCount; s++) {
+            if (g_ctx.subflows[s].interfaceIndex == entry.ifIndex &&
+                !g_ctx.subflows[s].picoquicDeleted) {
+                covered = true;
+            }
+        }
+        for (int c = 0; c < g_ctx.cappedIfCount; c++) {
+            if (g_ctx.cappedIfs[c] == entry.ifIndex) {
+                capped = true;
+            }
+        }
+        budgetSpent = quicPathBudgetSpent();
+        PltUnlockMutex(&g_ctx.picoquicMutex);
+
+        if (covered || capped) {
+            PltLockMutex(&g_ctx.picoquicMutex);
+            g_ctx.punchIfs[k].present = false;
+            g_ctx.punchIfs[k].inProgress = false;
+            PltUnlockMutex(&g_ctx.picoquicMutex);
+            continue;
+        }
+        if (budgetSpent) {
+            PltLockMutex(&g_ctx.picoquicMutex);
+            g_ctx.punchIfs[k].nextTryUs = picoquic_current_time() + 60000000ULL;
+            g_ctx.punchIfs[k].inProgress = false;
+            PltUnlockMutex(&g_ctx.picoquicMutex);
+            continue;
+        }
+        if (!quicIsConnected()) {
+            // 主連線還沒通（或已斷）不打洞：5 秒後再看，不計失敗次數
+            PltLockMutex(&g_ctx.picoquicMutex);
+            g_ctx.punchIfs[k].nextTryUs = picoquic_current_time() + 5000000ULL;
+            g_ctx.punchIfs[k].inProgress = false;
+            PltUnlockMutex(&g_ctx.picoquicMutex);
+            continue;
+        }
+
+        outcome = quicPunchAttempt(&entry);
+
+        PltLockMutex(&g_ctx.picoquicMutex);
+        if (g_ctx.punchIfs[k].present && g_ctx.punchIfs[k].ifIndex == entry.ifIndex) {
+            g_ctx.punchIfs[k].inProgress = false;
+            if (outcome == QPUNCH_OUT_JOINED) {
+                g_ctx.punchIfs[k].present = false;
+                g_ctx.punchIfs[k].fails = 0;
+                g_ctx.punchIfs[k].nextTryUs = 0;
+            } else if (outcome == QPUNCH_OUT_FAILED) {
+                const uint64_t backoffUs = quicPunchBackoffUs(++g_ctx.punchIfs[k].fails);
+                g_ctx.punchIfs[k].nextTryUs =
+                    backoffUs == ~(uint64_t)0 ? ~(uint64_t)0
+                                              : picoquic_current_time() + backoffUs;
+            }
+            // ABORTED（串流正在停）：不計次、不排下次，執行緒馬上退出
+        }
+        PltUnlockMutex(&g_ctx.picoquicMutex);
+        if (outcome == QPUNCH_OUT_ABORTED) {
+            return;
+        }
     }
 }
 
@@ -4558,6 +5179,7 @@ static void quicRecoveryThreadProc(void* context) {
         if (setupDone && ctx->recoveryRunning && !missedRetried) {
             missedRetried = true;
             quicRetryMissedAlt();
+            quicProcessPunchAttempts();  // §Q-PUNCH：開場沒建成的網卡在這裡打洞（不在開場等）
         }
     }
 
@@ -4567,6 +5189,7 @@ static void quicRecoveryThreadProc(void* context) {
     while (ctx->recoveryRunning) {
         quicRetryMissedAlt();
         quicTryRecoverPaths(rejectedIfs, &rejectedCount);
+        quicProcessPunchAttempts();  // §Q-PUNCH：這一輪所有位址都失敗的網卡（或退避到期的）在這裡打洞
 
         for (int i = 0; i < pollS && ctx->recoveryRunning; i++)
             PltSleepMs(1000);
@@ -5482,8 +6105,23 @@ static int quicDgramCallback(picoquic_cnx_t* cnx,
             }
             // §Q-DUP：這封包從哪條路徑來（stream_id＝unique_path_id，見上方 helper）
             int dupPathKey = ctx->dupMode ? quicDupPathKeyFor(stream_id) : -1;
-            // §5b FEC + §5a jitter buffer dispatch
-            if (hdr->reserved == 0 || ft != QUIC_FLOW_VIDEO) {
+            // §5b FEC + §5a jitter buffer dispatch（§Q-PUNCH 的 RSP 在這之前攔下，不進 jitter）
+            if (ft == QUIC_FLOW_PUNCH) {
+                // §Q-PUNCH：只收進行中那次交換的 RSP（nonce 對上才算），欄位先寫、旗標（attempt）最後寫。
+                // 這裡在 IO 執行緒、持 picoquicMutex，不呼叫任何會等或取鎖的函式。
+                QUIC_PUNCH_MSG punchMsg;
+                if (ctx->punchPendingAttempt != 0 &&
+                    length >= QUIC_DGRAM_HEADER_SIZE &&
+                    quicPunchDecodeMsg(bytes + QUIC_DGRAM_HEADER_SIZE,
+                                       (int)(length - QUIC_DGRAM_HEADER_SIZE),
+                                       &punchMsg) == 0 &&
+                    punchMsg.type == QUIC_PUNCH_MSG_RSP &&
+                    memcmp(punchMsg.nonce, ctx->punchPendingNonce, QUIC_PUNCH_NONCE_LEN) == 0) {
+                    ctx->punchRspIpv4Host = punchMsg.ipv4HostOrder;
+                    ctx->punchRspPortHost = punchMsg.portHostOrder;
+                    ctx->punchRspAttempt = ctx->punchPendingAttempt;
+                }
+            } else if (hdr->reserved == 0 || ft != QUIC_FLOW_VIDEO) {
                 quicJitterInsert(ctx, ft, bytes, (int)length, dupPathKey);
             } else if (hdr->reserved & QUIC_FEC_PARITY_FLAG) {
                 uint8_t* payload = bytes + QUIC_DGRAM_HEADER_SIZE;
@@ -5958,6 +6596,10 @@ static void quicIoThreadProc(void* context) {
                         // §QUIC-MAXPKT：同上；太大的 datagram 也不算進這條路徑的統計與存活時間
                         if (recvLen > (SOCK_RET)PICOQUIC_MAX_PACKET_SIZE)
                             continue;
+                        // §Q-PUNCH：交棒給 subflow 後 host 可能還會送幾包探測（共 20 包），那不是 QUIC，不丟 picoquic。
+                        // 只在打洞場次啟用（沒協商的場次收包路徑逐項不變）。
+                        if (ctx->punchMode && quicPunchLooksLikeProbe(recvBuf, (int)recvLen))
+                            continue;
                         ctx->subflows[i].lastRecvTime = currentTime;
                         ctx->subflows[i].bytesRecv += (uint64_t)recvLen;
                         ctx->subflows[i].pktsRecv++;  // §Q-ACCT
@@ -6224,7 +6866,7 @@ static void quicIoThreadProc(void* context) {
 
                 // §5a Jitter buffer 摘要（只印有活動的 flow；累計值與 timeout 訊號保留）
                 {
-                    static const char* flowNames[] = {"(none)", "VIDEO", "AUDIO", "CTRL", "INPUT"};
+                    static const char* flowNames[] = {"(none)", "VIDEO", "AUDIO", "CTRL", "INPUT", "PUNCH"};  // §Q-PUNCH
                     for (int ji = 1; ji < QUIC_FLOW_COUNT; ji++) {
                         QUIC_JITTER_BUF* jb = &g_jitterBufs[ji];
                         if (jb->delivered || jb->reordered || jb->dropped || jb->timedOut) {

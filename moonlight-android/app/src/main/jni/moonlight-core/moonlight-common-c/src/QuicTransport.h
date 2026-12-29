@@ -17,7 +17,8 @@ extern "C" {
 #define QUIC_FLOW_AUDIO   0x02
 #define QUIC_FLOW_CONTROL 0x03
 #define QUIC_FLOW_INPUT   0x04  // §Q-INPUT-QUIC-FALLBACK: failover 時鍵鼠走 QUIC datagram
-#define QUIC_FLOW_COUNT   5     // 0=default, 1-4=per flow
+#define QUIC_FLOW_PUNCH   0x05  // §Q-PUNCH: 打洞交換（QuicPunch.h 的 QUIC_PUNCH_FLOW_TYPE，兩邊同一個值）
+#define QUIC_FLOW_COUNT   6     // 0=default, 1-5=per flow（5 是打洞，callback 攔下不進 jitter buffer）
 
 // ── Scheduler strategies ─────────────────────────────────────
 #define QUIC_SCHED_AUTO       0  // Per-flow default (ECF video, redundant audio, min-RTT control)
@@ -236,6 +237,21 @@ void quicSetDupInputMode(int on);
 
 // §Q-DUP-INPUT：目前輸入複製是否開啟（ControlStream 判斷要不要多送一份）
 bool quicDupInputEnabled(void);
+
+// §Q-PUNCH：打洞模式開關，語意同 quicSetDupMode（每場在 quicConnect 前呼叫）。
+// 開啟時某張網卡所有位址都建不成路徑、主連線還通，會在復原執行緒經主連線打洞加路；
+// 關閉（0，預設）時行為與以往逐項相同。不要求 dupMode。
+void quicSetPunchMode(int on);
+
+// §Q-PUNCH：開場（Connection.c Phase B）某張網卡所有位址都試過且沒建成一條時呼叫，只記錄不等待；
+// 真正的打洞在復原執行緒做，開場時間不會因此變長。punchMode 沒開或本地位址不是 IPv4 時直接略過。
+void quicNotePunchInterface(int interfaceIndex,
+                            const char* interfaceName,
+                            int interfaceType,
+                            const struct sockaddr_storage* localAddr,
+                            SOCKADDR_LEN addrLen,
+                            uint64_t netHandle,
+                            bool metered);
 
 // §CELL-CAP：計量路徑每場位元組上限（收＋送，照 picoquic 的逐路徑 bytes_sent+bytes_received）。
 // 在 quicTransportInit() 之後、quicConnect() 之前呼叫（Connection.c 照 StreamConfig.quicMeteredCapBytes，
