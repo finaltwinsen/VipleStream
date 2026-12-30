@@ -4,6 +4,7 @@ import * as api from './api.js';
 import { FILTER_DEBOUNCE_MS, filterApps, filterBarVisible, isHidden, prepareApps, visibleTabs } from './app-filter.js';
 import { barVisible, fullPageUrl, linuxTouch, metrics } from './car.js';
 import { CODEC_LABEL, codecName } from './codecs.js';
+import { homeMode, padNeutral, padUiAction } from './desktop-mode.js';
 import { Gamepads } from './gamepad.js';
 import { InputGate } from './gate.js';
 import { errText, t } from './i18n.js';
@@ -228,6 +229,55 @@ addEventListener('resize', () => {
   if (b) b.hidden = !barVisible(metrics());
 });
 
+/** 桌面模式畫面上用方向鍵／手把移動焦點：在這一頁可按的元素之間照順序移 */
+function moveHomeFocus(dir) {
+  const els = [...root.querySelectorAll('button, a')].filter((el) => !el.disabled && !el.hidden);
+  if (!els.length) return;
+  const at = els.indexOf(document.activeElement);
+  (els[(at + dir + els.length) % els.length] || els[0]).focus({ preventScroll: true });
+}
+
+/** 手把確認：點目前有焦點的那顆，沒有就點桌面按鈕 */
+function activateHomeFocus(fallback) {
+  const a = document.activeElement;
+  if (a && (a.tagName === 'BUTTON' || a.tagName === 'A')) a.click();
+  else fallback.click();
+}
+
+/**
+ * 桌面模式畫面上的手把與方向鍵：A 確認、方向鍵／搖桿換焦點。
+ * 按鈕離開畫面（開始串流、切回清單）就停；設定視窗開著時不搶它的操作。
+ */
+function watchDesktopHome(btn) {
+  const onKey = (e) => {
+    if (!btn.isConnected) {
+      document.removeEventListener('keydown', onKey);
+      return;
+    }
+    if (dialogOpen() || stream) return;
+    const dir = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+    if (dir) {
+      e.preventDefault();
+      moveHomeFocus(dir);
+    }
+  };
+  document.addEventListener('keydown', onKey);
+  if (!navigator.getGamepads) return;
+  let prev = padNeutral();
+  const timer = setInterval(() => {
+    if (!btn.isConnected || stream) {
+      clearInterval(timer);
+      return;
+    }
+    const pad = [...(navigator.getGamepads() || [])].find((g) => g && g.connected);
+    const r = padUiAction(prev, pad);
+    prev = r.state;
+    if (dialogOpen() || !r.action) return;
+    if (r.action === 'activate') activateHomeFocus(btn);
+    else moveHomeFocus(r.action === 'next' ? 1 : -1);
+  }, 120);
+}
+
 async function appsView() {
   loadingView();
   let list;
@@ -364,6 +414,8 @@ async function appsView() {
     view = paint;
     document.title = `${host.host?.name || ''} · ${t('appTitle')}`;
     const owner = host.busy?.owner;
+    // 每次重畫都重算：設定裡開關一變（不必重整），畫面就跟著變
+    const desktopApp = homeMode(settings.desktopMode, list).app;
     const prevActive = document.activeElement;
     const prevSearch = !!(els && prevActive === els.input);
     const prevKey = prevActive && prevActive.getAttribute ? prevActive.getAttribute('data-app-id') : null;
@@ -374,7 +426,7 @@ async function appsView() {
     let clearBtn = null;
     let count = null;
     let filterBar = null;
-    if (state.filterShown && list.length) {
+    if (!desktopApp && state.filterShown && list.length) {
       tabButtons = new Map();
       const tabsEl = h('div.filter-tabs', { role: 'radiogroup' }, state.tabs.map((key) => {
         const b = h('button.filter-tab', {
@@ -431,7 +483,7 @@ async function appsView() {
     }
     const grid = h('div.grid');
     let empty = null;
-    if (state.filterShown && list.length) {
+    if (!desktopApp && state.filterShown && list.length) {
       empty = h('div.filter-empty', { hidden: true },
         h('p', null, t('filterNoMatch')),
         h('button.btn.primary', { type: 'button', onclick: () => resetFilter() }, t('filterShowAll')));
@@ -439,6 +491,9 @@ async function appsView() {
     els = { grid, empty, input, clearBtn, count, tabButtons };
     let content;
     if (!list.length) content = h('p.lead.empty', null, t('noApps'));
+    // 跟點清單裡的 Desktop 走同一個 launch()；瀏覽器全螢幕與聲音要使用者按那一下，所以不自動開始
+    else if (desktopApp) content = h('div.desktop-home', null,
+      h('button.btn.primary.big.desktop-stream', { type: 'button', onclick: () => launch(desktopApp) }, t('streamDesktop')));
     else if (state.filterShown) content = [grid, empty];
     else content = grid;
     show(h('main.apps', null,
@@ -449,15 +504,27 @@ async function appsView() {
           h('button.btn.ghost.carfull', { type: 'button', hidden: !barVisible(metrics()), onclick: () => location.assign(fullPageUrl(location)) },
             icon('full'), t('tbFull')),
           h('a.btn.ghost', { href: 'remote.html' }, icon('remote'), t('remote')),
-          h('button.btn.ghost', { type: 'button', onclick: () => openSettings({ streaming: false, onLang: () => view() }) },
+          h('button.btn.ghost', { type: 'button', onclick: async () => {
+              await openSettings({ streaming: false, onLive: () => view(), onLang: () => view() });
+              // 設定視窗關掉後焦點還給桌面按鈕（開著時重畫不搶視窗裡的焦點）
+              root.querySelector('.desktop-stream')?.focus({ preventScroll: true });
+            } },
             icon('settings'), t('settings')),
           h('button.btn.ghost', { type: 'button', onclick: askLogout }, icon('unlink'), t('logout')))),
       host.busy ? h('p.banner', null, icon('info'), owner ? t('busyBanner', { owner }) : t('busyBannerAnon')) : null,
       filterBar,
       content));
     renderList(computeShown());
+    if (desktopApp) {
+      const btn = root.querySelector('.desktop-stream');
+      if (btn) {
+        // 畫面打開時焦點就在按鈕上；設定視窗開著時不搶焦點，關掉後由上面那段還回去
+        if (!dialogOpen()) btn.focus({ preventScroll: true });
+        watchDesktopHome(btn);
+      }
+    }
     // 換語言重畫時保留焦點與捲動
-    if (prevSearch && input) input.focus({ preventScroll: true });
+    else if (prevSearch && input) input.focus({ preventScroll: true });
     else if (prevKey) {
       const node = nodes.get(prevKey);
       if (node && !node.hidden) node.focus({ preventScroll: true });
