@@ -52,6 +52,7 @@
 #define SER_QUITAPPAFTER "quitAppAfter"
 #define SER_DEFAULTDESKTOPMODE "defaultDesktopMode"
 #define SER_ABSMOUSEMODE "mouseacceleration"
+#define SER_CLIENTCURSOR "clientcursor"  // §CLIENT-CURSOR
 #define SER_ABSTOUCHMODE "abstouchmode"
 #define SER_STARTWINDOWED "startwindowed"
 #define SER_FRAMEPACING "framepacing"
@@ -276,6 +277,8 @@ void StreamingPreferences::reload()
     // 絕對位置；相對滑鼠只送位移量，host 游標會和雷射點漂開（使用者回報、實測絕對模式逐像素一致）。
     // 只改 Frame 上的預設值，使用者存過的設定照舊；Steam Deck 等其他 gamescope 環境不受影響。
     absoluteMouseMode = settings.value(SER_ABSMOUSEMODE, SfEnv::isSteamFrame()).toBool();
+    // §CLIENT-CURSOR：預設開（主機沒協商到時下面那段路徑不會用，本來就跟以前一樣）
+    clientCursor = settings.value(SER_CLIENTCURSOR, true).toBool();
     absoluteTouchMode = settings.value(SER_ABSTOUCHMODE, true).toBool();
     framePacing = settings.value(SER_FRAMEPACING, false).toBool();
     connectionWarnings = settings.value(SER_CONNWARNINGS, true).toBool();
@@ -645,6 +648,7 @@ QVariantMap StreamingPreferences::settingsMap() const
     kv.insert(SER_QUITAPPAFTER, quitAppAfter);
     kv.insert(SER_DEFAULTDESKTOPMODE, defaultDesktopMode);
     kv.insert(SER_ABSMOUSEMODE, absoluteMouseMode);
+    kv.insert(SER_CLIENTCURSOR, clientCursor);  // §CLIENT-CURSOR
     kv.insert(SER_ABSTOUCHMODE, absoluteTouchMode);
     kv.insert(SER_FRAMEPACING, framePacing);
     kv.insert(SER_CONNWARNINGS, connectionWarnings);

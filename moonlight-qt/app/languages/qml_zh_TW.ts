@@ -3117,6 +3117,16 @@ EGL：維持原本順序，不主動偏好 Vulkan。</translation>
         <translation>為遠端桌面而非遊戲最佳化滑鼠</translation>
     </message>
     <message>
+        <location filename="../gui/SettingsView.qml" line="2837"/>
+        <source>Show the mouse cursor with this computer&apos;s own pointer</source>
+        <translation>用這台電腦的指標顯示滑鼠游標</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="2847"/>
+        <source>Keeps the pointer smooth at any frame rate. Games that hide the pointer are not affected.</source>
+        <translation>不論幀率多少，指標都一樣順。會藏起游標的遊戲不受影響。</translation>
+    </message>
+    <message>
         <location filename="../gui/SettingsView.qml" line="1409"/>
         <location filename="../gui/SettingsView.qml" line="1600"/>
         <source>Custom (%1 FPS)</source>
