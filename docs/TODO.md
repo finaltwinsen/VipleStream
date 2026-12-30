@@ -65,7 +65,7 @@
 **已改成預設開（12-30）**：`vr_direct_kick`。
 
 **已刪除（12-30）**：頭盔端的 `vrlatchrelatch`、`vrlatchwaitms`、`vrlatchflightms`、`vrtrackrelock` 與主機的 `abr_cut_idr`；`VIPLE_MIRROR_CSEYE`、
-`vr_dual_eye`、桌面 client 自己做的 Vulkan 解碼；相位鎖定的 v3 與 legacy（真頭盔同場交替比較跟 v2 打平，正在刪）。
+`vr_dual_eye`、桌面 client 自己做的 Vulkan 解碼；相位鎖定的 v3 與 legacy（真頭盔同場交替比較跟 v2 打平）。
 
 ### Android（實機）
 
