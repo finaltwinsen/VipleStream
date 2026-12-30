@@ -38,4 +38,18 @@ public interface NvConnectionListener {
     void setMotionEventState(short controllerNumber, byte motionType, short reportRateHz);
 
     void setControllerLED(short controllerNumber, byte r, byte g, byte b);
+
+    // §CLIENT-CURSOR：這場協商結果（host 回 <VipleStreamClientCursor>1）。在 NvConnection 的連線
+    // 執行緒呼叫（startApp 成功後、stageComplete 前），實作端要自己轉到 UI 執行緒。
+    default void clientCursorNegotiated(boolean enabled) {
+    }
+
+    // §CLIENT-CURSOR：host 送來的游標狀態（0x5516 種類 1）。在 common-c 接收執行緒經 JNI 進來，
+    // 實作端不可在這個呼叫裡碰 UI；資料已複製，慢工夫排到主執行緒再做。
+    default void clientCursorState(int state, int shapeId, int x, int y, int displayWidth, int displayHeight) {
+    }
+
+    // §CLIENT-CURSOR：形狀的一段（0x5516 種類 2），data 是這一段的副本（最多 1024 位元組）。
+    default void clientCursorChunk(int shapeId, int width, int height, int hotX, int hotY, int offset, byte[] data) {
+    }
 }

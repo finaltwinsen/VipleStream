@@ -21,6 +21,14 @@ Java_com_limelight_nvstream_jni_MoonBridge_sendMousePosition(JNIEnv *env, jclass
     LiSendMousePositionEvent(x, y, referenceWidth, referenceHeight);
 }
 
+// §CLIENT-CURSOR：告訴主機影像裡要不要畫游標（0x5517）。沒協商到或還沒連線時 common-c 回負值、不送。
+JNIEXPORT jint JNICALL
+Java_com_limelight_nvstream_jni_MoonBridge_sendClientCursorDraw(JNIEnv *env, jclass clazz,
+        jboolean clientDraws) {
+    (void)env; (void)clazz;
+    return LiSendClientCursorDraw(clientDraws ? true : false);
+}
+
 JNIEXPORT void JNICALL
 Java_com_limelight_nvstream_jni_MoonBridge_sendMouseMoveAsMousePosition(JNIEnv *env, jclass clazz,
         jshort deltaX, jshort deltaY, jshort referenceWidth, jshort referenceHeight) {

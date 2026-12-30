@@ -78,8 +78,31 @@ public class StreamView extends SurfaceView {
         return super.onKeyPreIme(keyCode, event);
     }
 
+    @Override
+    protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+        super.onSizeChanged(w, h, oldw, oldh);
+        if (inputCallbacks != null) {
+            inputCallbacks.onStreamViewSizeChanged(w, h, oldw, oldh);
+        }
+    }
+
+    @Override
+    public void onPointerCaptureChange(boolean hasCapture) {
+        super.onPointerCaptureChange(hasCapture);
+        if (inputCallbacks != null) {
+            inputCallbacks.onPointerCaptureChanged(hasCapture);
+        }
+    }
+
     public interface InputCallbacks {
         boolean handleKeyUp(KeyEvent event);
         boolean handleKeyDown(KeyEvent event);
+
+        // §CLIENT-CURSOR：影像區大小變了（轉向、外接切換），圖案縮放要跟著重做。
+        default void onStreamViewSizeChanged(int w, int h, int oldw, int oldh) {}
+
+        // §CLIENT-CURSOR：指標擷取拿到／放開（主執行緒）。放開若是切到本機指標故意的，
+        // 呼叫端自己分辨，這裡只是轉發。
+        default void onPointerCaptureChanged(boolean hasCapture) {}
     }
 }

@@ -66,11 +66,16 @@ static jmethodID BridgeClSetMotionEventStateMethod;
 static jmethodID BridgeClSetControllerLEDMethod;
 static jmethodID BridgeClScHidFeatureRequestMethod;
 static jmethodID BridgeClDisplayTransientMessageMethod;  // §CELL-CAP
+static jmethodID BridgeClClientCursorStateMethod;  // §CLIENT-CURSOR
+static jmethodID BridgeClClientCursorChunkMethod;  // §CLIENT-CURSOR
 static jbyteArray DecodedFrameBuffer;
 // §PERF-1113：PyroWave 場次的影像資料由 native 直接從 bufferList 讀（thread-local 的 decode unit），
 // Java 那份 byte[] 沒人看，記下來好跳過每幀的整幀複製。只在 BridgeDrSetup 寫、解碼執行緒讀。
 static int DecoderIsPyroWave;
 static jshortArray DecodedAudioBuffer;
+// §CLIENT-CURSOR：Java 在 startConnection 之前設的協商結果；startConnection 複製進
+// STREAM_CONFIGURATION 後清掉，每一場都要重新設（開或關；跟 MPQUIC 無關，不放進那個 #ifdef）。
+static int s_clientCursor;
 
 static void DetachThread(void* context) {
     (void)context;
@@ -179,6 +184,8 @@ Java_com_limelight_nvstream_jni_MoonBridge_init(JNIEnv *env, jclass clazz) {
     BridgeClSetControllerLEDMethod = (*env)->GetStaticMethodID(env, clazz, "bridgeClSetControllerLED", "(SBBB)V");
     BridgeClScHidFeatureRequestMethod = (*env)->GetStaticMethodID(env, clazz, "scHidFeatureRequest", "(BBB[BB)V");
     BridgeClDisplayTransientMessageMethod = (*env)->GetStaticMethodID(env, clazz, "bridgeClDisplayTransientMessage", "(Ljava/lang/String;)V");  // §CELL-CAP
+    BridgeClClientCursorStateMethod = (*env)->GetStaticMethodID(env, clazz, "bridgeClClientCursorState", "(IIIIII)V");  // §CLIENT-CURSOR
+    BridgeClClientCursorChunkMethod = (*env)->GetStaticMethodID(env, clazz, "bridgeClClientCursorChunk", "(IIIIII[B)V");  // §CLIENT-CURSOR
 }
 
 int BridgeDrSetup(int videoFormat, int width, int height, int redrawRate, void* context, int drFlags) {
@@ -719,11 +726,41 @@ static void BridgeClVrMessage(const uint8_t* tlv, int length) {
     VipleVrBridgeOnMessage(tlv, length);
 }
 
-// §CLIENT-CURSOR：Android 端不顯示本機指標，這個回呼故意不接（common-c 的 fixup 也會
-// 換成空函式；這裡明掛是讓少了欄位的舊橋接程式碼在編譯時看得出來，而不是默默略過）。
+// §CLIENT-CURSOR：在 common-c 控制接收執行緒上呼叫。只把狀態欄位或形狀那一段的資料複製一份
+// 交給 Java（chunk->data 只在這次回呼期間有效），絕對不在這裡碰 UI；Java 端自己排到主執行緒。
 static void BridgeClClientCursor(const VipleCcState* state, const VipleCcShapeChunk* chunk) {
-    (void)state;
-    (void)chunk;
+    JNIEnv* env;
+    if ((state == NULL) == (chunk == NULL)) {
+        return;
+    }
+    env = GetThreadEnv();
+    if (env == NULL || (*env)->ExceptionCheck(env)) {
+        return;
+    }
+    if (state != NULL) {
+        (*env)->CallStaticVoidMethod(env, GlobalBridgeClass, BridgeClClientCursorStateMethod,
+                                     (jint)state->state, (jint)state->shapeId, (jint)state->x, (jint)state->y,
+                                     (jint)state->displayWidth, (jint)state->displayHeight);
+        HandleNativeThreadException(env);
+        return;
+    }
+    if (chunk->data == NULL || chunk->length == 0) {
+        return;
+    }
+    {
+        jbyteArray chunkData = (*env)->NewByteArray(env, chunk->length);
+        if (chunkData == NULL) {
+            // §REVIEW-1215 R043：配不到就清例外丟這一段；形狀湊不齊時主機會重送。
+            (*env)->ExceptionClear(env);
+            return;
+        }
+        (*env)->SetByteArrayRegion(env, chunkData, 0, chunk->length, (const jbyte*)chunk->data);
+        (*env)->CallStaticVoidMethod(env, GlobalBridgeClass, BridgeClClientCursorChunkMethod,
+                                     (jint)chunk->shapeId, (jint)chunk->width, (jint)chunk->height,
+                                     (jint)chunk->hotX, (jint)chunk->hotY, (jint)chunk->offset, chunkData);
+        (*env)->DeleteLocalRef(env, chunkData);
+        HandleNativeThreadException(env);
+    }
 }
 
 static DECODER_RENDERER_CALLBACKS BridgeVideoRendererCallbacks = {
@@ -854,6 +891,7 @@ Java_com_limelight_nvstream_jni_MoonBridge_startConnection(JNIEnv *env, jclass c
             .colorSpace = colorSpace,
             .colorRange = colorRange,
             .autoAdjustBitrate = autoAdjustBitrate ? 1 : 0,
+            .clientCursor = s_clientCursor ? 1 : 0, // §CLIENT-CURSOR：setClientCursor 設的協商結果，預設 0
 #ifdef VIPLE_MPQUIC
             .useQuicTransport = enableMpQuic ? 1 : 0,
             .quicPort = mpQuicPort,
@@ -876,6 +914,8 @@ Java_com_limelight_nvstream_jni_MoonBridge_startConnection(JNIEnv *env, jclass c
     s_quicMeteredCapBytes = 0;  // §CELL-CAP：同上
 #endif
 
+    s_clientCursor = 0;  // §CLIENT-CURSOR：用完清掉，下一場沒設就回到 0
+
     // §QUEST-VR：一般場次傳 0，與指定初始化器清掉的值相同，線上封包不變。
     streamConfig.vrFlags = vrFlags;
     if ((vrFlags & VIPLE_VR_SF_ENABLED) != 0) {
@@ -888,6 +928,7 @@ Java_com_limelight_nvstream_jni_MoonBridge_startConnection(JNIEnv *env, jclass c
         streamConfig.vrRepairNoAhead = 0;
         // 為什麼再寫一次：Qt 的 VR 場次把 flatMultilink 留 0（session.cpp）。指定初始化器已經是 0。
         streamConfig.flatMultilink = 0;
+        streamConfig.clientCursor = 0;  // §CLIENT-CURSOR：VR 場次一律不提、不收
 #ifdef VIPLE_MPQUIC
         // 為什麼關掉：Qt 開 QUIC 視訊的條件排除了 VR（session.cpp）。Java 也已把 enableMpQuic 傳成 false。
         streamConfig.useQuicTransport = 0;
@@ -898,7 +939,7 @@ Java_com_limelight_nvstream_jni_MoonBridge_startConnection(JNIEnv *env, jclass c
         streamConfig.quicMeteredCapBytes = 0;  // §CELL-CAP：同上
 #endif
         __android_log_print(ANDROID_LOG_INFO, "moonlight-common-c",
-                            "[VIPLE-VR-SESSION] vrFlags=0x%x repair hold=0 ab=0 idle=0 ahead=on quicVideo=0 flatMultilink=0 quicDup=0",
+                            "[VIPLE-VR-SESSION] vrFlags=0x%x repair hold=0 ab=0 idle=0 ahead=on quicVideo=0 flatMultilink=0 quicDup=0 clientCursor=0",
                             vrFlags);
     }
 
@@ -1288,4 +1329,13 @@ Java_com_limelight_nvstream_jni_MoonBridge_setRelativeMouseCumulative(JNIEnv *en
                                                                        jboolean cumulative) {
     (void)env; (void)clazz;
     LiSetRelativeMouseCumulative(cumulative ? true : false);
+}
+
+// §CLIENT-CURSOR：Java 端依 /launch、/resume 回應的 <VipleStreamClientCursor> 決定，
+// 每一場在 startConnection() 之前設一次（開或關）。VR 場次 Java 端一律送 false。
+JNIEXPORT void JNICALL
+Java_com_limelight_nvstream_jni_MoonBridge_setClientCursor(JNIEnv *env, jclass clazz,
+                                                           jboolean clientCursor) {
+    (void)env; (void)clazz;
+    s_clientCursor = clientCursor ? 1 : 0;
 }

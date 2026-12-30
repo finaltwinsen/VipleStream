@@ -34,6 +34,8 @@ public class StreamConfiguration {
     private int mpQuicPort = 48010;
     private int meteredCapMb = 500;  // §CELL-CAP：行動網路每場上限（MB），0＝不限
     private boolean autoAdjustBitrate = true;
+    // §CLIENT-CURSOR：使用者設定，這場要不要在 /launch、/resume 提 clientCursor=1。VR 場次一律不提（由 NvHTTP／NvConnection 擋）。
+    private boolean clientCursor;
 
     // §FLAT-FRUC-SRV：這一場打算補幀（/launch 帶 flatFrucSrv=1），上面的幀率是砍過的
     private boolean frucServerAssist;
@@ -160,6 +162,12 @@ public class StreamConfiguration {
 
         public StreamConfiguration.Builder setAutoAdjustBitrate(boolean enable) {
             config.autoAdjustBitrate = enable;
+            return this;
+        }
+
+        // §CLIENT-CURSOR
+        public StreamConfiguration.Builder setClientCursor(boolean enable) {
+            config.clientCursor = enable;
             return this;
         }
 
@@ -318,6 +326,11 @@ public class StreamConfiguration {
 
     public boolean getAutoAdjustBitrate() {
         return autoAdjustBitrate;
+    }
+
+    // §CLIENT-CURSOR：這場要不要提 clientCursor=1（不是協商結果；結果看 ConnectionContext.clientCursor）
+    public boolean getClientCursor() {
+        return clientCursor;
     }
 
     public int getMpQuicScheduler() {

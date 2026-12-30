@@ -7,6 +7,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.view.InputDevice;
 import android.view.MotionEvent;
+import android.view.PointerIcon;
 import android.view.View;
 
 
@@ -17,13 +18,16 @@ import android.view.View;
 public class AndroidNativePointerCaptureProvider extends AndroidPointerIconCaptureProvider implements InputManager.InputDeviceListener {
     private final InputManager inputManager;
     private final View targetView;
+    // §CLIENT-CURSOR：本機指標顯示中（已放開擷取）時，延遲 recapture 與裝置變化都不許把
+    // 擷取搶回去，兩邊才不會來回搶；begin/endLocalPointer 之間維持 true。
+    private boolean localPointerActive;
     // §REVIEW-1104：延遲 recapture 存成欄位，showCursor／destroy 才取消得掉
     private final Handler captureHandler = new Handler();
     private final Runnable recaptureRunnable = new Runnable() {
         @Override
         public void run() {
             // §REVIEW-1104：500ms 後熱鍵可能已放開游標或 ungrab，重查再抓，避免游標被鎖住
-            if (!isCapturing || isCursorVisible) {
+            if (!isCapturing || isCursorVisible || localPointerActive) {
                 return;
             }
             if (!targetView.isAttachedToWindow() || !targetView.hasWindowFocus()) {
@@ -79,7 +83,37 @@ public class AndroidNativePointerCaptureProvider extends AndroidPointerIconCaptu
     }
 
     @Override
+    public void beginLocalPointer() {
+        localPointerActive = true;
+        targetView.releasePointerCapture();
+    }
+
+    @Override
+    public void endLocalPointer(boolean requestCapture) {
+        localPointerActive = false;
+        if (isCursorVisible) {
+            targetView.setPointerIcon(null);
+            return;
+        }
+        if (!isCapturing) {
+            return;
+        }
+        // 圖案回到原本「擷取中藏起來」的樣子；真的抓要看焦點（沒焦點時硬抓系統會拒絕，
+        // 焦點回來時 onWindowFocusChanged 的延遲 recapture 會補上）。
+        targetView.setPointerIcon(PointerIcon.getSystemIcon(targetView.getContext(), PointerIcon.TYPE_NULL));
+        if (requestCapture && targetView.hasWindowFocus() && hasCaptureCompatibleInputDevice()) {
+            targetView.requestPointerCapture();
+        }
+    }
+
+    @Override
+    public boolean isLocalPointerActive() {
+        return localPointerActive;
+    }
+
+    @Override
     public void showCursor() {
+        localPointerActive = false;
         super.showCursor();
 
         // §REVIEW-1104：放開游標後取消延遲 recapture，否則 500ms 後會把游標再抓回去
@@ -94,6 +128,7 @@ public class AndroidNativePointerCaptureProvider extends AndroidPointerIconCaptu
 
     @Override
     public void hideCursor() {
+        localPointerActive = false;
         super.hideCursor();
 
         // Listen for device events to enable/disable capture
@@ -107,6 +142,7 @@ public class AndroidNativePointerCaptureProvider extends AndroidPointerIconCaptu
 
     @Override
     public void destroy() {
+        localPointerActive = false;
         // §REVIEW-1104：Home 離開沒反註冊 listener 會漏 Activity；先反註冊再 release，並取消延遲 recapture
         captureHandler.removeCallbacks(recaptureRunnable);
         inputManager.unregisterInputDeviceListener(this);
@@ -166,7 +202,7 @@ public class AndroidNativePointerCaptureProvider extends AndroidPointerIconCaptu
     @Override
     public void onInputDeviceAdded(int deviceId) {
         // Check if we've added a capture-compatible device
-        if (!targetView.hasPointerCapture() && hasCaptureCompatibleInputDevice()) {
+        if (!localPointerActive && !targetView.hasPointerCapture() && hasCaptureCompatibleInputDevice()) {
             targetView.requestPointerCapture();
         }
     }

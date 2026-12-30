@@ -5,6 +5,7 @@ import com.limelight.binding.PlatformBinding;
 import com.limelight.computers.ComputerDatabaseManager;
 import com.limelight.computers.ComputerManagerService;
 import com.limelight.binding.audio.AndroidAudioRenderer;
+import com.limelight.binding.input.ClientCursorPolicy;
 import com.limelight.binding.input.ControllerHandler;
 import com.limelight.binding.input.KeyboardBackPolicy;
 import com.limelight.binding.input.KeyboardTranslator;
@@ -96,6 +97,7 @@ import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.content.res.Resources;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Point;
 import android.graphics.Rect;
@@ -124,6 +126,7 @@ import android.view.InputDevice;
 import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.PointerIcon;
 import android.view.Surface;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
@@ -158,6 +161,7 @@ import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 
 public class Game extends Activity implements SurfaceHolder.Callback,
@@ -281,6 +285,22 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private int frucOutputFps;
 
     private InputCaptureProvider inputCaptureProvider;
+    // §CLIENT-CURSOR：純邏輯控制器，只在主執行緒用；native 回呼（接收執行緒）先排到主執行緒才餵進來。
+    private final ClientCursorPolicy.Controller clientCursorController = new ClientCursorPolicy.Controller();
+    private volatile boolean clientCursorLocal;  // 相對位移的回呼在別的執行緒讀
+    private volatile long clientCursorLocalSinceMs;
+    private boolean clientCursorDrawOffSent;
+    private int clientCursorShownShapeId;
+    private int clientCursorShownDstW;
+    private int clientCursorShownDstH;
+    private int clientCursorSwitchCount;
+    private long clientCursorLastLogMs;
+    // 最後一次絕對座標滑鼠的位置（streamView 座標）：切過去那一刻立刻送這裡讓主機跟過來。
+    private boolean hasLastAbsoluteMouse;
+    private float lastAbsoluteMouseX;
+    private float lastAbsoluteMouseY;
+    // 還排在主執行緒佇列裡的游標訊息數：堆積時丟新的（桌面端同上限 1024；丟一段就靠主機重送）。
+    private final AtomicInteger clientCursorPending = new AtomicInteger();
     private int modifierFlags = 0;
     private boolean grabbedInput = true;
     private boolean cursorVisible = false;
@@ -1166,6 +1186,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 .setColorRange(decoderRenderer.getPreferredColorRange())
                 .setPersistGamepadsAfterDisconnect(!prefConfig.multiController)
                 .setMpQuic(prefConfig.enableMpQuic, prefConfig.mpQuicScheduler)
+                .setClientCursor(prefConfig.clientCursor)  // §CLIENT-CURSOR（VR 場次由 NvHTTP 不提）
                 .setMeteredCapMb(prefConfig.meteredCapMb)  // §CELL-CAP
                 // §FLAT-FRUC-SRV：補幀開著就在 /launch 要求主機的向量；主機做不到時 NvConnection 改用 setFullFrameRate 的值。
                 // codec 跟這一場真正會選的編碼走（Android 的自動不會選 AV1，除非使用者強制）。
@@ -1677,6 +1698,13 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         // With Android native pointer capture, capture is lost when focus is lost,
         // so it must be requested again when focus is regained.
         inputCaptureProvider.onWindowFocusChanged(hasFocus);
+
+        // §CLIENT-CURSOR：失焦馬上切回相對（還原並送 false）；回焦點時等 provider 重新拿到
+        // capture（onPointerCaptureChanged）才會依最新狀態再決定。
+        if (clientCursorController.isEnabled()) {
+            clientCursorApply(clientCursorController.setFocused(hasFocus,
+                    SystemClock.elapsedRealtime()), false);
+        }
     }
 
     private boolean isRefreshRateEqualMatch(float refreshRate) {
@@ -2959,6 +2987,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
         unregisterExternalDisplayListener();
 
+        // §CLIENT-CURSOR：沒走 onStop 就被銷毀時也要還原圖案並送 false（送不出去時 native 會忽略）。
+        clientCursorSwitchToRelative(false);
+
         // Destroy the capture provider
         inputCaptureProvider.destroy();
     }
@@ -3148,10 +3179,342 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             inputCaptureProvider.disableCapture();
         }
 
+        // §CLIENT-CURSOR：抓取狀態改變要餵給模式決定。放開抓取（暫停／結束／斷線重連）會
+        // 觸發切回相對並送 draw(false)；重新抓取時 capture 可能是非同步拿到，先用字面狀態，
+        // 真的拿到的那一刻 onPointerCaptureChanged 會再餵一次 true。
+        if (clientCursorController.isEnabled()) {
+            boolean effectiveGrab = grab && !isFinishing() && !isDestroyed();
+            boolean capturedNow = effectiveGrab && !cursorVisible && streamView != null
+                    && streamView.hasPointerCapture();
+            clientCursorApply(clientCursorController.setCaptured(capturedNow,
+                    SystemClock.elapsedRealtime()), false);
+        }
+
         // Grab/ungrab system keyboard shortcuts
         setMetaKeyCaptureState(grab && prefConfig.captureSystemKeys);
 
         grabbedInput = grab;
+    }
+
+    // ── §CLIENT-CURSOR：本機指標的執行面（只在主執行緒）──────────────────────
+
+    @Override
+    public void clientCursorNegotiated(final boolean enabled) {
+        // NvConnection 的連線執行緒呼叫；排到主執行緒才設，和後面 0x5516 的排隊訊息同序。
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                clientCursorController.setEnabled(enabled);
+                if (enabled) {
+                    conn.setRelativeMoveHook(Game.this::clientCursorOnRelativeMove);
+                }
+            }
+        });
+    }
+
+    @Override
+    public void clientCursorState(final int state, final int shapeId, final int x, final int y,
+                                  final int displayWidth, final int displayHeight) {
+        // common-c 接收執行緒：只排隊，不碰控制器與 UI（控制器只在主執行緒用）。
+        if (clientCursorPending.incrementAndGet() > 1024) {
+            clientCursorPending.decrementAndGet();
+            return;
+        }
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                clientCursorPending.decrementAndGet();
+                if (isDestroyed() || !clientCursorController.isEnabled()) {
+                    return;
+                }
+                clientCursorApply(clientCursorController.onState(
+                        new ClientCursorPolicy.State(state, shapeId, x, y, displayWidth, displayHeight),
+                        SystemClock.elapsedRealtime()), clientCursorGrabIntended());
+            }
+        });
+    }
+
+    @Override
+    public void clientCursorChunk(final int shapeId, final int width, final int height,
+                                  final int hotX, final int hotY, final int offset, final byte[] data) {
+        if (clientCursorPending.incrementAndGet() > 1024) {
+            clientCursorPending.decrementAndGet();
+            return;
+        }
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                clientCursorPending.decrementAndGet();
+                if (isDestroyed() || !clientCursorController.isEnabled()) {
+                    return;
+                }
+                clientCursorApply(clientCursorController.onShapeChunk(
+                        shapeId, width, height, hotX, hotY, offset, data,
+                        SystemClock.elapsedRealtime()), clientCursorGrabIntended());
+            }
+        });
+    }
+
+    // 本機指標顯示中卻有相對位移送出去：是觸控板模式的觸控或手把，主機的游標跟本機指標分家了。
+    // 剛切過去的 300 ms 內不算：放開擷取之前的滑鼠事件可能還排在佇列裡。
+    private void clientCursorOnRelativeMove() {
+        if (!clientCursorLocal || SystemClock.elapsedRealtime() - clientCursorLocalSinceMs < 300) {
+            return;
+        }
+        runOnUiThread(() -> {
+            if (clientCursorLocal && !isDestroyed()) {
+                clientCursorApply(clientCursorController.onOtherPointerUsed(SystemClock.elapsedRealtime()),
+                        clientCursorGrabIntended());
+            }
+        });
+    }
+
+    // 現在是否「想要」擷取（抓取中、沒被使用者切成顯示游標）：切回相對時要不要重新抓。
+    private boolean clientCursorGrabIntended() {
+        return grabbedInput && !cursorVisible && inputCaptureProvider != null
+                && inputCaptureProvider.isCapturingEnabled();
+    }
+
+    private void clientCursorApply(ClientCursorPolicy.Action action, boolean remainCaptured) {
+        switch (action) {
+        case SwitchToLocal:
+            clientCursorSwitchToLocal();
+            break;
+        case SwitchToRelative:
+            clientCursorSwitchToRelative(remainCaptured);
+            break;
+        case UpdateShape:
+            clientCursorRefreshShape();
+            break;
+        case None:
+            break;
+        }
+    }
+
+    // 用 shape（BGRA 不預乘）建 PointerIcon，像素先轉成 ARGB 再縮放。成功才回圖示，失敗回 null。
+    private PointerIcon clientCursorCreateIcon(ClientCursorPolicy.Shape shape, int dstW, int dstH) {
+        ClientCursorPolicy.State hostState = clientCursorController.state();
+        ClientCursorPolicy.ScaledShape scaled = ClientCursorPolicy.scaledSize(
+                shape.width, shape.height, shape.hotX, shape.hotY, dstW, dstH,
+                hostState != null ? hostState.displayWidth : 0,
+                hostState != null ? hostState.displayHeight : 0);
+        if (scaled.width <= 0 || scaled.height <= 0) {
+            return null;
+        }
+        int[] pixels = ClientCursorPolicy.toArgb(shape);
+        if (pixels.length == 0) {
+            return null;
+        }
+        Bitmap source = null;
+        Bitmap shown = null;
+        try {
+            source = Bitmap.createBitmap(pixels, shape.width, shape.height, Bitmap.Config.ARGB_8888);
+            shown = (scaled.width == shape.width && scaled.height == shape.height)
+                    ? source
+                    : Bitmap.createScaledBitmap(source, scaled.width, scaled.height, true);
+            PointerIcon icon = PointerIcon.create(shown, scaled.hotX, scaled.hotY);
+            if (shown != source) {
+                source.recycle();
+            }
+            return icon;
+        } catch (RuntimeException | OutOfMemoryError e) {
+            LimeLog.warning("[VIPLE-CLIENT-CURSOR] could not create the local pointer image - the host-drawn cursor stays");
+            if (shown != null) {
+                shown.recycle();
+            }
+            if (source != null && source != shown) {
+                source.recycle();
+            }
+            return null;
+        }
+    }
+
+    // 切到本機指標：圖示先建好（失敗就不動）→ 放開擷取並換圖示 → 立刻送一個絕對位置讓主機
+    // 跟過來 → 最後才請主機不要畫。建圖示或沒真的拿到擷取就失敗還原，不留下半套狀態。
+    private boolean clientCursorSwitchToLocal() {
+        ClientCursorPolicy.Shape shape = clientCursorController.currentShape();
+        ClientCursorPolicy.State hostState = clientCursorController.state();
+        if (shape == null || hostState == null || streamView == null) {
+            clientCursorController.noteSwitchFailed();
+            return false;
+        }
+        // PointerIcon.create 要 API 24、hasPointerCapture 要 API 26；minSdk 是 26，前面是文件保險。
+        // 沒有真的拿到擷取就不要切（裝置不支援擷取時維持原本行為，主機照畫）。
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N || !streamView.hasPointerCapture()) {
+            clientCursorController.noteSwitchFailed();
+            return false;
+        }
+        int dstW = streamView.getWidth();
+        int dstH = streamView.getHeight();
+        PointerIcon icon = clientCursorCreateIcon(shape, dstW, dstH);
+        if (icon == null) {
+            clientCursorController.noteSwitchFailed();
+            return false;
+        }
+        try {
+            inputCaptureProvider.beginLocalPointer();
+            streamView.setPointerIcon(icon);
+        } catch (RuntimeException e) {
+            LimeLog.warning("[VIPLE-CLIENT-CURSOR] could not install the local pointer: " + e.getMessage());
+            inputCaptureProvider.endLocalPointer(true);
+            clientCursorController.noteSwitchFailed();
+            return false;
+        }
+        clientCursorLocalSinceMs = SystemClock.elapsedRealtime();
+        clientCursorLocal = true;
+        clientCursorShownShapeId = shape.shapeId;
+        clientCursorShownDstW = dstW;
+        clientCursorShownDstH = dstH;
+
+        // Android 不能搬指標：把裝置指標現在的位置送給主機。絕對位置的換算跟觸控直接操作
+        // 同一套（sendAbsoluteMousePosition）；還沒有絕對位置紀錄時退回主機狀態的位置。
+        if (hasLastAbsoluteMouse) {
+            sendAbsoluteMousePosition(lastAbsoluteMouseX, lastAbsoluteMouseY);
+        } else {
+            int[] frac = new int[2];
+            ClientCursorPolicy.fractionToRegion(hostState.x, hostState.y, 0, 0, dstW, dstH, frac);
+            sendAbsoluteMousePosition(frac[0], frac[1]);
+        }
+
+        // 最後才告訴主機影像裡不要畫游標
+        if (conn != null) {
+            conn.sendClientCursorDraw(true);
+        }
+        clientCursorDrawOffSent = true;
+        clientCursorLogSwitch(true);
+        return true;
+    }
+
+    private void clientCursorRefreshShape() {
+        if (!clientCursorLocal || streamView == null) {
+            return;
+        }
+        ClientCursorPolicy.Shape shape = clientCursorController.currentShape();
+        if (shape == null) {
+            return;
+        }
+        int dstW = streamView.getWidth();
+        int dstH = streamView.getHeight();
+        if (clientCursorShownShapeId == shape.shapeId && dstW == clientCursorShownDstW
+                && dstH == clientCursorShownDstH && dstW > 0) {
+            return;  // 圖案與大小都同上次，不重做
+        }
+        PointerIcon icon = clientCursorCreateIcon(shape, dstW, dstH);
+        if (icon != null) {
+            streamView.setPointerIcon(icon);
+            clientCursorShownShapeId = shape.shapeId;
+            clientCursorShownDstW = dstW;
+            clientCursorShownDstH = dstH;
+        }
+        // 失敗就留著舊圖案，下一個狀態／形狀／縮放事件再試
+    }
+
+    // 切回相對：順序是先請主機照畫、清掉本機圖案，最後才（還要擷取時）重新抓回擷取。
+    // remainCaptured=false 是正在放開抓取／失焦的還原，只退出本機指標，不重新進擷取。
+    private void clientCursorSwitchToRelative(boolean remainCaptured) {
+        boolean wasLocal = clientCursorLocal;
+        clientCursorLocal = false;
+        if (clientCursorDrawOffSent) {
+            if (conn != null) {
+                conn.sendClientCursorDraw(false);
+            }
+            clientCursorDrawOffSent = false;
+        }
+        if (inputCaptureProvider != null) {
+            inputCaptureProvider.endLocalPointer(remainCaptured);
+        }
+        clientCursorShownShapeId = 0;
+        clientCursorShownDstW = 0;
+        clientCursorShownDstH = 0;
+        if (wasLocal) {
+            clientCursorLogSwitch(false);
+        }
+    }
+
+    // 使用者按了切換游標顯示快捷鍵：停用自動切換，這一場以使用者為準。
+    private void clientCursorUserOverride(boolean remainCaptured) {
+        if (clientCursorController.disableAutomation()) {
+            clientCursorSwitchToRelative(remainCaptured);
+        }
+    }
+
+    private void clientCursorLogSwitch(boolean toLocal) {
+        clientCursorSwitchCount++;
+        long nowMs = SystemClock.elapsedRealtime();
+        if (clientCursorLastLogMs != 0 && nowMs - clientCursorLastLogMs < 10000) {
+            return;  // 每 10 秒最多一行，累計次數還在下一行
+        }
+        clientCursorLastLogMs = nowMs;
+        LimeLog.info("[VIPLE-CLIENT-CURSOR] " + (toLocal ? "local pointer on" : "local pointer off")
+                + " (switch #" + clientCursorSwitchCount + ")");
+    }
+
+    // 絕對座標的送出：座標是 streamView 內的像素，跟 updateMousePosition 同一套換算
+    // （黑邊外影像區的尺寸就是 streamView 本身，外接顯示時再映射到顯示影像的 view）。
+    private void sendAbsoluteMousePosition(float eventX, float eventY) {
+        if (externalDisplayActive) {
+            int phoneWidth = streamView.getWidth();
+            int phoneHeight = streamView.getHeight();
+            int videoWidth = videoView.getWidth();
+            int videoHeight = videoView.getHeight();
+            if (phoneWidth > 0 && phoneHeight > 0 && videoWidth > 0 && videoHeight > 0) {
+                float mappedX = eventX / phoneWidth * videoWidth;
+                float mappedY = eventY / phoneHeight * videoHeight;
+                conn.sendMousePosition((short)mappedX, (short)mappedY, (short)videoWidth, (short)videoHeight);
+            } else {
+                conn.sendMousePosition((short)eventX, (short)eventY, (short)streamView.getWidth(), (short)streamView.getHeight());
+            }
+        } else {
+            conn.sendMousePosition((short)eventX, (short)eventY, (short)streamView.getWidth(), (short)streamView.getHeight());
+        }
+    }
+
+    // 真的滑鼠事件餵給控制器（在按鍵封包送出之後呼叫）：先餵按鍵狀態（按著不切、放開後才切），
+    // 再餵「最近用過滑鼠」。觸控、搖桿都不算。
+    private void clientCursorOnMouseEvent(MotionEvent event, int eventSource, int buttonState) {
+        if (!clientCursorController.isEnabled()) {
+            return;
+        }
+        long nowMs = SystemClock.elapsedRealtime();
+        int heldMask = MotionEvent.BUTTON_PRIMARY | MotionEvent.BUTTON_SECONDARY
+                | MotionEvent.BUTTON_TERTIARY | MotionEvent.BUTTON_BACK | MotionEvent.BUTTON_FORWARD
+                | MotionEvent.BUTTON_STYLUS_PRIMARY | MotionEvent.BUTTON_STYLUS_SECONDARY;
+        boolean held = (buttonState & heldMask) != 0;
+        if (held != clientCursorController.isButtonHeld()) {
+            clientCursorApply(clientCursorController.setButtonHeld(held, nowMs), clientCursorGrabIntended());
+        }
+        // SOURCE_MOUSE_RELATIVE 是擷取中的滑鼠；SOURCE_TOUCHPAD 只有在真的擷取時才帶相對軸
+        // （provider 的判定）；12290 是 Samsung DeX 桌面滑鼠，一樣是真的滑鼠。
+        boolean realMouse = eventSource == InputDevice.SOURCE_MOUSE
+                || eventSource == InputDevice.SOURCE_MOUSE_RELATIVE
+                || eventSource == 12290
+                || (eventSource == InputDevice.SOURCE_TOUCHPAD
+                        && inputCaptureProvider.eventHasRelativeMouseAxes(event));
+        if (realMouse) {
+            clientCursorApply(clientCursorController.onRealMouseUsed(nowMs), clientCursorGrabIntended());
+        }
+    }
+
+    @Override
+    public void onPointerCaptureChanged(boolean hasCapture) {
+        if (!clientCursorController.isEnabled()) {
+            return;
+        }
+        long nowMs = SystemClock.elapsedRealtime();
+        if (hasCapture) {
+            clientCursorApply(clientCursorController.setCaptured(true, nowMs), clientCursorGrabIntended());
+        } else if (!clientCursorController.isLocal()) {
+            // 切到本機指標放開擷取是故意的（假擷取維持 captured=true），不餵 false 也不處理；
+            // 其他情況放開了就退回相對，重新拿到時 provider 會自己延遲重抓。
+            clientCursorApply(clientCursorController.setCaptured(false, nowMs), false);
+        }
+    }
+
+    @Override
+    public void onStreamViewSizeChanged(int w, int h, int oldw, int oldh) {
+        if ((w != oldw || h != oldh) && clientCursorController.isEnabled()) {
+            clientCursorRefreshShape();
+        }
     }
 
     private final Runnable toggleGrab = new Runnable() {
@@ -3262,6 +3625,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
                     // Toggle cursor visibility
                     case KeyEvent.KEYCODE_C:
+                        // §CLIENT-CURSOR：使用者親自切游標顯示，這一場停用自動切換（桌面端同規則）。
+                        // 還原的 remainCaptured 給 false：接著原本的 show/hideCursor 會決定圖案與擷取。
+                        if (clientCursorController.isEnabled()) {
+                            clientCursorUserOverride(false);
+                        }
                         if (!grabbedInput) {
                             inputCaptureProvider.enableCapture();
                             grabbedInput = true;
@@ -4160,6 +4528,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     }
                 }
 
+                // §CLIENT-CURSOR：按鍵封包都送出後才餵控制器（放開按鍵的那一下要在封包之後才切模式）
+                clientCursorOnMouseEvent(event, eventSource, buttonState);
+
                 lastButtonState = buttonState;
             }
             // This case is for fingers
@@ -4418,29 +4789,18 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         eventX = Math.min(Math.max(eventX, 0), streamView.getWidth());
         eventY = Math.min(Math.max(eventY, 0), streamView.getHeight());
 
+        // §CLIENT-CURSOR：記下最後一次絕對位置，切到本機指標那一刻立刻送給主機用。
+        lastAbsoluteMouseX = eventX;
+        lastAbsoluteMouseY = eventY;
+        hasLastAbsoluteMouse = true;
+
         // §QUEST-2D：實機要靠這幾筆對事件來源。移動會洗版，所以有額度；點擊不能被額度吃掉。
         if (QuestSupport.isQuest(this)) {
             logQuestPointer(event, touchedView, eventX, eventY);
         }
 
-        if (externalDisplayActive) {
-            // §EXT-DISPLAY：手機 view 已鎖成跟串流一樣的長寬比。正規化後再映射，游標在兩邊的比例才一致。
-            int phoneWidth = streamView.getWidth();
-            int phoneHeight = streamView.getHeight();
-            int videoWidth = videoView.getWidth();
-            int videoHeight = videoView.getHeight();
-            if (phoneWidth > 0 && phoneHeight > 0 && videoWidth > 0 && videoHeight > 0) {
-                eventX = eventX / phoneWidth * videoWidth;
-                eventY = eventY / phoneHeight * videoHeight;
-                conn.sendMousePosition((short)eventX, (short)eventY, (short)videoWidth, (short)videoHeight);
-            }
-            else {
-                conn.sendMousePosition((short)eventX, (short)eventY, (short)streamView.getWidth(), (short)streamView.getHeight());
-            }
-        }
-        else {
-            conn.sendMousePosition((short)eventX, (short)eventY, (short)streamView.getWidth(), (short)streamView.getHeight());
-        }
+        // §CLIENT-CURSOR：換算抽到 sendAbsoluteMousePosition（切到本機指標那一刻共用同一套）
+        sendAbsoluteMousePosition(eventX, eventY);
     }
 
     // §QUEST-2D：主鍵若只出現在 HOVER_MOVE 的 buttonState，移動額度用完後會看不到點擊。
@@ -4987,6 +5347,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     // host 會留著遊戲約 60 秒讓同一台裝置接回去（桌面 client 一直是這樣做的）。
     private void stopConnection(final boolean releaseOwnership) {
         logVipleStreamEnd();
+        // §CLIENT-CURSOR：結束／斷線重連前先還原（送 draw(false)），連線拆掉後就送不出去。
+        clientCursorSwitchToRelative(false);
         // §EXT-DISPLAY：離開或結束時要把寬限計時拿掉，否則 Activity 關了還會再彈一次中斷對話框。
         // 調暗提示的計時也要一起拿掉，否則結束後還會改這個視窗的亮度。
         cancelExternalDisplayGraceTimer();

@@ -377,6 +377,22 @@ public class MoonBridge {
         }
     }
 
+    // §CLIENT-CURSOR：common-c 接收執行緒呼叫，只轉給 listener；實作端不可在這裡碰 UI。
+    public static void bridgeClClientCursorState(int state, int shapeId, int x, int y, int displayWidth, int displayHeight) {
+        NvConnectionListener listener = connectionListener;
+        if (listener != null) {
+            listener.clientCursorState(state, shapeId, x, y, displayWidth, displayHeight);
+        }
+    }
+
+    // §CLIENT-CURSOR：data 是這一段形狀的副本（JNI 已複製），只轉給 listener，不在這裡碰 UI。
+    public static void bridgeClClientCursorChunk(int shapeId, int width, int height, int hotX, int hotY, int offset, byte[] data) {
+        NvConnectionListener listener = connectionListener;
+        if (listener != null && data != null) {
+            listener.clientCursorChunk(shapeId, width, height, hotX, hotY, offset, data);
+        }
+    }
+
     public static void bridgeClSetHdrMode(boolean enabled, byte[] hdrMetadata) {
         // §REVIEW-1104：先將靜態參考抄至區域變數再檢查與呼叫，防止與 cleanupBridge 產生資料競爭導致 NPE
         NvConnectionListener listener = connectionListener;
@@ -488,6 +504,10 @@ public class MoonBridge {
     // 有設才可以開；要在 startConnection 之前呼叫，而且每一場都要設（開或關）。
     public static native void setRelativeMouseCumulative(boolean cumulative);
 
+    // §CLIENT-CURSOR：host 在 /launch、/resume 回應帶 <VipleStreamClientCursor>1 時為 true。
+    // 要在 startConnection 之前呼叫，而且每一場都要設（開或關）；VR 場次一律 false。
+    public static native void setClientCursor(boolean clientCursor);
+
     public static native int startConnection(String address, String appVersion, String gfeVersion,
                                               String rtspSessionUrl, int serverCodecModeSupport,
                                               int width, int height, int fps,
@@ -532,6 +552,10 @@ public class MoonBridge {
     public static native void sendMouseMove(short deltaX, short deltaY);
 
     public static native void sendMousePosition(short x, short y, short referenceWidth, short referenceHeight);
+
+    // §CLIENT-CURSOR：告訴主機影像裡要不要畫游標（0x5517）。true＝本機指標已經在顯示。
+    // 只在串流中呼叫；回 0＝已送出，負值＝這一場沒協商到或通道送不出去。
+    public static native int sendClientCursorDraw(boolean clientDraws);
 
     public static native void sendMouseMoveAsMousePosition(short deltaX, short deltaY, short referenceWidth, short referenceHeight);
 

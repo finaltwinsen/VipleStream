@@ -1011,6 +1011,12 @@ public class NvConnection {
                         + ", dupInput=" + ctx.quicDupInput + ")");
                 LimeLog.info("[VIPLE-MPQUIC] §Q-PUNCH: " + (ctx.quicPunch ? "on" : "off")
                         + " (asked=" + quicPunchAsked(ctx) + ", relayVerified=" + relayTlsVerified[0] + ")");
+                // §CLIENT-CURSOR（中繼）：回 <VipleStreamClientCursor>1 且 relay 已驗證才採信（比照 Q-DUP）
+                String clientCursorReply = extractXmlTag(launchResp, "VipleStreamClientCursor");
+                ctx.clientCursor = clientCursorAsked(ctx) && relayTlsVerified[0]
+                        && clientCursorReply != null && "1".equals(clientCursorReply.trim());
+                LimeLog.info("[VIPLE-CLIENT-CURSOR] " + (ctx.clientCursor ? "on" : "off")
+                        + " (asked=" + clientCursorAsked(ctx) + ", relayVerified=" + relayTlsVerified[0] + ")");
                 // Extract RTSP session URL from XML response
                 ctx.rtspSessionUrl = extractXmlTag(launchResp, "sessionUrl0");
 
@@ -1097,6 +1103,12 @@ public class NvConnection {
                 && ctx.streamConfig.getMpQuicEnabled();
     }
 
+    // §CLIENT-CURSOR：設定開、非 VR 才提 clientCursor=1；成不成立由 host 回應元素決定。
+    private static boolean clientCursorAsked(ConnectionContext ctx) {
+        return ctx.streamConfig.getClientCursor()
+                && ctx.streamConfig.getVrLaunch() == null;
+    }
+
     private String buildRelayLaunchPath(String verb, int appId, ConnectionContext ctx) {
         // §REVIEW-1104：relay launch 參數組改與 NvHTTP.launchApp 一致（FPS、SOPS、HDR、音訊模式與聲道等）
         int fps = ctx.isNvidiaServerSoftware && ctx.streamConfig.getLaunchRefreshRate() > 60 ?
@@ -1134,7 +1146,8 @@ public class NvConnection {
                 FlatFrucLaunch.query(asksFlatFruc(ctx), ctx.streamConfig.getFrucServerAssistCodec(),
                         ctx.streamConfig.getFrucServerAssistRatio()) +
                 (quicDupAsked(ctx) ? "&quicDup=1&quicDupInput=1" : "") // §Q-DUP、§Q-DUP-INPUT
-                + (quicPunchAsked(ctx) ? "&quicPunch=1" : ""); // §Q-PUNCH
+                + (quicPunchAsked(ctx) ? "&quicPunch=1" : "") // §Q-PUNCH
+                + (clientCursorAsked(ctx) ? "&clientCursor=1" : ""); // §CLIENT-CURSOR
     }
 
     private static String bytesToHex(byte[] bytes) {
@@ -1310,6 +1323,8 @@ public class NvConnection {
                         context.connListener.stageFailed(appName, 0, 0);
                         return;
                     }
+                    // §CLIENT-CURSOR：協商結果先通知，LiStartConnection 之後的 0x5516 才接得上
+                    context.connListener.clientCursorNegotiated(context.clientCursor);
                     // 主機在 /launch 的回覆裡拒絕補幀（直連與中繼都在這裡看）
                     if (plansInterpolation() && !FlatMvStore.negotiated) {
                         dropInterpolation(FrucSession.Reason.HostRefused);
@@ -1571,6 +1586,8 @@ public class NvConnection {
                     MoonBridge.setQuicDupInput(context.quicDupInput);
                     // §Q-PUNCH：打洞的協商結果，每一場也設一次（開或關）
                     MoonBridge.setQuicPunch(context.quicPunch);
+                    // §CLIENT-CURSOR：協商結果傳進 native，每一場都設一次（VR 場次 context 裡是 false）
+                    MoonBridge.setClientCursor(context.clientCursor);
                     // §CELL-CAP：行動網路每場上限（MB 設定換成位元組；0＝不限）。每一場都要設一次。
                     {
                         int capMb = context.streamConfig.getMeteredCapMb();
@@ -1636,8 +1653,23 @@ public class NvConnection {
         }).start();
     }
     
+    private volatile Runnable relativeMoveHook;
+
+    /** §CLIENT-CURSOR：每次送出相對位移時呼叫（任何執行緒）；要很快，不可碰 UI。 */
+    public void setRelativeMoveHook(Runnable hook) {
+        relativeMoveHook = hook;
+    }
+
+    private void onRelativeMove() {
+        Runnable hook = relativeMoveHook;
+        if (hook != null) {
+            hook.run();
+        }
+    }
+
     public void sendMouseMove(final short deltaX, final short deltaY)
     {
+        onRelativeMove();
         if (!isMonkey) {
             MoonBridge.sendMouseMove(deltaX, deltaY);
         }
@@ -1650,8 +1682,18 @@ public class NvConnection {
         }
     }
 
+    // §CLIENT-CURSOR：告訴主機影像裡要不要畫游標（true＝本機指標已在顯示）。回 native 的結果（0＝已送出）。
+    public int sendClientCursorDraw(boolean clientDraws)
+    {
+        if (!isMonkey) {
+            return MoonBridge.sendClientCursorDraw(clientDraws);
+        }
+        return -1;
+    }
+
     public void sendMouseMoveAsMousePosition(short deltaX, short deltaY, short referenceWidth, short referenceHeight)
     {
+        onRelativeMove();
         if (!isMonkey) {
             MoonBridge.sendMouseMoveAsMousePosition(deltaX, deltaY, referenceWidth, referenceHeight);
         }
