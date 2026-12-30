@@ -61,6 +61,7 @@ namespace client_cursor {
       state_e state = state_e::unknown;
       bool has_shape = false;
       shape_t shape;
+      bool shape_unknown = false;  ///< 換了游標還沒取到點陣：shape 已清掉、這段期間不要再用上一支的形狀
       bool pos_valid = false;
       int x = 0;  ///< 主機游標熱點位置（螢幕像素），pos_valid 才有意義
       int y = 0;
@@ -137,7 +138,12 @@ namespace client_cursor {
           }
           snapshot_.screen_width = sample.screen_width;
           snapshot_.screen_height = sample.screen_height;
-          if (sample.shape_fresh && sample.has_shape) {
+          snapshot_.shape_unknown = sample.shape_unknown;
+          if (sample.shape_unknown) {
+            // 換游標卻取不到點陣：上一支的形狀清掉（取到之後才會在下面採用回來）。
+            snapshot_.shape = {};
+            snapshot_.has_shape = false;
+          } else if (sample.has_shape && (sample.shape_fresh || !snapshot_.has_shape)) {
             snapshot_.shape = sample.shape;
             snapshot_.has_shape = true;
           }

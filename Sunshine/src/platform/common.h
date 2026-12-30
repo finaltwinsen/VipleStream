@@ -1065,14 +1065,16 @@ namespace platf {
     int screen_width = 0;   ///< 游標所在螢幕的寬（像素），0＝不知道
     int screen_height = 0;
     bool has_shape = false;       ///< shape 是目前這一支游標的形狀（已轉成 BGRA）
-    bool shape_fresh = false;     ///< shape 是這一支游標第一次取到的那張（hCursor 改變時才為真）
+    bool shape_fresh = false;     ///< shape 是這一格才變的（hCursor 改變、或 500 ms 重取後內容改變時為真）
+    bool shape_unknown = false;   ///< 換了 hCursor 卻還沒取到點陣：這時候 visibility 是 unknown、shape 留空（取到就恢復）
     client_cursor::shape_t shape;
   };
 
   /**
    * @brief §CLIENT-CURSOR：看一次游標的位置、剪裁範圍與形狀。
    * @details 只由 client_cursor_watch.h 的專用執行緒呼叫（Windows 要掛到收輸入的桌面）；每一呼叫都取位置與剪裁，
-   *          點陣只在 hCursor 改變或每 500 ms 才重新取（動畫游標同一個 hCursor 只回第一張）。
+   *          點陣只在 hCursor 改變或每 500 ms 才重新取（500 ms 重取時內容跟目前不同——同一個值被系統重用的情形、
+   *          或動畫游標換格——也回 shape_fresh 當新形狀送）。換了 hCursor 卻取不到點陣時回 unknown 且不帶上一支的形狀。
    *          Linux／macOS 還沒有實作，回整份 unknown（協商也不成立，整場照舊）。
    */
   client_cursor_sample_t client_cursor_sample();

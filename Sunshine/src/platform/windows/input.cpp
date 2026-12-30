@@ -876,17 +876,25 @@ namespace platf {
     };
 
     {
-      BITMAPINFO bmi {};
-      bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-      bmi.bmiHeader.biWidth = width;
-      bmi.bmiHeader.biHeight = -mask_rows;  // 由上往下
-      bmi.bmiHeader.biPlanes = 1;
-      bmi.bmiHeader.biBitCount = 1;
-      bmi.bmiHeader.biCompression = BI_RGB;
+      // 1bpp 的 GetDIBits 會把整份色表（黑＋白共兩格）寫回來：BITMAPINFO 本來只有一格 bmiColors，
+      // 用 BITMAPINFOHEADER＋RGBQUAD[2] 的結構才不會寫出堆疊。
+      struct bitmap_info_1bpp_t {
+        BITMAPINFOHEADER header;
+        RGBQUAD colors[2];
+      };
+      bitmap_info_1bpp_t bmi {};
+      bmi.header.biSize = sizeof(BITMAPINFOHEADER);
+      bmi.header.biWidth = width;
+      bmi.header.biHeight = -mask_rows;  // 由上往下
+      bmi.header.biPlanes = 1;
+      bmi.header.biBitCount = 1;
+      bmi.header.biCompression = BI_RGB;
+      bmi.colors[0] = RGBQUAD {0, 0, 0, 0};          // 黑（RGBQUAD 欄位順序是 Blue、Green、Red、Reserved）
+      bmi.colors[1] = RGBQUAD {255, 255, 255, 0};    // 白
       const std::size_t stride = (static_cast<std::size_t>(width) + 31) / 32 * 4;  // 每列以 DWORD 對齊
       raw.mask_stride = stride;
       raw.mask.assign(stride * static_cast<std::size_t>(mask_rows), 0);
-      if (GetDIBits(dc, mask_bmp, 0, static_cast<UINT>(mask_rows), raw.mask.data(), &bmi, DIB_RGB_COLORS) != static_cast<UINT>(mask_rows)) {
+      if (GetDIBits(dc, mask_bmp, 0, static_cast<UINT>(mask_rows), raw.mask.data(), reinterpret_cast<BITMAPINFO *>(&bmi), DIB_RGB_COLORS) != static_cast<UINT>(mask_rows)) {
         return finish(false);
       }
     }
@@ -957,27 +965,34 @@ namespace platf {
     }
 
     const auto now_ms = cursor_visibility::clock_ms();
+    bool fetch_ok = false;
+    client_cursor::shape_t fetched;
     if (info.hCursor != attempt_cursor || now_ms >= next_fetch_ms) {
       attempt_cursor = info.hCursor;
       next_fetch_ms = now_ms + 500;  // 點陣每 500 ms 才重新取（失敗也是 500 ms 後再試，不要每 8 ms 硬打 GDI）
-      client_cursor::shape_t fetched;
-      if (client_cursor_fetch_shape(info.hCursor, fetched)) {
-        const bool first = info.hCursor != last_cursor;
-        last_cursor = info.hCursor;
-        if (first) {
-          shape = std::move(fetched);
-          has_shape = true;
-        }
-        // 同一個 hCursor 再次取到的內容（動畫游標的下一格）只留第一張，不送出去。
-        if (has_shape) {
-          out.has_shape = true;
-          out.shape = shape;
-          out.shape_fresh = first;
-        }
+      fetch_ok = client_cursor_fetch_shape(info.hCursor, fetched);
+    }
+    if (fetch_ok) {
+      const bool first = info.hCursor != last_cursor;
+      // HCURSOR 的值會被系統重複使用：同一個值過了 500 ms 內容可能已經是另一支游標；
+      // 動畫游標同一個 hCursor 也會換內容。這兩種情況都當成新形狀送（動畫游標因此最多每秒換 2 格）。
+      const bool changed_content = !has_shape || fetched != shape;
+      last_cursor = info.hCursor;
+      if (first || changed_content) {
+        shape = std::move(fetched);
+        has_shape = true;
       }
+      out.has_shape = true;
+      out.shape = shape;
+      out.shape_fresh = first || changed_content;
     } else if (has_shape && info.hCursor == last_cursor) {
       out.has_shape = true;
       out.shape = shape;
+    } else {
+      // 換了 hCursor 卻還沒取到點陣（取失敗、或還在等下一次 500 ms 重試）：不可以繼續用上一支的形狀，
+      // 這一格回報 unknown（取到之後下一格就恢復），形狀也留空。
+      out.shape_unknown = true;
+      out.visibility = cursor_visibility::sample_e::unknown;
     }
     return out;
   }
