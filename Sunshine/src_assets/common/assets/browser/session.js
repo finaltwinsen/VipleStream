@@ -111,6 +111,7 @@ export class Session {
     this.toldDirect = 0;
     this.on = on;
     this.exclude = [];
+    this.swapped = ''; // 超過 60 張時因為解不完換掉的格式
     this.display = 'canvas'; // 這一場連線用哪一種顯示：canvas、direct
     this.shownMode = 'canvas'; // 畫面上現在真的看得到的是哪一種（切換時等新的一張出來才換，不黑畫面）
     this.boundCanvas = null; // 已經 transferControlToOffscreen 給 worker 的畫布
@@ -386,6 +387,7 @@ export class Session {
     const at = this.want || this.info.video || this.size || {};
     blockCodec(name, { w: at.w, h: at.h, fps: at.fps });
     if (!this.exclude.includes(name)) this.exclude.push(name);
+    if (!this.want?.motion && this.want?.shownFps > 60) this.swapped = name;
     // 降過的張數與大小要不要還原，看當時用的是哪一種格式：還會用到的那一種早就解不完，還原只會再降一次（多重連兩次）
     if (!others.includes(this.auto.codec)) this.auto = { fps: 0, area: 0 };
     rememberFit(this.auto);
@@ -798,7 +800,8 @@ export class Session {
         this.#goDirect(s, 'decode');
         return;
       }
-      if ((codec === 'av1' || codec === 'hevc') && !this.exclude.includes(codec)) {
+      // 超過 60 張時換過一種還是解不完，就是張數太多，不是格式的關係：直接降到 60，不要每種都重連一次
+      if ((codec === 'av1' || codec === 'hevc') && !this.exclude.includes(codec) && !(this.swapped && this.want.shownFps > 60)) {
         this.downgrading = true;
         this.#slowCodec(codec).catch(() => {
           this.downgrading = false;
@@ -821,6 +824,11 @@ export class Session {
     if (step.fps) {
       this.auto.fps = step.fps;
       this.note(`quality down fps=${step.fps} was=${cur.shownFps}`);
+      if (stuck && this.swapped) {
+        // 慢的是張數，換掉的那種沒有問題：張數降了就可以再用（真的不行會再換一次）
+        this.exclude = this.exclude.filter((c) => c !== this.swapped);
+        this.swapped = '';
+      }
     } else {
       this.auto.area = step.area;
       this.note(`quality down size=${step.area} was=${cur.w}x${cur.h}`);
@@ -1006,6 +1014,7 @@ export class Session {
   again() {
     this.linkState = 'none';
     this.exclude = [];
+    this.swapped = '';
     this.recovery = new DecodeRecovery();
     this.blendOff = '';
     this.blendHalved = false;
@@ -1047,6 +1056,7 @@ export class Session {
       this.on.fatal(name);
     } else {
       this.exclude = [];
+      this.swapped = '';
       this.on.smaller();
     }
     this.restart();
@@ -1087,6 +1097,7 @@ export class Session {
     this.dropTyping();
     this.linkState = 'stopped';
     this.exclude = [];
+    this.swapped = '';
     this.downgrading = false;
     this.quality.reset();
     this.decodeWatch.reset();

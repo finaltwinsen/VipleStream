@@ -2528,6 +2528,60 @@ await test('軟體 AV1 的規則：兩個 powerEfficient 都是 false、核心�
   }
 });
 
+await test('超過 60 張解不完：只換一次格式，還是不行就降到 60 並放回第一種', async () => {
+  const kept = { res: settings.res, fps: settings.fps, blend: settings.blend, auto: settings.auto };
+  const oldVD = globalThis.VideoDecoder;
+  const oldInfo = console.info;
+  const notes = [];
+  console.info = (...a) => notes.push(a.join(' '));
+  delete navigator.mediaCapabilities;
+  localStorage.removeItem('viple.codecSlow');
+  Object.assign(settings, { res: '1080', fps: 120, blend: false, auto: false });
+  globalThis.VideoDecoder = class { static isConfigSupported = async () => ({ supported: true }); };
+  const { s, sent } = session();
+  const restarts = () => sent.filter((x) => x[0] === 'restart');
+  const slow = (target, undecoded) => s.fromWorker({ k: 'stats', source: 'ws', fps: target - undecoded, decoded: target - undecoded, behind: undecoded, undecoded, stalls: 1, target });
+  const stuck = async (target) => {
+    for (let i = 0; i < 5; i++) slow(target, 20); // 暖機
+    slow(target, target - 20);
+    slow(target, target - 20);
+    await settle();
+    await settle();
+  };
+  try {
+    s.mode = Promise.resolve('0');
+    s.linkState = 'open';
+    await s.restart();
+    s.want = { ...s.want, w: 1920, h: 1080, motion: false, shownFps: 120, fps: 120 };
+    s.fromWorker(video('av01.0.09M.08', 1920, 1080));
+    await stuck(120);
+    assert.ok(notes.some((n) => n.includes('codec slow av1 -> hevc')), notes.join('\n'));
+    assert.equal(s.swapped, 'av1');
+    s.want = { ...s.want, motion: false, shownFps: 120, fps: 120 };
+    s.fromWorker(video('hev1.1.6.L123.B0', 1920, 1080));
+    sent.length = 0;
+    notes.length = 0;
+    await stuck(120);
+    assert.equal(notes.some((n) => n.includes('codec slow')), false, notes.join('\n'));
+    assert.ok(notes.some((n) => n.includes('quality down fps=60 was=120')), notes.join('\n'));
+    assert.deepEqual(s.exclude, []);
+    assert.equal(s.swapped, '');
+    const last = restarts().at(-1)[1];
+    assert.deepEqual([last.fps, last.codecs[0]], [60, 'av1']);
+    // 降到 60 之後第一種真的也解不完：照常換格式，張數不再降，也不還原成 120
+    s.fromWorker(video('av01.0.09M.08', 1920, 1080));
+    sent.length = 0;
+    await stuck(60);
+    assert.deepEqual(s.exclude, ['av1']);
+    assert.deepEqual([restarts().at(-1)[1].fps, restarts().at(-1)[1].codecs[0]], [60, 'hevc']);
+  } finally {
+    console.info = oldInfo;
+    Object.assign(settings, kept);
+    localStorage.removeItem('viple.codecSlow');
+    if (oldVD === undefined) delete globalThis.VideoDecoder; else globalThis.VideoDecoder = oldVD;
+  }
+});
+
 await test('軟體 AV1 太慢時：既有的解碼看門狗記下並換回 H.264，不降張數與大小', async () => {
   const kept = { res: settings.res, fps: settings.fps, blend: settings.blend, auto: settings.auto };
   const oldVD = globalThis.VideoDecoder;
@@ -2569,6 +2623,12 @@ await test('軟體 AV1 太慢時：既有的解碼看門狗記下並換回 H.264
     assert.equal(codecBlocked('av1', 1280 * 720, 60), false); // 輕一點的負載還可以再試
     const first = restarts().at(-1)[1];
     assert.deepEqual([first.w, first.h, first.fps, first.codecs], [1920, 1080, 60, ['h264']]); // 原本大小與張數換格式
+    // 之後列出的 AV1 是硬體解的，就不可以還當成處理器在解
+    const { av1OnCpu, pickCodecs } = await import('../../../src_assets/common/assets/browser/codecs.js');
+    assert.equal(av1OnCpu(), true);
+    delete navigator.mediaCapabilities;
+    assert.ok((await pickCodecs({ w: 1280, h: 720, fps: 60 })).includes('av1'));
+    assert.equal(av1OnCpu(), false);
   } finally {
     console.info = oldInfo;
     Object.assign(settings, kept);

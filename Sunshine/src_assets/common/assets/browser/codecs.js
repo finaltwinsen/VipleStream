@@ -161,7 +161,10 @@ export async function pickCodecs({ w, h, fps, exclude = [], hardwareOnly = false
     if (exclude.includes(name)) return false;
     for (const c of probe[name]) {
       if (!(await supported(c, w, h, fps, 'prefer-hardware'))) continue;
-      if ((name === 'h264' && !hardwareOnly) || (await mediaCapable(w, h, fps, c))) return true;
+      if ((name === 'h264' && !hardwareOnly) || (await mediaCapable(w, h, fps, c))) {
+        if (name === 'av1') cpuAv1 = false; // 換了大小或張數後是硬體解了，不要再當成處理器在解
+        return true;
+      }
     }
     if (name === 'av1' && !hardwareOnly && (await softwareAv1())) {
       cpuAv1 = true;

@@ -9,7 +9,7 @@
 
 | 檔案 | 內容 |
 |---|---|
-| [`inventory.json`](inventory.json) | 機器可讀的元件清單（118 筆）。每筆有種類、路徑、上游、版本或基底 commit、授權、執行位置、tier 與理由、來源追溯、本地修改摘要、OSV 查詢條件 |
+| [`inventory.json`](inventory.json) | 機器可讀的元件清單（113 筆）。每筆有種類、路徑、上游、版本或基底 commit、授權、執行位置、tier 與理由、來源追溯、本地修改摘要、OSV 查詢條件 |
 | [`patches/`](patches/) | 各 vendored 元件相對上游基底的本地修改（只含「上游有、我們改了內容」的檔案；只差換行的檔案不列）。moonlight-common-c 的修改太大，改成摘要 [`patches/moonlight-common-c.md`](patches/moonlight-common-c.md) |
 | [`osv_baseline.json`](osv_baseline.json) | 第一次 OSV 查詢時已知的 HIGH／CRITICAL（204 筆），每週檢查只在出現**新的**時失敗。列在這裡不代表風險已接受 |
 | [`../../tools/third_party/sbom.py`](../../tools/third_party/sbom.py) | 由 inventory 產生 CycloneDX 1.6 SBOM（確定性輸出，不掃二進位） |
@@ -29,10 +29,10 @@ KRN＝driver/kernel、build＝build-only。
 
 | | tier 0 | tier 1 | tier 2 | 合計 |
 |---|---:|---:|---:|---:|
-| 元件數 | 30 | 28 | 60 | 118 |
+| 元件數 | 29 | 26 | 58 | 113 |
 
-依種類：vendored 原始碼 37、系統套件（MSYS2／Ubuntu／Qt／vcpkg／Flatpak runtime）28、預建二進位 18、FetchContent 與以 commit 鎖定的下載 13、
-Maven 7、隨產品出貨的外部執行檔 6、建置工具 5、建置前 clone 2、gitlink 1、npm 1（lockfile 內 165 個套件）。
+依種類：vendored 原始碼 37、系統套件（MSYS2／Ubuntu／Qt／vcpkg／Flatpak runtime）24、預建二進位 14、FetchContent 與以 commit 鎖定的下載 14、
+Maven 7、隨產品出貨的外部執行檔 6、建置工具 5、建置前 clone 4、gitlink 1、npm 1（lockfile 內 165 個套件）。
 
 同一份程式碼出現在多個位置時：moonlight-common-c 與 PyroWave 各列三筆（三份副本），enet、SIMDe、Granite、googletest、doxyconfig
 各列一筆、`paths` 列出全部副本。

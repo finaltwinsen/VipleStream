@@ -55,7 +55,7 @@
     "upstream": "https://gitlab.com/znixian/OpenOVR.git",
     "commit": "cff07db75c4823afe93ed7027b03d5f7bc86f164",
     "source_tag": "assets-opencomposite-cff07db75c48",
-    "source_archive": "opencomposite-cff07db75c48-source-2.1.209.tar.gz",
+    "source_archive": "opencomposite-cff07db75c48-source-2.1.291.tar.gz",
     "patch": "docs/third_party/patches/opencomposite.patch",
     "oc_version": "cff07db7-viple-sdk2.12.14",
     "openvr_header": {
