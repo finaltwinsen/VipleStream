@@ -314,7 +314,7 @@ reset 本身的 bug：reset 把 RTP 序號基準清成 0，序號 ≥ 32768 的�
 第一行是正常的 reset 後恢復；第二、三行出現代表序號仍在大幅跳動，要對照 host 的 failover
 與 QUIC path 事件看。修正後若仍連續 fire 且有流量、又沒有 re-anchored 行，才代表根因不在佇列。
 
-### `[VIPLE-FREEZE]` —— 解碼／render 凍結診斷（§SF-FREEZE，2026-09-28 起；Windows 自 2.1.187 起，只記錄）
+### `[VIPLE-FREEZE]` —— 解碼／render 凍結診斷（§SF-FREEZE，2026-09-28 起；Windows 自 2.1.187 起；2.1.292 起會重建）
 `ffmpeg.cpp`（watchdog 執行緒 `FreezeWD`）＋`pacer.cpp`（render 相位）
 
 ```
@@ -329,7 +329,11 @@ FFmpeg: [hevc_v4l2m2m …] capture buffer N outside draining: last=1 bytesused=0
 [VIPLE-FREEZE] beat liveFrames=%d max=%d in=%d out=%d
 ```
 
-- **Windows（§FREEZE-WIN）只印「no decoded frame／no first frame yet／recovered」**：不自動重建解碼器、不印 `beat`，`liveFrames` 固定 -1；
+- **Windows 的重建印在 `[VIPLE-RESCUE]`（2.1.292 起）**：同一次解碼或繪製呼叫卡 4 秒以上就重建，最多 2 次；最小化不算。
+  `<decoder|renderer> stuck (dec=… render=… in= out=) - … (attempt N of 2)`＝開始重建；`drawing to a new output window WxH`＝舊視窗的輸出
+  還被卡住的呼叫占著，改畫在蓋上去的新視窗；`rebuilding the video output did not finish in N s - closing`＝重建本身也卡住，結束程式。
+  `(dev) injected:` 是 `--inject-dec-stuck N`／`--inject-render-stuck N`。
+- **Windows（§FREEZE-WIN）只印「no decoded frame／no first frame yet／recovered」**：不印 `beat`，`liveFrames` 固定 -1；
   `dec=waitInput`（主機沒送新畫面）時 30 秒才重印一次。`dec=receiveFrame`／`submitPacket` 久留＝卡在顯示卡的解碼驅動，
   `dec=toPacer`＋`render=renderFrame` 久留＝卡在繪製（Present／鎖）。
 - 超過 1.5 s 沒有解出新幀就印第一行，之後每 5 s 重印；恢復時印 `recovered`；平常每 10 s 一行 `beat`。
@@ -528,6 +532,7 @@ Control message took over 10 ms to send (net latency: %u ms | packet loss: %f%%)
 | `[VIPLE-AUTO-WAKE] host offline on first poll - wake packet sent\|failed`、`… no MAC address known, cannot wake` | **client** `computermanager.cpp` | §AUTO-WAKE：開了自動喚醒時，每一輪輪詢（程式啟動、進主機清單、結束串流回來）第一次確認主機離線就送一次喚醒封包；同一輪只送一次。沒有這行而主機離線＝自動喚醒沒開，或這一輪已經送過。 |
 | `[VIPLE-VR-DUAL] eye_state is in use by pid=<n> - this instance (pid=<m>) leaves it alone until it opens a session`、`… eye_state taken over from pid=<n> by pid=<m> (session created)` | **host** VR runtime（`viple_openxr.cpp`，寫在 runtime 自己的 log） | §EYE-STATE-OWNER：別的行程（例如 Steam 用戶端的探測）在遊戲進行中建立 instance 時，不再清掉遊戲正在用的眼別狀態；真的開圖形 session 才接手。修正前這種探測會讓分眼擷取停住、11 秒後判 `frames_stalled` 退回單顯卡。 |
 | `[VIPLE-VKFRUC-SIZE] hw\|vaapi frame WxH larger than allocated WxH, dropped (#N)` | client `vkfruc.cpp` | §REVIEW-1215 H5：解碼幀比開場配置的補幀緩衝區大，這一幀不畫（前 3 次與之後每 600 次印一行）。正常串流不該出現 |
+| `[VIPLE-VKFRUC-GPUPICK] display is on PD[a], using PD[b][ (watching for slow frames)]`、`drawing takes N ms per frame on a GPU that does not drive this display - switching to the one that does`；`[VIPLE-VKFRUC] skipping '…' for Vulkan video decoding: its Windows driver crashes` | client `vkfruc.cpp`（只在 Windows，2.1.295 起） | 接螢幕的卡問顯示設定，不問 DXGI（雙顯卡筆電的 DXGI 會照程式偏好改口）。a≠b 才量繪製時間，太慢就換。Intel 的 Windows 驅動用 Vulkan 解碼會當，改交給 D3D11。`--inject-fruc-slow <ms>` 可以重現慢繪製 |
 | `[VIPLE-VKFRUC-GPUPICK] PD[i] drm render=M:m primary=M:m desktop=M:m[ <- desktop GPU]`、`… using PD[i]: the desktop renders on it` | client `vkfruc.cpp`（只在 Linux） | 兩張以上顯卡時，選桌面（X／XWayland）正在用的那一張，避免每幀跨顯卡複製（兩張同型號 NVIDIA 實測每幀 30 ms、只剩 33 fps）。`desktop=` 是 DRI3 回報的裝置編號。看到 `using PD` 那張和 KWin 主卡不同，或沒有任何一張被標 `<- desktop GPU`（這時沒有 `using PD` 那一行、照舊選第一張獨顯），就會出現高延遲與大量丟幀。注意：NVIDIA 在 X 之下只有一張卡能顯示時，這個選擇救不了，要把合成器的主卡固定在那一張 |
 | `[VIPLE-VKFRUC-QUEUE] skipped interp=N in 10s (total=T), queued last=Q min=M threshold=K, estimate=present_wait\|acquire_wait, display=XHz source=Yfps presents=P, observed=F frames (eligible=E)` | client `vkfruc.cpp` | §FRUC-VK-QUEUE：Vulkan 補幀場次（FIFO／FIFO_RELAXED）每 10 秒一行，有補幀畫面才印。`skipped interp` 是這 10 秒少送的補幀張數與累計；`queued last/min` 是估計送出佇列深度（已送出還沒亮的張數）最近值與每 30 張來源畫面一段的最小值；`threshold` 是學到的門檻（3 以上代表視窗合成平常就多一格、4＝停用）。`estimate=present_wait` 用 `VK_KHR_present_id`＋`VK_KHR_present_wait` 的實際未亮張數；`acquire_wait` 是驅動沒支援時的替代（acquire 被擋時間換算）。`display` 是查到的螢幕更新率、`source` 是主機來源幀率、`presents` 是正常節奏每張要送幾張；`eligible` 是其中符合套用條件（更新率跟得上送出張數、非 VRR／MAILBOX／IMMEDIATE）的張數。正常不該一直跳；一直跳或 `threshold=4` 代表佇列或更新率設定有問題 |
 | `[VIPLE-VKFRUC-PACE] present_wait enabled\|unavailable, using acquire wait estimate (present_id=N present_wait=N features=N/N)` | client `vkfruc.cpp` | §FRUC-VK-QUEUE：初始化裝置時一行，說明這個驅動有沒有接到 `VK_KHR_present_id`／`VK_KHR_present_wait` 並拿來量未亮張數；沒有就退回 acquire 等待時間推估。`vkWaitForPresentKHR` 失敗時另有 `[VIPLE-VKFRUC-PACE] vkWaitForPresentKHR(id) returned N — falling back to acquire wait` |
