@@ -11,6 +11,7 @@ constexpr size_t kCsWords = 1024;  // 每次最多看 4 KB 的常數
 
 void spirv_cs_info(const uint32_t *w, size_t n, CsModInfo &out) {
   out = CsModInfo {};
+  out.csio = viple_dual_inter::spv_cs_io(w, n);  // §EYE-INTER compute 節點
   if (!w || n < 5 || w[0] != 0x07230203) return;
   uint32_t id[2] {0, 0};
   std::unordered_map<uint32_t, uint32_t> k;
@@ -105,6 +106,7 @@ void cs_note_pipe(VkPipeline p, const VkComputePipelineCreateInfo &ci) {
     c.mod_ok = m.mod_ok;
     c.has_wbuf = m.has_wbuf;
     c.wbuf_slots = m.wbuf_slots;
+    c.csio = m.csio;
   };
   if (auto it = g.cs_mod.find(K(ci.stage.module)); ci.stage.module && it != g.cs_mod.end()) apply(it->second);
   for (auto *n = (const VkBaseInStructure *) ci.stage.pNext; n && !c.mod_ok; n = n->pNext) {

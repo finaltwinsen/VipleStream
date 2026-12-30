@@ -20,12 +20,14 @@
 //   - 綁了深度但每一筆 draw 都沒開深度、模板、depth bounds 測試：沒讀也沒寫。唯讀的深度（layout 或 STORE_OP_NONE）：只讀不寫。
 //   - 這一層會不會寫別的地方、讀了哪幾個 descriptor set：看 pipeline 的 SPIR-V（viple_layer_inter_spv.h），不看 set layout 的型別。
 //
-// 限制：compute 讀寫、拷到 buffer、陣列或 mipmap 的貼圖一律當成兩眼都要，所以鏈上有這些的遊戲只分得到它們之後的部分。
+// 限制：compute 只寫影像的那一筆在這個開關（VIPLE_MIRROR_INTER_CS＝1）打開時也當節點（見下 ei_dispatch）；
+// 其餘 compute、拷到 buffer、陣列或 mipmap 的貼圖一律當成兩眼都要，所以鏈上有這些的遊戲只分得到它們之後的部分。
 // 只在一張卡畫過、之後很久沒再畫、突然給另一眼用的貼圖：會抓到並停送兩幀，但那張卡上的內容要等遊戲重畫才會對。
 
 struct EiGlobal {
   int on = -1;  // 0 關、1 probe、2 分眼
   bool cut = false;  // 分眼加量測式切斷
+  bool cs_on = false;  // VIPLE_MIRROR_INTER_CS＝1：只寫影像的 compute dispatch 也當節點（預設關，關著時與舊行為相同）
   viple_dual_inter::Tracker t;
   std::atomic<State *> dev {nullptr};  // 目前追蹤哪個裝置（第一個把眼睛畫面複製進 XR swapchain 的）
   const void *tid = nullptr;  // 錄繪圖層的那條執行緒
@@ -60,6 +62,15 @@ int ei_cfg() {
     return !e || !e[0] || e[0] == '2' ? 3 : e[0] == '0' ? 0 : e[0] == 'p' ? 1 : 2;
   }();
   return v;
+}
+
+// VIPLE_MIRROR_INTER_CS（只讀一次）：1＝只寫影像的 compute dispatch 也當鏈上的節點；沒設或 0＝關
+int ei_cfg_cs() {
+  static const bool v = [] {
+    const char *e = vcfg("VIPLE_MIRROR_INTER_CS");
+    return e && e[0] == '1';
+  }();
+  return v ? 1 : 0;
 }
 
 // ---------------------------------------------------------------- pipeline 的靜態資訊
@@ -184,7 +195,7 @@ void ei_stop(const char *why) {
 
 void ei_new_tracker() {
   using namespace viple_dual_inter;
-  g_ei.t = Tracker(g_ei.on == 2 ? Mode::Split : Mode::Probe, g_ei.cut);
+  g_ei.t = Tracker(g_ei.on == 2 ? Mode::Split : Mode::Probe, g_ei.cut, g_ei.cs_on);
   if (g_ei.on == 1) g_ei.t.enable_diag();
 }
 
@@ -665,16 +676,149 @@ void ei_draw(Cb *c) {
   ei_after(c);
 }
 
-// dispatch：讀寫都當成兩張卡都要。mask：這支 shader 用到哪幾個 set（不知道就全部）
-void ei_dispatch(Cb *c, uint32_t mask) {
+// dispatch：只寫 storage image 的那一筆（VIPLE_MIRROR_INTER_CS 開著時）也當鏈上的節點，
+// 往回推到它讀的影像；其餘照舊讀寫都當成兩張卡都要。mask：這支 shader 用到哪幾個 set（不知道就全部）；
+// kind：0 直接、1 間接、2 base（組數）；cs_eye：§SBS-CS-SPLIT 已經決定的分法（≠2 時以它為準，這裡只做舊行為）。
+// 回傳這一筆該給哪張卡（0 第一張、1 第二張、2 兩張）與 cs_eye 合併之後的值由 img_note_dispatch 決定；
+// 這裡回的是 §EYE-INTER 的判斷（含 §DUAL-VERIFY 的調整）
+int ei_dispatch(Cb *c, uint32_t mask, int kind, uint32_t gx, uint32_t gy, uint32_t gz, int cs_eye) {
   using namespace viple_dual_inter;
-  if (!ei_live()) return;
-  Ctx none;
-  for (uint32_t i = 0; i < 8; i++)
-    if (c->csets[i] && (mask & (1u << i))) ep_set_imgs(*set_rec(c->csets[i]), [&](uint64_t k) { g_ei.t.read(none, k, kByCompute); });
-  for (uint64_t k : c->push_imgs) g_ei.t.read(none, k, kByCompute);
-  for (auto &s : c->push_stor) g_ei.t.read(none, s.img, kByCompute);
+  if (!ei_live()) return 2;
+  auto old_reads = [&] {
+    Ctx none;
+    for (uint32_t i = 0; i < 8; i++)
+      if (c->csets[i] && (mask & (1u << i))) ep_set_imgs(*set_rec(c->csets[i]), [&](uint64_t k) { g_ei.t.read(none, k, kByCompute); });
+    for (uint64_t k : c->push_imgs) g_ei.t.read(none, k, kByCompute);
+    for (auto &s : c->push_stor) g_ei.t.read(none, s.img, kByCompute);
+    ei_after(c);
+  };
+  if (!g_ei.cs_on || cs_eye != 2) return old_reads(), 2;
+  // 這支 pipeline 的 shader 統計（看不懂就 known=false，分類會退回）
+  const CsPipe *pp = nullptr;
+  if (auto pi = c->cs_pipe ? g.cs_pipes.find(K(c->cs_pipe)) : g.cs_pipes.end(); pi != g.cs_pipes.end()) pp = &pi->second;
+  const CsIo io = pp ? pp->csio : CsIo {};
+  const uint32_t used = io.known ? io.sets : mask;
+  // 綁定的 storage image（輸出）與 set 本身看不看得見（bindless）
+  bool bindless = false;
+  std::vector<uint64_t> outs, oshapes;
+  std::vector<ImgSub> osubs;
+  bool untracked = false;
+  auto add_out = [&](const ImgSub &sub) {
+    if (!sub.img) return;
+    for (uint64_t o : outs)
+      if (o == sub.img) return;
+    auto it = g.images.find(sub.img);
+    if (it == g.images.end() || sub.mip != 0 || !ei_trackable(sub.img, it->second)) untracked = true;
+    outs.push_back(sub.img);
+    oshapes.push_back(it == g.images.end() ? 0 : ei_shape(it->second));
+    osubs.push_back(sub);
+  };
+  for (uint32_t i = 0; i < 8; i++) {
+    if (!(used & (1u << i))) continue;
+    if (!c->csets[i]) {
+      bindless = true;  // shader 用得到、卻沒有綁 set：看不到它寫／讀什麼
+      continue;
+    }
+    SetRec &r = *set_rec(c->csets[i]);
+    if (r.dsl && r.dsl->ubind) bindless = true;
+    if (r.px && r.dsl) {
+      std::vector<uint32_t> seen;
+      const uint64_t *A = r.px->arena.p;
+      for (uint32_t sg = r.head; sg && sg <= r.px->arena.n; sg = (uint32_t) (A[sg - 1] >> 32))
+        seg_each(A, sg, [&](const DescRaw &x, const uint64_t *q) {
+          if (!desc_is_img(x.type)) return;
+          for (uint32_t j = 0; j < x.count; j++) {
+            const uint32_t key = x.binding * 4096u + x.elem + j;
+            if (std::find(seen.begin(), seen.end(), key) != seen.end()) continue;
+            seen.push_back(key);
+            if (x.type != VK_DESCRIPTOR_TYPE_STORAGE_IMAGE) continue;
+            const View *v = q[j * 3 + 1] ? g.views.get(q[j * 3 + 1]) : nullptr;
+            if (v) add_out(v->ref());
+            else untracked = true;  // storage image 綁了但認不出來是哪一張
+          }
+        });
+    }
+    if (r.imgs)
+      for (auto &e : *r.imgs)
+        if (e.storage) add_out(e.sub);
+  }
+  for (auto &s : c->push_stor) add_out(s);
+  if ((int) outs.size() > kMaxOut) untracked = true;
+  // 讀到的影像（取樣與 push descriptor；純寫的 storage image 不算讀，shader 也讀 storage image 時見下）；
+  // ep_set_imgs 不分取樣與否（storage 也回報），不能直接拿來當輸入清單，會把寫的誤當成讀的
+  std::vector<uint64_t> ins;
+  for (uint32_t i = 0; i < 8; i++) {
+    if (!c->csets[i] || !(used & (1u << i))) continue;
+    SetRec &r = *set_rec(c->csets[i]);
+    if (r.px && r.dsl) {
+      std::vector<uint32_t> seen;
+      const uint64_t *A = r.px->arena.p;
+      for (uint32_t sg = r.head; sg && sg <= r.px->arena.n; sg = (uint32_t) (A[sg - 1] >> 32))
+        seg_each(A, sg, [&](const DescRaw &x, const uint64_t *q) {
+          if (!desc_is_img(x.type) || x.type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE) return;
+          for (uint32_t j = 0; j < x.count; j++) {
+            const uint32_t key = x.binding * 4096u + x.elem + j;
+            if (std::find(seen.begin(), seen.end(), key) != seen.end()) continue;
+            seen.push_back(key);
+            const View *v = q[j * 3 + 1] ? g.views.get(q[j * 3 + 1]) : nullptr;
+            if (v && (v->usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT))) ins.push_back(K(v->image));
+          }
+        });
+    }
+    if (r.imgs)
+      for (auto &e : *r.imgs)
+        if (!e.storage) ins.push_back(e.sub.img);
+  }
+  for (uint64_t k : c->push_imgs) ins.push_back(k);
+  if (io.img_read)
+    for (uint64_t o : outs) ins.push_back(o);
+  std::sort(ins.begin(), ins.end());
+  ins.erase(std::unique(ins.begin(), ins.end()), ins.end());
+  // 蓋不蓋得滿：組數 × LocalSize 要蓋住每一張輸出的每個 texel（間接 dispatch 的組數不知道，不量）
+  std::vector<char> keeps(outs.size(), 0);
+  bool partial = false;
+  if (kind != 1)
+    for (size_t i = 0; i < outs.size(); i++) {
+      auto it = g.images.find(outs[i]);
+      if (it == g.images.end()) continue;
+      const Img &im = it->second;
+      const ImgSub &sub = osubs[i];
+      const bool cov = cs_covers(gx, io.lx, std::max(1u, im.w >> sub.mip)) && cs_covers(gy, io.ly, std::max(1u, im.h >> sub.mip)) &&
+                       cs_covers(gz, io.lz, im.depth > 1 ? im.depth : std::max(1u, sub.n));
+      keeps[i] = cov ? 0 : 1;
+      partial = partial || !cov;
+    }
+  CsFacts f;
+  f.secondary = c->is_secondary;
+  f.bindless = bindless;
+  f.spv_known = io.known;
+  f.img_write = io.img_write;
+  f.texel = io.texel;
+  f.buf_write = io.buf_write;
+  f.buf_read = io.buf_read;
+  f.atomic = io.atomic;
+  f.indirect = kind == 1;  // 參數 buffer 是不是 GPU 寫的沒有可靠紀錄，間接一律退回（比清單嚴格，不放寬）
+  f.has_output = io.img_write && !outs.empty();
+  f.untracked_output = untracked || (io.img_write && outs.empty());
+  f.partial = partial;
+  const uint8_t why = cs_classify(f);
+  if (why == kCsSecondary || why == kCsBindless || why == kCsUnknown || why == kCsNoOutput || why == kCsUntracked) {
+    g_ei.t.cs_fail(why);  // 節點建不起來：照舊把讀到的記成兩張卡都要
+    return old_reads(), 2;
+  }
+  const bool may = g_mp.mode == 1 && g.out_local && g.dev_b && !g.split_off && !g.b_failed && c->b_recording && c->b_ok && c->skip_rp == 0 && c->q_active == 0 && c->aq.empty() &&
+                   !c->xfb_on && vs_taint_drop_on() && !g_mp.taint_off;
+  bool kb[kMaxOut] {};
+  for (size_t i = 0; i < outs.size() && i < kMaxOut; i++) kb[i] = keeps[i] != 0;
+  const uint8_t ex = g_ei.t.dispatch(K(c->cs_pipe), outs.data(), oshapes.data(), (int) outs.size(), ins.data(), (int) ins.size(), kb, why, may);
   ei_after(c);
+  int eye = ex == 1 ? 0 : ex == 2 ? 1 : 2;
+  if (eye != 2) {
+    const int vf = c->pv_a ? 1 : g_mp.verify;  // §DUAL-VERIFY：同 ei_rp
+    if ((vf == 1 && eye == 1) || (vf == 2 && eye == 0)) eye = 2;
+    else if (eye == 1) c->pv_old = true;  // A 沒做右眼這一筆，這一幀不能比
+  }
+  return eye;
 }
 
 // render pass 外、看不懂或會離開 GPU 的用途
@@ -713,8 +857,10 @@ void ei_xfer(Cb *c, VkImage src, VkImage dst, const VkImageSubresourceLayers &ss
     g_ei.on = std::min(v, 2);
     if (mp_mode() != 1 || !g.out_local) g_ei.on = 0;
     if (g_ei.on) {
+      g_ei.cs_on = ei_cfg_cs() != 0;
       ei_new_tracker();
       logfmt("[VIPLE-DUAL-INTER] intermediate textures by eye: %s (VIPLE_MIRROR_INTER)", g_ei.cut ? "split, first draws that cover everything cut the old content" : g_ei.on == 2 ? "split" : "probe only");
+      if (g_ei.cs_on) logf("[VIPLE-DUAL-INTER] compute dispatches that only write images are chain nodes too (VIPLE_MIRROR_INTER_CS=1)");
     }
     if (!g_ei.on) return;
   }
@@ -878,6 +1024,14 @@ void ei_stats(double df) {
   if (g_ei.cut)
     logfmt("[VIPLE-DUAL-INTER] cut %s: passes trusted=%u measuring=%u never=%u | cut/frame=%.1f checked=%llu not-covered=%llu withdrawn=%llu in-flight=%zu pairs-held=%llu", g_ei.t.cutting() ? "on" : "stopped", s.cut, s.cut_learn, s.cut_never,
       (t.cuts - g_ei.s.cuts) / d, (unsigned long long) t.cut_ok, (unsigned long long) t.cut_fail, (unsigned long long) t.cut_broken, g_eiq.slots.live(), (unsigned long long) g_eiq.held);
+  if (g_ei.cs_on) {
+    using namespace viple_dual_inter;
+    auto fail = [&](uint8_t why) { return (unsigned long long) (t.cs_fail[why] - g_ei.s.cs_fail[why]); };
+    logfmt("[VIPLE-DUAL-INTER] compute nodes: %s/frame=%.1f seen/frame=%.1f | not split (this window) secondary=%llu bindless=%llu unknown=%llu buffer-write=%llu texel=%llu atomic=%llu buffer-read=%llu indirect=%llu cross-frame=%llu cpu=%llu both-eyes=%llu no-output=%llu untracked=%llu partial=%llu not-ready=%llu learning=%llu",
+      g_ei.on == 1 ? "would-split" : "split", (t.cs_split - g_ei.s.cs_split) / d, (t.cs_seen - g_ei.s.cs_seen) / d, fail(kCsSecondary), fail(kCsBindless), fail(kCsUnknown), fail(kCsBufferWrite), fail(kCsTexel),
+      fail(kCsAtomic), fail(kCsBufferRead), fail(kCsIndirect), fail(kCsCrossFrame), fail(kCsCpuReadback), fail(kCsBothEyes), fail(kCsNoOutput), fail(kCsUntracked), fail(kCsPartial),
+      fail(kCsNotReady), fail(kCsLearning));
+  }
   g_ei.s = t;
   g_ei.s_draw = g_ei.n_draw;
   if (g_ei.on == 1) ei_report_images();
