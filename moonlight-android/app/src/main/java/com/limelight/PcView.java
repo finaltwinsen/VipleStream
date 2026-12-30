@@ -2,8 +2,11 @@ package com.limelight;
 
 import java.io.FileNotFoundException;
 import java.io.IOException;
+import java.io.StringReader;
 import java.net.UnknownHostException;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
@@ -28,12 +31,15 @@ import com.limelight.preferences.StreamSettings;
 import com.limelight.ui.AdapterFragment;
 import com.limelight.ui.AdapterFragmentCallbacks;
 import com.limelight.utils.AppUpdater;
+import com.limelight.utils.CacheHelper;
+import com.limelight.utils.DefaultDesktopPolicy;
 import com.limelight.utils.Dialog;
 import com.limelight.utils.HelpLauncher;
 import com.limelight.utils.LogDrop;
 import com.limelight.utils.ProblemReporter;
 import com.limelight.utils.ServerHelper;
 import com.limelight.utils.ShortcutHelper;
+import com.limelight.utils.SpinnerDialog;
 import com.limelight.utils.UiHelper;
 
 import android.app.Activity;
@@ -80,6 +86,15 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
     // §HOST-OUTDATED：這次執行已經記過 log、提醒過的主機（uuid）。畫面重建不重來，所以是 static；只在 UI 執行緒用
     private static final Set<String> hostOutdatedLogged = new HashSet<>();
     private static final Set<String> hostOutdatedReminded = new HashSet<>();
+
+    // §UI-DESKTOP-MODE：直接進桌面的查找一次只能進行一個。連點兩下、轉向或畫面重建都不重來，
+    // 所以跟 §HOST-OUTDATED 一樣用 static；claim／reset 只在 UI 執行緒，序號給背景執行緒比對晚到的結果。
+    private static volatile int desktopAttemptSequence;
+    private static volatile boolean desktopAttemptInFlight;
+    // 派發啟動的時間：清單在快取裡時查找只要幾毫秒，連點的第二下會在串流畫面蓋上來之前到，再開一次
+    private static long desktopDispatchedMs;
+    private static final long DESKTOP_RELAUNCH_GUARD_MS = 1500;
+    private SpinnerDialog desktopLoadSpinner;
 
     private RelativeLayout noPcFoundLayout;
     private boolean gridHadFocus;
@@ -460,6 +475,10 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
         // §LOGDROP：沒有選項就關掉。這裡寫入的話，使用者只是離開主畫面也會被當成拒絕。
         dismissLogDropConsent();
 
+        // §UI-DESKTOP-MODE：畫面銷毀就取消尚未完成的桌面查找，晚到的結果不再啟動串流
+        cancelDesktopAttempt(desktopAttemptSequence);
+        SpinnerDialog.closeDialogs(this);
+
         super.onDestroy();
 
         // §REVIEW-1104：設 volatile 停止旗標並依 serviceBound 必定解綁一次，避免洩漏 PcView 與 Service
@@ -527,6 +546,12 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
     @Override
     protected void onStop() {
         super.onStop();
+
+        // §UI-DESKTOP-MODE：離開前景時取消還在查找的桌面（進度提示一起收掉）；
+        // 已經派發去串流時 inFlight 已解除，這裡不影響 Game
+        if (desktopAttemptInFlight) {
+            cancelDesktopAttempt(desktopAttemptSequence);
+        }
 
         Dialog.closeDialogs();
         if (certMismatchDialog != null) {
@@ -762,8 +787,8 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
                         }
 
                         if (toastSuccess) {
-                            // Open the app list after a successful pairing attempt
-                            doAppList(computer, true, false);
+                            // §UI-DESKTOP-MODE：剛配對完成也照點主機的規則，設定開著就直接進桌面
+                            activateHost(computer, true);
                         }
                         else {
                             // Start polling again if we're still in the foreground
@@ -879,6 +904,182 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
         i.putExtra(AppView.SHOW_HIDDEN_APPS_EXTRA, showHiddenGames);
         remindIfHostOutdated(computer, newlyPaired);
         startActivity(i);
+    }
+
+    // §UI-DESKTOP-MODE：點主機（觸控、遙控器 OK 鍵、手把 A 都走這一條）與剛配對完成共用的入口。
+    // 該不該直接進桌面由 DefaultDesktopPolicy 判斷；不進桌面就照原本開應用程式清單。
+    // 長按選單的「檢視所有應用程式」不走這裡，照舊開 AppView，不受這個設定影響。
+    private void activateHost(ComputerDetails computer, boolean newlyPaired) {
+        boolean settingEnabled = PreferenceConfiguration.readPreferences(this).defaultDesktopMode;
+        boolean online = computer.state == ComputerDetails.State.ONLINE;
+        boolean paired = computer.pairState == PairState.PAIRED;
+        if (!DefaultDesktopPolicy.shouldTryDesktop(settingEnabled, newlyPaired, online, paired)) {
+            doAppList(computer, newlyPaired, false);
+            return;
+        }
+        if (managerBinder == null) {
+            // 交給 doAppList 提示管理服務未啟動（原本的行為）
+            doAppList(computer, newlyPaired, false);
+            return;
+        }
+        startDesktopLookup(computer, newlyPaired);
+    }
+
+    // §UI-DESKTOP-MODE：先用快取找 Desktop，沒有快取或快取裡沒有時向主機取一次。
+    // 讀快取與網路都在背景執行緒；等待時顯示 AppView 載入清單時同一個進度提示，可按返回取消，
+    // 取消後序號會被往前推，晚到的結果比對不到序號就不會啟動串流。
+    private void startDesktopLookup(final ComputerDetails computer, final boolean newlyPaired) {
+        if (desktopAttemptInFlight ||
+                (desktopDispatchedMs != 0 &&
+                        android.os.SystemClock.elapsedRealtime() - desktopDispatchedMs < DESKTOP_RELAUNCH_GUARD_MS)) {
+            return;
+        }
+        desktopAttemptInFlight = true;
+        final int attemptId = ++desktopAttemptSequence;
+        final ComputerManagerService.ComputerManagerBinder binder = managerBinder;
+
+        // 用 binder 裡最新那份主機資料：剛配對完成時呼叫端帶來的是配對前的那份，位址與憑證要新的
+        ComputerDetails fresh = computer.uuid == null ? null : binder.getComputer(computer.uuid);
+        final ComputerDetails host = fresh != null ? fresh : computer;
+
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                NvApp desktop = findDesktopInCache(host);
+                String source = "cache";
+                if (desktop == null) {
+                    source = "network";
+                    final SpinnerDialog spinner = SpinnerDialog.displayDialog(PcView.this,
+                            getResources().getString(R.string.applist_refresh_title),
+                            getResources().getString(R.string.applist_refresh_msg), false,
+                            new Runnable() {
+                                @Override
+                                public void run() {
+                                    cancelDesktopAttempt(attemptId);
+                                }
+                            });
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (desktopAttemptSequence == attemptId) {
+                                desktopLoadSpinner = spinner;
+                            }
+                        }
+                    });
+                    try {
+                        desktop = fetchDesktopFromHost(host, binder);
+                    } catch (Exception e) {
+                        LimeLog.warning("[VIPLE-UI-DESKTOP] app list fetch failed: " + e.getMessage());
+                    } finally {
+                        spinner.dismiss();
+                    }
+                }
+                final NvApp foundDesktop = desktop;
+                final String foundSource = source;
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        onDesktopLookupFinished(host, foundDesktop, foundSource, newlyPaired, attemptId);
+                    }
+                });
+            }
+        }, "viple-desktop-lookup").start();
+    }
+
+    // 背景執行緒：先看輪詢帶回的那份清單，沒有就讀磁碟快取檔（跟 AppView 開清單時同一份）。
+    private NvApp findDesktopInCache(ComputerDetails host) {
+        NvApp desktop = findDesktopInRawAppList(host.rawAppList);
+        if (desktop != null || host.uuid == null) {
+            return desktop;
+        }
+        try {
+            String cached = CacheHelper.readInputStreamToString(
+                    CacheHelper.openCacheFileForInput(getCacheDir(), "applist", host.uuid));
+            desktop = findDesktopInRawAppList(cached);
+        } catch (IOException | RuntimeException e) {
+            LimeLog.info("[VIPLE-UI-DESKTOP] no usable cached app list: " + e.getMessage());
+        }
+        return desktop;
+    }
+
+    private NvApp findDesktopInRawAppList(String rawAppList) {
+        if (rawAppList == null || rawAppList.isEmpty()) {
+            return null;
+        }
+        try {
+            return findDesktop(NvHTTP.getAppListByReader(new StringReader(rawAppList)));
+        } catch (IOException | XmlPullParserException | RuntimeException e) {
+            LimeLog.warning("[VIPLE-UI-DESKTOP] cached app list unparsable: " + e.getMessage());
+            return null;
+        }
+    }
+
+    // 背景執行緒：向主機取一次清單。呼叫端負責顯示進度與攔截失敗。
+    private NvApp fetchDesktopFromHost(ComputerDetails host,
+                                       ComputerManagerService.ComputerManagerBinder binder)
+            throws IOException, XmlPullParserException {
+        NvHTTP http = new NvHTTP(ServerHelper.getCurrentAddressFromComputer(host), host.httpsPort,
+                binder.getUniqueId(), host.serverCert,
+                PlatformBinding.getCryptoProvider(PcView.this));
+        return findDesktop(http.getAppList());
+    }
+
+    // 規則在 DefaultDesktopPolicy；這裡只把 NvApp 換成 policy 要的三項，挑到的再換回同一個 NvApp。
+    private NvApp findDesktop(List<NvApp> apps) {
+        if (apps == null) {
+            return null;
+        }
+        ArrayList<DefaultDesktopPolicy.AppEntry> entries = new ArrayList<>(apps.size());
+        for (NvApp app : apps) {
+            entries.add(app == null ? null
+                    : new DefaultDesktopPolicy.AppEntry(app.getAppName(), app.getAppId(), app.getSource()));
+        }
+        int index = DefaultDesktopPolicy.findDesktopIndex(entries);
+        return index < 0 ? null : apps.get(index);
+    }
+
+    // UI 執行緒：查找完成（或取消後晚到）的結果。序號已被取消推走、或畫面已離開，就不啟動串流。
+    private void onDesktopLookupFinished(ComputerDetails host, NvApp desktop, String source,
+                                         boolean newlyPaired, int attemptId) {
+        if (desktopAttemptSequence != attemptId || isDestroyed || isFinishing()) {
+            if (desktopAttemptSequence == attemptId) {
+                desktopAttemptInFlight = false;
+            }
+            return;
+        }
+        desktopAttemptInFlight = false;
+
+        if (desktop == null || !inForeground || managerBinder == null) {
+            // 取不到清單或沒有 Desktop：提示一句並打開原本的應用程式清單。
+            // 離開前景時（例如背景配對完成）不直接開串流，照原本配對完成的路開清單。
+            if (desktop == null && inForeground) {
+                Toast.makeText(PcView.this,
+                        getResources().getString(R.string.default_desktop_mode_unavailable, host.name),
+                        Toast.LENGTH_LONG).show();
+            }
+            doAppList(host, newlyPaired, false);
+            return;
+        }
+
+        desktopDispatchedMs = android.os.SystemClock.elapsedRealtime();
+        LimeLog.info("[VIPLE-UI-DESKTOP] activate host=" + host.name + " via=default source=" + source);
+        remindIfHostOutdated(host, newlyPaired);
+        // 不經 AppView：串流結束（含返回鍵、連線錯誤）直接回到主機清單。
+        // 別的遊戲在跑時先問、正在跑的就是 Desktop 時接續，用 ServerHelper 共用的那一套。
+        ServerHelper.startWithQuitConfirmation(this, desktop, host, managerBinder, host.runningGameId);
+    }
+
+    // UI 執行緒：取消進行中的查找（進度提示的返回鍵、離開前景、畫面銷毀）。序號往前推讓晚到的結果作廢。
+    private void cancelDesktopAttempt(int attemptId) {
+        if (desktopAttemptSequence != attemptId) {
+            return;
+        }
+        desktopAttemptSequence++;
+        desktopAttemptInFlight = false;
+        if (desktopLoadSpinner != null) {
+            desktopLoadSpinner.dismiss();
+            desktopLoadSpinner = null;
+        }
     }
 
     // §HOST-OUTDATED：進入較舊的主機時提醒，同一次執行每台一次。
@@ -1173,7 +1374,8 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
                     // Pair an unpaired machine by default
                     doPair(computer.details);
                 } else {
-                    doAppList(computer.details, false, false);
+                    // §UI-DESKTOP-MODE：設定關著時 activateHost 就照原本開應用程式清單
+                    activateHost(computer.details, false);
                 }
             }
         });

@@ -19,21 +19,38 @@ public class SpinnerDialog implements Runnable,OnCancelListener {
     private final Activity activity;
     private ProgressDialog progress;
     private final boolean finish;
+    // §UI-DESKTOP-MODE：給了取消後續處理時，按返回只跑它，不結束畫面（finish=false 的主機清單不能跟著關）。
+    private final Runnable onCancelAction;
 
     private static final ArrayList<SpinnerDialog> rundownDialogs = new ArrayList<>();
 
     private SpinnerDialog(Activity activity, String title, String message, boolean finish)
+    {
+        this(activity, title, message, finish, null);
+    }
+
+    private SpinnerDialog(Activity activity, String title, String message, boolean finish, Runnable onCancelAction)
     {
         this.activity = activity;
         this.title = title;
         this.message = message;
         this.progress = null;
         this.finish = finish;
+        this.onCancelAction = onCancelAction;
     }
 
     public static SpinnerDialog displayDialog(Activity activity, String title, String message, boolean finish)
     {
         SpinnerDialog spinner = new SpinnerDialog(activity, title, message, finish);
+        activity.runOnUiThread(spinner);
+        return spinner;
+    }
+
+    /** 可按返回取消、但取消不結束畫面，改跑 onCancelAction。 */
+    public static SpinnerDialog displayDialog(Activity activity, String title, String message,
+                                              boolean finish, Runnable onCancelAction)
+    {
+        SpinnerDialog spinner = new SpinnerDialog(activity, title, message, finish, onCancelAction);
         activity.runOnUiThread(spinner);
         return spinner;
     }
@@ -140,8 +157,9 @@ public class SpinnerDialog implements Runnable,OnCancelListener {
             progress.setProgressStyle(ProgressDialog.STYLE_SPINNER);
             progress.setOnCancelListener(this);
 
-            // If we want to finish the activity when this is killed, make it cancellable
-            if (finish)
+            // If we want to finish the activity when this is killed, make it cancellable.
+            // 有取消後續處理時同樣可取消，但 onCancel 只跑後續處理、不結束畫面。
+            if (finish || onCancelAction != null)
             {
                 progress.setCancelable(true);
                 progress.setCanceledOnTouchOutside(false);
@@ -171,6 +189,11 @@ public class SpinnerDialog implements Runnable,OnCancelListener {
     public void onCancel(DialogInterface dialog) {
         synchronized (rundownDialogs) {
             rundownDialogs.remove(this);
+        }
+
+        if (onCancelAction != null) {
+            onCancelAction.run();
+            return;
         }
 
         // This will only be called if finish was true, so we don't need to check again

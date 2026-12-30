@@ -92,6 +92,9 @@ public class PreferenceConfiguration {
     // StreamingPreferences.designVariant.
     private static final String DESIGN_BOLD_PREF_STRING = "checkbox_design_bold";
     private static final boolean DEFAULT_DESIGN_BOLD = false;
+    // §UI-DESKTOP-MODE（Android 版）：全域開關，點主機直接串流它的 Desktop，不進應用程式清單。預設關。
+    private static final String DEFAULT_DESKTOP_MODE_PREF_STRING = "checkbox_default_desktop_mode";
+    private static final boolean DEFAULT_DEFAULT_DESKTOP_MODE = false;
     // §Q MP-QUIC multipath transport
     private static final String ENABLE_MPQUIC_PREF_STRING = "checkbox_enable_mpquic";
     private static final boolean DEFAULT_ENABLE_MPQUIC = false;
@@ -235,6 +238,7 @@ public class PreferenceConfiguration {
     public int mpQuicScheduler;  // §Q-DUP：0=一次走一條（預設）、3=每條路同時送；舊的 1/2/4 讀取時歸 0
     public int meteredCapMb;  // §CELL-CAP：200／500（預設）／1024／0（不限）
     public boolean designBold; // false = Safe, true = Bold editorial
+    public boolean defaultDesktopMode; // §UI-DESKTOP-MODE：點主機直接串流 Desktop
     public boolean enablePip;
     public boolean enablePerfOverlay;
     public boolean enableLatencyToast;
@@ -839,6 +843,7 @@ public class PreferenceConfiguration {
             config.meteredCapMb = 500;
         }
         config.designBold = prefs.getBoolean(DESIGN_BOLD_PREF_STRING, DEFAULT_DESIGN_BOLD);
+        config.defaultDesktopMode = prefs.getBoolean(DEFAULT_DESKTOP_MODE_PREF_STRING, DEFAULT_DEFAULT_DESKTOP_MODE);
         config.enablePip = prefs.getBoolean(ENABLE_PIP_PREF_STRING, DEFAULT_ENABLE_PIP);
         config.enablePerfOverlay = prefs.getBoolean(ENABLE_PERF_OVERLAY_STRING, DEFAULT_ENABLE_PERF_OVERLAY);
         config.bindAllUsb = prefs.getBoolean(BIND_ALL_USB_STRING, DEFAULT_BIND_ALL_USB);
