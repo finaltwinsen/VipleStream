@@ -26,6 +26,7 @@
 #include <xf86drm.h>
 
 // local includes
+#include "flat_mv_gpu_hint.h"
 #include "graphics.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
@@ -335,7 +336,7 @@ namespace wl {
   }
 
   // §WLR-GBM：列出所有 render node（舊版只取第一個能開的，NVIDIA 在那個 node 上建不出 LINEAR 緩衝就永遠失敗）
-  std::vector<std::string> dmabuf_t::render_node_paths() {
+  static std::vector<std::string> list_render_nodes() {
     std::vector<std::string> nodes;
     drmDevice *devices[16];
     const int n = drmGetDevices2(0, devices, 16);
@@ -351,6 +352,18 @@ namespace wl {
     }
     drmFreeDevices(devices, n);
     return nodes;
+  }
+
+  std::vector<std::string> dmabuf_t::render_node_paths() {
+    return list_render_nodes();
+  }
+
+  std::uint64_t capture_node_rdev() {
+    if (const auto remembered = process_remembered_gbm()) {
+      return platf::flat_mv_hint::rdev_of_path(remembered->node_path.c_str());
+    }
+    const auto nodes = list_render_nodes();
+    return nodes.empty() ? platf::flat_mv_hint::k_none : platf::flat_mv_hint::rdev_of_path(nodes.front().c_str());
   }
 
   void dmabuf_t::cleanup_gbm_device() {

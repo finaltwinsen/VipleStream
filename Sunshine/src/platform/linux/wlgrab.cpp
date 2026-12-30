@@ -580,7 +580,7 @@ namespace wl {
 
 #ifdef SUNSHINE_BUILD_CUDA
       if (mem_type == platf::mem_type_e::cuda) {
-        return apply_content_paced(cuda::make_avcodec_gl_encode_device(width, height, 0, 0));
+        return apply_content_paced(cuda::make_avcodec_gl_encode_device(width, height, 0, 0, wl::capture_node_rdev()));
       }
 #endif
 

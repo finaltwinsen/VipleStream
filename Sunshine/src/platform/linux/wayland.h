@@ -37,6 +37,10 @@ namespace wl {
     std::optional<std::chrono::steady_clock::time_point> frame_timestamp;
   };
 
+  /// 擷取緩衝所在顯示卡的 DRM 節點（記住的候選；還沒擷取過就用等一下會先試的那張）。
+  /// 給編碼器選同一張卡：兩張 NVIDIA 時另一張匯不進這個 dmabuf。查不到回 0。
+  std::uint64_t capture_node_rdev();
+
   class dmabuf_t {
   public:
     enum status_e {
