@@ -19,68 +19,6 @@
 
 namespace VrCodecOffer {
 
-// §VR-AUTO-CODEC（2026-12-28）：VR 的「影像編碼＝自動」依線路與碼率上限在 AV1 與 HEVC 之間選。
-// 頭盔的 AV1（V4L2／iris）解碼器約每 3 分鐘自己停 0.3 秒，HEVC 約 57 分鐘 0 次；高碼率時兩者畫質、
-// 延遲差不多，低碼率時 AV1 同畫質省 20～60%。所以區網且高流量（或不知道上限）用 HEVC，其他用 AV1。
-// 主因 2.1.240 找到並在主機端修掉（§VR-AV1-TILES：AV1 最後一列只有 112 像素高）：150 Mbps 由約半分鐘一次降到
-// 10 分鐘一次，沒有完全消失；舊版主機照舊會停，高碼率時換成 AV1 又沒有好處，所以這條規則不變。
-constexpr int kAutoVrHevcMinBitrateKbps = 40000;
-
-enum class AutoCodec {
-    Av1,        // 照舊（AV1 優先）
-    PreferHevc, // 先把 AV1 從清單拿掉，走 HEVC
-};
-
-struct AutoCodecDecision {
-    AutoCodec codec;
-    const char* reason;
-};
-
-// 回傳這次自動模式該用哪個編碼與原因。bitrateCapKbps＝這一場的碼率上限（0＝不知道）。
-// 不是自動、AV1 不是 V4L2 硬解、清單沒有且主機不支援 HEVC、HEVC 不是硬解 → AV1；
-// 區網且（上限 >= 40000 或不知道）→ HEVC；其他（非區網、上限 < 40000）→ AV1。
-inline AutoCodecDecision chooseAutoVrCodec(bool autoSetting,
-                                           bool av1DecoderIsV4l2,
-                                           bool lan,
-                                           int bitrateCapKbps,
-                                           bool hevcInListSupportedByHost,
-                                           bool hevcHardware)
-{
-    if (!autoSetting) {
-        return {AutoCodec::Av1, "codec setting is not automatic"};
-    }
-    if (!av1DecoderIsV4l2) {
-        return {AutoCodec::Av1, "AV1 decoder is not V4L2"};
-    }
-    if (!hevcInListSupportedByHost) {
-        return {AutoCodec::Av1, "HEVC not in list or host does not support it"};
-    }
-    if (!hevcHardware) {
-        return {AutoCodec::Av1, "HEVC is not hardware decoded at this size"};
-    }
-    if (!lan) {
-        return {AutoCodec::Av1, "not a LAN path"};
-    }
-    if (bitrateCapKbps > 0 && bitrateCapKbps < kAutoVrHevcMinBitrateKbps) {
-        return {AutoCodec::Av1, "LAN bitrate cap below 40000 kbps"};
-    }
-    return {AutoCodec::PreferHevc,
-            bitrateCapKbps > 0 ? "LAN with bitrate cap >= 40000 kbps" : "LAN with unknown bitrate cap"};
-}
-
-inline const char* autoCodecName(AutoCodec codec)
-{
-    return codec == AutoCodec::PreferHevc ? "hevc" : "av1";
-}
-
-// 自動選碼的線路判斷：私有位址、不是 VPN、不是 Tailscale；頭盔專用熱點也算區網。
-// 位址的分類（私有／Tailscale／VPN／熱點）由 session.cpp 用既有的 Qt、TailscalePath 與
-// flatml 判斷後傳進來，這裡只組合，方便單元測試。
-inline bool isLanPathForAutoVrCodec(bool privateAddress, bool tailscale, bool viaVpn, bool dedicatedHotspot)
-{
-    return !tailscale && (dedicatedHotspot || (privateAddress && !viaVpn));
-}
-
 // host 收不收 AV1 的 VR 場次。兩個位元意思相同，差在哪些 client 認得（見 VipleVr.h）：2.1.28 起的 host 預設只宣告
 // VR_AV1_HOLD；較舊的 host（2.1.1～2.1.27）設定寫了 vr_av1 = enabled 時只有 VR_AV1。任一個有就可以送 AV1
 inline bool hostTakesVrAv1(uint32_t hostVrCaps)

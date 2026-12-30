@@ -13,47 +13,10 @@ static int g_Fail = 0;
         }                                                             \
     } while (0)
 
-using VrCodecOffer::AutoCodec;
 using VrCodecOffer::ReplyAction;
-
-static void checkAutoVrCodec(const char* label,
-                             bool autoSetting, bool v4l2, bool lan, int capKbps,
-                             bool hevcAvailable, bool hevcHardware, AutoCodec expected)
-{
-    const VrCodecOffer::AutoCodecDecision d =
-        VrCodecOffer::chooseAutoVrCodec(autoSetting, v4l2, lan, capKbps, hevcAvailable, hevcHardware);
-    if (d.codec != expected || d.reason == nullptr || d.reason[0] == '\0') {
-        std::printf("FAIL auto codec %s: got %s (%s), expected %s\n", label,
-                    VrCodecOffer::autoCodecName(d.codec), d.reason ? d.reason : "null",
-                    VrCodecOffer::autoCodecName(expected));
-        g_Fail++;
-    }
-}
 
 int main()
 {
-    // ── §VR-AUTO-CODEC：自動模式依線路與碼率上限選 HEVC／AV1 ──
-    CHECK(VrCodecOffer::kAutoVrHevcMinBitrateKbps == 40000, "auto codec threshold is 40000 kbps");
-    checkAutoVrCodec("all good, LAN 40000", true, true, true, 40000, true, true, AutoCodec::PreferHevc);
-    checkAutoVrCodec("LAN 40001", true, true, true, 40001, true, true, AutoCodec::PreferHevc);
-    checkAutoVrCodec("LAN 39999", true, true, true, 39999, true, true, AutoCodec::Av1);
-    checkAutoVrCodec("LAN unknown cap", true, true, true, 0, true, true, AutoCodec::PreferHevc);
-    checkAutoVrCodec("non-LAN 40000", true, true, false, 40000, true, true, AutoCodec::Av1);
-    checkAutoVrCodec("non-LAN unknown cap", true, true, false, 0, true, true, AutoCodec::Av1);
-    checkAutoVrCodec("forced codec setting", false, true, true, 150000, true, true, AutoCodec::Av1);
-    checkAutoVrCodec("not V4L2", true, false, true, 150000, true, true, AutoCodec::Av1);
-    checkAutoVrCodec("not V4L2 even low bitrate", true, false, false, 20000, true, true, AutoCodec::Av1);
-    checkAutoVrCodec("HEVC missing from list/host", true, true, true, 150000, false, true, AutoCodec::Av1);
-    checkAutoVrCodec("HEVC only in software", true, true, true, 150000, true, false, AutoCodec::Av1);
-    checkAutoVrCodec("negative cap treated as unknown", true, true, true, -1, true, true, AutoCodec::PreferHevc);
-    CHECK(VrCodecOffer::isLanPathForAutoVrCodec(true, false, false, false), "LAN: private, no VPN, no Tailscale");
-    CHECK(!VrCodecOffer::isLanPathForAutoVrCodec(true, true, false, false), "not LAN: Tailscale address");
-    CHECK(!VrCodecOffer::isLanPathForAutoVrCodec(true, false, true, false), "not LAN: VPN path");
-    CHECK(!VrCodecOffer::isLanPathForAutoVrCodec(false, false, false, false), "not LAN: public address");
-    CHECK(VrCodecOffer::isLanPathForAutoVrCodec(true, false, false, true), "LAN: dedicated hotspot");
-    CHECK(VrCodecOffer::isLanPathForAutoVrCodec(false, false, false, true), "LAN: dedicated hotspot even if address check missed");
-    CHECK(!VrCodecOffer::isLanPathForAutoVrCodec(true, true, false, true), "Tailscale still not LAN");
-
     // ── §VR-AV1-DEFAULT：host 收不收 AV1 ──
     CHECK(VIPLE_VR_SERVER_CAP_VR_AV1 == 0x2000 && VIPLE_VR_SERVER_CAP_VR_AV1_HOLD == 0x4000, "capability bits");
     CHECK(VrCodecOffer::hostTakesVrAv1(0x4000), "2.1.28 host, default: only the new bit");
