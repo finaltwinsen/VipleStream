@@ -460,8 +460,6 @@ protected:
     "flat_fruc_srv_test_delay_ms",
     "flat_fruc_srv_test_delay_secs",
     "flat_fruc_srv_test_suppress",
-    // §CONTENT-FPS：量測對照開關，只在 sunshine.conf，不進設定頁
-    "content_fps",
     "vr_fruc_srv_test_delay_ms",
     "vr_fruc_srv_test_delay_secs",
 

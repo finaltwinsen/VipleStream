@@ -1643,43 +1643,6 @@ editing the `conf` file in a text editor. Use the examples as reference.
     </tr>
 </table>
 
-### content_fps
-
-<table>
-    <tr>
-        <td>Description</td>
-        <td colspan="2">
-            For 2D NVENC streams, when new pictures arrive much slower than the requested framerate (for example a
-            60 FPS game streamed at 240 FPS), let the encoder's per-frame bit budget follow the content rate
-            instead of the requested rate. Only the encoder framerate and VBV size change; capture pacing, sending
-            pacing and the display mode are untouched. This is a measurement control: set it to disabled in
-            sunshine.conf to compare a session with the behaviour before this option existed. It is not shown on
-            the web settings page.
-        </td>
-    </tr>
-    <tr>
-        <td>Default</td>
-        <td colspan="2">@code{}
-            enabled
-            @endcode</td>
-    </tr>
-    <tr>
-        <td>Example</td>
-        <td colspan="2">@code{}
-            content_fps = disabled
-            @endcode</td>
-    </tr>
-    <tr>
-        <td rowspan="2">Choices</td>
-        <td>enabled</td>
-        <td>Follow the content rate for 2D NVENC sessions.</td>
-    </tr>
-    <tr>
-        <td>disabled</td>
-        <td>Always allocate the per-frame budget at the requested framerate.</td>
-    </tr>
-</table>
-
 ### flat_fruc_srv
 
 <table>
