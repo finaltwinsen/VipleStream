@@ -9,9 +9,11 @@ using CsSetBuf = DevState::CsSetBuf;
 constexpr int kCsNeed = 12;
 constexpr size_t kCsWords = 1024;  // 每次最多看 4 KB 的常數
 
+int ei_cfg_cs();  // viple_layer_inter.inc
+
 void spirv_cs_info(const uint32_t *w, size_t n, CsModInfo &out) {
   out = CsModInfo {};
-  out.csio = viple_dual_inter::spv_cs_io(w, n);  // §EYE-INTER compute 節點
+  if (ei_cfg_cs()) out.csio = viple_dual_inter::spv_cs_io(w, n);  // §EYE-INTER compute 節點；開關關著就不解析
   if (!w || n < 5 || w[0] != 0x07230203) return;
   uint32_t id[2] {0, 0};
   std::unordered_map<uint32_t, uint32_t> k;
