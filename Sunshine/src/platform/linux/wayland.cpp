@@ -636,7 +636,7 @@ namespace wl {
       for (int i = 0; i < planes; ++i) {
         plane_infos[i].fd = gbm_bo_get_fd_for_plane(bo, i);
         plane_infos[i].stride = gbm_bo_get_stride_for_plane(bo, i);
-        plane_infos[i].offset = gbm_bo_get_offset_for_plane(bo, i);
+        plane_infos[i].offset = gbm_bo_get_offset(bo, i);
         if (plane_infos[i].fd < 0) {
           planes_ok = false;
           break;
