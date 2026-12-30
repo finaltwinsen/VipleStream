@@ -3,6 +3,7 @@
  * @brief Definitions for x11 capture.
  */
 // standard includes
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <fstream>
@@ -141,8 +142,8 @@ namespace platf {
       _FN(Destroy, void, (Display * display, unsigned long damage));
       _FN(Subtract, void, (Display * display, unsigned long damage, unsigned long repair, unsigned long parts));
 
-      /// XDamageReportNonEmpty＝2（Raw＝0、Delta＝1、NonEmpty＝2、Both＝3、None＝4）
-      constexpr int k_report_non_empty = 2;
+      /// XDamageReportNonEmpty（damagewire.h：Raw＝0、Delta＝1、BoundingBox＝2、NonEmpty＝3）
+      constexpr int k_report_non_empty = 3;
 
       static int init() {
         static void *handle {nullptr};
@@ -557,26 +558,13 @@ namespace platf {
         return false;
       }
 
+      // 只用來先擋掉死連線（碰 Xlib 會結束行程）。有沒有事件看 XPending：XSync 會把事件收進 Xlib 自己的佇列，fd 上看不到
       pollfd pfd {};
       pfd.fd = fd;
       pfd.events = POLLIN;
-      const int pr = poll(&pfd, 1, 0);
-      if (pr < 0) {
-        if (errno != EINTR) {
-          connection_error = true;
-          damage_broken_ = true;
-        }
-        return false;
-      }
-      if (pr == 0) {
-        return false;
-      }
-      if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) {
+      if (poll(&pfd, 1, 0) > 0 && (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))) {
         connection_error = true;
         damage_broken_ = true;
-        return false;
-      }
-      if (!(pfd.revents & POLLIN)) {
         return false;
       }
 
@@ -592,22 +580,41 @@ namespace platf {
         }
       }
       if (seen) {
+        // 一定要等伺服器做完才去抓圖：Xlib 只是先排著，不送出去就不會再收到通知；而抓圖走另一條連線，
+        // 順序反過來時，抓完到清空之間的變化會被一起清掉
         x11::dmg::Subtract(damage_display.get(), damage_id, None, None);
+        XSync(damage_display.get(), False);
       }
       return seen;
     }
 
-    /// 在 damage 連線上等 timeout_ms。回 1＝有資料可讀，0＝逾時或被訊號打斷，-1＝連線出錯。
-    int wait_damage(int timeout_ms) {
+    /// 到這一刻為止有沒有 damage（先跟伺服器對過一次，已經發生的一定看得到）
+    bool damage_until_now() {
+      if (damage_fd() < 0 || damage_broken_) {
+        return false;
+      }
+      XSync(damage_display.get(), False);
+      bool connection_error = false;
+      return drain_damage_events(connection_error);
+    }
+
+    /// 在 damage 連線上等 timeout。回 1＝有資料可讀，0＝逾時或被訊號打斷，-1＝連線出錯。
+    int wait_damage(std::chrono::nanoseconds timeout) {
       const int fd = damage_fd();
       if (fd < 0 || damage_broken_) {
         return -1;
+      }
+      if (XEventsQueued(damage_display.get(), QueuedAlready) > 0) {
+        return 1;
       }
 
       pollfd pfd {};
       pfd.fd = fd;
       pfd.events = POLLIN;
-      const int pr = poll(&pfd, 1, timeout_ms);
+      // poll 只到毫秒，進位會讓每一張都晚零點幾毫秒
+      const auto ns = std::clamp<std::int64_t>(timeout.count(), 0, 60'000'000'000);
+      const timespec ts {static_cast<time_t>(ns / 1'000'000'000), static_cast<long>(ns % 1'000'000'000)};
+      const int pr = ppoll(&pfd, 1, &ts, nullptr);
       if (pr > 0) {
         if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) {
           damage_broken_ = true;
@@ -891,12 +898,9 @@ namespace platf {
         capture_e status;
       };
 
-      const auto grabbed_at = [](const std::shared_ptr<platf::img_t> &img_out) {
-        return img_out && img_out->frame_timestamp ? *img_out->frame_timestamp : steady::now();
-      };
-
       // 交付路徑：抓一張、更新基準（取樣與游標）、push(true)。
       const auto do_delivered_grab = [&]() -> grab_result_t {
+        const auto at = steady::now();
         std::shared_ptr<platf::img_t> img_out;
         const auto status = snapshot_fn(pull_free_image_cb, img_out, 1000ms, *cursor);
         switch (status) {
@@ -933,7 +937,7 @@ namespace platf {
             }
           }
         }
-        pace.note_delivered(grabbed_at(img_out));
+        pace.note_delivered(at, delay.get());
         if (!push_captured_image_cb(std::move(img_out), true)) {
           return {grab_result_t::kind_e::exit_ok, capture_e::ok};
         }
@@ -943,7 +947,10 @@ namespace platf {
       // 保險路徑：抓一張比取樣。相同就 push(false) 當 timeout 心跳；
       // 不同代表漏事件：這一張照樣交付，整場改回每格抓並印一行。
       const auto do_insurance_grab = [&]() -> grab_result_t {
-        pace.note_insurance_grab(steady::now());
+        const auto at = steady::now();
+        pace.note_insurance_grab(at);
+        const auto cursor_before = cursor_baseline_;
+        const bool cursor_known = cursor_baseline_valid_;
 
         std::shared_ptr<platf::img_t> img_out;
         const auto status = snapshot_fn(pull_free_image_cb, img_out, 1000ms, *cursor);
@@ -974,12 +981,14 @@ namespace platf {
         const bool diff = sample_differs(*img_out, phase);
         // 游標開關剛換過時畫素不同是游標造成的，不拿它判定漏事件（基準會更新）。
         const bool cursor_toggled = sample_cursor_valid_ && (*cursor != sample_cursor_);
-        const auto at = grabbed_at(img_out);
         update_sample_baselines(*img_out, *cursor);
         update_cursor_baseline(*cursor);
 
-        if (diff && !cursor_toggled) {
-          if (pace.note_insurance_diff(at)) {
+        // 變化剛好在這次抓的時候發生：通知其實有來（或只是游標動了），不是漏報
+        const bool reported = diff && damage_until_now();
+        const bool cursor_moved = *cursor && cursor_known && !(cursor_before == cursor_baseline_);
+        if (diff && !cursor_toggled && !reported && !cursor_moved) {
+          if (pace.note_insurance_diff(at, delay.get())) {
             damage_active_.store(false, std::memory_order_relaxed);
             BOOST_LOG(info) << "[VIPLE-X11-DAMAGE] frame changed without a damage event; falling back to grabbing every frame for this session"sv;
           }
@@ -989,7 +998,10 @@ namespace platf {
           return {grab_result_t::kind_e::delivered, status};
         }
         if (diff) {
-          pace.note_delivered(at);
+          pace.note_delivered(at, delay.get());
+          if (reported) {
+            pace.mark_pending();
+          }
           if (!push_captured_image_cb(std::move(img_out), true)) {
             return {grab_result_t::kind_e::exit_ok, capture_e::ok};
           }
@@ -1078,10 +1090,8 @@ namespace platf {
           if (ends_at_tick) {
             sleep_overshoot_logger.first_point(tick_at);
           }
-          const auto wait_ms = static_cast<int>(std::min<std::int64_t>(60000,
-                                                                        std::chrono::duration_cast<std::chrono::milliseconds>(wait_until - wait_now + std::chrono::microseconds {999}).count()));
           if (pace.active()) {
-            if (wait_damage(wait_ms) < 0 && pace.force_fallback()) {
+            if (wait_damage(wait_until - wait_now) < 0 && pace.force_fallback()) {
               damage_active_.store(false, std::memory_order_relaxed);
               BOOST_LOG(info) << "[VIPLE-X11-DAMAGE] damage connection lost; falling back to grabbing every frame for this session"sv;
             }

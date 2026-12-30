@@ -351,3 +351,41 @@ TEST(X11DamageSample, GeometryMismatchDiffers) {
   EXPECT_TRUE(samples_differ(a, b));
   EXPECT_TRUE(samples_differ(a, make_sample(img.data(), 64, 64, 256, 4, 1)));
 }
+
+// 內容比幀率快、抓一張要 5 ms、每次都晚醒 0.2 ms：十秒仍要有 600 張，不可以每格都多出抓圖的時間
+TEST(X11DamagePaceRate, SlowGrabsAndLateWakesKeepTheFullRate) {
+  using namespace x11_damage_pace;
+  using namespace std::chrono_literals;
+  const std::chrono::nanoseconds interval {16'666'667};
+  const clock::time_point t0 {100s};
+  pace_t pace;
+  pace.reset(mode_e::active, t0);
+  auto now = t0;
+  int frames = 0;
+  while (now < t0 + 10s) {
+    const auto d = pace.decide(now, interval, now, true, false);
+    if (d.action == action_e::grab) {
+      pace.note_delivered(now, interval);
+      ++frames;
+      now += 5ms;
+    } else {
+      ASSERT_EQ(d.action, action_e::wait);
+      ASSERT_GT(d.wake_at, now);
+      now = d.wake_at + 200us;
+    }
+  }
+  EXPECT_GE(frames, 598);
+  EXPECT_LE(frames, 602);
+}
+
+TEST(X11DamagePaceRate, ChangeDuringAGrabAsksForAnother) {
+  using namespace x11_damage_pace;
+  using namespace std::chrono_literals;
+  const clock::time_point t0 {100s};
+  pace_t pace;
+  pace.reset(mode_e::active, t0);
+  pace.note_delivered(t0, 16ms);
+  pace.mark_pending();
+  EXPECT_EQ(pace.decide(t0 + 5ms, 16ms, t0 + 16ms, false, false).action, action_e::wait);
+  EXPECT_EQ(pace.decide(t0 + 16ms, 16ms, t0 + 16ms, false, false).action, action_e::grab);
+}

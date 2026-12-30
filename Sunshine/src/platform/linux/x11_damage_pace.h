@@ -72,7 +72,7 @@ namespace x11_damage_pace {
     void reset(mode_e mode, clock::time_point now) {
       mode_ = mode;
       pending_ = false;
-      last_delivered_.reset();
+      slot_.reset();
       last_any_grab_.reset();
       stats_ = {};
       stats_at_ = now;
@@ -120,7 +120,7 @@ namespace x11_damage_pace {
         return {action_e::wait, tick_at, pending_};
       }
 
-      const auto cap_due = last_delivered_ ? *last_delivered_ + duration_of(interval) : now;
+      const auto cap_due = slot_ ? *slot_ + duration_of(interval) : now;
       if (pending_ && now >= cap_due) {
         return {action_e::grab, now, true};
       }
@@ -152,10 +152,16 @@ namespace x11_damage_pace {
       return {action_e::wait, wake, pending_};
     }
 
-    /// 真的交付一張新畫面（事件／游標觸發、照舊模式、或保險取樣發現變化時）
-    void note_delivered(clock::time_point at) {
+    /**
+     * @brief 真的交付一張新畫面（事件／游標觸發、照舊模式、或保險取樣發現變化時）。
+     * @param at 開始抓的時刻，不是抓完的時刻：從抓完起算的話，抓一張要 5 ms 時每格就多 5 ms，60 張只剩 46 張
+     * @param interval 現在的張數間隔。晚醒不到一格時下一格照原本的格線算，誤差才不會越積越慢
+     */
+    void note_delivered(clock::time_point at, std::chrono::nanoseconds interval = {}) {
       ++stats_.grabbed;
-      last_delivered_ = at;
+      const auto step = duration_of(interval);
+      const auto due = slot_ ? *slot_ + step : at;
+      slot_ = at > due && at - due < step ? due : at;
       last_any_grab_ = at;
       pending_ = false;
     }
@@ -170,14 +176,19 @@ namespace x11_damage_pace {
      * @brief 保險取樣的內容跟上一張不同＝這台在漏事件。
      * @return 是否是這一場第一次改回每格都抓（呼叫端據此印一行 log、關掉事件模式）
      */
-    bool note_insurance_diff(clock::time_point at) {
+    bool note_insurance_diff(clock::time_point at, std::chrono::nanoseconds interval = {}) {
       ++stats_.insurance_diff;
-      note_delivered(at);
+      note_delivered(at, interval);
       if (mode_ == mode_e::active) {
         mode_ = mode_e::fallback_all;
         return true;
       }
       return false;
+    }
+
+    /// 抓的途中又有變化：手上這張可能只有一半，照張數上限再抓一次
+    void mark_pending() {
+      pending_ = true;
     }
 
     /// X 連線出錯等情況：這一場改回每格都抓。回 true＝第一次改回（印 log 用）。
@@ -209,7 +220,7 @@ namespace x11_damage_pace {
 
     mode_e mode_ = mode_e::unavailable;
     bool pending_ = false;
-    std::optional<clock::time_point> last_delivered_;
+    std::optional<clock::time_point> slot_;  ///< 上一張在張數格線上的時刻
     std::optional<clock::time_point> last_any_grab_;
     stats_t stats_ {};
     clock::time_point stats_at_ {};
