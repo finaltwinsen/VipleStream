@@ -3404,6 +3404,24 @@ await test('一打開頁面就按程式：等螢幕更新率量完再決定張�
   }
 });
 
+await test('自動碼率存成關的只轉開一次，之後自己關掉就照存的', async () => {
+  const was = localStorage.getItem('viple.settings');
+  const read = async (o, n) => {
+    if (o) localStorage.setItem('viple.settings', JSON.stringify(o));
+    return import(`../../../src_assets/common/assets/browser/settings.js?abr${n}`);
+  };
+  try {
+    assert.equal((await read({ auto: false }, 1)).settings.auto, true);
+    const m = await read({ v: 2, auto: false, kbps: 9000 }, 2);
+    assert.deepEqual([m.settings.auto, m.settings.kbps], [true, 9000]);
+    m.save({ auto: false });
+    assert.equal((await read(null, 3)).settings.auto, false);
+  } finally {
+    if (was === null) localStorage.removeItem('viple.settings');
+    else localStorage.setItem('viple.settings', was);
+  }
+});
+
 await test('以前整份存下來的舊預設值（720p、60 張）改成跟螢幕一樣，自己選過的別的值留著', async () => {
   const was = localStorage.getItem('viple.settings');
   const read = async (o, n) => {

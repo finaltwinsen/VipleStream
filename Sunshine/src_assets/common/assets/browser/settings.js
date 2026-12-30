@@ -10,7 +10,7 @@ export const KBPS_MAX = 50000;
 /** 設定「跟螢幕一樣」的張數時存的值 */
 export const SCREEN_FPS = 0;
 const FPS_MAX = 240; // 閘道收得下的上限（controller.cpp 的 on_start）
-const VERSION = 2; // 第 2 版起預設跟螢幕一樣；之前是 720p、60 張
+const VERSION = 3; // 第 2 版起預設跟螢幕一樣（之前是 720p、60 張）；第 3 版把存著的「自動碼率關」轉成開一次
 
 const DEFAULTS = {
   res: 'screen', // 720 | 900 | 1080 | 2160 | screen
@@ -39,10 +39,11 @@ function load() {
     // 壞掉或不能讀就用預設值
   }
   // 按過一次設定就會整份存下來，分不出舊的預設值是不是自己選的：跟舊預設一樣的都當作沒選過
-  if (!(s.v >= VERSION)) {
+  if (!(s.v >= 2)) {
     if (s.res === '720') delete s.res;
     if (s.fps === 60) delete s.fps;
   }
+  if (!(s.v >= 3)) delete s.auto; // 只轉一次：之後自己關掉就照存的
   const o = { ...DEFAULTS };
   for (const k of Object.keys(DEFAULTS)) if (typeof s[k] === typeof DEFAULTS[k]) o[k] = s[k];
   o.res = oneOf(o.res, ['720', '900', '1080', '2160', 'screen'], DEFAULTS.res);

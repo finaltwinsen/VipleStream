@@ -24,6 +24,7 @@
 #define SER_UNLOCK_BITRATE "unlockbitrate"
 #define SER_AUTOADJUSTBITRATE "autoadjustbitrate"
 #define SER_ADAPTIVEBITRATE "adaptivebitrate"
+#define SER_ADAPTIVEBITRATEMIG "adaptivebitratemig2302"
 #define SER_FULLSCREEN "fullscreen"
 #define SER_VSYNC "vsync"
 #define SER_GAMEOPTS "gameopts"
@@ -239,6 +240,16 @@ void StreamingPreferences::reload()
     }
     unlockBitrate = settings.value(SER_UNLOCK_BITRATE, false).toBool();
     adaptiveBitrate = settings.value(SER_ADAPTIVEBITRATE, true).toBool();
+    // 2026-12-31：自動調整位元率一律預設開。save() 每次都寫入全部設定，2.1.x 早期命令列帶的「關」也會被存起來（12-06 才修），
+    // 分不出是不是自己關的：只轉換一次，之後使用者自己關掉就照存的值
+    if (!settings.value(SER_ADAPTIVEBITRATEMIG, false).toBool()) {
+        if (!adaptiveBitrate) {
+            adaptiveBitrate = true;
+            settings.setValue(SER_ADAPTIVEBITRATE, true);
+            qInfo() << "[VIPLE-ABR] adaptive bitrate turned on (one-time default change)";
+        }
+        settings.setValue(SER_ADAPTIVEBITRATEMIG, true);
+    }
     enableVsync = settings.value(SER_VSYNC, true).toBool();
     gameOptimizations = settings.value(SER_GAMEOPTS, true).toBool();
     playAudioOnHost = settings.value(SER_HOSTAUDIO, false).toBool();
