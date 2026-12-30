@@ -124,6 +124,7 @@ HTTP 標頭上限 16 KB、本體 4 KB、一個要求總共 64 KB（含分塊傳�
 - `{"t":"start","app":123,"w":1280,"h":720,"fps":60,"kbps":5000,"direct":15000,"auto":true,"from":0,"fromDirect":0,"motion":false,"codecs":["av1","hevc","h264"],"transport":"auto|ws|rtc","takeover":false,"role":"view"}`
   `codecs` 固定 AV1 → HEVC → H.264 的順序，只列瀏覽器確認能解的：AV1／HEVC 除了 `isConfigSupported(prefer-hardware)`，有 `mediaCapabilities.decodingInfo` 時還要 `supported && smooth && powerEfficient`。`auto`＝碼率自動調，`kbps` 是上限（自動時由前端照解析度算，不讓使用者設）；`direct`＝走 WebRTC（直連）時的上限，沒帶就跟 `kbps` 一樣；`from`＝上次這條線路撐得住的碼率，0 是不知道；`fromDirect`＝同上，走直連時的。
   `motion`＝要自己補幀，請主機把動態向量附在每張影像後面。
+  `clientCursor`（2.1.302 起，選填，預設 false）：只有精準指標的裝置（`matchMedia('(any-pointer: fine)')`）才帶 `true`，請閘道協商、頁面改用自己的指標顯示主機游標（§5.1 的 `cshape`／`cstate`／`cdraw`）。舊頁面沒帶就整場照舊；相容頁不帶。
 - `{"t":"join","role":"remote"}`：當遙控器，只送輸入（場次要已在進行）。
 - `{"t":"stop","quit":false}`：離開；`quit` 為 true 時連應用程式一起結束。
 - `{"t":"answer","sdp":"...","motionRtp":true}`、`{"t":"ice","c":"candidate...","mid":"0"}`（offer 由閘道送）。`sdp` 是空字串＝這個瀏覽器收不了，這一場不要再試。
@@ -141,6 +142,7 @@ HTTP 標頭上限 16 KB、本體 4 KB、一個要求總共 64 KB（含分塊傳�
 - `{"t":"audio","f":"rtp"}`：走 RTP 的聲音收到了（§5.2），DataChannel 那一份不用再送。每條聲音軌收到第一包時說一次。2.1.196 起。
 - `{"t":"audio","f":"dc"}`／`{"t":"audio","f":"ws"}`（2.1.301 起，只有 audioOnly 的連線）：`dc`＝DataChannel 開了而且真的收到聲音，可以停掉 WebSocket 的聲音；`both`＝500 毫秒沒收到（可能只是主機沒出聲），先兩邊都送來分辨；`ws`＝通道斷掉或 500 毫秒沒收到，要求改回 WebSocket（閘道停止 DataChannel 並照退避重試）。切換期間兩邊都送，頁面照序號去重。舊閘道忽略不認得的 `f`。
 - `{"t":"video","f":"dc"}`／`{"t":"video","f":"ws"}`／`{"t":"video","f":"nack","p":[[幀號,片號],…]}`（2.1.301 起，只有 videoDc 談成的連線）：`dc`＝video 通道開了、從一個關鍵幀起連續收齊 1 秒，閘道才停 WebSocket 的影像；切換期間兩邊都送，頁面照幀號去重、不重播。`ws`＝通道關掉／出錯、連續 1 秒補不齊、或 WebSocket（與閘道 stats 的主機幀號 `vf`）顯示主機有新幀而 DataChannel 沒有，要求改回 WebSocket、這一場不再試；主機靜止、兩邊都沒有新幀不算通道壞了。退回只停影像，聲音那條 DataChannel 與連線都不動。`nack`＝頁面發現缺片時合併的一次要求（同一片最多要兩次、間隔看 rtt，整幀都沒到時先要第 0 片探片數），閘道留最近約 0.5 秒的片可重送。舊閘道不認得 `video`：新頁面對舊閘道收不到通道、只能留在 WebSocket（退回的那一則會被當無效訊息計數一次）。
+- `{"t":"cdraw","off":true|false}`（2.1.302 起，只有觀看者自己能送）：`off:true`＝頁面已經換好本機指標、影像裡不要畫游標；`false`＝照畫。閘道轉成 0x5517（`LiSendClientCursorDraw`），跟上次送給主機的值相同就略過，所以連續重複送不會變成控制封包洪水；`off` 不是 bool 算一則無效訊息。沒協商到（舊主機、沒有精準指標的裝置、非 Windows 主機）的場次，閘道那邊 common-c 直接略過。
 - `{"t":"log","e":"..."}`：頁面自己的一行紀錄，寫進主機 log 的 `[page]`（最多 240 字元，只留英數與少數標點；一次最多 40 行，之後每 2 秒一行）。
   連不上時先留著、連回來補送；沒連回來就關掉頁面的，存在瀏覽器裡，下一次開始串流時以 `earlier … s ago:` 補送（2.1.189 起）。瀏覽器自己不上傳任何東西，匿名上傳由主機依它的設定做。
   車機瀏覽器沒有開發者工具，斷線原因、頁面卡住、上一頁當掉都靠它。頁面每秒把狀態存在 `localStorage`，正常離開才清掉；下次串流時還在就回報。
@@ -156,6 +158,9 @@ HTTP 標頭上限 16 KB、本體 4 KB、一個要求總共 64 KB（含分塊傳�
   還沒送出的控制訊息最多 256 則，多的丟掉；`end`、`rtcoff`、`video` 不受這個限制。
 - `{"t":"cursor","s":"hidden|shown|unknown"}`：主機的游標有沒有被程式藏起來（2.1.188 起，只送給觀看者）。開始看、重新連上時送一次，之後狀態改變才送；
   不帶座標，也不說是哪個程式。`unknown`＝主機是舊版，或這種擷取方式看不出來，頁面照沒有這個訊號的規則做。
+- `{"t":"cshape","id":N,"w":..,"h":..,"hx":..,"hy":..,"rgba":"<base64>"}`（2.1.302 起）：主機游標的一張形狀（閘道把 0x5516 的段落組齊後，BGRA 轉 RGBA、不預乘、由上往下，base64）。同一場同一個 id 只送給這一頁一次；頁面重新連上時閘道重送快取裡最近的形狀（上限 16 個，跟協定快取一致）。組裝規則跟桌面端相同（段落要接上、換編號丟半成品、同一編號換尺寸整張作廢）。
+- `{"t":"cstate","s":"free|hidden|captured|unknown","id":N,"dw":..,"dh":..}`（2.1.302 起）：主機游標狀態與目前形狀編號（0＝還沒有）；`dw`／`dh` 是主機螢幕像素（0＝不知道，給頁面算游標縮放）。狀態、編號或螢幕大小變了才送（主機的位置重送不轉，頁面不需要位置——瀏覽器指標本來就在使用者的滑鼠上）；開始看、重新連上時在形狀之後補送最新的一則。`free` 才是「觀看端可以用自己的指標」，`hidden`／`captured` 跟 `unknown` 一樣影像照畫。
+  協商：頁面在 `start` 帶 `clientCursor:true` 時，閘道在 `/launch`、`/resume` 帶 `clientCursor=1`，主機回 `<VipleStreamClientCursor>1` 才在 StreamConfig 打開（主機非 Windows 或 VR 場次不回，整場照舊）。回呼在 common-c 的接收執行緒，閘道照既有的 `ev.cursor = on_main(...)` 轉到主執行緒才組裝與送 JSON。舊閘道沒有這兩則：新頁面收不到，就跟以前一樣看影像裡的游標（頁面不會送任何 `cdraw`）。
 - `{"t":"end","code":"quit|host|busy|error|replaced|revoked","msg":"...","owner":"..."}`；`code` 是 `error` 時 `msg` 是代碼：
   `bad_request`、`protocol`、`timeout`、`too_many`、`no_session`、`host_unreachable`、`no_common_codec`、`connection_failed`、`connection_lost`、`no_video`、`protected_content`；
   server 自己的說明文字原樣轉送。
@@ -417,6 +422,7 @@ WebRTC 接通的前後，同一個鍵的按下與放開可能走不同的路而�
   串流中關閉或重新整理頁面會先問一次（`beforeunload`），車機不擋，頁面卡住時才關得掉。
   全螢幕時鍵盤也鎖住，進全螢幕帶 `keyboardLock: 'browser'`（Firefox 151 起；不認得的瀏覽器忽略，選項被拒就退回不帶選項再試），單按 Esc 直接到遊戲、不補送第二次；視窗模式下 Esc 會被瀏覽器拿去放開游標，頁面替使用者補送一次 Esc，下一次按鍵或點擊再鎖回去。
   按住一個滑鼠鍵時再按別的鍵只有 `pointermove`，所以每個事件都對一次 `buttons`。
+- 本機指標顯示游標（2.1.302 起，`local-cursor.js`）：沒鎖住滑鼠、`cstate` 是 free、形狀齊全時，把影像元素的 CSS `cursor` 換成該形狀的 PNG（先 decode、成功才送 `cdraw` 的 `off:true`，請主機停止在影像裡畫）。大小照主機螢幕與畫面顯示大小的比例縮放（熱點跟著縮），夾在 16～128 CSS 像素，高 DPI 用 `image-set()` 的 1x／Nx 兩張，不支援就用 1x。鎖住滑鼠時維持現在的行為（送相對移動、影像裡畫游標、送 `off:false`，CSS 不動）；「主機藏游標就自動鎖」（下面的 `cursor` 狀態、`plainLock`、`absMoveReady`）不受影響。觸控操作不送 `off:true`；混用裝置以最近的 `pointerType` 決定，切換需連續出現 300 ms，避免觸控補送的相容滑鼠事件來回切。切換有開關時頁面寫一行 `cursor local on|off (n)`（n 累計次數）進 `[page]` log，每 10 秒最多一行。主機只有唯一一場在跑、且閘道這一場是登記中的瀏覽器場次時才真的不畫；頁面斷線、被換下或被接手時，閘道立刻送 `off:false` 讓主機照畫。不加任何設定選項與提示文字，相容頁不做。
 - 從桌面項目開的遊戲（2.1.188 起，規則在 `pointer-policy.js`，只用在桌面項目、不是全螢幕時）：主機說游標被藏起來時，點畫面就鎖住；
   游標出現滿 0.4 秒就自動放開，閃一下不算，按著滑鼠鍵時等放開才解除。放開後要再點一次才會鎖，光是游標又藏起來不會。
   - 使用者用快速鍵或工具列鎖的不自動放開；用快速鍵放開後，再點一次畫面才鎖回去。遊戲項目與全螢幕完全不看這個訊號，遊戲選單顯示游標時照舊鎖著。
