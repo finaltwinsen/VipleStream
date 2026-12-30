@@ -1387,6 +1387,9 @@ public class NvHTTP {
         context.quicDup = false;
         context.quicDupInput = false;  // §Q-DUP-INPUT：每次先清（比照 quicDup）
         context.quicPunch = false;  // §Q-PUNCH：每次先清（比照 quicDupInput）
+        // §CLIENT-CURSOR：設定開、非 VR 才提 clientCursor=1；結果先清回 false（比照 quicDup）
+        final boolean clientCursorAsked = context.streamConfig.getClientCursor() && vrLaunch == null;
+        context.clientCursor = false;
 
         String xmlStr = openHttpConnectionToString(httpClientLongConnectNoReadTimeout, getHttpsUrl(true), verb,
             "appid=" + appId +
@@ -1409,7 +1412,8 @@ public class NvHTTP {
                     : "") +
             FlatFrucLaunch.query(flatFrucSrvAsked, flatFrucCodec, context.streamConfig.getFrucServerAssistRatio()) +
             (quicDupAsked ? "&quicDup=1&quicDupInput=1" : "")  // §Q-DUP-INPUT：帶了代表看得懂 <VipleStreamQuicDupInput>
-            + (quicPunchAsked ? "&quicPunch=1" : ""));  // §Q-PUNCH
+            + (quicPunchAsked ? "&quicPunch=1" : "")  // §Q-PUNCH
+            + (clientCursorAsked ? "&clientCursor=1" : ""));  // §CLIENT-CURSOR
         // §QUEST-VR：為什麼只在 VR 檢查——Sunshine 的錯誤是 HTTP 200，status_code 寫在 root。
         // 不檢查的話 VRLINK_ACTIVE 只會讓 launchApp 回 false，vrForce 重試不會發生。
         // 一般 session 不走這裡，成敗仍只看 gamesession／resume 是不是 0。
@@ -1447,6 +1451,11 @@ public class NvHTTP {
                     + ", dupInput=" + context.quicDupInput + ")");
             LimeLog.info("[VIPLE-MPQUIC] §Q-PUNCH: " + (context.quicPunch ? "on" : "off")
                     + " (asked=" + quicPunchAsked + ")");
+            // §CLIENT-CURSOR：提了 clientCursor=1 而且 host 回 <VipleStreamClientCursor>1 才啟用；沒元素就維持關
+            String clientCursorReply = getXmlString(xmlStr, "VipleStreamClientCursor", false);
+            context.clientCursor = clientCursorAsked && clientCursorReply != null && "1".equals(clientCursorReply.trim());
+            LimeLog.info("[VIPLE-CLIENT-CURSOR] " + (context.clientCursor ? "on" : "off")
+                    + " (asked=" + clientCursorAsked + ", hostReply=" + (context.clientCursor ? "accepted" : "none") + ")");
             // §QUEST-VR：沒要求 VR 就不讀這個元素，避免多一次解析改到一般 session 的失敗路徑。
             if (vrLaunch != null) {
                 context.vrSession = VrSessionInfo.parse(getXmlString(xmlStr, "VipleStreamVRSession", false));

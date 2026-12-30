@@ -488,6 +488,10 @@ public class MoonBridge {
     // 有設才可以開；要在 startConnection 之前呼叫，而且每一場都要設（開或關）。
     public static native void setRelativeMouseCumulative(boolean cumulative);
 
+    // §CLIENT-CURSOR：host 在 /launch、/resume 回應帶 <VipleStreamClientCursor>1 時為 true。
+    // 要在 startConnection 之前呼叫，而且每一場都要設（開或關）；VR 場次一律 false。
+    public static native void setClientCursor(boolean clientCursor);
+
     public static native int startConnection(String address, String appVersion, String gfeVersion,
                                               String rtspSessionUrl, int serverCodecModeSupport,
                                               int width, int height, int fps,
@@ -532,6 +536,10 @@ public class MoonBridge {
     public static native void sendMouseMove(short deltaX, short deltaY);
 
     public static native void sendMousePosition(short x, short y, short referenceWidth, short referenceHeight);
+
+    // §CLIENT-CURSOR：告訴主機影像裡要不要畫游標（0x5517）。true＝本機指標已經在顯示。
+    // 只在串流中呼叫；回 0＝已送出，負值＝這一場沒協商到或通道送不出去。
+    public static native int sendClientCursorDraw(boolean clientDraws);
 
     public static native void sendMouseMoveAsMousePosition(short deltaX, short deltaY, short referenceWidth, short referenceHeight);
 

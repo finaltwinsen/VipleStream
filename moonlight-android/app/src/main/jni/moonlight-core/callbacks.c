@@ -71,6 +71,9 @@ static jbyteArray DecodedFrameBuffer;
 // Java 那份 byte[] 沒人看，記下來好跳過每幀的整幀複製。只在 BridgeDrSetup 寫、解碼執行緒讀。
 static int DecoderIsPyroWave;
 static jshortArray DecodedAudioBuffer;
+// §CLIENT-CURSOR：Java 在 startConnection 之前設的協商結果；startConnection 複製進
+// STREAM_CONFIGURATION 後清掉，每一場都要重新設（開或關；跟 MPQUIC 無關，不放進那個 #ifdef）。
+static int s_clientCursor;
 
 static void DetachThread(void* context) {
     (void)context;
@@ -854,6 +857,7 @@ Java_com_limelight_nvstream_jni_MoonBridge_startConnection(JNIEnv *env, jclass c
             .colorSpace = colorSpace,
             .colorRange = colorRange,
             .autoAdjustBitrate = autoAdjustBitrate ? 1 : 0,
+            .clientCursor = s_clientCursor ? 1 : 0, // §CLIENT-CURSOR：setClientCursor 設的協商結果，預設 0
 #ifdef VIPLE_MPQUIC
             .useQuicTransport = enableMpQuic ? 1 : 0,
             .quicPort = mpQuicPort,
@@ -876,6 +880,8 @@ Java_com_limelight_nvstream_jni_MoonBridge_startConnection(JNIEnv *env, jclass c
     s_quicMeteredCapBytes = 0;  // §CELL-CAP：同上
 #endif
 
+    s_clientCursor = 0;  // §CLIENT-CURSOR：用完清掉，下一場沒設就回到 0
+
     // §QUEST-VR：一般場次傳 0，與指定初始化器清掉的值相同，線上封包不變。
     streamConfig.vrFlags = vrFlags;
     if ((vrFlags & VIPLE_VR_SF_ENABLED) != 0) {
@@ -888,6 +894,7 @@ Java_com_limelight_nvstream_jni_MoonBridge_startConnection(JNIEnv *env, jclass c
         streamConfig.vrRepairNoAhead = 0;
         // 為什麼再寫一次：Qt 的 VR 場次把 flatMultilink 留 0（session.cpp）。指定初始化器已經是 0。
         streamConfig.flatMultilink = 0;
+        streamConfig.clientCursor = 0;  // §CLIENT-CURSOR：VR 場次一律不提、不收
 #ifdef VIPLE_MPQUIC
         // 為什麼關掉：Qt 開 QUIC 視訊的條件排除了 VR（session.cpp）。Java 也已把 enableMpQuic 傳成 false。
         streamConfig.useQuicTransport = 0;
@@ -898,7 +905,7 @@ Java_com_limelight_nvstream_jni_MoonBridge_startConnection(JNIEnv *env, jclass c
         streamConfig.quicMeteredCapBytes = 0;  // §CELL-CAP：同上
 #endif
         __android_log_print(ANDROID_LOG_INFO, "moonlight-common-c",
-                            "[VIPLE-VR-SESSION] vrFlags=0x%x repair hold=0 ab=0 idle=0 ahead=on quicVideo=0 flatMultilink=0 quicDup=0",
+                            "[VIPLE-VR-SESSION] vrFlags=0x%x repair hold=0 ab=0 idle=0 ahead=on quicVideo=0 flatMultilink=0 quicDup=0 clientCursor=0",
                             vrFlags);
     }
 
@@ -1288,4 +1295,13 @@ Java_com_limelight_nvstream_jni_MoonBridge_setRelativeMouseCumulative(JNIEnv *en
                                                                        jboolean cumulative) {
     (void)env; (void)clazz;
     LiSetRelativeMouseCumulative(cumulative ? true : false);
+}
+
+// §CLIENT-CURSOR：Java 端依 /launch、/resume 回應的 <VipleStreamClientCursor> 決定，
+// 每一場在 startConnection() 之前設一次（開或關）。VR 場次 Java 端一律送 false。
+JNIEXPORT void JNICALL
+Java_com_limelight_nvstream_jni_MoonBridge_setClientCursor(JNIEnv *env, jclass clazz,
+                                                           jboolean clientCursor) {
+    (void)env; (void)clazz;
+    s_clientCursor = clientCursor ? 1 : 0;
 }

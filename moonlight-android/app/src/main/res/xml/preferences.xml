@@ -218,6 +218,12 @@
             android:title="@string/title_checkbox_absolute_mouse_mode"
             android:summary="@string/summary_checkbox_absolute_mouse_mode"
             android:defaultValue="false" />
+        <!-- §CLIENT-CURSOR：滑鼠區第二個勾選，預設開（跟桌面端一致） -->
+        <CheckBoxPreference
+            android:key="checkbox_client_cursor"
+            android:title="@string/title_checkbox_client_cursor"
+            android:summary="@string/summary_checkbox_client_cursor"
+            android:defaultValue="true" />
         <!-- 不寫 defaultValue：初值要看是不是固定的大觸控螢幕，由 PreferenceConfiguration.migrateTouchMode() 填 -->
         <ListPreference
             android:key="list_touch_mode"

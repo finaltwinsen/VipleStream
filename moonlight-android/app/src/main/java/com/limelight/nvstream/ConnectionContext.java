@@ -69,4 +69,8 @@ public class ConnectionContext {
     public boolean quicDupInput;
     // §Q-PUNCH：host 另回 <VipleStreamQuicPunch>1 的協商結果（加開路徑經主連線打洞）；不要求 quicDup。
     public boolean quicPunch;
+
+    // §CLIENT-CURSOR：這場協商結果（提了 clientCursor=1 而且 host 回 <VipleStreamClientCursor>1）。
+    // 每次 /launch、/resume 嘗試先清回 false，成功才設；Game 在連線執行緒外讀得到（volatile）。
+    public volatile boolean clientCursor;
 }
