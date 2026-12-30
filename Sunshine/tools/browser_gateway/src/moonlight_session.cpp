@@ -52,6 +52,19 @@ namespace gw {
       }
     }
 
+    client_cursor_e client_cursor_from(int cc_state) {
+      switch (cc_state) {
+        case VIPLE_CC_STATE_FREE:
+          return client_cursor_e::free;
+        case VIPLE_CC_STATE_HIDDEN:
+          return client_cursor_e::hidden;
+        case VIPLE_CC_STATE_CAPTURED:
+          return client_cursor_e::captured;
+        default:
+          return client_cursor_e::unknown;
+      }
+    }
+
     void silent_log(const char *, ...) {
       // common-c 的訊息量很大，而且含位址；要緊的（階段失敗、結束碼）這裡自己記
     }
@@ -79,6 +92,25 @@ namespace gw {
         s->terminated = true;
         s->terminate_code = code;
         s->wake.notify_all();
+      }
+    }
+
+    // §CLIENT-CURSOR：在 common-c 的控制接收執行緒上呼叫。只複製資料就交出去（轉到主執行緒是 controller 的 on_main），
+    // chunk 的 data 只在這段時間有效，所以這裡一定要複製完。
+    static void client_cursor(const VipleCcState *state, const VipleCcShapeChunk *chunk) {
+      auto *s = current.load();
+      if (!s) {
+        return;
+      }
+      if (state) {
+        if (s->events.client_cursor_state) {
+          s->events.client_cursor_state({client_cursor_from(state->state), state->shapeId, state->displayWidth, state->displayHeight});
+        }
+      } else if (chunk && chunk->data && chunk->length > 0) {
+        if (s->events.client_cursor_chunk) {
+          s->events.client_cursor_chunk({chunk->shapeId, chunk->width, chunk->height, chunk->hotX, chunk->hotY, chunk->offset,
+                                         {chunk->data, chunk->data + chunk->length}});
+        }
       }
     }
 
@@ -276,6 +308,7 @@ namespace gw {
     std::memset(sc.remoteInputAesIv, 0, sizeof(sc.remoteInputAesIv));
     std::memcpy(sc.remoteInputAesIv, secret.data() + 16, 4);
     p.ri_key_id = static_cast<int32_t>(static_cast<uint32_t>(secret[16]) << 24 | static_cast<uint32_t>(secret[17]) << 16 | static_cast<uint32_t>(secret[18]) << 8 | secret[19]);
+    p.client_cursor = request.client_cursor;
     p.surround_audio_info = SURROUNDAUDIOINFO_FROM_AUDIO_CONFIGURATION(AUDIO_CONFIGURATION_STEREO);
     p.extra_query = LiGetLaunchUrlQueryParameters();
 
@@ -288,6 +321,12 @@ namespace gw {
     }
     if (stopped()) {
       return {"quit", {}, {}};
+    }
+    // §CLIENT-CURSOR：主機回了 <VipleStreamClientCursor>1 才在 StreamConfig 打開（跟桌面端 session.cpp 同一條）：
+    // 打開了 common-c 才送 0x5516 給上面的回呼、LiSendClientCursorDraw 才真的送得出去；沒協商成整場照舊。
+    sc.clientCursor = request.client_cursor && launched.client_cursor ? 1 : 0;
+    if (request.client_cursor) {
+      log::print(log::info, "[stream] client cursor {}", launched.client_cursor ? "on" : "off (the host did not accept it)");
     }
     events.stage("connecting");
 
@@ -306,6 +345,7 @@ namespace gw {
     cl.connectionTerminated = callbacks_t::terminated;
     cl.logMessage = silent_log;
     cl.rumble = callbacks_t::rumble;
+    cl.clientCursor = callbacks_t::client_cursor;  // §CLIENT-CURSOR
 
     DECODER_RENDERER_CALLBACKS dr;
     LiInitializeVideoCallbacks(&dr);
@@ -440,6 +480,13 @@ namespace gw {
     queue.push(std::move(e), now_ms());
     if (!queue.empty()) {
       queue_wake.notify_all();
+    }
+  }
+
+  void moonlight_session_t::client_cursor_draw(bool client_draws) {
+    std::lock_guard lock {input};
+    if (live) {
+      LiSendClientCursorDraw(client_draws);  // 沒協商到時 common-c 自己回 -1、不送東西
     }
   }
 

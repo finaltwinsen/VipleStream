@@ -54,6 +54,7 @@ namespace gw {
     std::array<uint8_t, 16> ri_key {};
     int32_t ri_key_id {};
     int surround_audio_info {};
+    bool client_cursor {};  ///< §CLIENT-CURSOR：頁面要自己顯示游標時在 /launch、/resume 帶 clientCursor=1
     std::string extra_query;  ///< LiGetLaunchUrlQueryParameters()
   };
 
@@ -64,6 +65,7 @@ namespace gw {
     std::string message;  ///< server 的說明；可能含裝置名稱，不寫進 log
     std::string owner;
     std::string session_url;
+    bool client_cursor {};  ///< §CLIENT-CURSOR：主機回 <VipleStreamClientCursor>1 才算協商成功（舊主機或沒協商時是 false）
   };
 
   struct bitrate_reply_t {

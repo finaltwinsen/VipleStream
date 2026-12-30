@@ -191,6 +191,7 @@ namespace {
     void stop(bool) override {}
     void request_idr() override {}
     void set_bitrate(int, int) override {}
+    void client_cursor_draw(bool) override {}
     void mouse_move(int16_t, int16_t) override {}
     void mouse_position(uint16_t, uint16_t) override {}
     void mouse_button(uint8_t, bool) override {}

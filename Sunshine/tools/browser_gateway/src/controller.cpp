@@ -308,6 +308,17 @@ namespace gw {
         }
         return;
       }
+      if (type == "cdraw") {
+        // §CLIENT-CURSOR：頁面換好（或換掉）本機指標後才送。off 不是 bool 就是壞訊息，照 invalid 計數；
+        // 值跟上次送給主機的相同就略過（send_cursor_draw 裡擋），所以連續重複送不會變成控制封包洪水。
+        const auto it = m.find("off");
+        if (it == m.end() || !it->is_boolean()) {
+          invalid(id);
+          return;
+        }
+        send_cursor_draw(!it->get<bool>());  // off:true＝影像裡不要畫＝觀看端自己畫
+        return;
+      }
       if (type == "audio") {
         auto &c = *find(id);
         if (text(m, "f") == "rtp") {
@@ -394,7 +405,7 @@ namespace gw {
         return;
       }
     }
-    if (type == "fb" || type == "idr" || type == "answer" || type == "ice" || type == "text" || type == "audio" || type == "video") {
+    if (type == "fb" || type == "idr" || type == "answer" || type == "ice" || type == "text" || type == "audio" || type == "video" || type == "cdraw") {
       return;  // 剛被換下來的觀看者還會送幾則，不算錯
     }
     invalid(id);
@@ -507,6 +518,7 @@ namespace gw {
     s.entry_kbps = *kbps;
     s.req.limit_kbps = std::max(*kbps, number(m, "direct", 500, 50000).value_or(0));
     s.req.takeover = flag(m, "takeover");
+    s.req.client_cursor = flag(m, "clientCursor");  // §CLIENT-CURSOR：舊頁面沒帶欄位就是 false，整場照舊
     s.adaptive = flag(m, "auto", true);
     s.from_kbps = number(m, "from", 500, 50000).value_or(0);
     s.from_direct_kbps = number(m, "fromDirect", 500, 50000).value_or(0);
@@ -537,7 +549,7 @@ namespace gw {
     const bool live = state == state_e::starting || state == state_e::streaming;
     const auto &a = want.req;
     const auto &b = running.req;
-    const bool same = live && a.app == b.app && a.width == b.width && a.height == b.height && a.fps == b.fps && a.motion == b.motion && a.limit_kbps <= b.limit_kbps &&
+    const bool same = live && a.app == b.app && a.width == b.width && a.height == b.height && a.fps == b.fps && a.motion == b.motion && a.client_cursor == b.client_cursor && a.limit_kbps <= b.limit_kbps &&
                       (state == state_e::streaming ? std::find(a.codecs.begin(), a.codecs.end(), codec) != a.codecs.end() : a.codecs == b.codecs);
     if (same) {
       log::print(log::info, "[session] viewer reattached");
@@ -560,6 +572,8 @@ namespace gw {
   void controller_t::begin_session() {
     restart = false;
     cursor = cursor_e::unknown;
+    local_cursor.reset();  // §CLIENT-CURSOR：新的一場，形狀編號從 1 重新來，上一場的快取不帶進來
+    cursor_draw_off.reset();
     state = state_e::starting;
     early_frames.clear();  // 上一場或上一輪留下的影像不可以帶進這一場
     hold_timer();
@@ -605,6 +619,13 @@ namespace gw {
     ev.cursor = on_main([this](cursor_e now) {
       on_cursor(now);
     });
+    // §CLIENT-CURSOR 的回呼在 common-c 的接收執行緒：跟 ev.cursor 同一條 on_main 轉到主執行緒再組裝與送 JSON。
+    ev.client_cursor_state = on_main([this](client_cursor_state_t now) {
+      on_client_cursor_state(std::move(now));
+    });
+    ev.client_cursor_chunk = on_main([this](client_cursor_chunk_t chunk) {
+      on_client_cursor_chunk(std::move(chunk));
+    });
     ev.bitrate = on_main([this](int applied, int max, int f) {
       on_host_rate(applied, max, f);
     });
@@ -626,6 +647,7 @@ namespace gw {
     state = state_e::stopping;
     early_frames.clear();
     inputs.set_active(false);
+    send_cursor_draw(false);  // §CLIENT-CURSOR：場次要收了，先請主機照畫（斷線時主機也會清，這裡先送是保險）
     backend.stop(quit);
   }
 
@@ -672,6 +694,8 @@ namespace gw {
     log::print(log::info, "[session] ended, code={}", e.code);
     const bool wanted = state == state_e::stopping;
     state = state_e::idle;
+    local_cursor.reset();  // §CLIENT-CURSOR：主機場次已結束（斷線時主機自己清旗標），閘道這邊的快取也清空
+    cursor_draw_off.reset();
     idle_since = now_ms();
     ++session;
     release_timer();
@@ -735,6 +759,16 @@ namespace gw {
       rtc_begin(now);
     }
     send_cursor();  // 重新連上的頁面不知道斷線期間變成怎樣
+    // §CLIENT-CURSOR：重新連上要重送形狀（同一場同一個 id 只送給這一頁一次），形狀送完才送引用它的最新狀態
+    const auto shapes = local_cursor.attach();
+    for (const auto &shape : shapes) {
+      send_cursor_shape(shape);
+    }
+    if (const auto &latest = local_cursor.latest_state()) {
+      if (const auto forward = local_cursor.on_state(*latest)) {
+        send_client_cursor_state(*forward);
+      }
+    }
     key_since.reset();  // 上一場或上一個人沒等到的不算
     if (early_frames.empty()) {
       ask_key(now);  // 已經留住 stage streaming 前到的關鍵幀時不用再要一張
@@ -745,7 +779,16 @@ namespace gw {
     if (rtc.state == rtc_state_e::active) {
       leave_direct(now_ms());
     }
+    // §CLIENT-CURSOR：頁面斷線、被換下或被接手時，這一頁的本機指標已經不在了，主機要立刻照畫。
+    // 不等下一頁換好指標（那要先收到形狀、decode 完）；同一個值上一圈已經送過也照送一次，送重複的
+    // 0x5517 只是主機那邊再設一次相同的旗標，沒有副作用。
+    const bool had_viewer = viewer != 0;
     viewer = 0;
+    local_cursor.detach();
+    if (had_viewer && state != state_e::idle) {
+      cursor_draw_off = false;
+      backend.client_cursor_draw(false);
+    }
     early_frames.clear();
     rtc_reset();
     info_sent = false;
@@ -988,6 +1031,49 @@ namespace gw {
 
   void controller_t::send_cursor() {
     send(viewer, {{"t", "cursor"}, {"s", cursor == cursor_e::hidden ? "hidden" : cursor == cursor_e::shown ? "shown" : "unknown"}});
+  }
+
+  // §CLIENT-CURSOR：以下都在主執行緒（回呼由 begin_session 的 on_main 轉過來）。
+  // 形狀與狀態先進 local_cursor 組裝與決定要不要送，真的要送才變成 JSON：
+  // cshape 用 must（同一個 id 送丟了這一場不會再送，頁面就永遠缺那張形狀），大小有形狀上限
+  // （128x128x4 的 RGBA base64 約 87 KB），跟一般控制訊息一樣走 control queue；
+  // cstate 只在 (狀態, 編號, 主機螢幕大小) 變了才送（主機的位置重送在這裡被擋下），
+  // 還沒送出的同一種只留最新的一則。
+  void controller_t::on_client_cursor_state(client_cursor_state_t now) {
+    if (const auto forward = local_cursor.on_state(now); forward && viewer != 0 && state == state_e::streaming) {
+      send_client_cursor_state(*forward);
+    }
+  }
+
+  void controller_t::on_client_cursor_chunk(client_cursor_chunk_t chunk) {
+    if (const auto shape = local_cursor.on_chunk(chunk); shape && viewer != 0 && state == state_e::streaming) {
+      send_cursor_shape(*shape);
+    }
+  }
+
+  void controller_t::send_cursor_shape(const client_cursor_shape_t &shape) {
+    send(viewer,
+         {{"t", "cshape"},
+          {"id", shape.id},
+          {"w", shape.w},
+          {"h", shape.h},
+          {"hx", shape.hx},
+          {"hy", shape.hy},
+          {"rgba", base64_encode(bgra_to_rgba(shape.bgra))}},
+         control_e::must);
+  }
+
+  void controller_t::send_client_cursor_state(const client_cursor_state_t &now) {
+    send(viewer, {{"t", "cstate"}, {"s", client_cursor_name(now.state)}, {"id", now.id}, {"dw", now.display_w}, {"dh", now.display_h}}, control_e::normal, 1000);
+  }
+
+  void controller_t::send_cursor_draw(bool client_draws) {
+    const bool off = !client_draws;
+    if (cursor_draw_off && *cursor_draw_off == off) {
+      return;
+    }
+    cursor_draw_off = off;
+    backend.client_cursor_draw(client_draws);
   }
 
   void controller_t::on_host_rate(int applied_kbps, int max_kbps, int f) {

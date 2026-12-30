@@ -23,6 +23,7 @@ namespace gw {
   int64_t unix_seconds();
 
   std::string to_hex(std::span<const uint8_t> data);
+  std::string base64_encode(std::span<const uint8_t> data);  ///< 標準 base64（含補齊）
   std::optional<bytes_t> from_hex(std::string_view hex);
   bool is_hex(std::string_view s, size_t exact_length);
 

@@ -87,6 +87,23 @@ namespace gw {
     return out;
   }
 
+  std::string base64_encode(std::span<const uint8_t> data) {
+    static constexpr char digits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve((data.size() + 2) / 3 * 4);
+    for (size_t i = 0; i < data.size(); i += 3) {
+      const auto left = data.size() - i;
+      const uint32_t v = static_cast<uint32_t>(data[i]) << 16 |
+                         (left > 1 ? static_cast<uint32_t>(data[i + 1]) << 8 : 0) |
+                         (left > 2 ? data[i + 2] : 0);
+      out += digits[(v >> 18) & 63];
+      out += digits[(v >> 12) & 63];
+      out += left > 1 ? digits[(v >> 6) & 63] : '=';
+      out += left > 2 ? digits[v & 63] : '=';
+    }
+    return out;
+  }
+
   std::optional<bytes_t> from_hex(std::string_view hex) {
     if (hex.size() % 2 != 0) {
       return std::nullopt;

@@ -85,6 +85,10 @@ int main() {
   auto r = parse_launch({200, xml(ok_status, "<sessionUrl0>rtsp://127.0.0.1:48010</sessionUrl0><gamesession>1</gamesession>")});
   CHECK(r.ok && !r.busy && r.session_url == "rtsp://127.0.0.1:48010");
   CHECK(parse_launch({200, xml(ok_status, "<resume>1</resume>")}).ok);
+  // §CLIENT-CURSOR：主機回 <VipleStreamClientCursor>1 才算協商成；沒元素（舊主機）與 0 都是沒成
+  CHECK(parse_launch({200, xml(ok_status, "<gamesession>1</gamesession><VipleStreamClientCursor>1</VipleStreamClientCursor>")}).client_cursor);
+  CHECK(!parse_launch({200, xml(ok_status, "<gamesession>1</gamesession><VipleStreamClientCursor>0</VipleStreamClientCursor>")}).client_cursor);
+  CHECK(!parse_launch({200, xml(ok_status, "<gamesession>1</gamesession>")}).client_cursor);
   r = parse_launch({200, xml(R"(status_code="503" status_message="busy")", "<BusyByDevice>TV</BusyByDevice><OwnerUuid>u</OwnerUuid>")});
   CHECK(!r.ok && r.busy && r.owner == "TV");
   r = parse_launch({200, xml(R"(status_code="503" status_message="No running app to resume")", "<resume>0</resume>")});
@@ -103,6 +107,13 @@ int main() {
   p.surround_audio_info = 196610;
   p.extra_query = "&corever=1";
   CHECK(launch_target("launch", p).find("flatFrucSrv") == std::string::npos);
+  CHECK(launch_target("launch", p).find("clientCursor") == std::string::npos);  // 頁面沒要就不帶，整場照舊
+  {
+    auto q = p;
+    q.client_cursor = true;
+    CHECK(launch_target("launch", q).find("&clientCursor=1") != std::string::npos);
+    CHECK(launch_target("resume", q).find("&clientCursor=1") != std::string::npos);  // resume 也要帶
+  }
   {
     auto q = p;
     q.motion_codec = 1;
