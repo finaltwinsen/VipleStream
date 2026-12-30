@@ -1593,6 +1593,17 @@ bool VkFrucRenderer::pickPhysicalDeviceAndQueue([[maybe_unused]] SDL_Window* win
     m_DeviceNameStr = chosen.deviceName;
     m_DeviceVendorId = chosen.vendorID;
 
+#ifdef Q_OS_WIN32
+    // Intel 的 Windows 驅動用 Vulkan 解碼會當在驅動裡（實測 H.264／HEVC／AV1 一開始串流就當）。
+    // PlVkRenderer 早就避開，這裡也要：交回去讓 D3D11 解碼。軟體解碼上傳與 D3D11 合成不經過它，不受影響。
+    if (!m_SwMode && m_CompositeMode == CompositeMode::None && chosen.vendorID == 0x8086 &&
+            !qEnvironmentVariableIntValue("PLVK_ALLOW_INTEL")) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-VKFRUC] skipping '%s' for Vulkan video decoding: its Windows driver crashes", chosen.deviceName);
+        return false;
+    }
+#endif
+
     // §J.3.e.2.i.3.a — also locate a queue family with VIDEO_DECODE_BIT_KHR
     // so ffmpeg can decode H264/H265/AV1 into AVVkFrame on our device.
     // NV typically exposes this on QF=3 (separate from graphics QF=0).
