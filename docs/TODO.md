@@ -19,7 +19,7 @@
 - **Windows 解碼定格自動復原** — 2.1.292 起會自動重建（卡住 4 秒，最多 2 次，蓋一層新的輸出視窗；`[VIPLE-RESCUE]`）。注入解碼卡死與繪製卡死都在約 4.5 秒恢復，新輸出看得到、滑鼠穿得過去也在實機讀像素確認過。差：真的發生過的那種電腦（AMD 內顯、4K AV1 加補幀）的紀錄，看有沒有救回來。
 - **Windows 雙顯卡的 Vulkan 補幀選卡** — 2.1.295 起繪製太慢（連續兩個 3 秒窗每張 60 ms 以上）會換到接螢幕的那張卡，注入慢繪製實測約 11 秒換好、解碼恢復 30 fps。接螢幕的是 Intel 時改走 D3D11。差：隱藏桌面量不到換卡後的實際呈現；等真的發生過的那台的紀錄（`[VIPLE-VKFRUC-GPUPICK]`）。
 - **頭盔 SteamVR 合成器偶爾被看門狗中止** — 已回報 https://github.com/ValveSoftware/SteamVR-for-Linux/issues/1141，等回覆。2.1.205 改了收尾順序；再發生時拿 `[VIPLE-XR-EXIT]` 跟正常場次比。
-- **Quest 版改成移植 Frame 版** — 差：配戴看注視點位置與接縫、影片庫雷射操作；區網影片庫；影像零複製。
+- **Quest 版改成移植 Frame 版** — 影片播放器 2.1.296 改成硬體解碼直接輸出到影像表面（不再經系統記憶體），區網影片庫查過程式都接好了。差：有 Quest 時實際播一支 4K 看 `[VIPLE-PLAYER-AHB] using`、跳轉與暫停、顏色跟以前一不一樣；配戴看注視點位置與接縫、影片庫雷射操作。
 - **Windows 更新被 Defender 誤判** — 差：下一次正式更新之後用 av_probe 看會不會再被判。
 - **手機同時用行動網路與 Wi-Fi** — 綁定行動網路、流量上限與打洞都做好了。實機：開著 Tailscale 時 Android 拒絕綁行動網路（`bypassable=false`，程式改不了），自動退回只走 VPN。測試用的 Pixel 5 在家裡 Wi-Fi、沒開 VPN，但 SIM 沒有數據方案（電信商回 `SERVICE_OPTION_NOT_SUBSCRIBED`），App 要了行動網路、系統給不出來，照常只走 Wi-Fi。差：一張有數據方案的 SIM，連著家裡 Wi-Fi、沒開 VPN 時串一場。
 - **遠端延遲挑路（§Q-RTT-PICK）** — 模擬線路舊版卡 196 ms、2.1.253 降到 2 ms。差：真的兩條 VPN 場次看 `control reconnect via` 與 `§Q-MISSED-ALT … joined`（2.1.259 起開場沒連上的那條會自己補回），以及恢復後影像會換回快的那條（Linux 2.1.288 與頭盔 2.1.289 已帶到）。
@@ -29,7 +29,7 @@
 
 - **異色瞳下一階段** — 計畫在 `docs/plans/odd_eye_next.md`。第 2、4 期、少排隊、省工時的核對都完成（12-30）。第 3 期的自動升降級、左右對調、清晰範圍跟著視線都在主機上量過。差：戴頭盔確認弱卡那隻眼的畫質可不可以接受，再決定要不要放進「自動」。
 - **下次發佈時上傳 OpenComposite 原始碼包** — 新的一包（含 patch 0011）已產生在 `release/`，`vr_pkg_pins.json` 的檔名也改了。差：發佈時把它加到永久 tag `assets-opencomposite-cff07db75c48`。之後 patch 又改就要重出。
-- **跟著觀看端的螢幕調主機節拍（§VIEW-PHASE）** — 2.1.268 起自動啟用（Windows 觀看端、開畫面同步、螢幕與串流張數相同、主機螢幕至少快 1.8 倍）。差：60 Hz 的 Windows 電腦用新版串一次，看主機 `[VIPLE-VIEW-PHASE] state=track`，以及 client `PACER10 pace p50` 有沒有停在 2.5 ms 附近（沒有這個功能的 2.1.267 會每 10 秒漂 0.3 ms，在 1～18 ms 之間繞）。Linux 觀看端的顯示路徑沒有這段等待，不適用。
+- **跟著觀看端的螢幕調主機節拍（§VIEW-PHASE）** — 12-30 看公司電腦的紀錄（2.1.288、1080p60）：等待從 2 ms 漂到 17 ms，功能沒有啟動，因為沒開補幀時主機螢幕跟串流一樣快，達不到 1.8 倍。2.1.296 起用戶端會請主機把螢幕開兩倍（單一遊戲要上一場顯示卡有餘裕，桌面先開）。差：60 Hz 的 Windows 電腦用 2.1.296 以上串一次，看主機 `[VIPLE-VIEW-PHASE] state=track`、client `PACER10 pace p50` 有沒有停在 2.5 ms 附近。
 - **第二張卡偶爾停 5～17 ms（§VR-GPU-PRIO）** — 懷疑跟開機後出過顯示驅動錯誤有關，log 已會記（`[VIPLE-VR-GPU-STATE]`）。差：遇到一次後重開機再跑同一款；有效就把「建議重開機」放到常駐圖示通知。
 - **主機升到 FFmpeg 9** — 已換 9.1，NVENC 的 H.264／HEVC 在兩個平台都串過。差：NVIDIA 570～609 舊驅動、AMF、QuickSync、VAAPI（要別的機器）。
 - **Linux 桌面 client 每幾秒慢一張（40～60 ms）** — 等合成器還緩衝；在 KWin 虛擬桌面加 NVIDIA 量到，`vkcube` 也會。先在真的螢幕上看 `[VIPLE-VKFRUC-Stats]` 的 `p99.9`，會才處理。
@@ -111,7 +111,6 @@
 - **Linux 主機的反作弊遊戲自動只用一張卡** — 那台沒有裝帶反作弊的 VR 遊戲；判斷規則有單元測試。
 - **AMD 或 Intel 顯示卡** — client：硬解加補幀、VAAPI、補幀畫質；主機：AMF、QuickSync、中途改碼率與幀率、內顯的補幀向量耗時；混合顯示卡接外接螢幕。 Linux 主機用 AMD 時，補幀場次會不會學到要開兩倍（`asking for twice`）。
 - **Ubuntu 真機用 sudo 自我更新、可攜安裝** — 要那台 Ubuntu 筆電開機；容器裡的 .deb 更新已過。
-- **Linux 主機多連線** — 平面那一場要有兩張網卡的 client（VR 輪流斷一條已過）。
 - **Linux 其他組合** — GNOME（螢幕休眠先叫醒）、三張以上的卡、真的螢幕上的 sway 或 Hyprland（無頭 sway 加兩張 NVIDIA 已實測：靜止每秒抓 8.5 次、動畫 60 張）。
 - **雙顯卡的特殊卡** — GTX 10 系列以前、第二張卡沒開 ReBAR、兩張都能編 AV1、兩顆以上 NVENC。
 - **Meta Quest 與 VITURE 眼鏡** — 見 A 節的 Quest 移植；VITURE 看姿態預測與「多轉再彈回」，`SET_DISPLAY_MODE 0x32` 會黑屏、不可送。

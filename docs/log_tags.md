@@ -74,7 +74,7 @@ Client log 位置：`%TEMP%\VipleStream-*.log`（檔名的數字是啟動時的 
     `raise`＝上次看到顯示卡有餘裕；`full`＝開過兩倍但顯示卡吃滿、或顯示器設不上去，30 天內不再試。斷線接回還在跑的遊戲沿用原本的決定，不換模式
   - `the display did not accept twice the stream rate; using the stream rate`：設不上去，改套一倍
   - `session over: display at 1x|2x, gpu load every 10 s [..], learned A -> B`（結束）：前兩個數字是啟動與載入，不算；一場不到 60 秒不下結論
-  - 真的開了會有 `[VIPLE-RES] frame interpolation session: display refresh NHz for a M fps stream`；結論存在設定資料夾的 `fruc_display_rate.json`
+  - 真的開了會有 `[VIPLE-RES] display refresh NHz for a M fps stream`；結論存在設定資料夾的 `fruc_display_rate.json`
 - server 端：`[VIPLE-RES] dd refresh snap: WxH @ XHz not in \\.\DISPLAYn mode list; setting display to NHz (encode fps unchanged)`
   —— §H.4-SNAP：要求的更新率不在目標顯示器該解析度的模式表裡（XR runtime 72／20 Hz 等），改把顯示器設成
   ≥ 要求值的最小可用 Hz（沒有就最高），否則 Windows 設模式失敗（1610）連解析度都不切；編碼 fps 不變。
@@ -5666,6 +5666,7 @@ host `wlgrab.cpp`／`wayland.cpp`：
 
 ### `[VIPLE-VIEW-PHASE]`：主機擷取節拍原點跟著觀看端垂直同步微調（§VIEW-PHASE，2.1.296 起）
 
+- client `[VIPLE-VIEW-PHASE] display N Hz, stream M fps: asking the host to run its display at twice the rate | not one frame per refresh`（Windows、開節拍、沒補幀的場次開場一行）：前者在 /launch 帶 `viewPhaseLocked=1`，主機把螢幕開兩倍才調得動；桌面場次另有 `[VIPLE-FRUC-HOSTHZ] desktop session: …`。`--inject-view-locked`（測試用）不看螢幕、一律當作相等。
 - host `[VIPLE-VIEW-PHASE] host=<主機螢幕更新率>Hz wait p05/p50=<ms>/<ms>ms step=<µs>us pending=<µs>us state=<track|idle> inactive reason=<原因>`：觀看端有回報 pacer 等待（控制訊息 0x5515）之後，擷取端約每 30 秒一行；沒協商到的場次不印。`host`＝目前擷取的那個顯示器的更新率（拿不到印 `0.00`），用來判斷有沒有過 1.8 倍的閘。`wait p05/p50`＝觀看端最近一則回報的等待分位數。`step`＝這一張把節拍原點（Windows 的錨點、Linux 的 `next_frame`）移多少，正＝往後移、絕對值最多 100 µs；`pending`＝已決定但還沒移完的量。累計移量留在原點上，不設上限、沒有半格繞回；觀看端停用或停報超過 5 秒就停住（`step` 恆 0），原點停在目前相位，不收回 0。
 - `inactive reason` 在 `state=track` 時是 `none`；`idle` 時依序看：`disabled`＝觀看端送停用（補幀開啟、螢幕與串流幀率差太多、最小化等條件不成立）、`stale`＝超過 5 秒沒回報、`multi_viewer`＝多人同時回報、`host_refresh_unknown`＝後端拿不到主機更新率（NVFBC 等沒有現成更新率的後端）、`host_refresh_low`＝主機更新率不到串流張數的 1.8 倍（同率時晚擷取只會讓內容多等，所以不調，`capture_phase_lock` 照常）、`param_changed`＝剛換幀率或觀看端螢幕週期（下一則重新接）、`insufficient_samples`＝樣本還不足（靜態桌面；接上後樣本不足只是這一則不積分，不算不作用）、`never_reported`＝還沒收到回報。
 - 追蹤時 Windows 的 `capture_phase_lock` 拉錨點會停用（兩邊搶同一個相位）；`idle` 時照常。Windows 追蹤中節拍群組被清掉重新定錨時，錨點會對齊舊格子（不早於現在的下一個格點），靜態桌面反覆重新定錨相位也不會亂。
