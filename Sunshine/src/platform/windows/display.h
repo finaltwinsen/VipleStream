@@ -386,6 +386,12 @@ namespace platf::dxgi {
 
     duplication_t dup;
     cursor_t cursor;
+
+    // §CLIENT-CURSOR：上一次 snapshot 套用的 cursor_visible、與「不畫游標的乾淨畫面已送過」。
+    // 不畫時只有滑鼠動的更新不產生新畫面（游標內部狀態照常更新），切換的那一刻要各送一張正確的畫面。
+    bool client_cursor_prev_visible = true;
+    bool client_cursor_have_prev = false;
+    bool client_cursor_clean_shown = false;
   };
 
   /**
@@ -427,6 +433,11 @@ namespace platf::dxgi {
     int cursor_bg_w = 0;
     int cursor_bg_h = 0;
     bool cursor_bg_valid = false;
+
+    // §CLIENT-CURSOR：上一次 snapshot 套用的 cursor_visible、與「不畫游標的乾淨畫面已送過」（同 RAM 路徑的說明）。
+    bool client_cursor_prev_visible = true;
+    bool client_cursor_have_prev = false;
+    bool client_cursor_clean_shown = false;
 
     // §PERF-R3-B23：成功擷取的張數，以及其中走小塊／整張中介面的張數。第一次與每 600 張印一行。
     std::uint32_t cursor_copy_frames = 0;

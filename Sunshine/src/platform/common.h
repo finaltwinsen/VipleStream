@@ -31,6 +31,7 @@
 #include "src/logging.h"
 #include "src/thread_safe.h"
 #include "src/utility.h"
+#include "src/client_cursor.h"        // §CLIENT-CURSOR
 #include "src/view_phase_policy.h"  // §VIEW-PHASE
 #include "src/video_colorspace.h"
 #include "src/vr/vr_frame_meta.h"
@@ -1049,6 +1050,34 @@ namespace platf {
    * 擷取看得到游標，KWin、portal 與 wlroots 擷取把它直接畫進畫面，回報不知道；macOS 沒有做。
    */
   cursor_visibility::sample_e cursor_visibility_sample();
+
+  /// §CLIENT-CURSOR：一次游標取樣（位置、剪裁範圍、所在螢幕與形狀）。規則在 src/client_cursor.h。
+  struct client_cursor_sample_t {
+    cursor_visibility::sample_e visibility = cursor_visibility::sample_e::unknown;
+    bool ok = false;         ///< GetCursorInfo 成功（位置與剪裁範圍可信）
+    int x = 0;               ///< 游標熱點位置（像素，從整個桌面的左上角算起）
+    int y = 0;
+    bool clip_valid = false;  ///< GetClipCursor 成功
+    int clip_left = 0;
+    int clip_top = 0;
+    int clip_right = 0;   ///< 不含
+    int clip_bottom = 0;  ///< 不含
+    int screen_width = 0;   ///< 游標所在螢幕的寬（像素），0＝不知道
+    int screen_height = 0;
+    bool has_shape = false;       ///< shape 是目前這一支游標的形狀（已轉成 BGRA）
+    bool shape_fresh = false;     ///< shape 是這一格才變的（hCursor 改變、或 500 ms 重取後內容改變時為真）
+    bool shape_unknown = false;   ///< 換了 hCursor 卻還沒取到點陣：這時候 visibility 是 unknown、shape 留空（取到就恢復）
+    client_cursor::shape_t shape;
+  };
+
+  /**
+   * @brief §CLIENT-CURSOR：看一次游標的位置、剪裁範圍與形狀。
+   * @details 只由 client_cursor_watch.h 的專用執行緒呼叫（Windows 要掛到收輸入的桌面）；每一呼叫都取位置與剪裁，
+   *          點陣只在 hCursor 改變或每 500 ms 才重新取（500 ms 重取時內容跟目前不同——同一個值被系統重用的情形、
+   *          或動畫游標換格——也回 shape_fresh 當新形狀送）。換了 hCursor 卻取不到點陣時回 unknown 且不帶上一支的形狀。
+   *          Linux／macOS 還沒有實作，回整份 unknown（協商也不成立，整場照舊）。
+   */
+  client_cursor_sample_t client_cursor_sample();
 
   // Allow OS-specific actions to be taken to prepare for streaming
   void streaming_will_start();

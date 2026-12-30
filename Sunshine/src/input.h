@@ -5,7 +5,10 @@
 #pragma once
 
 // standard includes
+#include <cstdint>
 #include <functional>
+#include <optional>
+#include <utility>
 
 // local includes
 #include "platform/common.h"
@@ -58,6 +61,20 @@ namespace input {
       return width != 0 && height != 0 && env_width != 0 && env_height != 0;
     }
   };
+
+  /**
+   * @brief §CLIENT-CURSOR：登記「觀看端送來絕對滑鼠座標」的觀察者（在絕對座標轉成主機座標之後、注入之前呼叫）。
+   * @details 座標是主機螢幕像素（touch_port 轉出來的 host-relative 座標四捨五入）。observer 空值＝不登記。
+   *          只在場次開始時（輸入處理開始前）設定一次，之後輸入執行緒讀。
+   */
+  void set_client_cursor_absolute_observer(std::shared_ptr<input_t> &input, std::function<void(int, int)> observer);
+
+  /**
+   * @brief §CLIENT-CURSOR：client_to_touchport 的反算——主機螢幕像素座標轉回「串流畫面內」的比例（0..65535）。
+   * @details 黑邊位移（client_offset 與 offset）在反算裡加回來，與 client_to_touchport 互為反函式，不另外發明一份換算。
+   *          touch_port 還沒到位（第一筆絕對座標還沒處理過）時回空的。
+   */
+  std::optional<std::pair<std::uint16_t, std::uint16_t>> host_point_to_stream_position(std::shared_ptr<input_t> &input, int host_x, int host_y);
 
   /**
    * @brief Scale the ellipse axes according to the provided size.

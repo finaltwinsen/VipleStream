@@ -26,6 +26,7 @@
 // local includes
 #include "keylayout.h"
 #include "misc.h"
+#include "src/client_cursor.h"  // §CLIENT-CURSOR
 #include "src/config.h"
 #include "src/cursor_visibility.h"
 #include "src/globals.h"
@@ -728,8 +729,10 @@ namespace platf {
       // MOUSEEVENTF_VIRTUALDESK maps to the entirety of the desktop rather than the primary desktop
       MOUSEEVENTF_VIRTUALDESK;
 
-    auto scaled_x = std::lround((x + touch_port.offset_x) * ((float) target_touch_port.width / (float) touch_port.width));
-    auto scaled_y = std::lround((y + touch_port.offset_y) * ((float) target_touch_port.height / (float) touch_port.height));
+    // x、y 已經含螢幕在整個桌面裡的位移（input.cpp 的 client_to_touchport 加過）：這裡再加一次的話，
+    // 串流的螢幕不在桌面左上角時游標會跑到別的地方。
+    auto scaled_x = std::lround(x * ((float) target_touch_port.width / (float) touch_port.width));
+    auto scaled_y = std::lround(y * ((float) target_touch_port.height / (float) touch_port.height));
 
     mi.dx = scaled_x;
     mi.dy = scaled_y;
@@ -802,6 +805,202 @@ namespace platf {
       seen.store(true, std::memory_order_relaxed);
     }
     return sample;
+  }
+
+  /// §CLIENT-CURSOR：把一支游標的點陣取出來轉成 BGRA 形狀（CopyIcon→GetIconInfo→GetDIBits）。
+  /// GetIconInfo 之後兩張點陣的擁有權在呼叫端：成功失敗每一條路徑都要 DeleteObject，CopyIcon 的複本要 DestroyIcon。
+  static bool client_cursor_fetch_shape(HCURSOR hcursor, client_cursor::shape_t &out) {
+    const HCURSOR copy = CopyIcon(hcursor);
+    if (!copy) {
+      return false;
+    }
+    ICONINFO icon {};
+    if (!GetIconInfo(copy, &icon)) {
+      DestroyIcon(copy);
+      return false;
+    }
+    DestroyIcon(copy);  // GetIconInfo 之後不再需要原複本，icon 裡的點陣歸呼叫端清理
+
+    const HBITMAP mask_bmp = icon.hbmMask;
+    const HBITMAP color_bmp = icon.hbmColor;
+    const auto fail = [&]() {
+      if (mask_bmp) {
+        DeleteObject(mask_bmp);
+      }
+      if (color_bmp) {
+        DeleteObject(color_bmp);
+      }
+      return false;
+    };
+    if (!mask_bmp) {
+      return fail();
+    }
+    BITMAP bm_mask {};
+    if (GetObjectW(mask_bmp, sizeof(bm_mask), &bm_mask) == 0) {
+      return fail();
+    }
+    const bool has_color = color_bmp != nullptr;
+    BITMAP bm_color {};
+    if (has_color && GetObjectW(color_bmp, sizeof(bm_color), &bm_color) == 0) {
+      return fail();
+    }
+    if (bm_mask.bmWidth <= 0 || bm_mask.bmHeight <= 0) {
+      return fail();
+    }
+    const int width = bm_mask.bmWidth;
+    const int mask_rows = bm_mask.bmHeight;
+    // 色彩游標的遮罩就是游標的高度；單色游標的遮罩是 AND＋XOR 上下疊在一起（兩倍高）。
+    const int height = has_color ? mask_rows : mask_rows / 2;
+    if (height <= 0 || width > client_cursor::kMaxSourceDim || height > client_cursor::kMaxSourceDim ||
+        (has_color && bm_color.bmHeight != height)) {
+      return fail();
+    }
+
+    client_cursor::raw_image_t raw;
+    raw.width = static_cast<std::uint16_t>(width);
+    raw.height = static_cast<std::uint16_t>(height);
+    raw.hot_x = static_cast<std::uint16_t>(std::min(icon.xHotspot, static_cast<DWORD>(65535)));
+    raw.hot_y = static_cast<std::uint16_t>(std::min(icon.yHotspot, static_cast<DWORD>(65535)));
+
+    HDC dc = CreateCompatibleDC(nullptr);
+    if (!dc) {
+      return fail();
+    }
+    const auto finish = [&](bool good) {
+      DeleteDC(dc);
+      if (mask_bmp) {
+        DeleteObject(mask_bmp);
+      }
+      if (color_bmp) {
+        DeleteObject(color_bmp);
+      }
+      return good;
+    };
+
+    {
+      // 1bpp 的 GetDIBits 會把整份色表（黑＋白共兩格）寫回來：BITMAPINFO 本來只有一格 bmiColors，
+      // 用 BITMAPINFOHEADER＋RGBQUAD[2] 的結構才不會寫出堆疊。
+      struct bitmap_info_1bpp_t {
+        BITMAPINFOHEADER header;
+        RGBQUAD colors[2];
+      };
+      bitmap_info_1bpp_t bmi {};
+      bmi.header.biSize = sizeof(BITMAPINFOHEADER);
+      bmi.header.biWidth = width;
+      bmi.header.biHeight = -mask_rows;  // 由上往下
+      bmi.header.biPlanes = 1;
+      bmi.header.biBitCount = 1;
+      bmi.header.biCompression = BI_RGB;
+      bmi.colors[0] = RGBQUAD {0, 0, 0, 0};          // 黑（RGBQUAD 欄位順序是 Blue、Green、Red、Reserved）
+      bmi.colors[1] = RGBQUAD {255, 255, 255, 0};    // 白
+      const std::size_t stride = (static_cast<std::size_t>(width) + 31) / 32 * 4;  // 每列以 DWORD 對齊
+      raw.mask_stride = stride;
+      raw.mask.assign(stride * static_cast<std::size_t>(mask_rows), 0);
+      if (GetDIBits(dc, mask_bmp, 0, static_cast<UINT>(mask_rows), raw.mask.data(), reinterpret_cast<BITMAPINFO *>(&bmi), DIB_RGB_COLORS) != static_cast<UINT>(mask_rows)) {
+        return finish(false);
+      }
+    }
+    if (has_color) {
+      BITMAPINFO bmi {};
+      bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+      bmi.bmiHeader.biWidth = width;
+      bmi.bmiHeader.biHeight = -height;  // 由上往下
+      bmi.bmiHeader.biPlanes = 1;
+      bmi.bmiHeader.biBitCount = 32;
+      bmi.bmiHeader.biCompression = BI_RGB;
+      raw.color.assign(static_cast<std::size_t>(width) * height * 4, 0);
+      if (GetDIBits(dc, color_bmp, 0, static_cast<UINT>(height), raw.color.data(), &bmi, DIB_RGB_COLORS) != static_cast<UINT>(height)) {
+        return finish(false);
+      }
+    }
+    if (!finish(true)) {
+      return false;
+    }
+    return client_cursor::windows_to_bgra(raw, out);
+  }
+
+  client_cursor_sample_t client_cursor_sample() {
+    client_cursor_sample_t out;
+    static std::atomic<bool> seen {false};
+    // 每條取樣執行緒自己一份（多場同時取樣時互不干擾，也不必上鎖）；執行緒結束時隨執行緒收掉。
+    thread_local HCURSOR last_cursor = nullptr;     // 上次成功取到形狀的游標
+    thread_local HCURSOR attempt_cursor = nullptr;  // 上次嘗試取點陣的游標
+    thread_local std::uint64_t next_fetch_ms = 0;
+    thread_local client_cursor::shape_t shape;
+    thread_local bool has_shape = false;
+
+    CURSORINFO info {};
+    info.cbSize = sizeof(info);
+    const bool ok = follow_input_desktop() && GetCursorInfo(&info);
+    out.visibility = cursor_visibility::from_windows(ok, info.flags, info.hCursor != nullptr, seen.load(std::memory_order_relaxed));
+    if (out.visibility == cursor_visibility::sample_e::shown) {
+      seen.store(true, std::memory_order_relaxed);
+    }
+    if (!ok) {
+      return out;
+    }
+    out.ok = true;
+    // 輸入端的主機座標從整個桌面的左上角算起（display_base.cpp 的 offset_x 也扣掉同一個值），
+    // 系統回報的從主螢幕算起：左邊或上面還有螢幕時兩者不同，先換成同一個原點。
+    const int origin_x = GetSystemMetrics(SM_XVIRTUALSCREEN);
+    const int origin_y = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    out.x = info.ptScreenPos.x - origin_x;
+    out.y = info.ptScreenPos.y - origin_y;
+
+    RECT clip {};
+    if (GetClipCursor(&clip)) {
+      out.clip_valid = true;
+      out.clip_left = clip.left - origin_x;
+      out.clip_top = clip.top - origin_y;
+      out.clip_right = clip.right - origin_x;
+      out.clip_bottom = clip.bottom - origin_y;
+    }
+    if (const HMONITOR mon = MonitorFromPoint(info.ptScreenPos, MONITOR_DEFAULTTONULL)) {
+      MONITORINFO mi {};
+      mi.cbSize = sizeof(mi);
+      if (GetMonitorInfo(mon, &mi)) {
+        out.screen_width = mi.rcMonitor.right - mi.rcMonitor.left;
+        out.screen_height = mi.rcMonitor.bottom - mi.rcMonitor.top;
+      }
+    }
+
+    if (!info.hCursor) {
+      attempt_cursor = nullptr;
+      last_cursor = nullptr;
+      return out;
+    }
+
+    const auto now_ms = cursor_visibility::clock_ms();
+    bool fetch_ok = false;
+    client_cursor::shape_t fetched;
+    if (info.hCursor != attempt_cursor || now_ms >= next_fetch_ms) {
+      attempt_cursor = info.hCursor;
+      next_fetch_ms = now_ms + 500;  // 點陣每 500 ms 才重新取（失敗也是 500 ms 後再試，不要每 8 ms 硬打 GDI）
+      fetch_ok = client_cursor_fetch_shape(info.hCursor, fetched);
+    }
+    if (fetch_ok) {
+      const bool first = info.hCursor != last_cursor;
+      // HCURSOR 的值會被系統重複使用：同一個值過了 500 ms 內容可能已經是另一支游標；
+      // 動畫游標同一個 hCursor 也會換內容。這兩種情況都當成新形狀送（動畫游標因此最多每秒換 2 格）。
+      const bool changed_content = !has_shape || fetched != shape;
+      last_cursor = info.hCursor;
+      if (first || changed_content) {
+        shape = std::move(fetched);
+        has_shape = true;
+      }
+      out.has_shape = true;
+      out.shape = shape;
+      out.shape_fresh = first || changed_content;
+    } else if (has_shape && info.hCursor == last_cursor) {
+      out.has_shape = true;
+      out.shape = shape;
+    } else {
+      // 換了 hCursor 卻還沒取到點陣（取失敗、或還在等下一次 500 ms 重試）：不可以繼續用上一支的形狀，
+      // 這一格回報 unknown（取到之後下一格就恢復），形狀也留空。
+      out.shape_unknown = true;
+      out.visibility = cursor_visibility::sample_e::unknown;
+    }
+    return out;
   }
 
   void inject_mouse_button(int button, bool release) {

@@ -323,6 +323,11 @@ namespace input {
     thread_pool_util::ThreadPool::task_id_t mouse_left_button_timeout;
 
     input::touch_port_t touch_port;
+    // §CLIENT-CURSOR：touch_port 現在也由 control 執行緒讀（host_point_to_stream_position 只要在那一刻的位移與比例）；
+    // touch_port_mtx 只保護「換一份 touch_port」這件事，不保護欄位內容的邏輯（換算在鎖外用複本做）。
+    mutable std::mutex touch_port_mtx;
+    // §CLIENT-CURSOR：觀看端絕對座標的觀察者（場次開始時設定，輸入執行緒呼叫）；沒協商到就不設。
+    std::function<void(int, int)> client_cursor_abs_observer;
 
     int32_t accumulated_vscroll_delta;
     int32_t accumulated_hscroll_delta;
@@ -724,6 +729,21 @@ namespace input {
     platf::move_mouse(platf_input, util::endian::big(packet->deltaX), util::endian::big(packet->deltaY));
   }
 
+  // §CLIENT-CURSOR：touch_port 的讀寫現在有兩個執行緒（輸入執行緒換算座標、control 執行緒反算位置），
+  // 用一把鎖保護「換一份」：讀到的都是同一時間點的完整複本，換算在鎖外用複本做。
+  static touch_port_t refreshed_touch_port(std::shared_ptr<input_t> &input) {
+    std::lock_guard lk {input->touch_port_mtx};
+    if (input->touch_port_event->peek()) {
+      input->touch_port = *input->touch_port_event->pop();
+    }
+    return input->touch_port;
+  }
+
+  static touch_port_t copy_touch_port(std::shared_ptr<input_t> &input) {
+    std::lock_guard lk {input->touch_port_mtx};
+    return input->touch_port;
+  }
+
   /**
    * @brief Converts client coordinates on the specified surface into screen coordinates.
    * @param input The input context.
@@ -732,11 +752,7 @@ namespace input {
    * @return The host-relative coordinate pair if a touchport is available.
    */
   std::optional<std::pair<float, float>> client_to_touchport(std::shared_ptr<input_t> &input, const std::pair<float, float> &val, const std::pair<float, float> &size) {
-    auto &touch_port_event = input->touch_port_event;
-    auto &touch_port = input->touch_port;
-    if (touch_port_event->peek()) {
-      touch_port = *touch_port_event->pop();
-    }
+    const auto touch_port = refreshed_touch_port(input);  // §CLIENT-CURSOR：改用複本（member 由 touch_port_mtx 保護）
     if (!touch_port) {
       BOOST_LOG(verbose) << "Ignoring early absolute input without a touch port"sv;
       return std::nullopt;
@@ -777,6 +793,38 @@ namespace input {
     float final_x = (x + touch_port.offset_x * touch_port.scalar_tpcoords) / touch_port.scalar_tpcoords;
     float final_y = (y + touch_port.offset_y * touch_port.scalar_tpcoords) / touch_port.scalar_tpcoords;
     return std::pair {final_x, final_y};
+  }
+
+  void set_client_cursor_absolute_observer(std::shared_ptr<input_t> &input, std::function<void(int, int)> observer) {
+    if (input) {
+      input->client_cursor_abs_observer = std::move(observer);
+    }
+  }
+
+  /**
+   * @brief §CLIENT-CURSOR：client_to_touchport 的反算（主機螢幕像素 → 串流畫面內的比例 0..65535）。
+   * @details 正算把觀看端表面座標乘 scalarX、扣掉 client_offset（黑邊）、乘 scalar_inv（進顯示器像素）、
+   *          再用 scalar_tpcoords 與 offset_x 換到 host-relative；這裡逐項反過來（黑邊位移加回來），
+   *          得到的是整張串流畫面（含黑邊）的比例，與正算互為反函式。touch_port 還沒到位回空的。
+   */
+  std::optional<std::pair<std::uint16_t, std::uint16_t>> host_point_to_stream_position(std::shared_ptr<input_t> &input, int host_x, int host_y) {
+    if (!input) {
+      return std::nullopt;
+    }
+    const auto touch_port = refreshed_touch_port(input);
+    if (!touch_port || touch_port.width <= 0 || touch_port.height <= 0 ||
+        touch_port.scalar_inv == 0.0f || touch_port.scalar_tpcoords == 0.0f) {
+      return std::nullopt;
+    }
+    const auto invert = [&touch_port](float host, int offset, float client_offset, int width) -> std::uint16_t {
+      const float display_px = (host - offset) * touch_port.scalar_tpcoords;
+      const float surface_px = display_px / touch_port.scalar_inv + client_offset;
+      const float value = surface_px * (65535.0f / static_cast<float>(width));
+      return static_cast<std::uint16_t>(std::clamp<long long>(std::llround(value), 0, 65535));
+    };
+    return std::pair {
+      invert(static_cast<float>(host_x), touch_port.offset_x, touch_port.client_offsetX, touch_port.width),
+      invert(static_cast<float>(host_y), touch_port.offset_y, touch_port.client_offsetY, touch_port.height)};
   }
 
   /**
@@ -888,7 +936,7 @@ namespace input {
       return;
     }
 
-    auto &touch_port = input->touch_port;
+    const auto touch_port = copy_touch_port(input);  // §CLIENT-CURSOR：不用 member 參照（member 由 touch_port_mtx 保護）
 
     int touch_port_dim_x;
     int touch_port_dim_y;
@@ -907,6 +955,12 @@ namespace input {
       touch_port_dim_y
     };
 
+    // §CLIENT-CURSOR：登記這次絕對座標（主機像素）給游標狀態判斷（「被拉回去」偵測用）；沒協商到時 observer 是空的。
+    if (input->client_cursor_abs_observer) {
+      input->client_cursor_abs_observer(
+        static_cast<int>(std::lround(tpcoords->first)),
+        static_cast<int>(std::lround(tpcoords->second)));
+    }
     platf::abs_mouse(platf_input, abs_port, tpcoords->first, tpcoords->second);
   }
 
@@ -1328,7 +1382,7 @@ namespace input {
       return;
     }
 
-    auto &touch_port = input->touch_port;
+    const auto touch_port = copy_touch_port(input);  // §CLIENT-CURSOR：不用 member 參照（member 由 touch_port_mtx 保護）
 
     auto abs_port = monitor_touch_port(touch_port, *coords);
     if (!abs_port) {
@@ -1380,7 +1434,7 @@ namespace input {
       return;
     }
 
-    auto &touch_port = input->touch_port;
+    const auto touch_port = copy_touch_port(input);  // §CLIENT-CURSOR：不用 member 參照（member 由 touch_port_mtx 保護）
 
     auto abs_port = monitor_touch_port(touch_port, *coords);
     if (!abs_port) {
