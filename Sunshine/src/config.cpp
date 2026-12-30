@@ -1561,6 +1561,7 @@ namespace config {
       vars.erase(it);
     }
     bool_f(vars, "flat_fruc_srv", video.flat_fruc_srv);  // §FLAT-FRUC-SRV
+    bool_f(vars, "content_fps", video.content_fps);  // §CONTENT-FPS（量測對照用，不進設定頁）
     // §REVIEW-1213 U045#6：診斷延遲會讓編碼／擷取執行緒每幀照數字睡，夾上限（與 VR 的 vr_fruc_srv_test_delay_* 相同：0–500 ms、0–600 s）
     int_between_f(vars, "flat_fruc_srv_test_delay_ms", video.flat_fruc_srv_test_delay_ms, {0, 500});   // §FLAT-FRUC-SRV-AUTO（診斷）
     int_between_f(vars, "flat_fruc_srv_test_delay_secs", video.flat_fruc_srv_test_delay_secs, {0, 600});  // §FLAT-FRUC-SRV-AUTO（診斷）
