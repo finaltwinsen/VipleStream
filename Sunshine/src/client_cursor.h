@@ -40,6 +40,8 @@ namespace client_cursor {
   constexpr std::size_t kCacheSize = 16;
   /// 一圈最多送幾段形狀，避免塞住控制通道（串流端每圈呼叫上限）。
   constexpr int kMaxChunksPerTick = 8;
+  /// 位置重送間隔下限（毫秒）：觀看端還沒自己畫、狀態 FREE 且位置變了時，狀態訊息最多這麼頻繁重送一次。
+  constexpr std::uint64_t kPositionResendMs = 100;
 
   /// 狀態值與線格式相同（ClientCursor.h 的 VIPLE_CC_STATE_*），不可以改。
   enum class state_e : std::uint8_t {
@@ -625,11 +627,19 @@ namespace client_cursor {
    *
    * 串流端（control 執行緒）每圈的用法：
    *   sender.set_current_shape(最新形狀）;
+   *   sender.set_client_no_draw(最近一次 0x5517 是否為 1);
    *   while (sent < kMaxChunksPerTick && sender.next_chunk(chunk)) { 送成功才 sender.chunk_sent(chunk.length) }
-   *   if (!sender.shape_chunk_due() && sender.state_due(state, sender.current_id())) { 送狀態；成功才 sender.state_sent(...) }
+   *   if (!sender.shape_chunk_due() &&
+   *       (sender.state_due(state, id) || sender.position_resend_due(state, id, x, y, now_ms)))
+   *     { 送狀態；成功才 sender.state_sent(state, id, x, y, now_ms) }
    * 形狀送到一半換了另一個形狀：set_current_shape() 把還沒送完的那一段丟掉（觀看端那份不完整的形狀不會被狀態引用），
    * 之後再切回來時因為內容還在註冊表裡、編號不變，從頭重送。
    * 重新連上時 reset()：快取清空、送出紀錄清空，下一個形狀從編號 1 重新送。
+   *
+   * 位置重送（補充協定）：觀看端目前沒有自己畫（最近一次 0x5517 是 0 或還沒收到）、狀態是 FREE、
+   * 而且位置變了的時候，狀態訊息每 kPositionResendMs 最多重送一次（帶最新位置）——觀看端在按鍵放開、
+   * 焦點回來的那一刻才切過去，要用新的位置放自己的指標。觀看端自己畫的期間仍然只在 state 或 shapeId 改變時送。
+   * 這個重送不是切換：串流端不為它印 log、也不算進切換次數（切換以有效狀態的改變為準）。
    */
   class sender_t {
   public:
@@ -639,6 +649,20 @@ namespace client_cursor {
       current_id_ = 0;
       pending_.reset();
       sent_state_.reset();
+      sent_x_ = 0;
+      sent_y_ = 0;
+      have_sent_pos_ = false;
+      last_state_sent_ms_ = 0;
+      have_state_sent_time_ = false;
+      client_no_draw_ = false;
+    }
+
+    /// 最近一次 0x5517 是否為「影像裡不要畫」（觀看端自己畫）；還沒收到時是 false。由 control 執行緒每圈從場次的原子旗標同步過來。
+    void set_client_no_draw(bool no_draw_in_image) {
+      client_no_draw_ = no_draw_in_image;
+    }
+    bool client_no_draw() const {
+      return client_no_draw_;
     }
 
     void set_current_shape(const shape_t &shape) {
@@ -701,13 +725,32 @@ namespace client_cursor {
       }
     }
 
-    /// 狀態（或它引用的形狀編號）跟上次送成功的不一樣才要送；位置改變不送（位置只在切換那一刻用來放指標）。
+    /// 狀態（或它引用的形狀編號）跟上次送成功的不一樣才要送。
     bool state_due(state_e state, std::uint16_t shape_id) const {
       return !sent_state_ || sent_state_->first != state || sent_state_->second != shape_id;
     }
 
-    void state_sent(state_e state, std::uint16_t shape_id) {
+    /**
+     * @brief 位置重送判斷：觀看端還沒自己畫、狀態 FREE、state/shapeId 與上次送成功的一致、位置變了，
+     *        且距上次狀態訊息送成功已滿 kPositionResendMs。
+     * @details 還沒送過任何狀態時回 false（那由 state_due 負責首送）；位置沒變、還在間隔內、
+     *          不是 FREE、觀看端已在自己畫（最近一次 0x5517 為 1）任一成立都不重送。
+     */
+    bool position_resend_due(state_e state, std::uint16_t shape_id, std::uint16_t x, std::uint16_t y, std::uint64_t now_ms) const {
+      return !client_no_draw_ && state == state_e::free && sent_state_ &&
+             sent_state_->first == state && sent_state_->second == shape_id && have_sent_pos_ &&
+             (x != sent_x_ || y != sent_y_) && have_state_sent_time_ &&
+             now_ms >= last_state_sent_ms_ && now_ms - last_state_sent_ms_ >= kPositionResendMs;
+    }
+
+    /// 一則狀態送成功才呼叫（首送、切換與位置重送都走這裡）：記下 state、shapeId、位置與時刻，之後的重送以此為準。
+    void state_sent(state_e state, std::uint16_t shape_id, std::uint16_t x, std::uint16_t y, std::uint64_t now_ms) {
       sent_state_ = {state, shape_id};
+      sent_x_ = x;
+      sent_y_ = y;
+      have_sent_pos_ = true;
+      last_state_sent_ms_ = now_ms;
+      have_state_sent_time_ = true;
       cache_.note_state_sent(shape_id);
     }
 
@@ -727,6 +770,12 @@ namespace client_cursor {
     std::uint16_t current_id_ = 0;
     std::optional<pending_t> pending_;
     std::optional<std::pair<state_e, std::uint16_t>> sent_state_;
+    std::uint16_t sent_x_ = 0;  // 上次狀態訊息帶的位置
+    std::uint16_t sent_y_ = 0;
+    bool have_sent_pos_ = false;
+    std::uint64_t last_state_sent_ms_ = 0;  // 上次狀態訊息送成功的時刻（重送間隔從這裡算）
+    bool have_state_sent_time_ = false;
+    bool client_no_draw_ = false;  // 最近一次 0x5517 是否為 1（觀看端自己畫）
   };
 
   /// 一次取樣（Windows 由 platf::client_cursor_sample() 填，座標是螢幕像素）。

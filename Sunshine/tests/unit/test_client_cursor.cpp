@@ -114,11 +114,13 @@ struct fake_client_t {
   }
 };
 
-// 模擬 stream.cpp 控制執行緒的一圈：形狀每圈最多 8 段，送完才送狀態。
-void run_tick(sender_t &sender, fake_client_t &client, const shape_t *current, state_e state) {
+// 模擬 stream.cpp 控制執行緒的一圈：形狀每圈最多 8 段，送完才送狀態（含位置重送判斷）。
+void run_tick(sender_t &sender, fake_client_t &client, const shape_t *current, state_e state,
+              std::uint16_t x = 0, std::uint16_t y = 0, std::uint64_t now_ms = 0, bool client_no_draw = false) {
   if (current) {
     sender.set_current_shape(*current);
   }
+  sender.set_client_no_draw(client_no_draw);
   shape_chunk_t chunk;
   int sent = 0;
   while (sent < kMaxChunksPerTick && sender.next_chunk(chunk)) {
@@ -126,9 +128,11 @@ void run_tick(sender_t &sender, fake_client_t &client, const shape_t *current, s
     sender.chunk_sent(chunk.length);
     ++sent;
   }
-  if (!sender.shape_chunk_due() && sender.state_due(state, sender.current_id())) {
-    client.receive_state(state, sender.current_id());
-    sender.state_sent(state, sender.current_id());
+  const auto id = sender.current_id();
+  if (!sender.shape_chunk_due() &&
+      (sender.state_due(state, id) || sender.position_resend_due(state, id, x, y, now_ms))) {
+    client.receive_state(state, id);
+    sender.state_sent(state, id, x, y, now_ms);
   }
 }
 
@@ -633,6 +637,71 @@ TEST(ClientCursor, SenderSixteenShapesNoResend) {
   for (const auto &[id, n] : client.chunks_by_id) {
     EXPECT_EQ(n, 1) << "id=" << id;
   }
+}
+
+TEST(ClientCursor, SenderPositionResendInterval) {
+  // 補充協定：觀看端還沒自己畫（還沒收到 0x5517 也算）、FREE、位置變了 → 每 100 ms 最多重送一次狀態（帶最新位置）。
+  sender_t sender;
+  fake_client_t client;
+  const auto a = shape_with_seed(1);
+
+  run_tick(sender, client, &a, state_e::free, 100, 200, 1000);
+  ASSERT_EQ(client.states.size(), 1u);  // 首送
+
+  run_tick(sender, client, &a, state_e::free, 150, 200, 1099);  // 間隔未滿 100 ms
+  EXPECT_EQ(client.states.size(), 1u);
+  run_tick(sender, client, &a, state_e::free, 150, 200, 1100);  // 滿 100 ms：重送
+  ASSERT_EQ(client.states.size(), 2u);
+  EXPECT_EQ(client.states.back().first, state_e::free);
+  EXPECT_EQ(client.states.back().second, sender.current_id());
+
+  run_tick(sender, client, &a, state_e::free, 150, 200, 1150);  // 位置沒變（即使間隔已滿）：不送
+  EXPECT_EQ(client.states.size(), 2u);
+
+  run_tick(sender, client, &a, state_e::free, 151, 200, 1160);  // 又變了，但間隔還沒滿（上次 1100）
+  EXPECT_EQ(client.states.size(), 2u);
+  run_tick(sender, client, &a, state_e::free, 151, 200, 1200);
+  EXPECT_EQ(client.states.size(), 3u);
+
+  // 純邏輯層再確認：只改變 y 也算位置改變；FREE 以外不重送（state 改變本身由 state_due 負責首送）。
+  EXPECT_FALSE(sender.position_resend_due(state_e::free, sender.current_id(), 151, 200, 5000));
+  EXPECT_TRUE(sender.position_resend_due(state_e::free, sender.current_id(), 151, 201, 5000));
+  EXPECT_FALSE(sender.position_resend_due(state_e::hidden, sender.current_id(), 200, 200, 5000));
+  EXPECT_FALSE(sender.position_resend_due(state_e::captured, sender.current_id(), 200, 200, 5000));
+  EXPECT_FALSE(sender.position_resend_due(state_e::unknown, sender.current_id(), 200, 200, 5000));
+}
+
+TEST(ClientCursor, SenderPositionResendStopsWhenViewerDraws) {
+  // 觀看端已經在自己畫（最近一次 0x5517 是 1）之後：只剩 state/shapeId 改變才送，位置變化不重送。
+  sender_t sender;
+  fake_client_t client;
+  const auto a = shape_with_seed(1);
+  const auto b = shape_with_seed(2);
+
+  run_tick(sender, client, &a, state_e::free, 100, 100, 1000, false);
+  ASSERT_EQ(client.states.size(), 1u);
+
+  run_tick(sender, client, &a, state_e::free, 300, 100, 2000, true);  // 切成觀看端自己畫：位置變了也不重送
+  EXPECT_EQ(client.states.size(), 1u);
+  EXPECT_FALSE(sender.position_resend_due(state_e::free, sender.current_id(), 300, 100, 9999));
+
+  // 自己畫期間 shapeId 改變照樣送。
+  run_tick(sender, client, &b, state_e::free, 300, 100, 2100, true);
+  EXPECT_EQ(client.states.size(), 2u);
+  EXPECT_EQ(client.states.back().second, sender.current_id());
+
+  // 切回還沒自己畫（0x5517 送 0）之後，位置與上次送的（300,100）不同且間隔已滿 → 重送（焦點回來的那次放指標用）。
+  run_tick(sender, client, &b, state_e::free, 400, 100, 2200, false);
+  EXPECT_EQ(client.states.size(), 3u);
+}
+
+TEST(ClientCursor, SenderNoPositionResendBeforeFirstState) {
+  sender_t sender;
+  const auto a = shape_with_seed(1);
+  sender.set_current_shape(a);
+  // 還沒送過狀態：位置重送不負責首送（由 state_due 回 true）。
+  EXPECT_FALSE(sender.position_resend_due(state_e::free, sender.current_id(), 10, 10, 10000));
+  EXPECT_TRUE(sender.state_due(state_e::free, sender.current_id()));
 }
 
 TEST(ClientCursor, TrackerClipHalfBoundary) {
