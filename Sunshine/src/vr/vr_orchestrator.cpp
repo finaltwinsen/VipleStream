@@ -50,6 +50,8 @@
 #include "vr_steam_update.h"  // §VR-UPDATE-WAIT：Steam 回報啟動失敗時剛好在更新，等更新完再重送一次
 #include "vr_steam_relaunch.h"  // §VR-RELAUNCH-DIAG：上一場還沒真正結束時等它、送出後沒接上的診斷
 #include "vr_xid_attrib.h"  // §XID-ATTRIB：Xid 是哪一張卡（右眼編碼器那張才算第二張卡）
+#include "vr_clock.h"  // §VR-DUAL-AUTO：現在時刻換成 vr_clock ns，讀延遲窗口
+#include "vr_dualgpu_latency.h"  // §VR-DUAL-AUTO：延遲 p95（編碼執行緒累計、這裡每 10 秒讀）
 
 // §VR-GAME-STUCK-NOTIFY：VipleVr.h 補上正式編號之後，兩邊必須一致（撞號的話舊 client 會顯示錯的原因）
 #ifdef VIPLE_VR_STATE_CODE_GAME_STUCK
@@ -2087,6 +2089,31 @@ namespace vr::orchestrator {
       BOOST_LOG(info) << ::vr::dualgpu::format_auto_session_line(appid, collector.way(), rec ? &*rec : nullptr, saved, why);
     }
 
+    /// §VR-DUAL-AUTO：讀延遲窗口最近一個完整窗口的 p95（毫秒；-1＝未知）。
+    /// 窗口在編碼執行緒累計（定義見 vr_dualgpu_latency.h）；這裡只讀、不餵。
+    /// generation 對不上（編碼執行緒重建過）就重新對齊、這一筆回未知——上一場的數字
+    /// 不會進這一場的紀錄。過期（超過 15 秒沒有新窗口）由 tracker 回未知。
+    struct dual_lat_reader_t {
+      bool have_gen = false;
+      uint64_t gen = 0;
+
+      void reset() {
+        have_gen = false;
+        gen = 0;
+      }
+
+      double read() {
+        const uint64_t cur = ::vr::dualgpu_latency::session_generation();
+        if (!have_gen || cur != gen) {
+          gen = cur;
+          have_gen = true;
+          return -1.0;
+        }
+        const int64_t now_ns = ::vr::clk::ticks_to_ns(platf::vr_clock_ticks(), platf::vr_clock_frequency());
+        return ::vr::dualgpu_latency::latest_p95_ms(now_ns, gen).value_or(-1.0);
+      }
+    };
+
     /// §VR-COMPAT：一次嘗試裡相容性階梯的帳——這一次算哪一步、紀錄、接上之後的健康檢查、轉換層的 log、開場前的介面掃描
     struct compat_track_t {
       uint32_t appid = 0;
@@ -2122,6 +2149,7 @@ namespace vr::orchestrator {
       int dual_collect_panel_hz = 0;
       int64_t dual_collect_last_ms = -1;  ///< 上一次餵樣本的 now_ms（active_t0 起算）與當時的累計推幀數
       uint64_t dual_collect_last_frames = 0;
+      dual_lat_reader_t dual_collect_lat;  ///< §VR-DUAL-AUTO：延遲窗口讀者（每 10 秒讀一次 p95）
       ::vr::compat::shim_watch_t shim;
       steady::time_point active_t0 {};
       outcome_tracker_t *outcome = nullptr;  ///< §VR-COMPAT-LOGDROP：所屬啟動的結果追蹤
@@ -2299,6 +2327,7 @@ namespace vr::orchestrator {
         dual_collect_panel_hz = fp.panel_hz;
         dual_collect_last_ms = -1;
         dual_collect_last_frames = 0;
+        dual_collect_lat.reset();
       }
 
       /// §VR-DUAL-AUTO：收場（attempt 的 scope guard 呼叫；只在編排執行緒上）
@@ -2388,8 +2417,8 @@ namespace vr::orchestrator {
 
         // §VR-DUAL-AUTO：每 10 秒餵給收集器。張數點＝上面 recent_fps 同一個：推給編碼端的累計張數差
         //（runtime 路徑的單卡與一卡一眼都是這個點）。沒有人在串流（watched_ms<0）或遊戲不在時 worn=false，
-        // 這一段不算穩定——頭盔拿下時串流場次通常也跟著停。延遲 p95 在 stream 執行緒的 [VIPLE-VR-LAT10]
-        // 裡、編排器沒有讀取介面，這裡一律標未知（比較規則在任一邊未知時不看延遲）。
+        // 這一段不算穩定——頭盔拿下時串流場次通常也跟著停。延遲讀最近一個完整 10 秒窗口的 p95
+        //（姿態發布→編碼完成，編碼執行緒累計，定義見 vr_dualgpu_latency.h）；過期或換場次是未知。
         if (dual_collect_on) {
           if (dual_collect.way() == ::vr::dualgpu::way_e::split && !running_dual_layer()) {
             dual_collect.discard("the layer stopped splitting the eyes");
@@ -2402,7 +2431,7 @@ namespace vr::orchestrator {
             s.fps = have_base && delta > 0 ? static_cast<double>(delta) * 1000.0 / static_cast<double>(now_ms - dual_collect_last_ms) : -1.0;
             s.eye_pixels = dual_collect_eye_px;
             s.panel_hz = dual_collect_panel_hz;
-            s.latency_p95_ms = -1.0;
+            s.latency_p95_ms = dual_collect_lat.read();
             s.has_new_frames = delta > 0;
             s.worn = watched_ms >= 0 && game_alive;
             dual_collect.feed(s);
@@ -5604,6 +5633,7 @@ namespace vr::orchestrator {
       uint64_t dual_collect_svr_frames = 0;   // 上一次餵樣本時的累計推幀數與時刻（作廢的那一段靠它重對齊）
       double dual_collect_svr_frames_sec = 0.0;
       bool dual_collect_svr_have_frames = false;
+      dual_lat_reader_t dual_collect_svr_lat;  // §VR-DUAL-AUTO：延遲窗口讀者（同 runtime 路徑）
       if (compat_appid != 0) {
         dual_collect_svr.begin(::vr::dualgpu::way_e::one, dual_auto_fingerprint(compat_buildid, job.neg.params),
                                job.neg.params.dual_gpu == dual_gpu_req_e::on, 0.0);
@@ -5682,7 +5712,7 @@ namespace vr::orchestrator {
               s.fps = cum_fps.value_or(-1.0);
               s.eye_pixels = esz.w > 0 && esz.h > 0 ? static_cast<uint64_t>(esz.w) * static_cast<uint64_t>(esz.h) : 0;
               s.panel_hz = job.neg.params.hz;
-              s.latency_p95_ms = -1.0;  // 同 runtime 路徑：主機端 p95 讀不到，標未知
+              s.latency_p95_ms = dual_collect_svr_lat.read();  // 最近一個完整 10 秒窗口的 p95；過期／換場次是未知
               s.has_new_frames = cum_fps.has_value();
               s.worn = true;
               dual_collect_svr.feed(s);

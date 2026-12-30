@@ -59,6 +59,8 @@ extern "C" {
 #include "nvenc_ff_ramp_policy.h"
 #include "qsv_rebuild_policy.h"
 #include "vr/vr_av1_policy.h"
+#include "vr/vr_clock.h"  // §VR-DUAL-AUTO：編碼完成的時刻換成 vr_clock ns（ticks_to_ns）
+#include "vr/vr_dualgpu_latency.h"
 #include "vr/vr_loss_idr_gate.h"
 #include "vr/vr_bridge.h"
 #include "vr/vr_game_mv_job.h"
@@ -3815,6 +3817,10 @@ namespace video {
     const auto host_stall_guard = util::fail_guard([&]() {
       t_encode_stall = {};
     });
+    // §VR-DUAL-AUTO：新場次／編碼器重建＝新一代的延遲窗口（上一場的 p95 不漏進下一場；
+    // 桌面場次也一樣重來，只是沒有任何人讀它）
+    ::vr::dualgpu_latency::reset_for_session(
+      ::vr::clk::ticks_to_ns(platf::vr_clock_ticks(), platf::vr_clock_frequency()));
     // §FPS-CHANGE：之前套用過 0x5504 的幀率，這個編碼器直接用它建立（level、VBV、time_base 都照新幀率選）。
     // 事件驅動（VR）不會記錄（見下面的 fps_events 處理），這裡也就不會動到 VR 場次。
     const bool fps_rebuilt = fps_state && fps_state->rebuild;
@@ -5185,6 +5191,19 @@ namespace video {
       // §HOST-STALL：各編碼路徑（avcodec／NVENC／Linux VR／PyroWave）都在 encode() 返回前、封包進佇列前
       // 自己發布並把 published 設成 true；這裡只留給沒有自己發布的路徑當後備，不能蓋掉已發布的那張
       const auto encode_end_tp = std::chrono::steady_clock::now();
+      // §VR-DUAL-AUTO：延遲樣本（終點＝編碼完成＝encode() 返回的這一刻；起點＝這一張回聲姿態
+      // 被主機發布的時刻，定義見 vr_dualgpu_latency.h）。兩條擷取路徑都在這同一個點量，
+      // 終點定義一致。對不到姿態（echo_published_ns＝0）、重編的舊張（REPEATED）不列入。
+      // 時刻換成 vr_clock 的 ns：Windows 是 QPC tick 換算（ticks_to_ns）、Linux 是
+      // CLOCK_MONOTONIC ns 本身（頻率 1e9），與起點的單位相同。
+      if (vr_state && vr_meta.echo_published_ns > 0 && (vr_meta.flags & VIPLE_VR_FF_ECHO_MATCHED) != 0 &&
+          (vr_meta.flags & VIPLE_VR_FF_REPEATED) == 0) {
+        const int64_t enc_done_ns =
+          ::vr::clk::ticks_to_ns(platf::vr_clock_ticks(), platf::vr_clock_frequency());
+        if (const auto age = ::vr::dualgpu_latency::age_ms(vr_meta.echo_published_ns, enc_done_ns)) {
+          ::vr::dualgpu_latency::note_encode_age_ms(*age, enc_done_ns);
+        }
+      }
       if (!t_encode_stall.published) {
         host_stall::publish_encode(t_encode_stall, frame_nr, host_stall::to_ns(encode_t0), host_stall::to_ns(encode_end_tp));
       }

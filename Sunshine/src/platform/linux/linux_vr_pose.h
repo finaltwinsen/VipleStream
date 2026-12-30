@@ -39,6 +39,12 @@ namespace platf::linux_vr {
   };
   void publish_tracking_sample(const full_sample_t &sample);
 
+  /// §VR-DUAL-AUTO：sample_id 那一筆樣本被主機發布給 runtime 的時刻（runtime 時鐘 ns，
+  /// 同 arrival_ns 的時間軸）。發布時記在主機端最近的環裡（寫進共享區成功才記），
+  /// 找不到（0、已被擠掉、超過 2 秒、換過場次）回 false。擷取端用它算這一張的延遲
+  /// （起點＝姿態發布），對不到的張不列入。
+  bool tracking_published_ns(uint32_t sample_id, int64_t &published_ns);
+
   /// 協商到的視角（每眼 left、right、up、down 的 tan，正值）與眼距。場次開始後寫一次。
   struct session_cfg_t {
     uint32_t eye_width = 0;

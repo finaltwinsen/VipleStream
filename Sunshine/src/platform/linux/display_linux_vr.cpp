@@ -3648,6 +3648,12 @@ namespace platf::linux_vr {
           std::memcpy(meta.pos, pos, sizeof(pos));
           std::memcpy(meta.rot, rot, sizeof(rot));
           meta.flags = VIPLE_VR_FF_POSE_VALID | VIPLE_VR_FF_ECHO_MATCHED;
+          // §VR-DUAL-AUTO：這一回聲樣本被主機發布的時刻（runtime ns；Linux 是 CLOCK_MONOTONIC
+          // ns、Windows 是 QPC 換來的 ns，與 SteamVR 路徑的同一條時間軸）。查不到就不列入延遲
+          int64_t echo_pub_ns = 0;
+          if (tracking_published_ns(sample_id, echo_pub_ns)) {
+            meta.echo_published_ns = echo_pub_ns;
+          }
         }
         meta.host_phase = note_host_phase(late_code);
         img->vr = meta;
@@ -4243,6 +4249,12 @@ namespace platf::linux_vr {
           std::memcpy(meta.pos, pos, sizeof(pos));
           std::memcpy(meta.rot, rot, sizeof(rot));
           meta.flags = VIPLE_VR_FF_POSE_VALID | VIPLE_VR_FF_ECHO_MATCHED;
+          // §VR-DUAL-AUTO：一卡一眼同一格（single 的 on_frame 同一條）：回聲樣本的發布時刻，
+          // 查不到就不列入延遲統計
+          int64_t echo_pub_ns = 0;
+          if (tracking_published_ns(sample_id, echo_pub_ns)) {
+            meta.echo_published_ns = echo_pub_ns;
+          }
         }
         if (tile_w_ > 0) {
           tile_origin(vr->tile_org);

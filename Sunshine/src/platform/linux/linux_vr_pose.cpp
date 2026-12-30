@@ -19,6 +19,7 @@
 #include "tools/linux_vr/runtime/viple_xr_track.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -68,6 +69,16 @@ namespace platf::linux_vr {
     viple_xr::HapticShm *g_haptic = nullptr;
     bool g_haptic_failed = false;
     std::mutex g_track_mu;  // 追蹤樣本（control 執行緒）與協商結果、開關（編排執行緒）都寫同一個 seqlock
+    // §VR-DUAL-AUTO：主機端最近發布過的樣本編號與發布時刻（g_track_mu 保護；同 SteamVR
+    // bridge 的 recent 範圍）。共享區只有最新一筆，擷取端算延遲時要按 sample_id 回查，
+    // 1～2 個週期前的姿態幾乎一定已被覆寫，所以在主機端另留這一份。
+    struct recent_pub_t {
+      uint32_t sample_id = 0;
+      int64_t published_ns = 0;
+    };
+    inline constexpr std::size_t k_recent_pub = 2048;
+    std::array<recent_pub_t, k_recent_pub> g_recent_pub {};
+    uint64_t g_recent_pub_head = 0;  // 寫入的總筆數；第 n 筆在 recent_pub[n % k_recent_pub]
     std::atomic<bool> g_cfg_wanted {false};
     uint32_t g_cfg_gen = 0;
     // §VR-HEAD-SMOOTH：場次開始時讀一次設定（持有 g_track_mu 讀寫；每筆樣本的熱路徑不看 config）
@@ -577,6 +588,8 @@ namespace platf::linux_vr {
       if (open) {
         g_lead_pub.reset();  // 新的一場：加速度、扳機狀態不沿用
         g_lead_log_ns = 0;
+        g_recent_pub = {};  // §VR-DUAL-AUTO：上一場發布過的樣本不留（sample_id 跨場次對不上也不查）
+        g_recent_pub_head = 0;
         // §VR-HEAD-SMOOTH：場次開始讀一次；場次中途改設定要到下一場才生效
         g_head_smooth = config::vr.head_smooth;
         g_head_accel_gain = std::clamp(config::vr.head_accel_gain, 0, 100);
@@ -675,11 +688,39 @@ namespace platf::linux_vr {
     if (!wrote) {
       return;
     }
+    // §VR-DUAL-AUTO：寫進共享區成功的這一刻就是發布時刻（runtime 時鐘），記進最近環供擷取端回查
+    g_recent_pub[g_recent_pub_head % k_recent_pub] = recent_pub_t {sample.sample_id, runtime_now_ns()};
+    ++g_recent_pub_head;
     ++writes;
     if (writes == 1 || (writes % 4096) == 0) {
       BOOST_LOG(info) << "[VIPLE-VR-LINUX] tracking write n=" << writes << " flags=0x" << std::hex << (int) sample.flags << std::dec << " lbtn=0x" << std::hex << input[0].buttons
                       << " rbtn=0x" << input[1].buttons << std::dec << " rpos=" << pose[2].pos[0] << "," << pose[2].pos[1] << "," << pose[2].pos[2];
     }
+  }
+
+  bool tracking_published_ns(uint32_t sample_id, int64_t &published_ns) {
+    if (sample_id == 0) {
+      return false;
+    }
+    // 持 g_track_mu 回查：寫入端在同一把鎖下寫進環（每筆追蹤的臨界區很短），
+    // 擷取端每張找一次、找到的都在最近幾筆（由新到舊掃，命中即停）
+    std::lock_guard lk(g_track_mu);
+    const int64_t now = runtime_now_ns();
+    const uint64_t count = std::min<uint64_t>(g_recent_pub_head, k_recent_pub);
+    for (uint64_t i = 1; i <= count; ++i) {
+      const recent_pub_t &e = g_recent_pub[(g_recent_pub_head - i) % k_recent_pub];
+      if (e.published_ns <= 0) {
+        continue;
+      }
+      if (now - e.published_ns > 2'000'000'000LL) {
+        break;  // 環由新到舊、時刻單調：再舊的都超過 2 秒（同 SteamVR bridge 的範圍）
+      }
+      if (e.sample_id == sample_id) {
+        published_ns = e.published_ns;
+        return true;
+      }
+    }
+    return false;
   }
 
   bool session_config_wanted() {

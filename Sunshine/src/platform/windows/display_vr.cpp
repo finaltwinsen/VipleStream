@@ -1763,6 +1763,12 @@ namespace platf::dxgi {
       meta.frame_id = d.frame_id;
       meta.present_qpc = d.present_qpc;
       meta.present_to_ready_ns = platf::qpc_ticks_to_ns(fence_qpc - d.present_qpc);
+      // §VR-DUAL-AUTO：這一張回聲姿態被發布進 tracking ring 的時刻（reader 只在 ECHO_MATCHED
+      // 時才有，QPC 換成 ns 與 runtime 路徑的發布時刻同一條時間軸）。編碼完成後在 video.cpp
+      // 算年齡；0＝沒有對到姿態，這一張不列入。
+      if (const int64_t pub = cs->reader->last_echo_published_qpc(); pub != 0) {
+        meta.echo_published_ns = platf::qpc_ticks_to_ns(pub);
+      }
 
       // §VR-GAME-MV（M-MV1）：在確定要編碼此筆 driver frame 之後、push 之前執行 MV 配對、複製與壓縮。
       // 未啟用或無外掛連線時，vr::mv_bridge::is_active() 僅為一次 inline atomic 讀取（零成本）。
