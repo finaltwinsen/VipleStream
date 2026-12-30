@@ -6,6 +6,8 @@
 
 // standard includes
 #include <bitset>
+#include <cstdint>
+#include <vector>
 
 #ifdef SUNSHINE_BUILD_WAYLAND
   #include <linux-dmabuf-unstable-v1.h>
@@ -15,6 +17,7 @@
 
 // local includes
 #include "graphics.h"
+#include "wlr_gbm_pick.h"
 
 /**
  * The classes defined in this macro block should only be used by
@@ -34,12 +37,18 @@ namespace wl {
     std::optional<std::chrono::steady_clock::time_point> frame_timestamp;
   };
 
+  /// 擷取緩衝所在顯示卡的 DRM 節點（記住的候選；還沒擷取過就用等一下會先試的那張）。
+  /// 給編碼器選同一張卡：兩張 NVIDIA 時另一張匯不進這個 dmabuf。查不到回 0。
+  std::uint64_t capture_node_rdev();
+
   class dmabuf_t {
   public:
     enum status_e {
       WAITING,  ///< Waiting for a frame
       READY,  ///< Frame is ready
       REINIT,  ///< Reinitialize the frame
+      GBM_NEXT,  ///< 這個候選被拒絕了，下一輪直接以同一個請求重發（不交付、不等格線）
+      GBM_RETRY,  ///< 全部 GBM 候選都失敗：等到 gbm_retry_at()（至少 1 秒後）才從頭重來這一張
     };
 
     dmabuf_t();
@@ -50,7 +59,34 @@ namespace wl {
     dmabuf_t &operator=(const dmabuf_t &) = delete;
     dmabuf_t &operator=(dmabuf_t &&) = delete;
 
-    void listen(zwlr_screencopy_manager_v1 *screencopy_manager, zwp_linux_dmabuf_v1 *dmabuf_interface, wl_output *output, bool blend_cursor = false);
+    /**
+     * @brief 發出一個新的擷取請求（capture_output）。
+     * @param with_damage 版本 >= 2 時改用 copy_with_damage：合成器等到有 damage 才複製並回 ready；
+     *        版本檢查在這裡用 wl_proxy_get_version 再把一次，低版本一律退回普通 copy。
+     * 請求會跨呼叫保留在 pending_frame_，逾時不重發；要取消（游標開關改變、保險、結束）
+     * 呼叫 cancel_pending()，不可在還有 pending 時直接再 listen 一次。
+     */
+    void listen(zwlr_screencopy_manager_v1 *screencopy_manager, zwp_linux_dmabuf_v1 *dmabuf_interface, wl_output *output, bool blend_cursor = false, bool with_damage = false);
+
+    /// 取消等待中的請求：destroy frame 並收拾還沒用到的 wl_buffer／gbm_bo。
+    /// 取消後才到的 buffer_params_created 會被世代編號判為過期並安全忽略（buffer 直接 destroy）。
+    void cancel_pending();
+
+    bool has_pending() const {
+      return pending_frame_ != nullptr;
+    }
+
+    bool pending_with_damage() const {
+      return pending_with_damage_;
+    }
+
+    /// GBM 全部候選失敗後、下一輪從頭重試的最早時刻（失敗後至少間隔 1 秒，不可連續重試洗 log）
+    std::chrono::steady_clock::time_point gbm_retry_at() const {
+      return gbm_retry_at_;
+    }
+
+    /// 到期重來時呼叫：重新列舉 render node 並從頭建候選清單（記住的候選已在失敗時清掉）
+    void reset_gbm_picker();
     static void buffer_params_created(void *data, struct zwp_linux_buffer_params_v1 *params, struct wl_buffer *wl_buffer);
     static void buffer_params_failed(void *data, struct zwp_linux_buffer_params_v1 *params);
     void buffer(zwlr_screencopy_frame_v1 *frame, std::uint32_t format, std::uint32_t width, std::uint32_t height, std::uint32_t stride);
@@ -72,9 +108,53 @@ namespace wl {
     bool y_invert {false};
 
   private:
-    bool init_gbm();
+    /// buffer_params 的回呼上下文：資料是這個不是 frame 本身。
+    /// frame 取消後就 destroy 了，回呼再到時若還解參考 frame 物件會出事；
+    /// 所以帶著世代編號等回呼自己來對，過期就只 destroy 新建的 buffer。
+    struct params_ctx_t {
+      dmabuf_t *self;
+      zwlr_screencopy_frame_v1 *frame;  ///< 只存指標值做比對，不可解參考（取消後可能已 destroy）
+      std::uint64_t generation;
+    };
+
+    /// 列出所有 render node 的路徑（順序照 drmGetDevices2）
+    std::vector<std::string> render_node_paths();
+
+    /// 確保 gbm_device 是這個 node 的（需要換 node 時先收舊的；呼叫時不可有活著的 current_bo）
+    bool ensure_gbm_device(const std::string &node_path);
+    void cleanup_gbm_device();
+
+    /// 依 process 記住的成功候選建 picker（第一次建緩衝時呼叫）
+    void init_gbm_picker();
+
+    /// 全部候選都失敗收尾：清掉 process 記住的候選、status = GBM_RETRY 並設定重試時刻，只印一次錯誤
+    void exhaust_gbm_candidates();
+
     void cleanup_gbm();
     void create_and_copy_dmabuf(zwlr_screencopy_frame_v1 *frame);
+
+    /// frame 還在 pending 且世代沒換過才算數（§REVIEW-1215 R010 的舊請求回呼不採納）
+    bool is_current_frame(zwlr_screencopy_frame_v1 *frame) const {
+      return frame != nullptr && frame == pending_frame_;
+    }
+
+    /// destroy 並清掉 pending_frame_（沒有 pending 時是 no-op）
+    void destroy_pending_frame();
+
+    /// 收拾這一張已建立的緩衝（next frame 的 fd、gbm_bo、wl_buffer）；還沒建立時是 no-op
+    void cleanup_abandoned_buffer();
+
+    /// 這一張直接失敗收尾：世代換代、destroy frame、收緩衝、status = REINIT
+    void fail_current_frame();
+
+    /// 從 params_ctxs_ 摘掉並 delete ctx（回呼進來時呼叫，delete 後呼叫端不可再碰 ctx）
+    void take_params_ctx(params_ctx_t *ctx);
+
+    zwlr_screencopy_frame_v1 *pending_frame_ {nullptr};
+    bool pending_with_damage_ {false};
+    bool buffer_in_flight_ {false};  ///< 已把 fd 存進 next frame、gbm_bo 還活著
+    std::uint64_t generation_ {0};
+    std::vector<params_ctx_t *> params_ctxs_;  ///< 還沒等到 created／failed 回呼的 params（取消後可能不只一個）
 
     zwp_linux_dmabuf_v1 *dmabuf_interface {nullptr};
 
@@ -95,8 +175,17 @@ namespace wl {
 
     struct gbm_device *gbm_device {nullptr};
     int drm_fd {-1};
+    std::string current_gbm_node_;  ///< gbm_device 現在開著的 node 路徑（空＝還沒開）
     struct gbm_bo *current_bo {nullptr};
     struct wl_buffer *current_wl_buffer {nullptr};
+
+    wlr_gbm_pick::picker_t gbm_picker_;
+    bool gbm_picker_ready_ {false};
+    std::chrono::steady_clock::time_point gbm_retry_at_ {};
+    /// 正在等 params 回呼的那個候選（成功時拿來記住並印選定行）
+    wlr_gbm_pick::candidate_t attempt_candidate_;
+    std::uint64_t attempt_modifier_ {0};
+    int attempt_planes_ {0};
   };
 
   class monitor_t {
@@ -187,8 +276,16 @@ namespace wl {
     // Roundtrip with Wayland connection
     void roundtrip();
 
+    /// dispatch 的結果：逾時與連線已死一定要分開，
+    /// 呼叫端把斷線當逾時只會空轉重試，永遠不會 reinit（§REVIEW-1215 SV-R010）。
+    enum class dispatch_e {
+      events,  ///< 有派送事件（本輪可能已讓 frame ready／failed）
+      timeout,  ///< 等滿 timeout 沒有事件，連線還好
+      error,  ///< 連線已死或讀寫失敗，呼叫端應回 error／reinit
+    };
+
     // Wait up to the timeout to read and dispatch new events
-    bool dispatch(std::chrono::milliseconds timeout);
+    dispatch_e dispatch(std::chrono::milliseconds timeout);
 
     // Get the registry associated with the display
     // No need to manually free the registry
