@@ -68,7 +68,7 @@ Client log 位置：`%TEMP%\VipleStream-*.log`（檔名的數字是啟動時的 
   （開了 dd、`output_name` 對得到已啟用裝置；列舉結果快取 10 秒）或
   `[VIPLE-RES] /serverinfo advertising primary display current mode: WxH @ NHz`（原本行為）；目標裝置未啟用時先印
   `dd target '...' not active/enumerable; falling back ...`。
-- server 端 `[VIPLE-FRUC-HOSTHZ]`（§FRUC-HOSTHZ，Windows 2.1.232 起、Linux 的虛擬螢幕 2.1.294 起；兩倍補幀的場次，更新率設定為自動時）：主機螢幕要不要開到送出幀率的兩倍。
+- server 端 `[VIPLE-FRUC-HOSTHZ]`（§FRUC-HOSTHZ，Windows 2.1.232 起、Linux 的虛擬螢幕 2.1.295 起；兩倍補幀的場次，更新率設定為自動時）：主機螢幕要不要開到送出幀率的兩倍。
   只看「一個遊戲」的項目；Desktop 與 Steam Big Picture 裡會換不同的遊戲，不學也不開
   - `frame interpolation session: this game is unknown|raise|full[ (reconnected, same choice as before)], asking for twice the stream rate|keeping the stream rate`（開場）：
     `raise`＝上次看到顯示卡有餘裕；`full`＝開過兩倍但顯示卡吃滿、或顯示器設不上去，30 天內不再試。斷線接回還在跑的遊戲沿用原本的決定，不換模式
@@ -87,7 +87,7 @@ Client log 位置：`%TEMP%\VipleStream-*.log`（檔名的數字是啟動時的 
 - `[VIPLE-NAT] Skipping hole punch: direct private address ...` ＝ LAN 直連；
   `Attempting hole punch to ...` ＝ 遠端（`session.cpp:2304` 一帶）
 - `[VIPLE-FRUC] FRUC disabled — requesting N FPS from server (pass-through)`
-- `[VIPLE-FRUC-SLOW] client interpolation cannot keep up: real_fps=… host_fps=… ratio=… gpu_wait_ms=…`（2.1.294 起，Android）：補幀跟不上，這一場停用並請主機改送完整張數；連續 3 秒真畫面不到主機張數的 80% 而且等 GPU 佔 25% 以上才算。同一個 tag 的 `… was too slow for interpolation earlier`：之前記下同樣或較輕的設定補不動，開場就不補（3 天、App 更新或重新切換補幀設定後重試）
+- `[VIPLE-FRUC-SLOW] client interpolation cannot keep up: real_fps=… host_fps=… ratio=… gpu_wait_ms=…`（2.1.295 起，Android）：補幀跟不上，這一場停用並請主機改送完整張數；連續 3 秒真畫面不到主機張數的 80% 而且等 GPU 佔 25% 以上才算。同一個 tag 的 `… was too slow for interpolation earlier`：之前記下同樣或較輕的設定補不動，開場就不補（3 天、App 更新或重新切換補幀設定後重試）
   → FRUC 關掉時請主機直接送 N FPS。
 
 ### 非 tag 但關鍵的啟動行
@@ -253,7 +253,7 @@ D3D11 在視窗最小化或被完全遮住（§FRUC-SESSION／§D3D11-OCCLUDED�
 清掉這一輪樣本與間隔起點（§D3D11-PRESENT-RESET，累計 `cumul` 保留），中斷時間不會被算成一次幀間隔。
 
 `[VIPLE-FRUC-QUEUE] skipped interp=N in total, queued min=M threshold=T, stats known K/F frames, display X Hz, H refresh(es) per frame`（2.1.196 起，只有 D3D11、有補幀的場次；和 `cumul` 一起印）：
-送出佇列墊高時少送補幀的累計張數、最近 30 張來源畫面裡「已送出、還沒亮」的最小值、現在的門檻，以及交換鏈統計可用的比例。`N` 是整場累計，要跟上一行相減（2.1.294 起才寫 `in total`；曾被誤當成每分鐘的張數）。正常：每分鐘增加不到 10；
+送出佇列墊高時少送補幀的累計張數、最近 30 張來源畫面裡「已送出、還沒亮」的最小值、現在的門檻，以及交換鏈統計可用的比例。`N` 是整場累計，要跟上一行相減（2.1.295 起才寫 `in total`；曾被誤當成每分鐘的張數）。正常：每分鐘增加不到 10；
 `queued min` 視窗外 0～1、視窗模式 2。`threshold=3`＝學到平常值就是 2（桌面合成），`4`＝等於停用。`known` 一直是 0＝拿不到統計（視窗被蓋住、虛擬螢幕），這條規則不動作。
 `display`＝視窗所在螢幕的實際更新率（0＝查不到）；`H`＝補幀（外推時是真幀）每張亮幾格：240 Hz 螢幕、60 張補成 120 是 2，螢幕剛好等於補幀後的張數是 1，關掉 V-Sync 的
 內插模式固定 1。後面有 `(longer holds backed the queue up, off)`＝多亮幾格反而讓佇列墊高兩次，已退回 1。
@@ -509,7 +509,7 @@ Control message took over 10 ms to send (net latency: %u ms | packet loss: %f%%)
 | Tag | 位置 | 用途 |
 |---|---|---|
 | `[VIPLE-DIAG]` | `session.cpp` / `d3d11va.cpp` | 解碼器探測與 init 里程碑；`handleKeyEvent` 那組是 IME 調查遺留，量很大 |
-| `[VIPLE-LOCNAMES] N of M Steam games have localized names (parse T ms)` | **host** `platform/windows/steam_scanner.cpp`、`platform/linux/vr_linux_steam.cpp`＋`process.cpp` | §LOCNAMES（2.1.294）：主機掃完 Steam 收藏庫後附加 appinfo.vdf 各語言名稱的摘要；N＝整理後（`locnames_policy`）至少剩一個別名的遊戲數、M＝掃到的遊戲數、T＝讀＋解析 appinfo 的毫秒數（檔案簽名快取命中時 0）。只有 (N, M) 變了才印，不印任何遊戲名稱。看這行判斷覆蓋率：N 一直是 0＝這台的 appinfo 沒有可用的本地化名稱（或檔案讀不到、格式不支援）；Windows 在掃描器內印，Linux 由 `process.cpp` 在 Steam snapshot 後印 |
+| `[VIPLE-LOCNAMES] N of M Steam games have localized names (parse T ms)` | **host** `platform/windows/steam_scanner.cpp`、`platform/linux/vr_linux_steam.cpp`＋`process.cpp` | §LOCNAMES（2.1.295）：主機掃完 Steam 收藏庫後附加 appinfo.vdf 各語言名稱的摘要；N＝整理後（`locnames_policy`）至少剩一個別名的遊戲數、M＝掃到的遊戲數、T＝讀＋解析 appinfo 的毫秒數（檔案簽名快取命中時 0）。只有 (N, M) 變了才印，不印任何遊戲名稱。看這行判斷覆蓋率：N 一直是 0＝這台的 appinfo 沒有可用的本地化名稱（或檔案讀不到、格式不支援）；Windows 在掃描器內印，Linux 由 `process.cpp` 在 Steam snapshot 後印 |
 | `[VIPLE-XFER]` | `filetransferclient.cpp` | 檔案傳輸（poll / download / upload）。`FileTransferClient start — host <位址> port <埠> interval=<N>ms` 帶輪詢間隔（2026-11-14）；`poll firing url=…` 是 debug，`viple.xfer` 分類的預設等級是 Info，所以預設不寫進 log。`download finished … ok=<0/1> webmark=<0/1>` 的 webmark＝收到的檔已標記成來自網路（只有 Windows；存不了標記的磁碟是 0）（2.1.197 起）。host 端同名 tag 的取樣規則見文末「2026-11-13～14 新增」 |
 | `[VIPLE-OVERLAY]` | `overlaymanager.cpp` | CJK 字型載入；§OVERLAY-ASYNC 起效能統計的文字排版在 `OverlayManager` 自己的背景執行緒（`background text worker unavailable …` 只在執行緒建不起來、退回呼叫端同步排版時印一次） |
 | `[VIPLE-INPUT]` | `input.cpp:421` / `mouse.cpp:311` | 滑鼠擷取狀態、指標區域鎖定 |
@@ -562,7 +562,7 @@ Control message took over 10 ms to send (net latency: %u ms | packet loss: %f%%)
 | （無專屬 log）§MP-PERPATH-WAKE／§MP-PERPATH-DG | picoquic fork `sender.c`、`paths.c` | 多 available 路徑時 per-path datagram 佇列的排程修正：`picoquic_prepare_packet_ex` 設定喚醒時間前，若有可用、已驗證、未壅塞路徑的 per-path 佇列還有資料，就在 pacing 允許時立即喚醒；`picoquic_sort_available_paths` 優先選這種路徑，ACK 搭在任一路徑的封包上。修正前排程器每次挑最低 RTT 路徑回 ACK、沒東西送就按那條路徑的計時器長睡（約 70 次 prepare/s），影像路徑佇列餓死 |
 | `[VIPLE-MPQUIC] §MP-FAST-STALL: subflow N (if M) carried X Mbps, nothing received for Ys while subflow K is alive` | client `QuicTransport.c`（common-c，Q／A 兩份相同） | 正在載影像（上個統計週期 ≥ 1 Mbps）的路徑完全收不到 max(5×RTT, 1 s) 即判停滯（原 3 s），條件：有替代路徑（3 s 內有收的活躍路徑，或 ICMP 探測 25 s 內新鮮、且 10 s 內沒被標 INACTIVE 的 standby）、本路徑升級已滿 3 s。Frame 斷路接手 1.07～2.0 s（基準 3.87 s）；替代路徑的活性判斷不到時退回 3 s 規則（實測 3.1～3.5 s） |
 | `[VIPLE-MPQUIC] §Q-STALL-FALLBACK: …`（client 與 **host**） | client `QuicTransport.c`（common-c，Q／A 兩份相同）；**host** `stream.cpp`、`quic_server.cpp` | 2.1.29。QUIC 停住、ENet 控制連線還通時提早退回 UDP（以前要等 picoquic 30 秒閒置逾時）。條件都是：QUIC ready 滿 10 秒、ENet 最近 2 秒內有收到、且 6 秒沒收到 QUIC。client 看的是 **datagram**（影像／音訊；§Q-STALL-DGRAM，ACK、PING 這類控制封包不算）：`no QUIC datagram from the host for N ms while the ENet control connection is answering (last ACK N ms ago) - closing QUIC, the stream continues over UDP`，接著 `§Q-MEDIA-UDP-FALLBACK`；ENet 也安靜時改印 `… but the ENet control connection is quiet too … - not falling back`（每 10 秒最多一行，交給原本的斷線流程）。host 看 picoquic 的收包時間（§Q-STALL-RXFRESH：每次 drain 更新；以前藏在每 500 次非空 drain 才跑的統計裡，靜止桌面約 8 秒更新一次，6 秒門檻會誤判並收掉正常的 QUIC）：`no QUIC packet from the client for N ms while its ENet control connection answers (last ACK N ms ago) - retiring QUIC, video and audio continue over UDP`，接著 `§M01-D retired …`，並要一張 IDR。VR 多連線、2D 多連線的場次兩端都不套用。實際上靠影像判斷（host 靜止畫面也照幀率送；音訊沒聲音時不送），所以 host 自己的影像停 6 秒以上時也會退回 UDP（串流照常、只是不再用 QUIC）。12-18 Pixel 9 經 Tailscale、host 單向擋 QUIC 入口 20 秒：host 6.2 秒、client 約 7 秒退回，影像接著走 UDP |
-| `[VIPLE-MPQUIC] §Q-RTT-PICK: control reconnect via <位址> (fastest live path, <N> ms)`／`control connection is at <N> ms while another path is at <N> ms - moving it there` | client `ControlStream.c`、`QuicRttPick.h`（common-c，Q／A 兩份相同） | 2.1.294。控制連線（鍵盤滑鼠）依 QUIC 量到的延遲挑路：重連時直接連最快那條路的 host 位址；平常比最快的路慢 30 ms 以上而且超過四成、持續 10 秒就搬過去，兩次至少隔 60 秒。以前只照系統路由，影像換到好的路時控制連線仍接回壞的那條。同一個門檻也用在 `§Q-STANDBY-REGAIN`：同等級的路徑（例如兩條都是 VPN）連續 3 次探測都明顯比較快就換回來，以前永遠不換 |
+| `[VIPLE-MPQUIC] §Q-RTT-PICK: control reconnect via <位址> (fastest live path, <N> ms)`／`control connection is at <N> ms while another path is at <N> ms - moving it there` | client `ControlStream.c`、`QuicRttPick.h`（common-c，Q／A 兩份相同） | 2.1.295。控制連線（鍵盤滑鼠）依 QUIC 量到的延遲挑路：重連時直接連最快那條路的 host 位址；平常比最快的路慢 30 ms 以上而且超過四成、持續 10 秒就搬過去，兩次至少隔 60 秒。以前只照系統路由，影像換到好的路時控制連線仍接回壞的那條。同一個門檻也用在 `§Q-STANDBY-REGAIN`：同等級的路徑（例如兩條都是 VPN）連續 3 次探測都明顯比較快就換回來，以前永遠不換 |
 | `[VIPLE-MPQUIC] §Q-VPN-ONLY-PEER: if N '<名稱>' is not the VPN and the host address is only reachable through it; skipping path` | client `QuicTransport.c`（common-c，Q／A 兩份相同） | 2.1.29。第一條路徑走 VPN、host 位址又是 Tailscale 的位址（100.64.0.0/10、fd7a:115c:a1e0::/48）時，不在實體網卡上建到那個位址的路徑（到 host 公網、區網位址的路徑照舊）。以前 Android 收不到 ICMP 回覆就當可達，在行動網路上建了一條到 100.x 的路徑：從沒收到封包、統計停滯，§Q-DEAD-IF 每 20 秒重建一次。每次執行最多 4 行 |
 | `[VIPLE-MPQUIC] §Q-SEND-ERR: sendto failed (error N, len=N, if N, N failure(s) since the last line)` | client `QuicTransport.c`（common-c，Q／A 兩份相同） | 2.1.29。QUIC 的 UDP 送出失敗（以前完全沒有紀錄）。第一次與之後每 5 秒一行。一個方向的 QUIC 停住時，沒有這行＝本機送出成功、封包是在路上掉的 |
 | `[VIPLE-CTRL-ADDR] control connection moved to … (verified; changes=N foreign_dropped=N)`、`[VIPLE-CTRL-ADDR] a control packet from the new address failed verification - went back to the previous address, session kept` | **host** `stream.cpp`；enet `protocol.c`、`peer.c`（三份逐位元組相同） | 2.1.29 §ENET-SRC-CHECK（審查 R076）。ENet 以前不檢查來源位址，任何人送一個封包就能把控制連線搶走。現在目前位址還有在收（1 秒內）時，別的位址來的封包直接丟掉（`foreign_dropped` 計數）；目前位址安靜滿 1 秒才採用新位址（NAT 重綁定、換網卡），而且要等第一個通過解密的控制訊息才確認，解密失敗就退回原位址、不結束場次 |
@@ -575,13 +575,13 @@ Control message took over 10 ms to send (net latency: %u ms | packet loss: %f%%)
 | `[VIPLE-MPQUIC] §Q-GRACE-BOUND: N video datagrams queued during path-switch grace (cap M) - dropping new ones`、`§Q-KEYFRAME-FIRST: key frame while the queue is backed up - dropped N older video datagrams` | **host** `quic_server.cpp` | 線路比碼率窄、QUIC 佇列塞住時：換路寬限期間（含開場約 9 秒）最多堆 0.3 秒，完整畫面進來時清掉它前面的舊影像。丟掉的都算進 stale，自動碼率會直接降到線路實際送得到的量（`Bitrate: … staleDrops=N`）。一直出現代表碼率沒有降下來。各每 2 秒最多一行 |
 | `[VIPLE-MPQUIC] §MP-PURGE: dropped N stale video datagrams queued on old path id=…` | **host** `quic_server.cpp` | 影像換路時清掉舊路徑 per-path queue 裡的影像資料報並扣回 approxVQ。舊路徑被 client 標成 backup 後 picoquic 不再從它送 datagram，裡面的幾千個影像會一直讓 §Q-STALE 誤判而每 ~6 s 觸發安全閥 |
 | `[VIPLE-MPQUIC] §MP-BACKUP-FLIP: video path id=… flipped to backup by peer — back to cnx-level queue, purged N video datagrams` | **host** `quic_server.cpp` | per-path 模式下目前影像路徑被 peer 的 PATH_BACKUP 翻成 backup：退回 cnx-level queue（3 s 後才可 resume）並清掉卡住的影像。client 的 REGAIN 駐留期間常見 |
-| `[VIPLE-MPQUIC] §Q-DUP: on (client asked)`、`§Q-DUP: light/full (reason=… leastQueueingUs=… primaryQueueingUs=… primary=… allDropped=… probeWaitUs=…)`、`§Q-DUP 10s: path <id> copies=… … lightSkip=… state=… primary=…` | **host** `quic_server.cpp`、`quic_dup_policy.h` | 2.1.294，沒協商 `quicDup` 不進這條路。dup 時影像/聲音每條合格路徑一份，全丟才計 `allDropped`；10s 的 `copies` 漲＝有送、`capDrop` 只漲一條＝該條塞、`lightSkip`＝LIGHT 故意不送。LIGHT：每條路排隊超自己門檻（max(25ms, rtt_min/4) 上限 60ms）約 1 秒，或 allDropped 2 秒＋16，非關鍵幀只走主載。回 FULL：`probe_calm`（待滿 probeWait，失敗加倍）、`probe_forced`（超 max(60 秒, 2×probeWait) 且最後 10 秒 allDropped 沒增加）、`primary_gone`/`primary_stalled`（主載離開/停住 300–700ms，換主載回 FULL 並要 IDR） |
-| `[VIPLE-MPQUIC] §CELL-BIND: path id=<id> peer standby latched …`、`path id=<id> peer available again, standby latch cleared` | **host** `quic_server.cpp`、`quic_dup_policy.h` | 2.1.294 §CELL-BIND：dup 場次裡 client 把計量（行動）路徑標 picoquic backup 時 host latch 成 standby（已升回 available 又被標，只可能是對方事後送的 PATH_BACKUP）：只送關鍵幀（含關鍵幀群組 parity）與聲音，FULL 也一樣，永遠不當 LIGHT 主載；10s 行新增 `standby=`（身分）與 `standbySkip=`（故意不送的非關鍵幀數）。主載消失只剩 standby 時走 `primary_gone` 救援（換主載回 FULL 並要 IDR）。沒協商 quicDup 不進這條路 |
+| `[VIPLE-MPQUIC] §Q-DUP: on (client asked)`、`§Q-DUP: light/full (reason=… leastQueueingUs=… primaryQueueingUs=… primary=… allDropped=… probeWaitUs=…)`、`§Q-DUP 10s: path <id> copies=… … lightSkip=… state=… primary=…` | **host** `quic_server.cpp`、`quic_dup_policy.h` | 2.1.295，沒協商 `quicDup` 不進這條路。dup 時影像/聲音每條合格路徑一份，全丟才計 `allDropped`；10s 的 `copies` 漲＝有送、`capDrop` 只漲一條＝該條塞、`lightSkip`＝LIGHT 故意不送。LIGHT：每條路排隊超自己門檻（max(25ms, rtt_min/4) 上限 60ms）約 1 秒，或 allDropped 2 秒＋16，非關鍵幀只走主載。回 FULL：`probe_calm`（待滿 probeWait，失敗加倍）、`probe_forced`（超 max(60 秒, 2×probeWait) 且最後 10 秒 allDropped 沒增加）、`primary_gone`/`primary_stalled`（主載離開/停住 300–700ms，換主載回 FULL 並要 IDR） |
+| `[VIPLE-MPQUIC] §CELL-BIND: path id=<id> peer standby latched …`、`path id=<id> peer available again, standby latch cleared` | **host** `quic_server.cpp`、`quic_dup_policy.h` | 2.1.295 §CELL-BIND：dup 場次裡 client 把計量（行動）路徑標 picoquic backup 時 host latch 成 standby（已升回 available 又被標，只可能是對方事後送的 PATH_BACKUP）：只送關鍵幀（含關鍵幀群組 parity）與聲音，FULL 也一樣，永遠不當 LIGHT 主載；10s 行新增 `standby=`（身分）與 `standbySkip=`（故意不送的非關鍵幀數）。主載消失只剩 standby 時走 `primary_gone` 救援（換主載回 FULL 並要 IDR）。沒協商 quicDup 不進這條路 |
 | `[VIPLE-MPQUIC] §Q-MISSED-ALT: retry if <n> '<name>' … joined／still no answer` | **client** `QuicTransport.c`：開場探測逾時的替代位址（常見於閒置過的 VPN）在開場後約 1 秒重試，之後跟著路徑復原週期，第三次起每 60 秒一次。`joined`＝那條路徑補回來了 |
-| `[VIPLE-MPQUIC] §CELL-BIND: '<if>' bound to network metered=<0/1>`、`'<if>' failed errno=<n>` | **client** `QuicTransport.c`（common-c，Q／A 兩份相同） | 2.1.294 §CELL-BIND（Android）：替代／探測 socket 在 bind 前先 `android_setsocknetwork` 綁到該介面的 Network，成功印 bound（只記真正的 subflow socket，探測 socket 成功不記），失敗印 failed 並整條路放棄（綁不到還硬送會從 Wi-Fi 出去）。`failed` 一直出現＝Network handle 已失效或被系統拒絕。目的地是私有位址又走行動／計量網路時直接略過該路徑，只記一次 `… private address; skipping path` |
-| `[VIPLE-MPQUIC] §CELL-CAP: … reached the cap (<used>/<cap> bytes) - closing this path…`、`used <n> bytes at the cap <cap> but it is the only live path - notifying once` | **client** `QuicTransport.c`（common-c，Q／A 兩份相同） | 2.1.294 §CELL-CAP：計量路徑收＋送（picoquic 逐路徑 bytes_sent+bytes_received）達到 Android 上限就關掉（INACTIVE＋`picoquic_abandon_path`，這場不再重連）並 Toast 一次；只剩這條活著時不關只提示一次；整場只有行動網路不套用。dup 時計量路徑另標 standby，host 只送關鍵幀與聲音 |
-| `[VIPLE-MPQUIC] §Q-DUP: on／off (asked=… scheduler=… …)`、`§Q-DUP 10s: first=[<路徑>:<數> …] dup=… lateFill=… lagP95=…ms wait=…ms timedOut=…` | **client** `session.cpp`、`QuicTransport.c`、`QuicDup.h` | 2.1.294 §Q-DUP 收端。每 10 秒一行，除 `lagP95`／`wait` 外都是這 10 秒的增量：`first`＝各路徑先到的封包數（哪條在當主力）、`dup`＝第二份（正常複本，不算亂序或掉包）、`lateFill`＝缺口由另一條補上、`timedOut`＝等不到而跳過。缺口等待＝近 3 秒兩份到達差的 p95＋5 ms，只在有缺口時才等；落後 120 ms 以上就不等那條，只剩一條在送時用平常的等待。沒開時沒有 10s 行 |
-| `[VIPLE-MPQUIC] §Q-DUP-INPUT: on`、`§Q-DUP-INPUT 10s: quicFirst=… enetFirst=… dupDrop=… staleDrop=… timeoutRelease=…`（**host**）；`§Q-DUP-INPUT: on`、`§Q-DUP-INPUT 10s: enetSent=… quicCopies=… fallback=…`（**client**） | host `stream.cpp`、`input_dup_filter.h`；client `ControlStream.c`、`QuicTransport.c`（common-c，Q／A 兩份相同） | 2.1.294 §Q-DUP-INPUT：每條路同時送的場次，client 把控制訊息（輸入、ping、loss stats…）除了 ENet 也在每條 QUIC 路徑各送一份；START 前、斷線類與 VR 的不複製。host 以加密 seq 去重，先到先用、只執行一次。有序輸入缺號最多等 300 ms（緩衝 256 則），逾時就放行；之後才到的放開類仍執行，手把狀態只在同一支沒有更新的時候執行，其餘丟掉。quicFirst／enetFirst＝哪條先到、dupDrop＝第二份、staleDrop＝丟掉的過舊輸入、timeoutRelease＝逾時跳過缺號的次數（一直增加＝兩邊都在掉）。client 的 quicCopies＝排進 QUIC 的份數、fallback＝ENet 不可用只走 QUIC 的則數。不記按鍵內容 |
+| `[VIPLE-MPQUIC] §CELL-BIND: '<if>' bound to network metered=<0/1>`、`'<if>' failed errno=<n>` | **client** `QuicTransport.c`（common-c，Q／A 兩份相同） | 2.1.295 §CELL-BIND（Android）：替代／探測 socket 在 bind 前先 `android_setsocknetwork` 綁到該介面的 Network，成功印 bound（只記真正的 subflow socket，探測 socket 成功不記），失敗印 failed 並整條路放棄（綁不到還硬送會從 Wi-Fi 出去）。`failed` 一直出現＝Network handle 已失效或被系統拒絕。目的地是私有位址又走行動／計量網路時直接略過該路徑，只記一次 `… private address; skipping path` |
+| `[VIPLE-MPQUIC] §CELL-CAP: … reached the cap (<used>/<cap> bytes) - closing this path…`、`used <n> bytes at the cap <cap> but it is the only live path - notifying once` | **client** `QuicTransport.c`（common-c，Q／A 兩份相同） | 2.1.295 §CELL-CAP：計量路徑收＋送（picoquic 逐路徑 bytes_sent+bytes_received）達到 Android 上限就關掉（INACTIVE＋`picoquic_abandon_path`，這場不再重連）並 Toast 一次；只剩這條活著時不關只提示一次；整場只有行動網路不套用。dup 時計量路徑另標 standby，host 只送關鍵幀與聲音 |
+| `[VIPLE-MPQUIC] §Q-DUP: on／off (asked=… scheduler=… …)`、`§Q-DUP 10s: first=[<路徑>:<數> …] dup=… lateFill=… lagP95=…ms wait=…ms timedOut=…` | **client** `session.cpp`、`QuicTransport.c`、`QuicDup.h` | 2.1.295 §Q-DUP 收端。每 10 秒一行，除 `lagP95`／`wait` 外都是這 10 秒的增量：`first`＝各路徑先到的封包數（哪條在當主力）、`dup`＝第二份（正常複本，不算亂序或掉包）、`lateFill`＝缺口由另一條補上、`timedOut`＝等不到而跳過。缺口等待＝近 3 秒兩份到達差的 p95＋5 ms，只在有缺口時才等；落後 120 ms 以上就不等那條，只剩一條在送時用平常的等待。沒開時沒有 10s 行 |
+| `[VIPLE-MPQUIC] §Q-DUP-INPUT: on`、`§Q-DUP-INPUT 10s: quicFirst=… enetFirst=… dupDrop=… staleDrop=… timeoutRelease=…`（**host**）；`§Q-DUP-INPUT: on`、`§Q-DUP-INPUT 10s: enetSent=… quicCopies=… fallback=…`（**client**） | host `stream.cpp`、`input_dup_filter.h`；client `ControlStream.c`、`QuicTransport.c`（common-c，Q／A 兩份相同） | 2.1.295 §Q-DUP-INPUT：每條路同時送的場次，client 把控制訊息（輸入、ping、loss stats…）除了 ENet 也在每條 QUIC 路徑各送一份；START 前、斷線類與 VR 的不複製。host 以加密 seq 去重，先到先用、只執行一次。有序輸入缺號最多等 300 ms（緩衝 256 則），逾時就放行；之後才到的放開類仍執行，手把狀態只在同一支沒有更新的時候執行，其餘丟掉。quicFirst／enetFirst＝哪條先到、dupDrop＝第二份、staleDrop＝丟掉的過舊輸入、timeoutRelease＝逾時跳過缺號的次數（一直增加＝兩邊都在掉）。client 的 quicCopies＝排進 QUIC 的份數、fallback＝ENet 不可用只走 QUIC 的則數。不記按鍵內容 |
 | `[VIPLE-MPQUIC] §Q-PUNCH: on (client asked)`（host）／`§Q-PUNCH: on`（client）；`§Q-PUNCH: if '<名稱>' start`、`joined mapped=… symmetric=… elapsed=N ms`、`failed reason=… mapped=… symmetric=… elapsed=N ms` | **host** `quic_server.cpp`、`quic_punch_policy.h`；client `QuicTransport.c`、`QuicPunch.h`（common-c，Q／A 兩份相同） | 2.1.260 §Q-PUNCH：網卡所有位址建不成路徑、主連線還通時經主連線打洞加路。`symmetric=yes`＝兩台 STUN 對外埠不同（仍試一次）；`reason=stun/no_response/probe_timeout` 等是失敗處。host 另有 `request accepted/response sent/host probes sent`。沒協商 `quicPunch` 不進這條路；不印 IP 位址 |
 | （無專屬 log）§MP-REJOIN | **host** `quic_server.cpp` | 單路徑期間 `_lastVideoPath = -1`（走 cnx-level）；第二條路徑加入時比照初次選路：path 0 未 demoted／backup 就留著，它暫時 RTO 時只有其他路徑已暖（cwin ≥ 64 KB）才讓出。觀察點：`§Q-PATH-SWITCH: bestVideoPath -1(...) -> <idx>` 若切到 cwin 很小的新路徑就是 regression。起因：M9 path 0 載了 30 s，家用 Wi-Fi 子流重新加入瞬間被選中（cwin 15 KB），凍結 16 s |
 | `[VIPLE-MPQUIC] Connection closed (<transport\|application>) local=0x… remote=0x… app=0x… paths=N` | client `QuicTransport.c`（common-c，Q／A 兩份相同） | §MP-CLOSE-DIAG：QUIC 連線關閉原因（picoquic local／remote／application error）。三個都 0 且是 session 結束時＝正常關閉 |
@@ -3267,7 +3267,7 @@ pwsh scripts\benchmark\analyze_client_log.ps1 -Path C:\Users\me\Downloads -Json 
 - client `[VIPLE-DEC-PRIO] decoder thread: high priority ok|failed, timer slack …, pollUs=…`：解碼執行緒優先權與 timer slack 的要求結果，每個行程一次（2.0.176）。
 - client `[VIPLE-VR-DECPOLL]` 行尾 `recvWait p05 … preSleep … backoffs … nextPreSleep`：送進一張後先睡多久才開始輪詢、睡過頭而縮短的次數（2.0.176）；v4l2m2m 的平面串流現在也印這一行。
 - client `[VIPLE-VR-POSE] cost 10s: …`：姿態上行每拍的成本量測（2.0.176）。
-- client `[VIPLE-AUDIO-Q] trim threshold: floor > N ms …`（開場）、`sdl queue min/max … trimmed=N frames`（每 30 秒，2.1.294 起行尾加 `buffer target=N ms, ran dry=N`＝§AUDIO-PLAYOUT 目前留的緩衝與這一場斷音次數，停 30～500 ms 才算）：SDL 音訊佇列深度；3 秒內的谷底仍高於門檻才丟一個 Opus 幀（2.0.176）。區網下 `trimmed` 應接近 0。
+- client `[VIPLE-AUDIO-Q] trim threshold: floor > N ms …`（開場）、`sdl queue min/max … trimmed=N frames`（每 30 秒，2.1.295 起行尾加 `buffer target=N ms, ran dry=N`＝§AUDIO-PLAYOUT 目前留的緩衝與這一場斷音次數，停 30～500 ms 才算）：SDL 音訊佇列深度；3 秒內的谷底仍高於門檻才丟一個 Opus 幀（2.0.176）。區網下 `trimmed` 應接近 0。
 - client `[VIPLE-SHELL] XR back: UI changed while hidden, redraw ok|FAILED`：VR 介面在自己的 XR session 關著時不重畫，回來時補畫一張（2.0.176）。
 - Android `[VIPLE-THREAD-PRIO]`：影像送幀與音訊播放執行緒的優先權設定結果，每場各一行（2.0.176）。
 - host `[VIPLE-TIMER-RES]`：行程是否成功要求不受計時器解析度節流，每個行程一次（2.0.176）。
@@ -4766,7 +4766,7 @@ client：
 
 `[VIPLE-VDISP]` 的新行寫在上面 `[VIPLE-VDISP]` 那一節；`[VIPLE-VR-RATE] host applied` 的新文字寫在 `[VIPLE-VR-RATE]` 那一節；`[SC-HID] feature queue full` 的格數寫在 `[SC-HID]` 那一節。
 
-#### `[VIPLE-WARMUP]` —— 啟動後先在背景問好 `/serverinfo` 要的顯示卡能力（host，`Sunshine/src/nvhttp.cpp`，2.1.294 起）
+#### `[VIPLE-WARMUP]` —— 啟動後先在背景問好 `/serverinfo` 要的顯示卡能力（host，`Sunshine/src/nvhttp.cpp`，2.1.295 起）
 
 ```
 [VIPLE-WARMUP] capability checks for /serverinfo done ms=<毫秒>
@@ -4782,8 +4782,8 @@ client：
 [VIPLE-CAP-OPEN] capture reopened ms=<毫秒> waitMs=<毫秒> tries=<次數> keptOld=<0|1> source=<0|1|2> devices created=<N> reused=<M>
 ```
 - 第一行每場一次：擷取執行緒從列舉顯示器到擷取開好花了多久。`source` 0 是桌面、1 與 2 是 VR。擷取執行緒還在（第二個 client 加入）時不會再印。
-- `warm=1`（§LAUNCH-WARM，2.1.294 起）：`/launch` 探測編碼器用過的裝置還留著，開擷取時 NVIDIA 不必重新載入驅動。留到擷取開好為止，
-  client 沒有接著連上來時最多 10 秒就放掉。完全沿用既有探測結果（沒有第二行）時沒有東西可以留，2.1.294 起改在背景先建一個：
+- `warm=1`（§LAUNCH-WARM，2.1.295 起）：`/launch` 探測編碼器用過的裝置還留著，開擷取時 NVIDIA 不必重新載入驅動。留到擷取開好為止，
+  client 沒有接著連上來時最多 10 秒就放掉。完全沿用既有探測結果（沒有第二行）時沒有東西可以留，2.1.295 起改在背景先建一個：
   `2`＝開擷取時還沒建好（少等一部分）。0＝兩種都沒有（還沒擷取過、卡不在了）。
 - 第二行每次探測編碼器一次，沿用既有結果、完全沒建裝置時不印。
 - 第三行每次串流中重開擷取一次（改解析度、切 HDR、跳 UAC、切換顯示器、擷取失敗重試）。`waitMs` 是等編碼器放開舊畫面的時間，
@@ -5359,7 +5359,7 @@ client（Qt `SDL_Log`／Android logcat）：
 [VIPLE-BROWSER] gateway: [page] earlier <秒> s ago: <那一行>   （2.1.189 起：上次斷線後沒連回來就關掉頁面，當時沒送出的紀錄）
 [VIPLE-BROWSER] gateway: [page] link lost <silent|connect-timeout|closed-<代碼>|refused> attempt=<N>   （頁面還活著、是連線斷掉；silent＝送出 ping 後 8 秒沒收到東西）
 [VIPLE-BROWSER] gateway: [page] <page|worker> stalled <N> ms   （頁面主執行緒／串流 worker 卡住）
-[VIPLE-BROWSER] gateway: [page] shown=<N>fps decoded=<N> missed=<N> [blended=<N> still=<N> unsure=<N> lost=<N> gap=<N>] empty=<N> dropped=<N> target=<ms> late=<ms> hz=<N> via=<ws|rtc|mse> loss=<‰> jb=<ms> rtt=<ms> decode=<ms> turns=<N> work=<ms>+<ms> size=<寬>x<高> audio=<ms> atarget=<ms> underruns=<累計> alost=<累計>   （每 30 秒，最長 400 字元；只走 WebSocket 時用 MediaSource 直接播的那一種，開頭是 `display=direct direct=mse`，`via=mse`，decoded／shown 都看 <video> 的統計，turns 與 work 固定 0；turns＝畫面執行緒每秒轉幾圈、work＝它每張平均／最久花多少毫秒，2.1.294 起，missed 不是 0 時看這兩個：轉得比螢幕慢＝這台裝置畫不完；decoded＝每秒解出幾張、missed＝WebRTC 解出來但頁面沒讀到的張數（正常是 0）、target＝為了抖動每張多等多久（0～100，平穩的線路 10 以內）、late＝最近 10 秒 95% 的畫面晚到不超過多少、loss＝這 30 秒 WebRTC 掉的封包千分比、jb＝瀏覽器自己的緩衝、size＝畫面大小，以上 2.1.196 起，取代 depth（多留的張數）；shown 比 decoded 少很多時看 late：超過 100 是線路停得比緩衝久，不到 100 就是緩衝沒起作用；empty＝下一張晚到的次數（2.1.196 起看畫面自己的時間，主機畫面不動、本來就隔很久才送的不算），blended＝補出來的張數，沒補的原因：still＝畫面沒動、unsure＝向量不可信、lost＝沒收到向量、gap＝前後不是相鄰的兩張，hz＝量到的螢幕更新率，2.1.196 起；audio＝還有多少聲音沒放、atarget＝照線路晚到的程度聲音該多等多少（55～200，2.1.196 起），underruns＝聲音放完了下一包還沒到的累計，2.1.196 起主機沒出聲的不算，alost＝沒有真的聲音可放、用前面的聲音延續的包數（一包 10 ms），2.1.196 起；mv＝補幀向量走哪條路：rtp 跟影像一起、dc 直連的資料通道、ws 是 WebSocket，2.1.199 起）
+[VIPLE-BROWSER] gateway: [page] shown=<N>fps decoded=<N> missed=<N> [blended=<N> still=<N> unsure=<N> lost=<N> gap=<N>] empty=<N> dropped=<N> target=<ms> late=<ms> hz=<N> via=<ws|rtc|mse> loss=<‰> jb=<ms> rtt=<ms> decode=<ms> turns=<N> work=<ms>+<ms> size=<寬>x<高> audio=<ms> atarget=<ms> underruns=<累計> alost=<累計>   （每 30 秒，最長 400 字元；只走 WebSocket 時用 MediaSource 直接播的那一種，開頭是 `display=direct direct=mse`，`via=mse`，decoded／shown 都看 <video> 的統計，turns 與 work 固定 0；turns＝畫面執行緒每秒轉幾圈、work＝它每張平均／最久花多少毫秒，2.1.295 起，missed 不是 0 時看這兩個：轉得比螢幕慢＝這台裝置畫不完；decoded＝每秒解出幾張、missed＝WebRTC 解出來但頁面沒讀到的張數（正常是 0）、target＝為了抖動每張多等多久（0～100，平穩的線路 10 以內）、late＝最近 10 秒 95% 的畫面晚到不超過多少、loss＝這 30 秒 WebRTC 掉的封包千分比、jb＝瀏覽器自己的緩衝、size＝畫面大小，以上 2.1.196 起，取代 depth（多留的張數）；shown 比 decoded 少很多時看 late：超過 100 是線路停得比緩衝久，不到 100 就是緩衝沒起作用；empty＝下一張晚到的次數（2.1.196 起看畫面自己的時間，主機畫面不動、本來就隔很久才送的不算），blended＝補出來的張數，沒補的原因：still＝畫面沒動、unsure＝向量不可信、lost＝沒收到向量、gap＝前後不是相鄰的兩張，hz＝量到的螢幕更新率，2.1.196 起；audio＝還有多少聲音沒放、atarget＝照線路晚到的程度聲音該多等多少（55～200，2.1.196 起），underruns＝聲音放完了下一包還沒到的累計，2.1.196 起主機沒出聲的不算，alost＝沒有真的聲音可放、用前面的聲音延續的包數（一包 10 ms），2.1.196 起；mv＝補幀向量走哪條路：rtp 跟影像一起、dc 直連的資料通道、ws 是 WebSocket，2.1.199 起）
 [VIPLE-BROWSER] gateway: [page] compat shown=<寬>x<高> frames=<N> dropped=<N> lag=<ms> keep=<ms> via=<rtc|mse> fps=<N> recv=<N> keys=<N> q=<N> rtt=<ms> touch=<N> mouse=<N> key=<N> busy=<ms> [jb=<ms>] [framesDropped=<N>] [vvia=dc vlost=<N> vresent=<N> vlate=<N>] avia=<rtc|ws> alost=<累計> audio=<ms> atarget=<ms> underruns=<累計> agap=<累計 ms> arate=<ppm> aover=<累計 ms>
    （相容版頁面每 30 秒一行；閘道 clean_note 最長 400 字元，超過會被截掉。avia＝目前聲音走哪條路：rtc＝WebRTC 的 DataChannel（沒有 H.264 的瀏覽器用 audioOnly 留著的連線，影像仍走 WebSocket＋MSE）、ws＝WebSocket；預設 ws，真的收到 DataChannel 聲音才切到 rtc，斷掉或 500 ms 沒收到就退回 ws 並退避。alost＝補不回來的聲音缺包累計（一包 10 ms；DataChannel 封包帶著前幾包冗餘，補得回來的不算，補不回來時 worklet 平滑跳過）。audio＝目前聲音緩衝還有多少毫秒、atarget＝目前目標緩衝（起始 100，見底一次加 20 到 250，長時間穩定才每次減 5 到 60），underruns＝見底次數、agap＝累計無聲毫秒、arate＝目前重取樣比例偏差 ppm（平常在 ±5000 內，誤差超過 40 ms 才放寬到 1～2%）、aover＝緩衝太多而平滑接合丟掉的累計毫秒；沒有 AudioWorklet（舊 Firefox、非安全內容或載入失敗）時退回排程，arate 是 playbackRate 的偏差、aover 為 0）；影像已證實改走 DataChannel（vvia=dc）時另加 vlost＝這 30 秒過期補不齊而丟的幀、vresent＝這 30 秒頁面要重送的片數、vlate＝這 30 秒要過重送才組齊的幀，整行最長 400 字元（閘道 clean_note 截斷）
 [VIPLE-BROWSER] gateway: [page] compat audio via=<rtc|ws> why=<原因>
@@ -5369,7 +5369,7 @@ client（Qt `SDL_Log`／Android logcat）：
 [VIPLE-BROWSER] gateway: [page] compat audio underrun underruns=<累計> audio=<ms> atarget=<ms> agap=<累計 ms> arate=<ppm> aover=<累計 ms>
    （相容版第一次見底、之後最多每 30 秒一行；欄位同上）
 [VIPLE-BROWSER] gateway: [page] compat probe4k ok=<0|1> fps=<n> drop=<%> ms=<總毫秒>
-   （2.1.294 起：相容版在程式清單頁選 2160p60 時，用 probe4k.mp4 短片實測 H.264 4K60 解碼。fps＝略過開頭 300 ms 後取樣約 1.5 秒的每秒解出張數，drop＝取樣期間掉張百分比，ms＝從開始下載到量完的總毫秒。ok=1 需 fps>=55 且 drop<=5，才允許 2160p60；否則 4K 一律 30 張。量測前先在 localStorage 寫記號、結果記 30 天，播不出來或逾時記 ok=0）
+   （2.1.295 起：相容版在程式清單頁選 2160p60 時，用 probe4k.mp4 短片實測 H.264 4K60 解碼。fps＝略過開頭 300 ms 後取樣約 1.5 秒的每秒解出張數，drop＝取樣期間掉張百分比，ms＝從開始下載到量完的總毫秒。ok=1 需 fps>=55 且 drop<=5，才允許 2160p60；否則 4K 一律 30 張。量測前先在 localStorage 寫記號、結果記 30 天，播不出來或逾時記 ok=0）
 [VIPLE-BROWSER] gateway: [page] compat probe4k skip=<原因>
    （沒有量測：not4k（沒選 2160）／not60（沒選 60 張）／codec（MSE 不收 avc1.640034）／hidden（頁面看不見）／stream（正在串流）／recent（30 天內已有結果）／residual（上次量到一半死掉，當作不可以且 30 天不再試）／storage（localStorage 不能用，當作不可以）／busy／cancel（量測中按下程式或改設定））
 [VIPLE-BROWSER] gateway: [page] display direct switch why=<loop|decode|quality> shown=<N> decoded=<N> turns=<N> hz=<N> target=<N> undecoded=<N> restored=<0|1>   （網頁畫不動，改用 <video> 直接播並重連；why＝連續幾秒轉不動、或正要換格式／降級時發現是畫不動。之後 [page] display=direct shown= 是瀏覽器自己回報的顯示張數，turns 與 work 固定 0。WebRTC 能用時照舊走 WebRTC 直接播；只有 WebSocket 時才走 MediaSource 那一種）
@@ -5436,15 +5436,15 @@ client（Qt `SDL_Log`／Android logcat）：
 [rtc] candidates: host <種類:數量,…>, browser <種類:數量,…>   （沒打通時才有，接在 closed: no way through to the browser 後面；不含位址。種類＝host／srflx 加上 4 或 6，hostname＝瀏覽器藏起來的區網位址）
 [rtc] motion travels with the video   （2.1.199 起；開補幀而且頁面支援時才有。頁面讀不到就印 [page] retry blend over DataChannel，改走資料通道重新連線）
 [rtc] sound goes over RTP   （2.1.196 起；接上直連後很快就該出現。沒有＝頁面是舊的，或瀏覽器拿不到 RTP 封包，聲音走 DataChannel，掉封包時會越排越晚）
-[rtc] audio only: video stays on WebSocket   （2.1.294 起；相容頁沒有 H.264 時 answer 帶 audioOnly: true，留著只有 DataChannel 的 PeerConnection 送聲音，影像仍在 WebSocket＋MSE，自動碼率照 WebSocket 算。舊頁面不帶 audioOnly，舊閘道也不認得，都照舊）
-[rtc] connected (audio only)   （2.1.294 起；audioOnly 的連線接通，不等關鍵幀也不送 WebRTC 影像）
-[rtc] sound goes over DataChannel   （2.1.294 起；頁面回報通道開了而且真的收到 DataChannel 聲音，閘道停止送 WebSocket 的聲音；之前切換期兩邊都送，頁面照序號去重）
-[rtc] sound back on WebSocket   （2.1.294 起；通道斷掉或 500 ms 沒收到聲音，頁面要求退回；閘道停止 DataChannel 並照退避再試）
-[rtc] audio only: video dc probing   （2.1.294 起；相容頁 answer 帶 audioOnly＋videoDc（設定打開）時，影像切換期 WebSocket 與 DataChannel 兩邊都送，頁面連續收齊 1 秒才證實；沒帶 videoDc 仍是上面的 video stays on WebSocket）
-[rtc] video dc confirmed; websocket video stopped   （2.1.294 起；頁面送 `{"t":"video","f":"dc"}`，之後影像只走 DataChannel）
-[rtc] video dc back on WebSocket   （2.1.294 起；頁面送 `{"t":"video","f":"ws"}` 退回，這一場不再試；只停影像，聲音與連線都不動）
-[rtc] video dc <秒> s: frames=<送出的幀> pkts=<送出的片> resent=<其中重送的片> dropped=<停送的幀> missing=<重送要不到的片> buffered=<目前積著的位元組> via=<dc|both|ws>   （2.1.294 起；audioOnly＋videoDc 時每 30 秒一行，離開連線時補印最後一段；dropped 多＝通道積太多停送新幀，resent 多＝掉片多）
-[rtc] video dc frame stopped (buffered <N> bytes)   （2.1.294 起；bufferedAmount 超過 256 KB 停送新幀時最多 10 秒一行，後續看上面 30 秒行的 dropped 與 [rate] 降碼）
+[rtc] audio only: video stays on WebSocket   （2.1.295 起；相容頁沒有 H.264 時 answer 帶 audioOnly: true，留著只有 DataChannel 的 PeerConnection 送聲音，影像仍在 WebSocket＋MSE，自動碼率照 WebSocket 算。舊頁面不帶 audioOnly，舊閘道也不認得，都照舊）
+[rtc] connected (audio only)   （2.1.295 起；audioOnly 的連線接通，不等關鍵幀也不送 WebRTC 影像）
+[rtc] sound goes over DataChannel   （2.1.295 起；頁面回報通道開了而且真的收到 DataChannel 聲音，閘道停止送 WebSocket 的聲音；之前切換期兩邊都送，頁面照序號去重）
+[rtc] sound back on WebSocket   （2.1.295 起；通道斷掉或 500 ms 沒收到聲音，頁面要求退回；閘道停止 DataChannel 並照退避再試）
+[rtc] audio only: video dc probing   （2.1.295 起；相容頁 answer 帶 audioOnly＋videoDc（設定打開）時，影像切換期 WebSocket 與 DataChannel 兩邊都送，頁面連續收齊 1 秒才證實；沒帶 videoDc 仍是上面的 video stays on WebSocket）
+[rtc] video dc confirmed; websocket video stopped   （2.1.295 起；頁面送 `{"t":"video","f":"dc"}`，之後影像只走 DataChannel）
+[rtc] video dc back on WebSocket   （2.1.295 起；頁面送 `{"t":"video","f":"ws"}` 退回，這一場不再試；只停影像，聲音與連線都不動）
+[rtc] video dc <秒> s: frames=<送出的幀> pkts=<送出的片> resent=<其中重送的片> dropped=<停送的幀> missing=<重送要不到的片> buffered=<目前積著的位元組> via=<dc|both|ws>   （2.1.295 起；audioOnly＋videoDc 時每 30 秒一行，離開連線時補印最後一段；dropped 多＝通道積太多停送新幀，resent 多＝掉片多）
+[rtc] video dc frame stopped (buffered <N> bytes)   （2.1.295 起；bufferedAmount 超過 256 KB 停送新幀時最多 10 秒一行，後續看上面 30 秒行的 dropped 與 [rate] 降碼）
 [rate] <舊> -> <新> kbps (queue <排隊> ms, loss <千分比> per mille, delivered <送達> kbps)
 [rate] <舊> -> <新> fps (<目前> kbps)   （2.1.196 起；碼率撐不起張數，主機改成每兩張送一張，或頻寬回來了恢復）
 ```
@@ -5584,7 +5584,7 @@ client（Qt `SDL_Log`／Android logcat）：
 - **client 等多久**：等到該來的同位包都過了（下一組第 3 包已到，或再下一組出現）就放棄；上限是整組時間＋10 ms＋`RTPQ_OOS_WAIT_TIME_MS`（5 ms 封包共 40 ms）。看過亂序的場次（多連線）只看時間上限，同位包可能被後面的封包超前。
 - 效果看 client 的 `[VIPLE-AUDIO-GAP]`：`gaps` 是補回之前量的，不會變；同樣的掉包下 `recovered` 會增加，`Unable to recover audio data block` 的行數會減少。實測（每分鐘約 100 次 5～20 ms 的短斷，兩組各 60 秒）：放棄的組 47、53 降到 19、17。低碼率（10 ms 封包）25、26 降到 11、4。
 
-### `[VIPLE-QSV]`：Intel 舊驅動的硬體編碼（Windows host，§QSV-OLD-DRIVER，2.1.294 起）
+### `[VIPLE-QSV]`：Intel 舊驅動的硬體編碼（Windows host，§QSV-OLD-DRIVER，2.1.295 起）
 
 ```
 [VIPLE-QSV] opened Quick Sync without FFmpeg's device check (<same adapter|any Intel adapter|any Intel adapter, any interface>): <執行元件> api=<主.次> accel=<n> device=<id>/<序號> idMatch=<0|1> luidMatch=<0|1|unknown>
@@ -5596,7 +5596,7 @@ client（Qt `SDL_Log`／Android logcat）：
 - `luidMatch=0`：舊的 Media SDK 執行元件（`mfxhw64`）只認得系統裡另一張同名的顯示卡（有虛擬螢幕驅動時 DXGI 會列出兩張），FFmpeg 要求 LUID 完全一致所以開不成；同一張實體顯示卡，照樣能編。
 - 退回處理器編碼時，主機網頁的首頁會有一則提醒（`/api/current-session` 的 `cpu_encoding`）；使用者自己把編碼器選成 `software` 時不提醒。
 
-### `[VIPLE-TOUCH]`：觸控方式（Android client，§TOUCH-MODE，2.1.294 起）
+### `[VIPLE-TOUCH]`：觸控方式（Android client，§TOUCH-MODE，2.1.295 起）
 
 ```
 [VIPLE-TOUCH] mode=<trackpad|mouse|touch> external=<0|1> touchscreen=<0|1> battery=<0|1> tv=<0|1> sw=<n>dp diag=<n>in fixed=<0|1> ask=<0|1>
@@ -5609,17 +5609,17 @@ client（Qt `SDL_Log`／Android logcat）：
 - `first`＝開場問的時候選的，`kept`＝開場問的時候按返回鍵（維持標著的那個），`switch`＝串流中四指點一下叫出來換的。
 - 最後一行每場結束印一次：`gestures`＝手指放下幾次，`native`＝其中直接當觸控送給主機的。`gestures=0`＝裝置根本沒收到觸控。
 
-### `[VIPLE-2D-PERF] 10s … gapMax=<n>ms`（桌面 client，2.1.294 起）
+### `[VIPLE-2D-PERF] 10s … gapMax=<n>ms`（桌面 client，2.1.295 起）
 
 - 這 10 秒內相鄰兩張收齊的畫面最長隔多久。桌面靜止時主機本來就會少送，數字會變大；要用它看斷線停頓，畫面要一直在動。
 
-### `[VIPLE-INPUT] turned off …`：主機設定關掉的輸入（§INPUT-OFF，2.1.294 起）
+### `[VIPLE-INPUT] turned off …`：主機設定關掉的輸入（§INPUT-OFF，2.1.295 起）
 
 - host：`[VIPLE-INPUT] turned off in the settings, so ignored in this session: mouse, touch and pen; keyboard; gamepad;`，每場一行，只列關掉的；都開著不印。輸入統計裡「收到」照樣會增加，「送進系統」是 0。
 - Android 與桌面 client：`[VIPLE-INPUT] turned off in the host's settings (VipleStreamInput=<n>)`。`VipleStreamInput` 是位元：1＝收累計位移滑鼠、2＝鍵盤關、4＝滑鼠關（觸控與筆也算）、8＝手把關。2.1.232 以前的主機只會是 1。
 - `[VIPLE-VR-UNIFY]` 行尾的 `hiddenNoSteam=<n>`：這台沒有裝 Steam，沒列給用戶端的 `steam://` 項目數（§NO-STEAM）。
 
-### `[VIPLE-LIN-STEAM]`：Linux 主機的一般 Steam 遊戲（host，2.1.294 起）
+### `[VIPLE-LIN-STEAM]`：Linux 主機的一般 Steam 遊戲（host，2.1.295 起）
 
 ```
 [VIPLE-LIN-STEAM] listed <n> Steam games; skipped <n> (tool=<n> manual=<n> vrListed=<n> vrOnly=<n> noName=<n>)
@@ -5633,7 +5633,7 @@ client（Qt `SDL_Log`／Android logcat）：
 - 遊戲由背景執行緒啟動，每秒看一次行程；遊戲結束後約 3 秒結束串流。5 分鐘都沒出現就不再監看，串流照常。
 - 結束時 `launched moments ago and no process yet; checking again`：剛送出啟動就按結束，會再等最多 10 秒把它關掉。`the game started before this session is still running; leaving it alone`：串流前使用者自己就開著的遊戲不關。
 
-### `[VIPLE-VIEW-PHASE]`：主機擷取節拍原點跟著觀看端垂直同步微調（§VIEW-PHASE，2.1.294 起）
+### `[VIPLE-VIEW-PHASE]`：主機擷取節拍原點跟著觀看端垂直同步微調（§VIEW-PHASE，2.1.295 起）
 
 - host `[VIPLE-VIEW-PHASE] host=<主機螢幕更新率>Hz wait p05/p50=<ms>/<ms>ms step=<µs>us pending=<µs>us state=<track|idle> inactive reason=<原因>`：觀看端有回報 pacer 等待（控制訊息 0x5515）之後，擷取端約每 30 秒一行；沒協商到的場次不印。`host`＝目前擷取的那個顯示器的更新率（拿不到印 `0.00`），用來判斷有沒有過 1.8 倍的閘。`wait p05/p50`＝觀看端最近一則回報的等待分位數。`step`＝這一張把節拍原點（Windows 的錨點、Linux 的 `next_frame`）移多少，正＝往後移、絕對值最多 100 µs；`pending`＝已決定但還沒移完的量。累計移量留在原點上，不設上限、沒有半格繞回；觀看端停用或停報超過 5 秒就停住（`step` 恆 0），原點停在目前相位，不收回 0。
 - `inactive reason` 在 `state=track` 時是 `none`；`idle` 時依序看：`disabled`＝觀看端送停用（補幀開啟、螢幕與串流幀率差太多、最小化等條件不成立）、`stale`＝超過 5 秒沒回報、`multi_viewer`＝多人同時回報、`host_refresh_unknown`＝後端拿不到主機更新率（NVFBC 等沒有現成更新率的後端）、`host_refresh_low`＝主機更新率不到串流張數的 1.8 倍（同率時晚擷取只會讓內容多等，所以不調，`capture_phase_lock` 照常）、`param_changed`＝剛換幀率或觀看端螢幕週期（下一則重新接）、`insufficient_samples`＝樣本還不足（靜態桌面；接上後樣本不足只是這一則不積分，不算不作用）、`never_reported`＝還沒收到回報。
