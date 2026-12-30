@@ -1442,7 +1442,7 @@ log 看 `[VIPLE-RES] auto fps (XR desktop)`；頭盔平面補幀場次另看 `[V
 
         | 問題 | 證據 | 修正（設定） |
         |---|---|---|
-        | 每 35～60 s 整格滑移、鎖住時約每秒一張重複幀 | LATCH 的 slack 是取模一個週期的相位（晚到 δ 量成 T−δ），server 當線性量處理、輸出飽和時照樣積分；第八輪 ppm 全在 92～200 | §VR-LATCH-V2（`vr_latch_mode = v2`、`vr_latch_target_pct = 40`；2026-12-20 §VR-LATCH-CENTER 起改用最近 7 筆環狀中位數，預設 55%、範圍 25～65%） |
+        | 每 35～60 s 整格滑移、鎖住時約每秒一張重複幀 | LATCH 的 slack 是取模一個週期的相位（晚到 δ 量成 T−δ），server 當線性量處理、輸出飽和時照樣積分；第八輪 ppm 全在 92～200 | §VR-LATCH-V2（`vr_latch_target_pct = 40`；2026-12-20 §VR-LATCH-CENTER 起改用最近 7 筆環狀中位數，預設 55%、範圍 25～65%） |
         | 拍子超前、上行抖動直接變成拍子的時間誤差 | 控制器的 poseTimeOffset 一直是 0（只有 HMD 有設），拍子被 SteamVR 再外插一次，推算超前約 25～31 ms | §VR-CTRL-OFFSET（`vr_ctrl_pose_offset = enabled`） |
         | 拍面角度（與傾斜的頭）繞錯軸外插 | SteamVR 把 driver 給的角速度當**機體座標**（`vr_probe --mode predict` 實測），client／OpenXR 給的是世界座標；傾 30° 時外插軸偏 30° | §VR-ANGVEL-LOCAL（`vr_angvel_local = enabled`） |
         | 頭與拍子約每秒往回跳一次 | 超過 2T 沒新樣本就把速度與 offset 歸零；每輪約 150 次，原因是上行延遲尖峰而不是掉包 | §VR-STALE-HOLD（`vr_stale_policy = hold`） |
@@ -2093,9 +2093,8 @@ PHY 1.7 Gbps。同樣 200 Mbps、90 Hz、30 s：
 |---|---|---|---|
 | §VR-LDIAG | client | 一律開（只多 log） | 每張發布的影像相對 latch 的直方圖、晚到／缺幀／早到的分類、等 GPU 對顯示相位的分佈、latch 抖動、每個顯示格的內容年齡（含重複的格）；開場印出這一場的設定值 |
 | host 量測 | server | 一律開（只多 log 欄位） | driver 實際採用的週期（periodPpm）、每一幀 Present 落在格內的位置（presentPhase）、client 每 10 s 的新影像數 |
-| §VR-LATCH-V3 | server | `vr_latch_mode = v3`（預設仍是 legacy；host 目前 v2） | 相位用最近 7 筆樣本的環狀中位數、誤差走最短路徑（沒有折返點）；host 沒在出幀或影像停住時不取樣本、輸出只留積分；積分在同一個 server 行程內跨場沿用。目標另有 `vr_latch_target_v3_pct`（0＝沿用 `vr_latch_target_pct`，可到 65） |
-| §VR-LATCH-ACQ | server | `vr_latch_acquire = enabled`（預設關，要 v3） | 誤差超過 0.15 個週期時，把虛擬 vsync 的週期暫時改成 ±`vr_latch_acquire_ppm`（預設 4000）一段算好的時間，一次把相位移到位；不夠再補一步，失敗只退避、不停用。driver 與 vripc ABI 沒有改 |
-| 同場 A/B | server | `vr_latch_ab = <秒>:<模式>:<target%>`（預設空） | 每隔這麼多秒在設定檔的模式／目標與指定的那一組之間切換，給「同一場內比較」用 |
+| §VR-LATCH-V3／legacy（已刪） | server | — | 2026-12-30 起只剩 v2：真頭盔 144 Hz 同場交替比較 v3 與 v2 打平（平均誤差 280／331 µs、都沒有重複顯示，v3 多跳格）。`vr_latch_mode`、`vr_latch_target_v3_pct`、`vr_latch_ab` 設定已移除（設成非預設值時啟動警告一次並忽略）；v3 的節拍閘門、跨場沿用積分與同場 A/B 一併刪掉 |
+| §VR-LATCH-ACQ | server | `vr_latch_acquire = enabled`（預設 enabled，v2 開場） | 開場誤差超過 0.15 個週期時，把虛擬 vsync 的週期暫時改成 ±`vr_latch_acquire_ppm`（預設 4000）一段算好的時間，一次把相位移到位。driver 與 vripc ABI 沒有改 |
 | dev | client | `--vr-test-jitter <spec>`（不保存） | 影像 render thread 畫每一張之前照規則延後，模擬到達抖動（worn／light／early／scan，可加 shift） |
 
 - 沒有採用的：依晚到比例自動調整餘裕（就算餘裕很大也有零星晚到，會被這個底噪一路推到上限——鎖相功能同一天犯過一樣的錯）、
@@ -2116,7 +2115,7 @@ PHY 1.7 Gbps。同樣 200 Mbps、90 Hz、30 s：
   1. 現有設定（host v2／50%、注視點 1.5x、鎖相；「延後挑影像」10-10 起已是 6 ms）玩 3 分鐘，收 `[VIPLE-VR-LDIAG]`
      ——late／gap／early 各佔多少——與 runtime 的重投影。
   2. （原本的「延後挑影像 5 → 6 ms」已在 10-09／10 的無人場次量過、頭盔已改成 6 ms；配戴下要不要再和 5 ms 同場比，看第 1 步的結果。）
-  3. host 改 `vr_latch_mode = v3`＋`vr_latch_acquire = enabled`，看開場的對齊時間與穩態的 repeat；穩態用 `vr_latch_ab` 和 v2 同場比。
+  3. （原本「改 v3＋`vr_latch_ab` 同場比」已刪：12-30 決定只留 v2；此步改看開場對齊時間與穩態 repeat。）
   4. 同場 A/B 注視點開／關（第 1b 輪與第 2 輪差 10 倍的原因）。
   5. 全部做完後，和 Steam 內建串流在同位置、同遊戲對照一次（驗收條件）。
 

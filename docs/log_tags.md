@@ -2263,41 +2263,31 @@ client `streaming/xr/xrcontext.cpp`；server `stream.cpp`、`vr/vr_latch.cpp`
                                                                                        連續 3 輪沒有缺包之後，每 500 ms −5%，降回 fec_percentage。「沒有缺包的一輪」主要來自 ping tick
                                                                                        （client 沒有缺包時不送 FEC status）；ping tick 排到殘留缺包（src=ping-tick-residual）時只把
                                                                                        回降往後延、不加 FEC。規則在 `Sunshine/src/desktop_fec.h`
-[VIPLE-VR-LATCH] 10s: rx=N slackEma=…us target=…us ppm=N haptics=N err=…us integ=… slips=N dropped=N mode=<legacy|v2>
+[VIPLE-VR-LATCH] 10s: rx=N slackEma=…us target=…us ppm=N haptics=N err=…us integ=… slips=N dropped=N mode=v2
                                                                                     ← server 10 s（haptics＝累計排入的 HAPTIC）。2026-10-05 起尾端加：平滑後的誤差、積分項（ppm）、
                                                                                        累計相位滑移（相鄰兩筆新量測跳 > 0.6 週期）、v2 丟掉的樣本（重複 frameId、|slack| > 1.5 週期）
-[VIPLE-VR-LATCH] controller mode=<legacy|v2> targetPct=N hostPeriod=…ms            ← session 開始一次（§VR-LATCH-V2，設定 vr_latch_mode／vr_latch_target_pct）
+[VIPLE-VR-LATCH] controller mode=v2 targetPct=N hostPeriod=…ms            ← session 開始一次（§VR-LATCH-V2，設定 vr_latch_target_pct）
 [VIPLE-VR-TIMING] 10s: presented=N xrMissed=N metaMiss=N period=…ms decode p50/p95=… render p50/p95=… slack p50/p05=… mtp p50/p95=…ms
 ```
 
-2026-10-09 起（§VR-LATCH-V3、§VR-LATCH-ACQ 與量測；既有欄位的順序不變，新欄位都加在行尾）：
+2026-10-09 起加的欄位（既有欄位的順序不變，新欄位都加在行尾）；2026-12-30 起只剩 v2，v3 專屬欄位（st／gate／steps／bad）與同場 A/B 的 ab／trace 行已刪：
 
 ```
-[VIPLE-VR-LATCH] controller mode=<legacy|v2|v3> targetPct=N hostPeriod=…ms integSeed=<ppm|none> ab=<off|秒:模式:pct> acquire=<0|1> est=<mean|median>
-                                                                                    ← targetPct 印生效值（v3 且 vr_latch_target_v3_pct > 0 時是它）；integSeed＝v3 從上一個 session
-                                                                                       學到的積分（兩端的時鐘差）起步；acquire＝這個 session 會不會用到定時步進（v2 與 v3 都計入）
-                                                                                       §VR-LATCH-CENTER（2026-12-20）起行尾加 est＝相位的估計方法（印設定的模式，vr_latch_ab 的另一段不另外印）：
-                                                                                       legacy＝mean（slack 的 EMA）；v2、v3＝median（最近 7 筆相位取模 0～T 的環狀中位數，到目標的最短路徑）。
-                                                                                       v2 以前是「每一筆各自折返再 EMA」（est 沒有這個欄位，等同 mean）：約兩成影像剛好錯過 latch、量成 T−δ，
-                                                                                       和主群抵銷，控制器停在假的平衡點。同日起 v2 預設 targetPct 由 40 改 55（2.1.78 先用 50，同場切換比過後 2.1.79 定 55）（可設 25～65）。
-                                                                                       v2 的 slackEma 不再是 EMA：＝目標＋最近 7 筆（不足就用現有的筆數）的環狀中位數到目標的最短路徑
-                                                                                       （過方向鎖存之後，同 v3），err＝那個最短路徑；換更新率、過場重置、LATCH 停 2 s、過載 hold、
+[VIPLE-VR-LATCH] controller mode=v2 targetPct=N hostPeriod=…ms acquire=<0|1> est=median
+                                                                                    ← targetPct 印生效值；acquire＝這個 session 會不會用到開場的一次對準（設定 vr_latch_acquire 開著）
+                                                                                       est＝相位的估計方法，恆為 median（最近 7 筆相位取模 0～T 的環狀中位數，到目標的最短路徑，再過方向鎖存）
+                                                                                       2026-12-20 以前是「每一筆各自折返再 EMA」（est 沒有這個欄位，等同 mean）：
+                                                                                       約兩成影像剛好錯過 latch、量成 T−δ，
+                                                                                       和主群抵銷，控制器停在假的平衡點。同日起預設 targetPct 由 40 改 55（2.1.78 先用 50，同場切換比過後 2.1.79 定 55）（可設 25～65）。
+                                                                                       slackEma 不是 EMA：＝目標＋最近 7 筆（不足就用現有的筆數）的環狀中位數到目標的最短路徑
+                                                                                       （過方向鎖存之後）；err＝那個最短路徑；換更新率、過場重置、LATCH 停 2 s、過載 hold、
                                                                                        開場一次對準之後、影像長時間沒趕上格線之後，這 7 筆樣本都重收，舊樣本不和新的一起取中位數
-[VIPLE-VR-LATCH] 10s: … mode=v3 st=<wait|measure|burst|track> gate=<0|1> steps=N bad=N
-                                                                                    ← v3：st＝wait（節拍閘門關著：黑幀、host 沒在出幀、影像停住，輸出只剩積分）／measure（收 5 筆）／
-                                                                                       burst（定時步進與它的盲區）／track（PI 追蹤）；steps＝累計步進次數；bad＝失敗的輪數。
-                                                                                       v3 的 slackEma＝目標＋誤差，err＝最近 7 筆的環狀中位數到目標的最短路徑
-[VIPLE-VR-LATCH] step why=<acq|trim|reacq> err=…us center=…us target=…us burst=…ppm x …ms base=…ppm
+[VIPLE-VR-LATCH] step why=acq err=…us center=…us target=…us burst=…ppm x …ms base=…ppm
                                                                                     ← §VR-LATCH-ACQ：開始一次定時步進（err 正值＝影像太早到；burst＝這段時間的週期修正與長度；base＝結束後改回的值）
-[VIPLE-VR-LATCH] step result: moved=…us of …us err=…us -> <track|trim|backoff>         ← 那一步量完的結果：開始追蹤／再補一步／這一輪失敗（退避 5 s 起加倍、上限 60 s）
-[VIPLE-VR-LATCH] step result: moved=n/a of …us err=n/a -> void                          ← 那一步量不到結果（量完之前 host 掉拍、影像停住或 LATCH 停了）：不算成敗
 [VIPLE-VR-LATCH] opening acquire closed after N s (phase settled)                       ← v2：開場的一次對準收工，之後只靠 PI
 [VIPLE-VR-LATCH] opening acquire closed after N s (arrival jitter: the steps kept reversing) ← 開場滿 30 秒後對準的方向又反過來 3 次：那是到達抖動，不是還沒收斂
 [VIPLE-VR-LATCH] intro reset: host phase became <ontime|late> integWas=…              ← v2：連續 unknown 滿 2 秒後首度出現 host 判定，重置積分與 EMA 並重開 acquire
 [VIPLE-VR-LATCH] period reset: old=…ms new=…ms integWas=…                             ← 顯示週期連續 5 筆偏離 > 2% 且彼此差 ≤ 2%，確認換更新率並重置
-[VIPLE-VR-LATCH] ab -> mode=… targetPct=N                                               ← vr_latch_ab 的同場 A/B 每次切換（切換後第一個 10 s 視窗不要算）
-[VIPLE-VR-LATCH] trace arm=<a|b> dt=100ms n=N ph=… ppm=…                                ← §VR-LATCH-CENTER：只在設了 vr_latch_ab 的場次每 10 s 一行；64 格字元（A–Z a–z 0–9 +/），ph＝slack 取模 0～T（沒採計印 .），ppm＝當下送出值（−320～+320 夾住），最多 256 筆
-[VIPLE-VR-LATCH] vr_latch_ab could not be parsed (…) - ignored                          ← 格式錯：當成沒設
 [VIPLE-VR-KICK] dev: PostPresent free-run for N ms                                      ← server（dev，`vr_dev_kick_every_s`，2026-10-10）：把 driver 的節拍模式暫時改成
                                                                                            「PostPresent 立即返回」N 毫秒的那一刻。host 直通落在多一格的時序（B）時，這一下會把它
                                                                                            推回等遊戲這一格（A）；本來就在 A 時狀態不變、那 10 秒多 3～4 張幀
@@ -2400,7 +2390,7 @@ client `streaming/xr/xrcontext.cpp`；server `stream.cpp`、`vr/vr_latch.cpp`
                                                                                        取模用的週期＝host 虛擬 vsync 週期與顯示週期的較小值（半速串流是顯示的那一個）；被 hold 的 LATCH 用那一則自己帶的顯示週期，
                                                                                        所以從第一則起就被擋、或擋著的時候換更新率，數字也是對的。
                                                                                        參考值（由頭盔 log 的直方圖換算，母體是所有發布的影像，和每 100 ms 一筆的 LATCH 不完全相同）：鎖住的視窗 0.31～0.80（中位數 0.63），
-                                                                                       解析度倍率 400% 0.08～0.30。v3 有定時步進的視窗 lockRmin 會偏低（相位是被刻意移動的）；vr_latch_ab 切換之後重新收樣本。
+                                                                                       解析度倍率 400% 0.08～0.30。有定時步進的視窗 lockRmin 會偏低（相位是被刻意移動的）。
 ```
 
 - **沒趕上格線的影像不採計（§VR-LATCH-ONTIME，2026-12-20）**：只有走自己 runtime 的場次（Linux 主機、Windows 雙顯卡）有資料；SteamVR 的場次、舊 runtime 照原本的做法。

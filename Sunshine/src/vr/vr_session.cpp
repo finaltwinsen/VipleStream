@@ -865,55 +865,26 @@ namespace vr {
     }
   }
 
-  void session_state_t::configure_latch(latch::mode_e mode, int target_pct, uint32_t host_period_ns, const latch::options_t &options) {
+  void session_state_t::configure_latch(int target_pct, uint32_t host_period_ns, const latch::options_t &options) {
     std::lock_guard lk {latch_mtx_};
-    latch_ctl_.configure(mode, target_pct, host_period_ns, options);
+    latch_ctl_.configure(target_pct, host_period_ns, options);
     latch_target_pct_ = target_pct;  // §VR-RATE-HZ：retune_latch_period() 用
     latch_options_ = options;
-    latch_last_.mode = mode;
     // §VR-CADENCE：hold_latch() 要自己算 lockR 的模數，留一份 host 週期（可接受的範圍和控制器的 configure() 相同）
     latch_host_period_ns_ = host_period_ns >= 5'000'000 && host_period_ns <= 50'000'000 ? host_period_ns : 0;
   }
 
   // §VR-RATE-HZ：host 的虛擬 vsync 週期在場次中途換了（144 → 90 Hz 之類）。舊週期收的間隔、積分、相位都不能沿用：
-  // 控制器整個重來，只留模式、目標與選項；上一個 session 在別的週期學到的積分也不帶
+  // 控制器整個重來，只留目標與選項；積分不帶過來
   void session_state_t::retune_latch_period(uint32_t host_period_ns) {
     std::lock_guard lk {latch_mtx_};
-    latch::options_t opt = latch_options_;
-    opt.have_seed = false;
-    opt.seed_integral_ppm = 0;
-    const auto mode = latch_last_.mode;
     latch_ctl_ = latch::controller_t {};
-    latch_ctl_.configure(mode, latch_target_pct_, host_period_ns, opt);
+    latch_ctl_.configure(latch_target_pct_, host_period_ns, latch_options_);
     latch_ctl_.set_stream_div(rate_div_.load(std::memory_order_relaxed));
     latch_last_ = {};
-    latch_last_.mode = mode;
     latch_coh_.reset();
     latch_coh_clean_.reset();
     latch_host_period_ns_ = host_period_ns >= 5'000'000 && host_period_ns <= 50'000'000 ? host_period_ns : 0;
-  }
-
-  bool session_state_t::latch_unsettled(int64_t now_ns) const {
-    std::lock_guard lk {latch_mtx_};
-    return latch_ctl_.unsettled(now_ns);
-  }
-
-  std::optional<double> session_state_t::latch_learned(int64_t now_ns) const {
-    std::lock_guard lk {latch_mtx_};
-    return latch_ctl_.learned(now_ns);
-  }
-
-  void session_state_t::switch_latch(latch::mode_e mode, int target_pct) {
-    std::lock_guard lk {latch_mtx_};
-    latch_ctl_.switch_mode(mode, target_pct);
-    // §REVIEW-1215 R029：retune_latch_period() 重建控制器要用最新的目標百分比，A/B 切到 B 後不可跳回 A
-    latch_target_pct_ = target_pct;
-    // 10 s log 讀的是最近一次的結果：下一則 LATCH 進來之前先把模式換掉，v3 的狀態欄位回到等待
-    latch_last_.mode = mode;
-    latch_last_.phase = latch::kPhaseWait;
-    latch_last_.gate_open = false;
-    latch_coh_.reset();  // §VR-CADENCE：目標換了，相位的分佈跟著移動，lockR 重新收樣本
-    latch_coh_clean_.reset();
   }
 
   latch::result_t session_state_t::on_latch(const VIPLE_VR_TLV_LATCH &latch, int64_t now_ns) {
@@ -971,11 +942,10 @@ namespace vr {
     auto r = latch_last_;
     r.update = false;
     r.ppm = latch_ctl_.last_sent_ppm();
-    // §VR-LATCH-V3：burst 與步進結果是「那一筆」才有的指令，快照不帶
+    // burst 是「那一筆」才有的指令，快照不帶
     r.burst_ppm = 0;
     r.burst_us = 0;
     r.step_why = 0;
-    r.eval_valid = false;
     r.intro_reset = false;
     r.period_reset = false;
     return r;
