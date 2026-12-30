@@ -351,6 +351,53 @@ inline ScaledShape scaledSize(int shapeW, int shapeH, int hotX, int hotY,
     return out;
 }
 
+// 縮放成 BGRA（不預乘）。每個輸出像素取 4x4 個子點、各自雙線性，用 alpha 加權平均：
+// 縮小時一像素寬的邊線不會時有時無，放大時不會變成鋸齒方塊。最多 256x256，只在形狀或影像區改變時做。
+inline std::vector<uint8_t> resample(const Shape& shape, int dstW, int dstH)
+{
+    if (dstW <= 0 || dstH <= 0 || shape.bgra.size() < (size_t)shape.width * shape.height * 4) {
+        return {};
+    }
+    if (dstW == shape.width && dstH == shape.height) {
+        return shape.bgra;
+    }
+    std::vector<uint8_t> out((size_t)dstW * dstH * 4);
+    const auto at = [&](int x, int y) -> const uint8_t* {
+        x = x < 0 ? 0 : x >= shape.width ? shape.width - 1 : x;
+        y = y < 0 ? 0 : y >= shape.height ? shape.height - 1 : y;
+        return shape.bgra.data() + ((size_t)y * shape.width + x) * 4;
+    };
+    for (int y = 0; y < dstH; y++) {
+        for (int x = 0; x < dstW; x++) {
+            float sum[4] = {};  // B、G、R 已乘 alpha；最後一個是 alpha
+            for (int s = 0; s < 16; s++) {
+                const float fx = (x + (s % 4 + 0.5f) / 4) * shape.width / dstW - 0.5f;
+                const float fy = (y + (s / 4 + 0.5f) / 4) * shape.height / dstH - 0.5f;
+                const int ix = (int)(fx + 1) - 1;  // fx ≥ -0.5，這樣就是向下取整
+                const int iy = (int)(fy + 1) - 1;
+                const float tx = fx - ix;
+                const float ty = fy - iy;
+                for (int c = 0; c < 4; c++) {
+                    const uint8_t* p = at(ix + (c & 1), iy + (c >> 1));
+                    const float w = ((c & 1) ? tx : 1 - tx) * ((c >> 1) ? ty : 1 - ty) * p[3];
+                    sum[0] += w * p[0];
+                    sum[1] += w * p[1];
+                    sum[2] += w * p[2];
+                    sum[3] += w;
+                }
+            }
+            uint8_t* o = out.data() + ((size_t)y * dstW + x) * 4;
+            if (sum[3] > 0) {
+                for (int c = 0; c < 3; c++) {
+                    o[c] = (uint8_t)(sum[c] / sum[3] + 0.5f);
+                }
+                o[3] = (uint8_t)(sum[3] / 16 + 0.5f);
+            }
+        }
+    }
+    return out;
+}
+
 // 主機狀態的位置（串流畫面內的比例 0..65535）→ 影像區內的像素座標（夾在區內）。
 inline void fractionToRegion(uint16_t fx, uint16_t fy, int dstX, int dstY, int dstW, int dstH,
                              int& outX, int& outY)

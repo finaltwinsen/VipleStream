@@ -398,6 +398,48 @@ static void testFractionToRegion()
     CHECK(x == 100 + 32768 * 800 / 65535 && y == 50);
 }
 
+static void testResample()
+{
+    // 左半不透明白、右半全透明但顏色是紅的：縮放後邊界只能是半透明的白，不可滲出紅色
+    ClientCursor::Shape s;
+    s.width = 32;
+    s.height = 32;
+    s.bgra.resize(32 * 32 * 4);
+    for (int i = 0; i < 32 * 32; i++) {
+        const bool left = i % 32 < 16;
+        s.bgra[i * 4 + 0] = s.bgra[i * 4 + 1] = left ? 255 : 0;
+        s.bgra[i * 4 + 2] = 255;
+        s.bgra[i * 4 + 3] = left ? 255 : 0;
+    }
+    CHECK(ClientCursor::resample(s, 32, 32) == s.bgra);
+    CHECK(ClientCursor::resample(s, 0, 8).empty());
+    for (int size : {15, 16, 48, 96}) {
+        const auto out = ClientCursor::resample(s, size, size);
+        CHECK(out.size() == (size_t)size * size * 4);
+        bool white = true;
+        for (size_t i = 0; i < out.size(); i += 4) {
+            white &= out[i + 3] == 0 || (out[i] == 255 && out[i + 1] == 255 && out[i + 2] == 255);
+        }
+        CHECK(white);
+        CHECK(out[3] == 255 && out[((size_t)size - 1) * 4 + 3] == 0);
+    }
+    // 一像素寬的直線縮成一半：每一列都還看得到，不會時有時無
+    for (int i = 0; i < 32 * 32; i++) {
+        s.bgra[i * 4 + 0] = s.bgra[i * 4 + 1] = s.bgra[i * 4 + 2] = 255;
+        s.bgra[i * 4 + 3] = i % 32 == 7 ? 255 : 0;
+    }
+    const auto line = ClientCursor::resample(s, 16, 16);
+    bool everyRow = true;
+    for (int y = 0; y < 16; y++) {
+        int alpha = 0;
+        for (int x = 0; x < 16; x++) {
+            alpha += line[(y * 16 + x) * 4 + 3];
+        }
+        everyRow &= alpha > 100 && alpha < 160;
+    }
+    CHECK(everyRow);
+}
+
 int main(void)
 {
     testParse();
@@ -412,6 +454,7 @@ int main(void)
     testModeShapeChangeWhileLocal();
     testScaling();
     testFractionToRegion();
+    testResample();
     printf("client_cursor: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

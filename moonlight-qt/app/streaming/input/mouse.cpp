@@ -1,6 +1,7 @@
 #include "input.h"
 
 #include <Limelight.h>
+#include <QScopeGuard>
 #include "SDL_compat.h"
 #include "streaming/streamutils.h"
 #include "streaming/xr/xrhotkeyevent.h"  // §XR-HOTKEYS
@@ -14,6 +15,7 @@ void SdlInputHandler::handleMouseButtonEvent(SDL_MouseButtonEvent* event)
         return;
     }
 
+    bool heldChanged = false;
     // §CLIENT-CURSOR：記住按鍵是否按著（模式決定的輸入：按著時延後由相對切到本機指標）
     if (event->button >= SDL_BUTTON_LEFT && event->button <= SDL_BUTTON_X2) {
         const Uint32 bit = 1u << (event->button - SDL_BUTTON_LEFT);
@@ -24,11 +26,15 @@ void SdlInputHandler::handleMouseButtonEvent(SDL_MouseButtonEvent* event)
             m_ClientCursorButtonMask &= ~bit;
         }
         const bool held = m_ClientCursorButtonMask != 0;
-        if (held != m_ClientCursorButtonHeld) {
-            m_ClientCursorButtonHeld = held;
-            clientCursorApply(m_ClientCursor.setButtonHeld(held), isCaptureActive());
-        }
+        heldChanged = held != m_ClientCursorButtonHeld;
+        m_ClientCursorButtonHeld = held;
     }
+    // 等這一下按鍵送出去之後才換模式：先換的話，放開會落在搬過去的位置上
+    const auto applyHeld = qScopeGuard([&] {
+        if (heldChanged) {
+            clientCursorApply(m_ClientCursor.setButtonHeld(m_ClientCursorButtonHeld), isCaptureActive());
+        }
+    });
 
     if (!isCaptureActive()) {
         if (event->button == SDL_BUTTON_LEFT && event->state == SDL_RELEASED &&
@@ -447,7 +453,7 @@ bool SdlInputHandler::clientCursorApplyShapeImage(const ClientCursor::Shape& sha
         return false;
     }
 
-    SDL_Surface* surface = SDL_CreateRGBSurfaceWithFormat(0, scaled.width, scaled.height, 32, SDL_PIXELFORMAT_RGBA32);
+    SDL_Surface* surface = SDL_CreateRGBSurfaceWithFormat(0, scaled.width, scaled.height, 32, SDL_PIXELFORMAT_BGRA32);
     if (surface == nullptr) {
         return false;
     }
@@ -455,16 +461,10 @@ bool SdlInputHandler::clientCursorApplyShapeImage(const ClientCursor::Shape& sha
         SDL_FreeSurface(surface);
         return false;
     }
-    // 最近取樣：形狀夾在 128x128 內、只在形狀變化與影像區大小變化時做（最多 256x256）。
+    const std::vector<uint8_t> pixels = ClientCursor::resample(shape, scaled.width, scaled.height);
     for (int y = 0; y < scaled.height; y++) {
-        const int sy = (int)((int64_t)y * shape.height / scaled.height);
-        uint8_t* row = (uint8_t*)surface->pixels + (size_t)y * surface->pitch;
-        for (int x = 0; x < scaled.width; x++) {
-            const int sx = (int)((int64_t)x * shape.width / scaled.width);
-            const uint8_t* p = shape.bgra.data() + ((size_t)sy * shape.width + sx) * 4;
-            const Uint32 pixel = SDL_MapRGBA(surface->format, p[2], p[1], p[0], p[3]);  // BGRA→RGBA
-            memcpy(row + (size_t)x * 4, &pixel, 4);
-        }
+        memcpy((uint8_t*)surface->pixels + (size_t)y * surface->pitch,
+               pixels.data() + (size_t)y * scaled.width * 4, (size_t)scaled.width * 4);
     }
     SDL_UnlockSurface(surface);
     SDL_Cursor* cursor = SDL_CreateColorCursor(surface, scaled.hotX, scaled.hotY);
@@ -519,7 +519,11 @@ bool SdlInputHandler::clientCursorSwitchToLocal()
     const SDL_Rect region = clientCursorVideoRegion(m_Window, m_StreamWidth, m_StreamHeight);
     int warpX = region.x, warpY = region.y;
     ClientCursor::fractionToRegion(hostState->x, hostState->y, region.x, region.y, region.w, region.h, warpX, warpY);
-    SDL_WarpMouseInWindow(m_Window, warpX, warpY);
+    if (!m_AbsoluteMouseMode) {
+        SDL_WarpMouseInWindow(m_Window, warpX, warpY);
+        // 還排在佇列裡的移動是相對模式時產生的，座標不是指標真正的位置，不可以當絕對座標送
+        SDL_FlushEvent(SDL_MOUSEMOTION);
+    }
 
     if (!clientCursorApplyShapeImage(*shape, region)) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
@@ -539,13 +543,16 @@ bool SdlInputHandler::clientCursorSwitchToLocal()
     m_ClientCursorLocal = true;
     // 離開了真的相對模式，用 fake capture 維持 isCaptureActive()（之後的切回走本檔案的還原路徑）
     m_FakeCaptureActive = true;
-    m_MouseWasInVideoRegion = true;
     SDL_ShowCursor(SDL_ENABLE);
 
+    // 使用者本來就是絕對模式：指標已經在使用者放的位置，主機也跟著它，不搬、不送
+    if (!m_AbsoluteMouseMode) {
+        m_MouseWasInVideoRegion = true;
     // 送一次絕對座標同步主機游標（影像區座標，跟 handleMouseMotionEvent 絕對分支同一套）
     const int absX = qBound(0, warpX - region.x, 32767);
     const int absY = qBound(0, warpY - region.y, 32767);
     LiSendMousePositionEvent((short)absX, (short)absY, (short)qBound(0, region.w, 32767), (short)qBound(0, region.h, 32767));
+    }
 
     // 最後才告訴主機影像裡不要畫游標
     LiSendClientCursorDraw(true);

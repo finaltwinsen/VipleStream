@@ -983,7 +983,7 @@ static constexpr int kVrMsgQueueMax = 256;
 #define SDL_CODE_CLIENT_CURSOR 122
 // §CLIENT-CURSOR：還在 SDL 佇列裡、沒被主執行緒處理的游標訊息數（形狀一段恰一則，上限比照 VR）
 static std::atomic<int> s_ClientCursorQueued{0};
-static constexpr int kClientCursorQueueMax = 256;
+static constexpr int kClientCursorQueueMax = 1024;  // 丟了一段那個形狀就湊不齊，主機也不會重送，所以放寬（約 1 MB）
 
 #include <openssl/rand.h>
 #include "streaming/xr/xrhotkeyevent.h"  // §XR-HOTKEYS

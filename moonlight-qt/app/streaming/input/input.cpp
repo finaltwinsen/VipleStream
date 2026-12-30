@@ -573,7 +573,10 @@ void SdlInputHandler::setCaptureActive(bool active)
 
     // §CLIENT-CURSOR：重新擷取之後依現在的主機狀態決定（放開的那條在入口已還原）
     if (active) {
+        // 開場時視窗可能早就有焦點，不會再來一次「取得焦點」的事件
+        const bool focused = (SDL_GetWindowFlags(m_Window) & SDL_WINDOW_INPUT_FOCUS) != 0;
         clientCursorApply(m_ClientCursor.setCaptured(true), true);
+        clientCursorApply(m_ClientCursor.setFocused(focused), true);
     }
 }
 
