@@ -23,6 +23,7 @@ const DEFAULTS = {
   lock: true, // 遊戲或全螢幕時，點畫面就鎖住滑鼠
   hint: true, // 左下角的快速鍵提示
   padSwap: false,
+  desktopMode: false, // 預設桌面模式：不列清單，只顯示開始串流桌面的按鈕
   stats: false,
   transport: 'auto', // 不放進介面；排查問題時手動改
   noticeSeen: false,

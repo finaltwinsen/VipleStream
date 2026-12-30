@@ -1212,6 +1212,59 @@
     return !!alreadyShown || visibleCount >= FILTER_MIN_APPS;
   }
 
+  // ---- 預設桌面模式（與 desktop-mode.js 同一套規則） ----
+  function desktopAppName(app) {
+    var v = filterField(app, 'title', 'Title');
+    if (v === undefined || v === null) v = filterField(app, 'name', 'Name');
+    return filterText(v);
+  }
+  /** 是不是桌面項目：名稱剛好是 Desktop，隱藏的不算 */
+  function isDesktopApp(app) {
+    return !!app && !filterHidden(app) && desktopAppName(app) === 'Desktop';
+  }
+  /** 挑桌面項目：手寫的（沒有來源）優先，同名的其他項目只有在沒有手寫時才用；沒有回 null */
+  function pickDesktopApp(apps) {
+    var fallback = null;
+    for (var i = 0; i < (apps || []).length; i++) {
+      var app = apps[i];
+      if (!isDesktopApp(app)) continue;
+      if (filterSource(app).replace(/^\s+|\s+$/g, '') === '') return app;
+      if (!fallback) fallback = app;
+    }
+    return fallback;
+  }
+  /** 這一頁該顯示清單還是桌面按鈕：設定沒開、或清單裡沒有 Desktop，就照原本顯示清單 */
+  function desktopHomeChoice(enabled, apps) {
+    var app = enabled ? pickDesktopApp(apps) : null;
+    return app ? { kind: 'desktop', app: app } : { kind: 'list', app: null };
+  }
+  function padUiNeutral() { return { confirm: false, next: false, prev: false }; }
+  function padButtonPressed(pad, i) {
+    var b = pad && pad.buttons ? pad.buttons[i] : undefined;
+    return b === true || !!(b && b.pressed);
+  }
+  /** 把一支手把的快照收成確認／下一個／上一個三個布林；沒有手把就當作都沒按 */
+  function padSnapshot(pad) {
+    if (!pad) return padUiNeutral();
+    var axes = pad.axes || [];
+    var x = typeof axes[0] === 'number' && isFinite(axes[0]) ? axes[0] : 0;
+    var y = typeof axes[1] === 'number' && isFinite(axes[1]) ? axes[1] : 0;
+    return {
+      confirm: padButtonPressed(pad, 0),
+      next: padButtonPressed(pad, 15) || padButtonPressed(pad, 13) || x > 0.5 || y > 0.5,
+      prev: padButtonPressed(pad, 14) || padButtonPressed(pad, 12) || x < -0.5 || y < -0.5,
+    };
+  }
+  /** 這一次輪詢對畫面操作有沒有新動作（邊緣觸發，按住不重複）：回動作與新的狀態 */
+  function padUiAction(prev, pad) {
+    var state = padSnapshot(pad);
+    var was = prev || padUiNeutral();
+    var action = state.confirm && !was.confirm ? 'activate'
+      : state.next && !was.next ? 'next'
+        : state.prev && !was.prev ? 'prev' : null;
+    return { action: action, state: state };
+  }
+
   function fullscreenElement(doc) {
     return (doc && (doc.fullscreenElement || doc.mozFullScreenElement || doc.webkitFullscreenElement || doc.webkitCurrentFullScreenElement || doc.msFullscreenElement)) || null;
   }
@@ -5814,6 +5867,8 @@
     matchesFields: filterMatchesFields, prepareApps: filterPrepareApps,
     matchesSearch: filterMatchesSearch, visibleTabs: filterVisibleTabs, tabsFor: filterVisibleTabs, filterApps: filterApps,
     filterBarVisible: filterBarVisible,
+    isDesktopApp: isDesktopApp, pickDesktopApp: pickDesktopApp, desktopHomeChoice: desktopHomeChoice,
+    padUiNeutral: padUiNeutral, padSnapshot: padSnapshot, padUiAction: padUiAction,
     isBackKey: isBackKey, playRefused: playRefused, pickText: pickText, tapStartText: tapStartText, parseStrings: parseStrings,
     fullscreenElement: fullscreenElement, fullscreenRequest: fullscreenRequest, fullscreenExit: fullscreenExit,
     pointerLockElement: pointerLockElement, pointerLockRequest: pointerLockRequest, pointerLockExit: pointerLockExit,
