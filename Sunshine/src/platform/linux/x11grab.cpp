@@ -802,52 +802,319 @@ namespace platf {
     }
 
     capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) override {
+      return run_capture_loop(push_captured_image_cb, pull_free_image_cb, cursor,
+                              [this](const pull_free_image_cb_t &pull, std::shared_ptr<platf::img_t> &img_out, std::chrono::milliseconds timeout, bool cur) {
+                                return snapshot(pull, img_out, timeout, cur);
+                              });
+    }
+
+    /**
+     * @brief §X11-DAMAGE：一般 X11 與 SHM 共用的擷取迴圈（snapshot 由呼叫端傳入）。
+     *
+     * 照舊的格線在，直接在格線前面等 damage 事件（poll 在自己的連線上）：
+     * 還沒到下一格就醒來的是事件，先記著，到幀率上限就抓，不多等一格；
+     * 沒事件就到格線略過，保險時刻到就抓一張取樣比對。沒有 damage 或已
+     * 確認漏報時回到原本的睡到格線、抓一張、交付，逐項相同。
+     * 沒新畫面時保險那張照 portal／KMS 的約定以 timeout 的身份回報：
+     * pull_free_image_cb 拿緩衝、push_captured_image_cb(..., false)；
+     * 有新畫面才 push(..., true)，frame_timestamp 沿用 snapshot 寫的那個。
+     */
+    template<typename SnapshotFn>
+    capture_e run_capture_loop(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor, SnapshotFn &&snapshot_fn) {
+      using namespace x11_damage_pace;
+      using steady = std::chrono::steady_clock;
+
       view_phase_reset();  // §VIEW-PHASE 第二輪：擷取（重新）開始，控制器乾淨重來
-      auto next_frame = std::chrono::steady_clock::now();
 
-      sleep_overshoot_logger.reset();
+      pace_t pace;
+      pace.reset(damage_ready_ && !damage_broken_ ? mode_e::active : mode_e::unavailable, steady::now());
+      damage_active_.store(pace.active(), std::memory_order_relaxed);
+      clear_damage_baselines();
+      bool have_grabbed = false;
+      int insurance_phase = 0;
 
-      while (true) {
-        auto now = std::chrono::steady_clock::now();
-
-        // §VIEW-PHASE：這一張先把節拍原點移 delta 再睡，之後照常累加，
-        // 觀看端沒協商到時 view_phase_step() 恆為 0，行為與以前逐項相同。
-        next_frame += std::chrono::microseconds(view_phase_step());
-        if (next_frame > now) {
-          std::this_thread::sleep_for(next_frame - now);
-          sleep_overshoot_logger.first_point(next_frame);
-          sleep_overshoot_logger.second_point_now_and_log();
+      const auto mode_name = [](mode_e mode) -> std::string_view {
+        switch (mode) {
+          case mode_e::active:
+            return "active"sv;
+          case mode_e::fallback_all:
+            return "fallback_all"sv;
+          case mode_e::unavailable:
+            return "unavailable"sv;
         }
+        return "unknown"sv;
+      };
 
-        next_frame += delay.get();
-        if (next_frame < now) {  // some major slowdown happened; we couldn't keep up
-          next_frame = now + delay.get();
+      // 結束一行：所有離開路徑都走這裡（push 回 false、reinit、error 都一樣）。
+      auto finish_guard = util::fail_guard([&] {
+        BOOST_LOG(info) << "[VIPLE-X11-DAMAGE] capture stopped mode="sv << mode_name(pace.mode());
+      });
+
+      if (pace.active()) {
+        BOOST_LOG(info) << "[VIPLE-X11-DAMAGE] damage-gated capture started insuranceMs="sv << k_insurance.count();
+      } else {
+        const char *why = "unavailable";
+        switch (damage_unavailable_reason_) {
+          case 1:
+            why = "libXdamage not loaded";
+            break;
+          case 2:
+            why = "could not open damage display";
+            break;
+          case 3:
+            why = "XDamageQueryExtension failed";
+            break;
+          case 4:
+            why = "XDamageCreate failed";
+            break;
+          default:
+            break;
         }
+        BOOST_LOG(info) << "[VIPLE-X11-DAMAGE] grabbing every frame (damage unavailable: "sv << why << ')';
+      }
 
+      const auto maybe_log_stats = [&](steady::time_point now) {
+        stats_t st;
+        if (pace.take_stats_if_due(now, st)) {
+          BOOST_LOG(info) << "[VIPLE-X11-DAMAGE] stats grabbed="sv << st.grabbed << " skipped="sv << st.skipped
+                          << " insurance="sv << st.insurance << " insuranceDiff="sv << st.insurance_diff << " mode="sv << mode_name(pace.mode());
+        }
+      };
+
+      struct grab_result_t {
+        enum class kind_e {
+          delivered,
+          same,
+          exit_ok,
+          exit_status,
+        } kind;
+        capture_e status;
+      };
+
+      const auto grabbed_at = [](const std::shared_ptr<platf::img_t> &img_out) {
+        return img_out && img_out->frame_timestamp ? *img_out->frame_timestamp : steady::now();
+      };
+
+      // 交付路徑：抓一張、更新基準（取樣與游標）、push(true)。
+      const auto do_delivered_grab = [&]() -> grab_result_t {
         std::shared_ptr<platf::img_t> img_out;
-        auto status = snapshot(pull_free_image_cb, img_out, 1000ms, *cursor);
+        const auto status = snapshot_fn(pull_free_image_cb, img_out, 1000ms, *cursor);
         switch (status) {
           case platf::capture_e::reinit:
           case platf::capture_e::error:
           case platf::capture_e::interrupted:
-            return status;
+            return {grab_result_t::kind_e::exit_status, status};
           case platf::capture_e::timeout:
             if (!push_captured_image_cb(std::move(img_out), false)) {
-              return platf::capture_e::ok;
+              return {grab_result_t::kind_e::exit_ok, capture_e::ok};
             }
-            break;
+            return {grab_result_t::kind_e::same, status};
           case platf::capture_e::ok:
-            if (!push_captured_image_cb(std::move(img_out), true)) {
-              return platf::capture_e::ok;
-            }
             break;
           default:
             BOOST_LOG(error) << "Unrecognized capture status ["sv << (int) status << ']';
-            return status;
+            return {grab_result_t::kind_e::exit_status, status};
         }
-      }
 
-      return capture_e::ok;
+        if (!img_out) {
+          BOOST_LOG(error) << "X11 snapshot reported ok without an image"sv;
+          return {grab_result_t::kind_e::exit_status, capture_e::error};
+        }
+
+        have_grabbed = true;
+        update_sample_baselines(*img_out, *cursor);
+        update_cursor_baseline(*cursor);
+        pace.note_delivered(grabbed_at(img_out));
+        if (!push_captured_image_cb(std::move(img_out), true)) {
+          return {grab_result_t::kind_e::exit_ok, capture_e::ok};
+        }
+        return {grab_result_t::kind_e::delivered, status};
+      };
+
+      // 保險路徑：抓一張比取樣。相同就 push(false) 當 timeout 心跳；
+      // 不同代表漏事件：這一張照樣交付，整場改回每格抓並印一行。
+      const auto do_insurance_grab = [&]() -> grab_result_t {
+        pace.note_insurance_grab(steady::now());
+
+        std::shared_ptr<platf::img_t> img_out;
+        const auto status = snapshot_fn(pull_free_image_cb, img_out, 1000ms, *cursor);
+        switch (status) {
+          case platf::capture_e::reinit:
+          case platf::capture_e::error:
+          case platf::capture_e::interrupted:
+            return {grab_result_t::kind_e::exit_status, status};
+          case platf::capture_e::timeout:
+            if (!push_captured_image_cb(std::move(img_out), false)) {
+              return {grab_result_t::kind_e::exit_ok, capture_e::ok};
+            }
+            return {grab_result_t::kind_e::same, status};
+          case platf::capture_e::ok:
+            break;
+          default:
+            BOOST_LOG(error) << "Unrecognized capture status ["sv << (int) status << ']';
+            return {grab_result_t::kind_e::exit_status, status};
+        }
+
+        if (!img_out) {
+          BOOST_LOG(error) << "X11 snapshot reported ok without an image"sv;
+          return {grab_result_t::kind_e::exit_status, capture_e::error};
+        }
+
+        have_grabbed = true;
+        const int phase = insurance_phase++ & 1;
+        const bool diff = sample_differs(*img_out, phase);
+        // 游標開關剛換過時畫素不同是游標造成的，不拿它判定漏事件（基準會更新）。
+        const bool cursor_toggled = sample_cursor_valid_ && (*cursor != sample_cursor_);
+        const auto at = grabbed_at(img_out);
+        update_sample_baselines(*img_out, *cursor);
+        update_cursor_baseline(*cursor);
+
+        if (diff && !cursor_toggled) {
+          if (pace.note_insurance_diff(at)) {
+            damage_active_.store(false, std::memory_order_relaxed);
+            BOOST_LOG(info) << "[VIPLE-X11-DAMAGE] frame changed without a damage event; falling back to grabbing every frame for this session"sv;
+          }
+          if (!push_captured_image_cb(std::move(img_out), true)) {
+            return {grab_result_t::kind_e::exit_ok, capture_e::ok};
+          }
+          return {grab_result_t::kind_e::delivered, status};
+        }
+        if (diff) {
+          pace.note_delivered(at);
+          if (!push_captured_image_cb(std::move(img_out), true)) {
+            return {grab_result_t::kind_e::exit_ok, capture_e::ok};
+          }
+          return {grab_result_t::kind_e::delivered, status};
+        }
+
+        if (!push_captured_image_cb(std::move(img_out), false)) {
+          return {grab_result_t::kind_e::exit_ok, capture_e::ok};
+        }
+        return {grab_result_t::kind_e::same, status};
+      };
+
+      auto next_frame = steady::now();
+      sleep_overshoot_logger.reset();
+
+      while (true) {
+        // §VIEW-PHASE：這一格先把節拍原點移 delta，之後照常累加；
+        // 觀看端沒協商到時 view_phase_step() 恆為 0，行為與以前逐項相同。
+        // 只在格線迴圈頂端呼叫一次（保險抓取不是格線，不呼叫）。
+        next_frame += std::chrono::microseconds(view_phase_step());
+        const auto tick_at = next_frame;
+
+        enum class outcome_e {
+          grab,
+          skip,
+          already_delivered,
+        };
+        auto outcome = outcome_e::skip;
+
+        while (true) {
+          const auto now = steady::now();
+
+          bool damage_seen = false;
+          if (pace.active()) {
+            bool connection_error = false;
+            damage_seen = drain_damage_events(connection_error);
+            if (connection_error && pace.force_fallback()) {
+              damage_active_.store(false, std::memory_order_relaxed);
+              BOOST_LOG(info) << "[VIPLE-X11-DAMAGE] damage connection lost; falling back to grabbing every frame for this session"sv;
+            }
+          }
+
+          bool cursor_changed = false;
+          if (pace.active() && *cursor) {
+            if (!cursor_baseline_valid_) {
+              // 已抓過但游標基準還沒建立（例如串流中途才要畫游標）：強制抓一張建立。
+              cursor_changed = have_grabbed;
+            } else if (const auto fp = cursor_fingerprint(); fp.valid) {
+              cursor_changed = !(fp == cursor_baseline_);
+            }
+          }
+
+          const auto dec = pace.decide(now, delay.get(), tick_at, damage_seen, cursor_changed);
+          if (dec.action == action_e::grab) {
+            outcome = outcome_e::grab;
+            break;
+          }
+          if (dec.action == action_e::insurance) {
+            const auto res = do_insurance_grab();
+            if (res.kind == grab_result_t::kind_e::exit_ok) {
+              return capture_e::ok;
+            }
+            if (res.kind == grab_result_t::kind_e::exit_status) {
+              return res.status;
+            }
+            maybe_log_stats(steady::now());
+            if (res.kind == grab_result_t::kind_e::delivered) {
+              outcome = outcome_e::already_delivered;
+              break;
+            }
+            continue;
+          }
+          if (dec.action == action_e::skip) {
+            outcome = outcome_e::skip;
+            break;
+          }
+
+          const auto wait_until = dec.wake_at;
+          const auto wait_now = steady::now();
+          if (wait_until <= wait_now) {
+            std::this_thread::sleep_for(1ms);
+            continue;
+          }
+
+          const bool ends_at_tick = wait_until == tick_at;
+          if (ends_at_tick) {
+            sleep_overshoot_logger.first_point(tick_at);
+          }
+          const auto wait_ms = static_cast<int>(std::min<std::int64_t>(60000,
+                                                                        std::chrono::duration_cast<std::chrono::milliseconds>(wait_until - wait_now + std::chrono::microseconds {999}).count()));
+          if (pace.active()) {
+            if (wait_damage(wait_ms) < 0 && pace.force_fallback()) {
+              damage_active_.store(false, std::memory_order_relaxed);
+              BOOST_LOG(info) << "[VIPLE-X11-DAMAGE] damage connection lost; falling back to grabbing every frame for this session"sv;
+            }
+          } else {
+            std::this_thread::sleep_for(wait_until - wait_now);
+          }
+          if (ends_at_tick && steady::now() >= tick_at) {
+            sleep_overshoot_logger.second_point_now_and_log();
+          }
+        }
+
+        const auto after_wait = steady::now();
+
+        // 格線往後推一格；已經落後很多（時鐘很久沒叫）就從現在重算，不補抓。
+        next_frame = tick_at + delay.get();
+        if (next_frame < after_wait) {
+          next_frame = after_wait + delay.get();
+        }
+
+        if (outcome == outcome_e::skip) {
+          maybe_log_stats(after_wait);
+          continue;
+        }
+        if (outcome == outcome_e::already_delivered) {
+          maybe_log_stats(after_wait);
+          continue;
+        }
+
+        const bool early = after_wait < tick_at;
+        const auto res = do_delivered_grab();
+        if (res.kind == grab_result_t::kind_e::exit_ok) {
+          return capture_e::ok;
+        }
+        if (res.kind == grab_result_t::kind_e::exit_status) {
+          return res.status;
+        }
+        if (early) {
+          // 提早的那張算數：下一格從這張交付的時刻起算一格，間距不變密。
+          next_frame = after_wait + delay.get();
+        }
+        maybe_log_stats(steady::now());
+      }
     }
 
     capture_e snapshot(const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, std::chrono::milliseconds timeout, bool cursor) {
@@ -967,52 +1234,10 @@ namespace platf {
     }
 
     capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) override {
-      view_phase_reset();  // §VIEW-PHASE 第二輪：擷取（重新）開始，控制器乾淨重來
-      auto next_frame = std::chrono::steady_clock::now();
-
-      sleep_overshoot_logger.reset();
-
-      while (true) {
-        auto now = std::chrono::steady_clock::now();
-
-        // §VIEW-PHASE：這一張先把節拍原點移 delta 再睡，之後照常累加，
-        // 觀看端沒協商到時 view_phase_step() 恆為 0，行為與以前逐項相同。
-        next_frame += std::chrono::microseconds(view_phase_step());
-        if (next_frame > now) {
-          std::this_thread::sleep_for(next_frame - now);
-          sleep_overshoot_logger.first_point(next_frame);
-          sleep_overshoot_logger.second_point_now_and_log();
-        }
-
-        next_frame += delay.get();
-        if (next_frame < now) {  // some major slowdown happened; we couldn't keep up
-          next_frame = now + delay.get();
-        }
-
-        std::shared_ptr<platf::img_t> img_out;
-        auto status = snapshot(pull_free_image_cb, img_out, 1000ms, *cursor);
-        switch (status) {
-          case platf::capture_e::reinit:
-          case platf::capture_e::error:
-          case platf::capture_e::interrupted:
-            return status;
-          case platf::capture_e::timeout:
-            if (!push_captured_image_cb(std::move(img_out), false)) {
-              return platf::capture_e::ok;
-            }
-            break;
-          case platf::capture_e::ok:
-            if (!push_captured_image_cb(std::move(img_out), true)) {
-              return platf::capture_e::ok;
-            }
-            break;
-          default:
-            BOOST_LOG(error) << "Unrecognized capture status ["sv << (int) status << ']';
-            return status;
-        }
-      }
-
-      return capture_e::ok;
+      return run_capture_loop(push_captured_image_cb, pull_free_image_cb, cursor,
+                              [this](const pull_free_image_cb_t &pull, std::shared_ptr<platf::img_t> &img_out, std::chrono::milliseconds timeout, bool cur) {
+                                return snapshot(pull, img_out, timeout, cur);
+                              });
     }
 
     capture_e snapshot(const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, std::chrono::milliseconds timeout, bool cursor) {
