@@ -249,6 +249,7 @@ namespace host_stall {
     std::int32_t applied_kbps = 0;
     std::uint32_t flags = 0;
     bool published = false;
+    bool age_noted_by_worker = false;  ///< §VR-DUAL-AUTO：encode() 只是交出工作，姿態年齡由工作執行緒在真的編完時記
   };
 
   /// 目前編碼執行緒這一張的待發布資料：video.cpp 在呼叫 encode() 前填、各編碼路徑在封包進佇列前發布。

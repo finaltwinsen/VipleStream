@@ -9,9 +9,9 @@
  *     換成 ns；我們的 runtime 路徑是 publish_tracking_sample 把樣本寫進 tracking
  *     共享區的時刻（runtime 時鐘的 ns，與 QPC 換來的 ns 是同一條時間軸，見
  *     display_linux_vr.cpp 的 runtime_ns_to_vr_ticks()）。
- *   - 終點：encode_run 裡 encode() 返回、這一張的封包已進佇列的時刻（video.cpp 的
- *     §VR-DUAL-AUTO 取樣點），同樣換成 vr_clock 的奈秒。兩條路在 video.cpp 的同一個
- *     點量，所以終點定義一致。
+ *   - 終點：這一張真的編完、封包交出去的時刻，同樣換成 vr_clock 的奈秒。單卡在 video.cpp
+ *     的 encode() 返回時記；一卡一眼的 encode() 在管線開著時只是交出工作，改由工作執行緒
+ *     （display_linux_vr.cpp 的 run_job）在兩眼都編完時記。
  *   - 不用 [VIPLE-VR-LAT10] 的 host 段：它從畫面抓完才開始算，兩張卡時遊戲多排的
  *     一兩張（姿態到畫面變慢）完全看不出來。這裡的起點在姿態發布，涵蓋遊戲等姿態、
  *     算圖、Present、擷取複製、編碼佇列與編碼本身；不含網路、client 解碼與顯示。
@@ -190,6 +190,16 @@ namespace vr::dualgpu_latency {
   /// 編碼執行緒：一張編碼完成的年齡（呼叫端先用 age_ms() 把起訖換成毫秒）
   inline void note_encode_age_ms(double age_ms_value, int64_t now_ns) {
     global_tracker().sample(age_ms_value, now_ns);
+  }
+
+  /// 一張真的編完時呼叫（單卡：encode() 返回；一卡一眼：兩眼都編完的工作執行緒）。對不到姿態、重編的舊張不列入
+  inline void note_encoded(int64_t echo_published_ns, bool echo_matched, bool repeated, int64_t done_ns) {
+    if (echo_published_ns <= 0 || !echo_matched || repeated) {
+      return;
+    }
+    if (const auto age = age_ms(echo_published_ns, done_ns)) {
+      note_encode_age_ms(*age, done_ns);
+    }
   }
 
   inline uint64_t session_generation() {

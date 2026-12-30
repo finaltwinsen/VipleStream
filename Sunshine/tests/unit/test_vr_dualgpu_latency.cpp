@@ -195,3 +195,22 @@ TEST(VrDualLatencyGlobal, NoteResetAndReadShareOneTracker) {
   EXPECT_NE(lat::session_generation(), gen);
   EXPECT_FALSE(lat::latest_p95_ms(kT0 + 12 * kSec, gen).has_value());
 }
+
+TEST(VrDualGpuLatency, OnlyMatchedFreshPicturesCount) {
+  namespace lat = vr::dualgpu_latency;
+  const int64_t t0 = 1'000'000'000'000LL;
+  lat::reset_for_session(t0);
+  const uint64_t gen = lat::session_generation();
+  for (int i = 0; i < 1000; ++i) {
+    const int64_t done = t0 + i * 10'000'000LL;
+    lat::note_encoded(done - 20'000'000LL, true, false, done);  // 20 ms
+    lat::note_encoded(done - 200'000'000LL, true, true, done);  // 重編的舊張
+    lat::note_encoded(done - 200'000'000LL, false, false, done);  // 沒對到姿態
+    lat::note_encoded(0, true, false, done);  // 查不到發布時刻
+  }
+  const int64_t end = t0 + 10'000'000'000LL;
+  lat::note_encoded(end - 20'000'000LL, true, false, end);
+  const auto p95 = lat::latest_p95_ms(end, gen);
+  ASSERT_TRUE(p95.has_value());
+  EXPECT_NEAR(*p95, 20.0, 0.5);
+}

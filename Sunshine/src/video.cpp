@@ -5196,13 +5196,11 @@ namespace video {
       // 終點定義一致。對不到姿態（echo_published_ns＝0）、重編的舊張（REPEATED）不列入。
       // 時刻換成 vr_clock 的 ns：Windows 是 QPC tick 換算（ticks_to_ns）、Linux 是
       // CLOCK_MONOTONIC ns 本身（頻率 1e9），與起點的單位相同。
-      if (vr_state && vr_meta.echo_published_ns > 0 && (vr_meta.flags & VIPLE_VR_FF_ECHO_MATCHED) != 0 &&
-          (vr_meta.flags & VIPLE_VR_FF_REPEATED) == 0) {
-        const int64_t enc_done_ns =
-          ::vr::clk::ticks_to_ns(platf::vr_clock_ticks(), platf::vr_clock_frequency());
-        if (const auto age = ::vr::dualgpu_latency::age_ms(vr_meta.echo_published_ns, enc_done_ns)) {
-          ::vr::dualgpu_latency::note_encode_age_ms(*age, enc_done_ns);
-        }
+      // 一卡一眼的 encode() 可能只是交出工作，由工作執行緒自己記（age_noted_by_worker）。
+      if (vr_state && !t_encode_stall.age_noted_by_worker) {
+        ::vr::dualgpu_latency::note_encoded(vr_meta.echo_published_ns, (vr_meta.flags & VIPLE_VR_FF_ECHO_MATCHED) != 0,
+                                            (vr_meta.flags & VIPLE_VR_FF_REPEATED) != 0,
+                                            ::vr::clk::ticks_to_ns(platf::vr_clock_ticks(), platf::vr_clock_frequency()));
       }
       if (!t_encode_stall.published) {
         host_stall::publish_encode(t_encode_stall, frame_nr, host_stall::to_ns(encode_t0), host_stall::to_ns(encode_end_tp));

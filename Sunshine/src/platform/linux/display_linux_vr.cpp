@@ -42,6 +42,7 @@
 #endif
 #include "src/vr/vr_bridge.h"  // §VR-RUNTIME-HEALTH：set_capture_health
 #include "src/vr/vr_compat_host.h"
+#include "src/vr/vr_dualgpu_latency.h"  // §VR-DUAL-AUTO：姿態發布 → 編碼完成
 #include "src/vr/vr_dualgpu_decision.h"  // §VR-DUAL-AV1：dual_av1_failures
 #include "src/vr/vr_dual_cadence.h"  // §VR-ARRIVAL-JITTER
 #include "src/vr/vr_encode_offload.h"  // §VR-ENC-OFFLOAD
@@ -2182,6 +2183,7 @@ namespace platf::linux_vr {
         // §HOST-STALL：主執行緒現在這張的 pending 抄一份給編碼執行緒，避免之後換下一張或讀到別條執行緒的空 pending
         job->stall = host_stall::copy_pending_for_worker(host_stall::current_encode);
         job->stall.log = host_stall::for_channel(channel_data);
+        host_stall::current_encode.age_noted_by_worker = true;  // §VR-DUAL-AUTO：encode_run 不記，run_job 編完才記
         host_stall::current_encode.published = true;  // run_job 會在封包進佇列前用自己的複本發布，encode_run 不必事後補發
         // 每個 session 的第一張同步編：video.cpp 的編碼器探測是「while (!packets->peek()) encode(...)」，第一張非同步的話
         // 迴圈會多送一張，編好的那張留在全域的 video_packets 佇列裡
@@ -2576,6 +2578,12 @@ namespace platf::linux_vr {
         // §HOST-STALL：這條路徑可能在編碼執行緒上跑；用 job 帶過來的複本在封包進佇列前發布
         host_stall::fill_packet_stage_times(*packet, j.stall);
         host_stall::publish_encode(j.stall, frame_nr, host_stall::to_ns(enc_start), host_stall::to_ns(enc_end));
+        if (j.vr_meta) {
+          // §VR-DUAL-AUTO：兩眼都編完的這一刻才是終點（管線開著時 encode() 早就回來了）
+          ::vr::dualgpu_latency::note_encoded(j.vr_meta->echo_published_ns, (j.vr_meta->flags & VIPLE_VR_FF_ECHO_MATCHED) != 0,
+                                              (j.vr_meta->flags & VIPLE_VR_FF_REPEATED) != 0,
+                                              ::vr::clk::ticks_to_ns(platf::vr_clock_ticks(), platf::vr_clock_frequency()));
+        }
         j.packets->raise(std::move(packet));
 #if defined(VIPLE_VR_DUAL_MV)
         if (!mv_abandoned) {
