@@ -512,12 +512,6 @@ namespace viple_xr {
     }
 
     /// 開啟／關閉這一場的等待追蹤（runtime.conf 的 wait_capture_fence）。關閉時 on_end_frame／worker 不碰 wait_。
-    /// §VR-CAP-WAIT：單卡擷取等前幾幀（1 或 2），開場次時設一次
-    void set_wait_lookback(int frames) {
-      std::lock_guard lk(m_);
-      wait_.set_lookback(frames);
-    }
-
     void set_wait_enabled(bool on) {
       const bool was = wait_tracking_.exchange(on, std::memory_order_relaxed);
       if (on || !was) {
