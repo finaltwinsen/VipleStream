@@ -158,13 +158,14 @@ namespace platf::linux_vr {
 #endif
     }
 
-#if defined(_WIN32)
-    /// 反過來：server 的 vr_clock tick → runtime 的 ns（給「擷取端佔到 slot → 編好」這類跟 FrameMsg 時間相減的量）。
-    /// Linux 那邊直接用 steady_clock（同一個 CLOCK_MONOTONIC）
+    /// 反過來：server 的 vr_clock tick → runtime 的 ns（給「擷取端佔到 slot → 編好」這類跟 FrameMsg 時間相減的量）
     int64_t vr_ticks_to_runtime_ns(int64_t ticks) {
+#if defined(_WIN32)
       return ::vr::clk::ticks_to_ns(ticks, platf::vr_clock_frequency());
-    }
+#else
+      return ticks;
 #endif
+    }
 
 #if !defined(_WIN32)
     /// 暖機時依 runtime 預設交給遊戲的 Vulkan 實體裝置（列舉順序第 gpu_index 張）比對 CUDA UUID；行程內快取。
