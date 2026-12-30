@@ -5,6 +5,10 @@
 #include "formatprobe.h"  // §VR-PLAYER-DETECT
 #include "playerdrain.h"
 #include "playerquality.h"  // §MEDIA-QUALITY
+#if defined(__ANDROID__)
+#include "streaming/xr/ahbsurface.h"  // §VR-PLAYER-AHB：與 PCVR 共用的 AImageReader surface
+#include <media/NdkImage.h>
+#endif
 
 #include <SDL.h>
 
@@ -20,7 +24,11 @@ extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavcodec/bsf.h>
 #include <libavformat/avformat.h>
+#include <libavutil/buffer.h>
 #include <libavutil/channel_layout.h>
+#if defined(__ANDROID__)
+#include <libavcodec/mediacodec.h>
+#endif
 #include <libavutil/opt.h>
 #include <libavutil/pixdesc.h>
 #include <libavutil/spherical.h>
@@ -801,6 +809,11 @@ bool MediaPipeline::open(const MediaOptions& options, std::string* error)
     m_Paused.store(options.startPaused, std::memory_order_release);  // §MEDIA-QUALITY：預先緩衝的來源一開始就停著
     m_VideoHw.store(false, std::memory_order_release);
     m_VideoV4l2m2m.store(false, std::memory_order_release);
+#if defined(__ANDROID__)
+    m_AhbActive = false;
+    m_AhbGotFirst = false;
+    m_AhbPairing.reset();  // m_Ahb 本體在 close() 收（open() 前應該是空的）
+#endif
     m_OpenAvError = 0;
     m_PinUsed = -1;
 
@@ -934,21 +947,55 @@ bool MediaPipeline::open(const MediaOptions& options, std::string* error)
     return true;
 }
 
-bool MediaPipeline::openVideoDecoder(bool allowHw, std::string* error)
+bool MediaPipeline::openVideoDecoder(bool allowHw, std::string* error, bool allowAhb)
 {
     AVStream* vs = m_Inputs[0]->fmt->streams[m_VideoStream];
     const AVCodecParameters* vp = vs->codecpar;
-    std::vector<const AVCodec*> candidates;
+#if !defined(__ANDROID__)
+    (void)allowAhb;
+#endif
+    struct Candidate {
+        const AVCodec* codec;
+        bool ahb;  // §VR-PLAYER-AHB：這個候選要輸出到 AImageReader surface
+    };
+    std::vector<Candidate> candidates;
 #if defined(__ANDROID__)
-    // Quest：MediaCodec 硬解（FFmpeg 已開 mediacodec）。不指定 surface，FFmpeg 會輸出 NV12／YUV420P 這類
-    // 系統記憶體格式，XrVideo 的軟體上傳路徑照常畫；P1 的 AHB 零拷貝那條留給 PCVR 串流。
+    // Quest：MediaCodec 硬解（FFmpeg 已開 mediacodec）。先試輸出到 AImageReader surface：畫面以
+    // AHardwareBuffer 進既有的 XrVideo AHB 路徑，4K／8K 影片不再每張複製一次到系統記憶體。
+    // surface 建不起來、codec 不吃 surface、或色彩中繼資料不在 AHB 那條能對齊的範圍內，就自動退回
+    // 原本不給 surface 的開法（FFmpeg 輸出 NV12／YUV420P，XrVideo 軟體上傳），影片照樣能播。
+    // 10-bit 維持現況，不進硬解（m_Info.videoBits <= 8 這個條件不變）。
     const bool mcOk = allowHw && m_Info.videoBits <= 8 &&
                       (vp->codec_id == AV_CODEC_ID_H264 || vp->codec_id == AV_CODEC_ID_HEVC ||
                        vp->codec_id == AV_CODEC_ID_AV1 || vp->codec_id == AV_CODEC_ID_VP9);
     if (mcOk) {
         const std::string name = std::string(avcodec_get_name(vp->codec_id)) + "_mediacodec";
         if (const AVCodec* c = avcodec_find_decoder_by_name(name.c_str())) {
-            candidates.push_back(c);
+            if (allowAhb && m_Ahb == nullptr && vp->width > 0 && vp->height > 0 &&
+                playerahb::ahbColorOk(vp->color_space)) {
+                auto* surf = new AhbSurface();
+                const int maxImages = playerahb::maxImagesForQueue(kMaxFrames);
+                if (surf->create(vp->width, vp->height, maxImages)) {
+                    m_Ahb = surf;
+                    candidates.push_back({c, true});
+                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                                "[VIPLE-PLAYER-AHB] using AImageReader surface (%s %dx%d, maxImages=%d)", name.c_str(),
+                                vp->width, vp->height, maxImages);
+                }
+                else {
+                    delete surf;
+                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                                "[VIPLE-PLAYER-AHB] AImageReader surface unavailable (%dx%d); using system-memory decode",
+                                vp->width, vp->height);
+                }
+            }
+            else if (allowAhb && m_Ahb == nullptr) {
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-PLAYER-AHB] not using the AImageReader surface (size=%dx%d colorSpace=%d); "
+                            "using system-memory decode",
+                            vp->width, vp->height, vp->color_space);
+            }
+            candidates.push_back({c, false});
         }
     }
 #elif defined(__linux__)
@@ -959,7 +1006,7 @@ bool MediaPipeline::openVideoDecoder(bool allowHw, std::string* error)
     if (hwOk) {
         const std::string name = std::string(avcodec_get_name(vp->codec_id)) + "_v4l2m2m";
         if (const AVCodec* c = avcodec_find_decoder_by_name(name.c_str())) {
-            candidates.push_back(c);
+            candidates.push_back({c, false});
         }
     }
 #else
@@ -967,14 +1014,16 @@ bool MediaPipeline::openVideoDecoder(bool allowHw, std::string* error)
 #endif
     if (vp->codec_id == AV_CODEC_ID_AV1) {
         if (const AVCodec* c = avcodec_find_decoder_by_name("libdav1d")) {
-            candidates.push_back(c);
+            candidates.push_back({c, false});
         }
     }
     if (const AVCodec* c = avcodec_find_decoder(vp->codec_id)) {
-        candidates.push_back(c);
+        candidates.push_back({c, false});
     }
     std::string why;
-    for (const AVCodec* codec : candidates) {
+    for (const Candidate& cand : candidates) {
+        const AVCodec* codec = cand.codec;
+        const bool useAhb = cand.ahb;
         AVCodecContext* ctx = avcodec_alloc_context3(codec);
         if (ctx == nullptr) {
             continue;
@@ -984,6 +1033,7 @@ bool MediaPipeline::openVideoDecoder(bool allowHw, std::string* error)
         AVDictionary* opts = nullptr;
         const bool m2m = std::strstr(codec->name, "_v4l2m2m") != nullptr;
         const bool mc = std::strstr(codec->name, "_mediacodec") != nullptr;
+        bool ahbSetupFailed = false;  // §VR-PLAYER-AHB：surface 設定失敗（下面收尾在開檔結果分岔處）
         if (m2m) {
             ctx->get_format = drmGetFormat;
             ctx->pix_fmt = AV_PIX_FMT_DRM_PRIME;
@@ -994,22 +1044,74 @@ bool MediaPipeline::openVideoDecoder(bool allowHw, std::string* error)
         else if (mc) {
             // MediaCodec 自己有一條執行緒；不要讓 FFmpeg 的 frame/slice 多執行緒再拆
             ctx->thread_count = 1;
+            if (useAhb) {
+                // §VR-PLAYER-AHB：跟 PCVR XrAhbBackend::prepareDecoderContext 同一份設定，
+                // 把解碼器輸出導到共用的 AImageReader surface（而不是 FFmpeg 自己拷貝到系統記憶體）
+#if defined(__ANDROID__)
+                AVMediaCodecContext* mcCtx = av_mediacodec_alloc_context();
+                if (mcCtx == nullptr) {
+                    ahbSetupFailed = true;
+                }
+                else {
+                    const int rc = av_mediacodec_default_init(ctx, mcCtx, m_Ahb->surface());
+                    if (rc < 0) {
+                        // FFmpeg 的 av_mediacodec_default_init 只有成功時才把 mc 掛到 hwaccel_context，失敗用 av_free（同 PCVR 那段的註解）
+                        av_free(mcCtx);
+                        ahbSetupFailed = true;
+                        why += std::string(codec->name) + ": surface init " + avErr(rc) + "; ";
+                    }
+                }
+#endif
+            }
+            // FFmpeg 的 hevc/h264 mediacodec set_extradata 對 extradata==null＋size==0 會進 assert（同 PCVR 那段）：
+            // 這顆解碼器在兩條路徑都有同樣的風險，原本不給 surface 的開法沒這段是因為檔案幾乎都有 extradata，補上不會改變行為
+            if (ctx->extradata == nullptr && ctx->extradata_size == 0) {
+                ctx->extradata = static_cast<uint8_t*>(av_mallocz(AV_INPUT_BUFFER_PADDING_SIZE));
+            }
         }
         else {
             ctx->thread_count = 0;  // 自動：CPU 數
             ctx->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
+        }
+        if (ahbSetupFailed) {
+            avcodec_free_context(&ctx);
+#if defined(__ANDROID__)
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-PLAYER-AHB] surface decode (%s) failed to open; using system-memory decode", codec->name);
+            delete m_Ahb;  // codec 已關（context 已放）→ reader 可以收
+            m_Ahb = nullptr;
+#endif
+            continue;
         }
         const int e = avcodec_open2(ctx, codec, &opts);
         av_dict_free(&opts);
         if (e < 0) {
             why += std::string(codec->name) + ": " + avErr(e) + "; ";
             avcodec_free_context(&ctx);
+#if defined(__ANDROID__)
+            if (useAhb) {
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-PLAYER-AHB] surface decode (%s) failed to open (%s); using system-memory decode",
+                            codec->name, avErr(e).c_str());
+                delete m_Ahb;  // codec 已關 → reader 可以收
+                m_Ahb = nullptr;
+            }
+#endif
             continue;
         }
         m_VideoCtx = ctx;
         // §REVIEW-1215 R056：解碼執行緒退回軟解時會再呼叫這裡，不可以在執行緒還跑著時改寫 m_Info；只有 open() 期間才更新
         m_VideoHw.store(m2m || mc, std::memory_order_release);
         m_VideoV4l2m2m.store(m2m, std::memory_order_release);
+#if defined(__ANDROID__)
+        m_AhbActive = useAhb;
+        m_AhbGotFirst = false;
+        m_AhbPairing.reset();
+        if (!useAhb && m_Ahb != nullptr) {
+            delete m_Ahb;  // 走到系統記憶體候選了，surface 不再需要（正常走不到這裡，前面的失敗路徑已清）
+            m_Ahb = nullptr;
+        }
+#endif
         if (!m_Opened) {
             m_Info.decoder = codec->name;
         }
@@ -1140,6 +1242,20 @@ void MediaPipeline::close()
         m_Frames.clear();
     }
     avcodec_free_context(&m_VideoCtx);
+#if defined(__ANDROID__)
+    // §VR-PLAYER-AHB：關閉順序＝先停執行緒（上面 join 完）、放掉幀佇列裡所有 AImage（上面）、
+    // 關 codec（上一行）、最後刪 reader。退回系統記憶體路徑時留下的舊 surface 一起在這收，
+    // 所以 m_AhbRetired 裡的物件活到這裡為止（佇列裡的幀可能還指著它們的影像）
+    delete m_Ahb;
+    m_Ahb = nullptr;
+    m_AhbActive = false;
+    m_AhbGotFirst = false;
+    m_AhbPairing.reset();
+    for (AhbSurface* surf : m_AhbRetired) {
+        delete surf;
+    }
+    m_AhbRetired.clear();
+#endif
     av_bsf_free(&m_VideoBsf);
     avcodec_free_context(&m_AudioCtx);
     swr_free(&m_Swr);
@@ -1548,6 +1664,12 @@ void MediaPipeline::videoThread()
     bool sentSinceFlush = false;  // 上一次 flush 之後送過封包
     bool waitKey = true;          // 等關鍵幀（開頭與每次 seek 之後）
     int errRun = 0;               // 連續解碼錯誤的次數
+    bool pendingAhbFallback = false;  // §VR-PLAYER-AHB：convert 判定要退回系統記憶體路徑（這條執行緒處理，在 decodeOne 回來之後）
+#if defined(__ANDROID__)
+    bool ahbFirstInGen = true;    // 這一個世代還沒成功取過影像（第一張等待上限用寬的，見 playerahb.h）
+    int ahbTimeoutRun = 0;        // 連續逾時次數（成功一張歸零；夠多次就整條退回）
+    std::string ahbFallbackWhy;   // 退回原因（給 [VIPLE-PLAYER-AHB] 那行 log）
+#endif
     bool drainErrLogged = false;  // 排空錯誤結束串流的 log 每場只印一次
     auto markVideoEof = [&](bool byError, int drainErrs) {
         if (byError && !drainErrLogged) {
@@ -1608,6 +1730,169 @@ void MediaPipeline::videoThread()
         m_FrameCv.notify_all();
         openStartGateIfReady();
     };
+#if defined(__ANDROID__)
+    // §VR-PLAYER-AHB：把 surface 模式的一張 MediaCodec 幀換成 AImage 背後的幀（作法同 PCVR 的
+    // XrAhbBackend::acquireImageFrame：release 緩衝、取得 AImage、用它的刪除子包成 AVFrame），
+    // 但配對不留最新一張，照 playerahb.h 的 FIFO 一進一出，逾時放棄的在 FIFO 留標記。
+    // 這支只在解碼執行緒跑：release、acquire、flush（下面封包處理那段）都在這條執行緒，
+    // 所以「釋放之後才被 flush」不會發生在同一張上——flush 都在下一張的 release 之前。
+    auto convertAhb = [&](AVFrame* src) -> AVFrame* {
+        auto failStep = [&](const char* why) -> AVFrame* {
+            ++ahbTimeoutRun;
+            if (playerahb::shouldFallBack(ahbTimeoutRun, m_AhbGotFirst)) {
+                pendingAhbFallback = true;
+                ahbFallbackWhy = why;
+            }
+            return nullptr;
+        };
+        if (m_Ahb == nullptr) {
+            return failStep("surface is gone");
+        }
+        if (src->format != AV_PIX_FMT_MEDIACODEC || src->data[3] == nullptr) {
+            return failStep("unexpected frame from the surface decoder");
+        }
+        if (!playerahb::ahbColorOk(src->colorspace)) {
+            // 中繼資料不在 AHB 那條能對齊的範圍（見 playerahb.h 的閘門）：這一張不進 surface，
+            // 直接退回系統記憶體路徑（這顆 codec 即將被整顆換掉，沒 release 的緩衝跟著 codec 走）
+            return failStep("frame color space is outside the surface path");
+        }
+        playerahb::Expectation exp;
+        exp.serial = cur;
+        exp.pts = src->pts;
+        exp.bestEffort = src->best_effort_timestamp;
+        exp.duration = src->duration;
+        exp.width = src->width;
+        exp.height = src->height;
+        exp.colorRange = src->color_range;
+        exp.colorSpace = src->colorspace;
+        exp.colorPrimaries = src->color_primaries;
+        exp.colorTrc = src->color_trc;
+        exp.sampleAspectNum = src->sample_aspect_ratio.num;
+        exp.sampleAspectDen = src->sample_aspect_ratio.den;
+#ifdef AV_FRAME_FLAG_KEY
+        exp.keyFrame = (src->flags & AV_FRAME_FLAG_KEY) != 0;
+#else
+        exp.keyFrame = src->key_frame != 0;
+#endif
+        auto* mcBuf = reinterpret_cast<AVMediaCodecBuffer*>(src->data[3]);
+        if (av_mediacodec_release_buffer(mcBuf, 1) < 0) {
+            return failStep("the surface decoder refused the frame buffer");
+        }
+        const uint64_t id = m_AhbPairing.release(exp);
+        const uint64_t deadlineNs =
+            steadyNowNs() + static_cast<uint64_t>(playerahb::waitMsFor(ahbFirstInGen)) * 1000000ull;
+        AImage* img = nullptr;
+        playerahb::Expectation got;
+        bool haveGot = false;
+        // 等影像進來（或逾時／被中止／序號變了）。取到的影像照 FIFO 配對：是別人的就先丟掉繼續等，
+        // 所以逾時放棄過的那張晚到也只會被丟掉，不會被誤當成這一張；seek 之後才到的舊世代影像同樣丟掉
+        while (!haveGot && !m_Abort.load(std::memory_order_acquire) && m_Serial.load(std::memory_order_acquire) == cur) {
+            img = m_Ahb->acquireNext();
+            if (img != nullptr) {
+                const auto e = m_AhbPairing.acquire();
+                if (!e.has_value()) {
+                    // surface 上有一張不在預期內的影像（更早殘留的）：刪掉，不可以配給這一張
+                    AImage_delete(img);
+                    img = nullptr;
+                    continue;
+                }
+                if (playerahb::classify(*e, cur) == playerahb::AcquireAction::Deliver) {
+                    got = *e;
+                    haveGot = true;
+                }
+                else {
+                    AImage_delete(img);
+                    img = nullptr;
+                }
+                continue;
+            }
+            if (steadyNowNs() >= deadlineNs) {
+                break;
+            }
+            m_Ahb->waitForImage(10);
+        }
+        if (!haveGot) {
+            // 逾時／被中止／換世代：這一張標記放棄留在 FIFO 裡（影像晚到時會被丟掉），回 nullptr=丟這一張
+            m_AhbPairing.drop(id);
+            return failStep("no image arrived from the surface in time");
+        }
+        m_AhbGotFirst = true;
+        AVFrame* out = av_frame_alloc();
+        if (out == nullptr) {
+            AImage_delete(img);
+            return failStep("out of memory converting a surface frame");
+        }
+        out->format = AV_PIX_FMT_MEDIACODEC;
+        if (got.id == id) {
+            if (av_frame_copy_props(out, src) < 0) {
+                AImage_delete(img);
+                av_frame_free(&out);
+                return failStep("out of memory copying frame properties");
+            }
+        }
+        else {
+            // 理論上走不到（逾時都標了放棄），但走到了要用這一筆自己的中繼資料組幀，不可以拿本張的冒充
+            out->pts = got.pts;
+            out->best_effort_timestamp = got.bestEffort;
+            out->duration = got.duration;
+            out->color_range = static_cast<enum AVColorRange>(got.colorRange);
+            out->colorspace = static_cast<enum AVColorSpace>(got.colorSpace);
+            out->color_primaries = static_cast<enum AVColorPrimaries>(got.colorPrimaries);
+            out->color_trc = static_cast<enum AVColorTransferCharacteristic>(got.colorTrc);
+            out->sample_aspect_ratio = AVRational{got.sampleAspectNum, got.sampleAspectDen};
+#ifdef AV_FRAME_FLAG_KEY
+            if (got.keyFrame) {
+                out->flags |= AV_FRAME_FLAG_KEY;
+            }
+#else
+            out->key_frame = got.keyFrame ? 1 : 0;
+#endif
+        }
+        // 寬高用 AImage 的裁切矩形（編碼尺寸常對到偶數像素、比顯示尺寸大一點）：跟系統記憶體路徑
+        // 給 XrVideo 的顯示尺寸一致（立體／180／360 的切法都用這個尺寸）。裁切欄位清掉，避免下游再裁一次
+        int32_t iw = got.width;
+        int32_t ih = got.height;
+        AImageCropRect crop = {};
+        if (AImage_getCropRect(img, &crop) == AMEDIA_OK && crop.right > crop.left && crop.bottom > crop.top) {
+            iw = crop.right - crop.left;
+            ih = crop.bottom - crop.top;
+        }
+        out->width = iw;
+        out->height = ih;
+        out->crop_top = out->crop_bottom = out->crop_left = out->crop_right = 0;
+        out->buf[0] = av_buffer_create(
+            reinterpret_cast<uint8_t*>(img), 0,
+            [](void*, uint8_t* p) {
+                if (p != nullptr) {
+                    AImage_delete(reinterpret_cast<AImage*>(p));
+                }
+            },
+            nullptr, AV_BUFFER_FLAG_READONLY);
+        if (out->buf[0] == nullptr) {
+            AImage_delete(img);
+            av_frame_free(&out);
+            return failStep("out of memory wrapping a surface image");
+        }
+        out->data[0] = reinterpret_cast<uint8_t*>(img);
+        return out;
+    };
+#endif
+    auto deliverDecoded = [&](AVFrame* src) {
+#if defined(__ANDROID__)
+        if (m_AhbActive) {
+            AVFrame* out = convertAhb(src);
+            av_frame_unref(src);  // 緩衝已 release 過（同 PCVR 的作法），unref 只放掉外殼
+            if (out != nullptr) {
+                ahbTimeoutRun = 0;
+                ahbFirstInGen = false;
+                deliver(out);
+                av_frame_free(&out);
+            }
+            return;
+        }
+#endif
+        deliver(src);
+    };
     while (!m_Abort.load()) {
         PacketItem it;
         if (popPacket(m_VideoQ, &it, m_PktCv) != Pop::Item) {
@@ -1627,6 +1912,10 @@ void MediaPipeline::videoThread()
             }
             sentSinceFlush = false;
             waitKey = true;
+#if defined(__ANDROID__)
+            ahbFirstInGen = true;  // 新世代的第一張等久一點
+            ahbTimeoutRun = 0;
+#endif
             cur = it.serial;
             lastPts = -1.0;
             {
@@ -1661,7 +1950,7 @@ void MediaPipeline::videoThread()
                 playerdrain::Tracker drain;
                 bool sent = false;
                 bool done = false;
-                while (!sent && !done && !m_Abort.load()) {
+                while (!sent && !done && !m_Abort.load() && !pendingAhbFallback) {
                     const int r = avcodec_send_packet(m_VideoCtx, nullptr);
                     if (r == AVERROR(EAGAIN)) {
                         // 解碼器滿了：先取幀再重送
@@ -1679,13 +1968,13 @@ void MediaPipeline::videoThread()
                         }
                     }
                     bool got = false;
-                    while (!m_Abort.load()) {
+                    while (!m_Abort.load() && !pendingAhbFallback) {
                         const int rr = avcodec_receive_frame(m_VideoCtx, f);
                         if (rr == 0) {
                             got = true;
                             errRun = 0;
                             drain.onFrame();
-                            deliver(f);
+                            deliverDecoded(f);
                             continue;
                         }
                         if (rr == AVERROR_EOF) {
@@ -1729,7 +2018,7 @@ void MediaPipeline::videoThread()
             }
             bool sent = false;
             int spins = 0;
-            while (!sent && !m_Abort.load()) {
+            while (!sent && !m_Abort.load() && !pendingAhbFallback) {
                 const int r = avcodec_send_packet(m_VideoCtx, pkt);
                 if (r == AVERROR(EAGAIN)) {
                     // 解碼器滿了：先取幀再重送
@@ -1743,12 +2032,12 @@ void MediaPipeline::videoThread()
                     }
                 }
                 bool got = false;
-                while (!m_Abort.load()) {
+                while (!m_Abort.load() && !pendingAhbFallback) {
                     const int rr = avcodec_receive_frame(m_VideoCtx, f);
                     if (rr == 0) {
                         got = true;
                         errRun = 0;
-                        deliver(f);
+                        deliverDecoded(f);
                         continue;
                     }
                     if (rr == AVERROR_EOF) {
@@ -1779,6 +2068,41 @@ void MediaPipeline::videoThread()
         else {
             decodeOne(it.pkt);
         }
+#if defined(__ANDROID__)
+        if (pendingAhbFallback && !m_Abort.load(std::memory_order_acquire)) {
+            // §VR-PLAYER-AHB：surface 那條路走不通（第一張拿不到、連續逾時、或格式不對）：整顆退回系統
+            // 記憶體路徑（同硬解、不給 surface），從下一個關鍵幀接著播。佇列裡已經解好的 AHB 幀照樣有效
+            pendingAhbFallback = false;
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER-AHB] falling back to system-memory decode: %s",
+                        ahbFallbackWhy.c_str());
+            avcodec_free_context(&m_VideoCtx);
+            av_bsf_free(&m_VideoBsf);
+            if (m_Ahb != nullptr) {
+                m_Ahb->stopAndWake();
+                m_AhbRetired.push_back(m_Ahb);  // reader 留到 close()：佇列裡的幀還可能指著它的影像
+                m_Ahb = nullptr;
+            }
+            m_AhbActive = false;
+            m_AhbPairing.reset();
+            std::string derr;
+            if (!openVideoDecoder(true, &derr, false)) {
+                std::lock_guard<std::mutex> sl(m_StatsMutex);
+                m_Fatal = "the video decoder stopped working (" + derr + ")";
+                av_packet_free(&it.pkt);
+                break;
+            }
+            errRun = 0;
+            ahbTimeoutRun = 0;
+            ahbFirstInGen = true;
+            waitKey = true;
+            sentSinceFlush = false;
+            if (it.pkt == nullptr) {
+                markVideoEof(false, 0);  // 正在排空片尾就被退回：新解碼器沒有幀了，直接標結束（同排空到 EOF）
+            }
+            av_packet_free(&it.pkt);
+            continue;
+        }
+#endif
         if (errRun >= kMaxDecodeErrRun) {
             // 連續出錯：改用軟體解碼，從下一個關鍵幀接著解。2026-10-19 頭盔：YouTube 的 4K VP9 從片中 seek 之後，硬體
             // 解碼器每一包都出錯、重開也一樣，軟體解碼同一條串流完全正常
@@ -1786,6 +2110,15 @@ void MediaPipeline::videoThread()
                         errRun, m_Info.decoder.c_str());
             avcodec_free_context(&m_VideoCtx);
             av_bsf_free(&m_VideoBsf);
+#if defined(__ANDROID__)
+            if (m_Ahb != nullptr) {
+                m_Ahb->stopAndWake();
+                m_AhbRetired.push_back(m_Ahb);  // codec 已關，reader 留到 close()（理由同退回系統記憶體那段）
+                m_Ahb = nullptr;
+            }
+            m_AhbActive = false;
+            m_AhbPairing.reset();
+#endif
             std::string derr;
             if (!openVideoDecoder(false, &derr)) {
                 std::lock_guard<std::mutex> sl(m_StatsMutex);
