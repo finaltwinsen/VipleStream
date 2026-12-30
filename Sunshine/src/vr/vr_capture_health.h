@@ -49,9 +49,11 @@
 // standard includes
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
 
 namespace vr::capture {
 
@@ -240,6 +242,38 @@ namespace vr::capture {
     s.late_permille = static_cast<uint16_t>((v >> 16) & 0xFFFFu);
     s.pushed_fps = static_cast<uint16_t>((v >> 32) & 0xFFFFu);
     return s;
+  }
+
+  // §VR-DUAL-AUTO：快照旁邊的累計張數（bridge 的另一個 atomic，見 vr_bridge.h 的
+  // set_capture_pushed_total／capture_pushed_total；不併進上面打包的 64 位元）。快照的
+  // pushed_fps 只涵蓋最近 1 s 視窗、會少算約一成（見 snapshot_t 的說明），拿來和另一條路的
+  // 累計差比張數會把 5% 的門檻推向累計的那一邊，所以量測收集改用累計差 ÷ 實際間隔。
+  /// 累計張數算張數的上限：超過當成不可信（換 session 後基準對不上、計數被寫壞都長這樣）。
+  /// 330 Hz 的面板在 10 秒間隔累計 3300 張，離這個上限還很遠。
+  inline constexpr double k_pushed_fps_max = 1000.0;
+
+  /**
+   * @brief 累計差除以實際間隔＝這一段的張數／秒。回 nullopt＝這一段作廢，呼叫端要更新基準重來：
+   *        時間倒退或沒經過、時間不是有限數、累計沒有增加（沒有新張，或換 session／歸零之後
+   *        新計數還沒追上舊基準）、算出來超過上限。prev 是上一次讀到的值，呼叫端每次讀到
+   *        都要把它更新成這一次的值（作廢的那一段下一次才會重新對齊）。
+   */
+  inline std::optional<double> cumulative_fps(uint64_t prev_total, double prev_sec, uint64_t cur_total, double cur_sec) {
+    if (!std::isfinite(prev_sec) || !std::isfinite(cur_sec)) {
+      return std::nullopt;
+    }
+    const double dt = cur_sec - prev_sec;
+    if (!(dt > 0.0)) {
+      return std::nullopt;
+    }
+    if (cur_total <= prev_total) {
+      return std::nullopt;  // 沒增加，或計數歸零／換 session：負數與爆大的數都不從這裡出
+    }
+    const double fps = static_cast<double>(cur_total - prev_total) / dt;
+    if (!std::isfinite(fps) || fps > k_pushed_fps_max) {
+      return std::nullopt;
+    }
+    return fps;
   }
 
   namespace detail {

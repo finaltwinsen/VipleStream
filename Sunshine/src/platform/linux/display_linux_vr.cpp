@@ -3657,6 +3657,7 @@ namespace platf::linux_vr {
         const bool pushed = push(std::move(img), true);
         if (pushed && size_ok) {
           note_capture_pushed();
+          ::vr::bridge::set_capture_pushed_total(capture_pushed_stats().frames);  // §VR-DUAL-AUTO：累計推幀數（同一個計數）
           health_image(::vr::runtime_health::eye_wait_ns(frame.t_submit_ns, frame.t_ready_ns), -1, frame.tick);
           rscale_image(frame.tick, frame.display_time_ns, frame.t_submit_ns, ::vr::runtime_health::eye_wait_ns(frame.t_submit_ns, frame.t_ready_ns), -1);
         }
@@ -4256,6 +4257,7 @@ namespace platf::linux_vr {
         const bool pushed = push(std::move(img), true);
         if (pushed) {
           note_capture_pushed();
+          ::vr::bridge::set_capture_pushed_total(capture_pushed_stats().frames);  // §VR-DUAL-AUTO：累計推幀數（同一個計數）
           health_image(::vr::runtime_health::eye_wait_ns(first.t_submit_ns, first.t_ready_ns), second != nullptr ? ::vr::runtime_health::eye_wait_ns(second->t_submit_ns, second->t_ready_ns) : -1, first.tick);
           rscale_image(first.tick, first.display_time_ns, second != nullptr ? std::min(first.t_submit_ns, second->t_submit_ns) : first.t_submit_ns, ::vr::runtime_health::eye_wait_ns(first.t_submit_ns, first.t_ready_ns),
                        second != nullptr ? ::vr::runtime_health::eye_wait_ns(second->t_submit_ns, second->t_ready_ns) : -1);

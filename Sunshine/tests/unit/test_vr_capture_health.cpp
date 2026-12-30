@@ -2546,6 +2546,48 @@ TEST(VrCaptureHealthCadenceFuzz, CadenceModeFollowsTheTruthTable) {
   }
 }
 
+// ── §VR-DUAL-AUTO：累計推幀差算張數 ──────────────────────────────────────────
+
+TEST(VrCaptureCumulativeFps, SteadyRateOverActualInterval) {
+  // 穩定 120 fps：累計差 1200 張 ÷ 實際 10 秒
+  const auto fps = cumulative_fps(0, 0.0, 1200, 10.0);
+  ASSERT_TRUE(fps.has_value());
+  EXPECT_DOUBLE_EQ(*fps, 120.0);
+  // 間隔不是整數秒也照實際間隔除：1200 張 ÷ 10.5 秒
+  const auto odd = cumulative_fps(1000, 10.0, 2200, 20.5);
+  ASSERT_TRUE(odd.has_value());
+  EXPECT_NEAR(*odd, 1200.0 / 10.5, 1e-9);
+  // 上限本身（含）算得出來：整整 1000 fps
+  const auto top = cumulative_fps(0, 0.0, 10000, 10.0);
+  ASSERT_TRUE(top.has_value());
+  EXPECT_DOUBLE_EQ(*top, 1000.0);
+}
+
+TEST(VrCaptureCumulativeFps, ResetAndSessionChangeDiscardTheInterval) {
+  // 計數歸零／換 session：新值追不上舊基準，那一段作廢（不可出現負數）
+  EXPECT_FALSE(cumulative_fps(5000, 10.0, 120, 20.0).has_value());
+  EXPECT_FALSE(cumulative_fps(5000, 10.0, 0, 20.0).has_value());
+  // 沒有新張：作廢（呼叫端把基準更新成這一次之後，下一段才會重新對齊）
+  EXPECT_FALSE(cumulative_fps(5000, 10.0, 5000, 20.0).has_value());
+  // 換 session 後基準已更新成新計數，下一段照常算
+  const auto again = cumulative_fps(120, 20.0, 1320, 30.0);
+  ASSERT_TRUE(again.has_value());
+  EXPECT_DOUBLE_EQ(*again, 120.0);
+}
+
+TEST(VrCaptureCumulativeFps, BadTimesAndHugeRatesAreDiscarded) {
+  EXPECT_FALSE(cumulative_fps(0, 10.0, 1200, 10.0).has_value());   // 間隔 0
+  EXPECT_FALSE(cumulative_fps(0, 20.0, 1200, 10.0).has_value());   // 時間倒退
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const double inf = std::numeric_limits<double>::infinity();
+  EXPECT_FALSE(cumulative_fps(0, nan, 1200, 10.0).has_value());
+  EXPECT_FALSE(cumulative_fps(0, 0.0, 1200, nan).has_value());
+  EXPECT_FALSE(cumulative_fps(0, 0.0, 1200, inf).has_value());
+  // 爆大的數：1 秒冒出 100 萬張（基準對不上或計數寫壞）
+  EXPECT_FALSE(cumulative_fps(0, 0.0, 1000000, 1.0).has_value());
+  EXPECT_FALSE(cumulative_fps(0, 0.0, 10001, 10.0).has_value());  // 1000 fps 出頭
+}
+
 TEST(VrCaptureHealthCadenceFuzz, SwitchOffIgnoresModeAndCadence) {
   cad_fuzz_stats_t st;
   for (uint64_t seed = 41; seed <= 44; ++seed) {

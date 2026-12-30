@@ -450,6 +450,18 @@ namespace vr::bridge {
    */
   capture::snapshot_t capture_health();
 
+  /**
+   * @brief §VR-DUAL-AUTO：擷取執行緒累計「推給編碼器的張數」（單一寫入者＝目前在跑的擷取執行緒，
+   *        relaxed atomic；另開一個 atomic，不併進上面打包的快照）。換 generation／離開 capture()
+   *        時寫回 0，讀的人看到變小就知道那一段跨了 session（作廢重來，見
+   *        vr_capture_health.h 的 cumulative_fps()）。量測收集（編排器的 §VR-DUAL-AUTO）用
+   *        累計差算張數；快照裡的 pushed_fps 只供 log。
+   */
+  void set_capture_pushed_total(uint64_t total);
+
+  /// 最近一次寫的累計推幀數（lock-free）。沒有擷取在跑時是 0。
+  uint64_t capture_pushed_total();
+
   // ── selftest 診斷 ─────────────────────────────────────────────────────────
 
   /**

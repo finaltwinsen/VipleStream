@@ -5595,12 +5595,15 @@ namespace vr::orchestrator {
       bool launcht_logged = !app_launch_sent;  // §VR-LAUNCHT：這一場有送 steam:// 才記啟動分段
       uint32_t launcht_checked_pid = 0;
       // §VR-DUAL-AUTO（SteamVR 路徑＝Windows 單卡）：收集器在迴圈裡每 10 秒餵一次，收場由 guard 存。
-      // 張數點是 bridge capture_health 的 pushed_fps（最近 1 秒視窗的概數，跟 outcome 的 mean_fps 同一個點；
-      // 跟 runtime 路徑的累計推幀差值不是同一個精度，比較時要記得這一點，見回報文件的說明）。
+      // 張數點是 bridge 的累計推幀數差 ÷ 實際間隔（和 runtime 路徑同一個算法；快照的 pushed_fps
+      // 只涵蓋最近 1 s 視窗、會少算約一成，只供上面的 outcome 平均值與 log 用）。
 #if defined(_WIN32) || defined(__linux__)
       ::vr::dualgpu::collector_t dual_collect_svr;
       const auto dual_collect_t0 = steady::now();
       steady::time_point dual_collect_last {};
+      uint64_t dual_collect_svr_frames = 0;   // 上一次餵樣本時的累計推幀數與時刻（作廢的那一段靠它重對齊）
+      double dual_collect_svr_frames_sec = 0.0;
+      bool dual_collect_svr_have_frames = false;
       if (compat_appid != 0) {
         dual_collect_svr.begin(::vr::dualgpu::way_e::one, dual_auto_fingerprint(compat_buildid, job.neg.params),
                                job.neg.params.dual_gpu == dual_gpu_req_e::on, 0.0);
@@ -5668,11 +5671,19 @@ namespace vr::orchestrator {
                                                       config::vr.render_target_max);
               ::vr::dualgpu::sample_t s;
               s.now_sec = std::chrono::duration<double>(now - dual_collect_t0).count();
-              s.fps = static_cast<double>(ch_now.pushed_fps);
+              // 累計差 ÷ 實際間隔；跨 session（計數歸零）與沒有新張的那一段作廢，基準照樣更新成這一次
+              const uint64_t frames_now = bridge::capture_pushed_total();
+              const auto cum_fps = dual_collect_svr_have_frames
+                ? ::vr::capture::cumulative_fps(dual_collect_svr_frames, dual_collect_svr_frames_sec, frames_now, s.now_sec)
+                : std::nullopt;
+              dual_collect_svr_frames = frames_now;
+              dual_collect_svr_frames_sec = s.now_sec;
+              dual_collect_svr_have_frames = true;
+              s.fps = cum_fps.value_or(-1.0);
               s.eye_pixels = esz.w > 0 && esz.h > 0 ? static_cast<uint64_t>(esz.w) * static_cast<uint64_t>(esz.h) : 0;
               s.panel_hz = job.neg.params.hz;
               s.latency_p95_ms = -1.0;  // 同 runtime 路徑：主機端 p95 讀不到，標未知
-              s.has_new_frames = ch_now.pushed_fps > 0;
+              s.has_new_frames = cum_fps.has_value();
               s.worn = true;
               dual_collect_svr.feed(s);
             }
