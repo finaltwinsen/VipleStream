@@ -2,7 +2,9 @@
 // 異色瞳不對稱（docs/specs/odd_eye_asymmetric.md §2.1、§4）第一版：弱卡（第二張卡，B）那隻眼只降「周邊」的著色密度。
 //
 // 設定（開發用固定級數，預設關；server 的 layer 設定或環境變數，鍵名同其他 VIPLE_MIRROR_*）：
-//   VIPLE_MIRROR_ASYM_VRS        = off｜2x1｜2x2｜4x4（§4.4 的 0～3 級：周邊最粗到哪一級；中央一律 1x1）
+//   VIPLE_MIRROR_ASYM_VRS        = off｜2x1｜2x2｜4x4｜auto（§4.4 的 0～3 級：周邊最粗到哪一級；中央一律 1x1）
+//                                  auto：依兩張卡每幀畫完那隻眼的時間自動升降級數（0＝不省、1＝2x2／清晰 0.75、
+//                                  2＝4x4／0.6、3＝4x4／0.45；開場第 2 級）。純邏輯在 viple_layer_asym_level.h。
 //   VIPLE_MIRROR_ASYM_VRS_CENTER = 中央 1x1 區的半徑，以「半寬／半高＝1」的橢圓座標量（預設 0.6，方形眼睛約占面積 28%）
 //   VIPLE_MIRROR_ASYM_VRS_RING   = 每一圈過渡的寬度（同上座標，預設 0.15）：中央 → 2x1 → 2x2 → 4x4，做到設定的那一級為止
 //   VIPLE_MIRROR_ASYM_VRS_GAZE   = 1｜0（預設 0）：清晰範圍的中心跟著視線走（§ASYM-VRS-GAZE）；沒開 VRS 時沒有作用
@@ -45,10 +47,12 @@ struct VrsAtt {
   VkDeviceMemory mem = VK_NULL_HANDLE;
   VkImageView view = VK_NULL_HANDLE;  // 第 0 層（中央＋一般半徑）
   VkImageView gviews[vrsmap::kGridCount] {};  // 視線格點的單層 view（第 1..81 層）
+  // auto：每一級（1..3）× 每一個中心（0 固定中心、1..81 視線格點）的單層 view；一次建好，不中途重建
+  VkImageView aviews[asymlevel::kAttachLevels][1 + vrsmap::kGridCount] {};
 };
 
 struct VrsState {
-  int mode = -1;         // -1 還沒讀、0 關、1 周邊 2x1、2 周邊 2x2、3 周邊 4x4
+  int mode = -1;         // -1 還沒讀、0 關、1 周邊 2x1、2 周邊 2x2、3 周邊 4x4、4 auto
   float center = 0.6f;   // 中央 1x1 區的半徑
   float ring = 0.15f;    // 每一圈過渡的寬度
   bool ok = false;       // B 的裝置已開密度附件
@@ -72,6 +76,26 @@ struct VrsState {
   float gaze_center = 0.3f;
   int gaze_test = 0;  // 0 不用、1 circle（開發測試）
   bool gaze_logged = false;  // 已印過張數與記憶體那行（g_vrs.mu 保護）
+  // VIPLE_MIRROR_ASYM_VRS=auto（vrs_enable_b 決定一次，之後唯讀）
+  bool auto_mode = false;
+  // 每張卡每一幀的完成時刻：tick 當索引的小環。開始時刻由錄製執行緒寫，done[] 由擷取背景執行緒寫（s1b_cap_worker
+  // 拿著 g.mu 呼叫 s1b_cap_finish → vrs_asym_note_done）；兩邊都拿著 g.mu，所以 g_vrs 的欄位不用另外的鎖。
+  struct AsymSlot {
+    uint64_t tick = 0;
+    uint64_t start_ns = 0;
+    uint64_t done[2] {};  // [0] 強卡（第一張，eye 0）、[1] 弱卡（第二張，eye 1）
+  };
+  static constexpr uint32_t kAsymSlots = 512;
+  static constexpr uint64_t kAsymWaitTicks = 16;  // 某一幀缺一張卡的完成時刻，最多等這麼多幀就跳過（g.mu 保護）
+  AsymSlot asym_slots[kAsymSlots] {};  // g.mu 保護（錄製執行緒與擷取完成執行緒都拿著）
+  uint64_t asym_proc_tick = 0;         // 下一個還沒處理的 tick（frame_mu，錄製執行緒）
+  asymlevel::Engine asym_engine;       // 只有錄製執行緒在幀開頭用（frame_mu）
+  int frame_level = asymlevel::kInitialLevel;  // 這一幀所有繪圖層共用的級數（frame_mu；BeginCB 寫在 Cb 上）
+  int64_t panel_ns = 0;                // 面板週期（frame_mu）
+  bool panel_from_runtime = false;     // 已經從 runtime 的 LayerInfo 拿到更新率（frame_mu）
+  int64_t panel_retry_ns = 0;          // 還沒拿到時下一次重試時刻（frame_mu）
+  uint64_t level_dwell_ns[asymlevel::kLevelCount] {};  // 各級停留時間（frame_mu；vrs_stats 更新）
+  int64_t level_since_ns = 0;          // 目前這一級從什麼時候開始算（frame_mu）
   // 每幀的視線狀態與統計：frame_mu 保護（BeginCB 在 g.mu 裡取一次；vrs_stats 印 log 時讀）
   std::mutex frame_mu;
   uint64_t frame_tick = ~0ull;
@@ -86,7 +110,7 @@ struct VrsState {
 };
 VrsState g_vrs;
 
-const char *vrs_name(int m) { return m == 1 ? "2x1" : m == 2 ? "2x2" : m == 3 ? "4x4" : "off"; }
+const char *vrs_name(int m) { return m == 1 ? "2x1" : m == 2 ? "2x2" : m == 3 ? "4x4" : m == 4 ? "auto" : "off"; }
 
 // 弱卡的多重取樣上限（開發用，預設關）：VIPLE_MIRROR_ASYM_MSAA = off｜4｜2
 //   - GTX 1660 Ti 在 8 倍時貴得不成比例（2026-12-30 逐層計時：Arizona 兩個 8 倍的場景層占一張的 75%，是強卡的 6 倍）。
@@ -176,7 +200,8 @@ int vrs_mode() {
     if (std::strcmp(e, "2x1") == 0) m = 1;
     else if (std::strcmp(e, "2x2") == 0) m = 2;
     else if (std::strcmp(e, "4x4") == 0) m = 3;
-    else if (std::strcmp(e, "off") != 0 && std::strcmp(e, "0") != 0) logfmt("[VIPLE-VR-DUAL] asym-vrs: unknown VIPLE_MIRROR_ASYM_VRS=%s (off|2x1|2x2|4x4), staying off", e);
+    else if (std::strcmp(e, "auto") == 0) m = 4;
+    else if (std::strcmp(e, "off") != 0 && std::strcmp(e, "0") != 0) logfmt("[VIPLE-VR-DUAL] asym-vrs: unknown VIPLE_MIRROR_ASYM_VRS=%s (off|2x1|2x2|4x4|auto), staying off", e);
   }
   if (m) {
     if (const char *c = vcfg("VIPLE_MIRROR_ASYM_VRS_CENTER"); c && c[0]) {
@@ -188,11 +213,112 @@ int vrs_mode() {
       if (v >= 0.f && v <= 1.f) g_vrs.ring = v;
     }
   }
+  g_vrs.auto_mode = (m == 4);
   g_vrs.mode = m;
   return m;
 }
 
 bool vrs_ok() { return g_vrs.ok; }
+
+// 面板週期：runtime 的 LayerInfo.hz_milli 是這一場實際用的更新率（同 eye_state 的行程內查詢點）
+int64_t asym_panel_from_runtime() {
+  viple_vr_ipc::LayerInfoFn info = nullptr;
+  if (viple_vr_ipc::find_runtime_entry(&info, nullptr) && info) {
+    const viple_vr_ipc::LayerInfo *li = info();
+    if (li && li->struct_size >= offsetof(viple_vr_ipc::LayerInfo, hz_milli) + sizeof(li->hz_milli) && li->hz_milli >= 1000u && li->hz_milli <= 240000u)
+      return (int64_t) (1000000000000ull / li->hz_milli);
+  }
+  return 0;
+}
+
+// 自動省工級數：vrs_enable_b 建好第二張卡的裝置時初始化一次（g_vrs.mode 已確定）。開場第 2 級。
+void vrs_asym_start() {
+  const int64_t now = (int64_t) now_ns();
+  int64_t panel = asym_panel_from_runtime();
+  const bool from_rt = panel > 0;
+  if (!panel) panel = 11111111;  // 90 Hz 備援，之後每 200 ms 再問 runtime
+  const int64_t target = asymlevel::target_ns_from_panel(panel);
+  std::lock_guard lk(g_vrs.frame_mu);
+  g_vrs.panel_ns = panel;
+  g_vrs.panel_from_runtime = from_rt;
+  g_vrs.panel_retry_ns = from_rt ? 0 : now + 200000000ll;
+  g_vrs.asym_engine.reset(asymlevel::kInitialLevel);
+  g_vrs.asym_engine.set_target(target, panel);
+  g_vrs.frame_level = asymlevel::kInitialLevel;
+  g_vrs.asym_proc_tick = 0;
+  for (auto &s : g_vrs.asym_slots) s = {};
+  for (auto &d : g_vrs.level_dwell_ns) d = 0;
+  g_vrs.level_since_ns = now;
+  logfmt("[VIPLE-VR-DUAL] asym-vrs auto: starts at level %d, target %.2f ms (%s %.0f Hz)", asymlevel::kInitialLevel, (double) target / 1e6,
+    from_rt ? "runtime" : "fallback", 1e9 / (double) panel);
+}
+
+// 擷取背景執行緒在某一張卡的 fence 完成時呼叫（s1b_cap_worker 拿著 g.mu；不是每筆 draw）
+void vrs_asym_note_done(uint64_t tick, int eye, uint64_t t) {
+  if (!g_vrs.auto_mode || !tick || !t || (eye != 0 && eye != 1)) return;
+  VrsState::AsymSlot &s = g_vrs.asym_slots[tick % VrsState::kAsymSlots];
+  if (s.tick == tick) s.done[eye] = t;
+}
+
+void vrs_asym_log_change(const asymlevel::Change &ch) {
+  logfmt("[VIPLE-DUAL-ASYM] level %d -> %d weak=%.2fms strong=%.2fms target=%.2fms why=%s", ch.from, ch.to, ch.weak_ms, ch.strong_ms, ch.target_ms, ch.why);
+}
+
+// 每幀開頭（錄製執行緒、拿著 g.mu 和 frame_mu）：把已完成的幀交給純邏輯，選這一幀的級數
+void vrs_asym_new_frame(uint64_t tick, uint64_t now) {
+  if (!g_vrs.panel_from_runtime && (int64_t) now >= g_vrs.panel_retry_ns) {
+    const int64_t panel = asym_panel_from_runtime();
+    if (panel > 0) {
+      g_vrs.panel_ns = panel;
+      g_vrs.panel_from_runtime = true;
+      g_vrs.asym_engine.set_target(asymlevel::target_ns_from_panel(panel), panel);
+      logfmt("[VIPLE-VR-DUAL] asym-vrs auto: panel period %.2f ms from runtime, target %.2f ms", (double) panel / 1e6,
+        (double) asymlevel::target_ns_from_panel(panel) / 1e6);
+    } else {
+      g_vrs.panel_retry_ns = (int64_t) now + 200000000ll;
+    }
+  }
+  // 各級停留時間
+  if (g_vrs.level_since_ns != 0 && (int64_t) now >= g_vrs.level_since_ns) {
+    if (g_vrs.frame_level >= 0 && g_vrs.frame_level < asymlevel::kLevelCount) g_vrs.level_dwell_ns[g_vrs.frame_level] += now - (uint64_t) g_vrs.level_since_ns;
+    g_vrs.level_since_ns = (int64_t) now;
+  } else if (g_vrs.level_since_ns == 0) {
+    g_vrs.level_since_ns = (int64_t) now;
+  }
+  if (tick == 0) {
+    g_vrs.frame_level = g_vrs.asym_engine.level();
+    return;
+  }
+  // 依 tick 順序處理比這一幀早、兩張卡都完成的幀；缺一張的等最多 kAsymWaitTicks 幀就跳過，不擋後面的
+  uint64_t k = g_vrs.asym_proc_tick;
+  if (k == 0) k = tick > VrsState::kAsymSlots ? tick - VrsState::kAsymSlots + 1 : 1;
+  while (k < tick) {
+    VrsState::AsymSlot &s = g_vrs.asym_slots[k % VrsState::kAsymSlots];
+    if (s.tick != k) {
+      ++k;  // 這一幀沒有 command buffer／被丟掉；或 tick 跳號
+      continue;
+    }
+    if (!s.start_ns || !s.done[0] || !s.done[1]) {
+      if (tick - k > VrsState::kAsymWaitTicks) {
+        ++k;
+        continue;
+      }
+      break;  // 還在等這幀的完成時刻，保留順序
+    }
+    const asymlevel::Change ch = g_vrs.asym_engine.observe((int64_t) k, (int64_t) s.start_ns, (int64_t) s.done[0], (int64_t) s.done[1]);
+    s.tick = 0;
+    s.start_ns = 0;
+    s.done[0] = s.done[1] = 0;
+    if (ch.changed) vrs_asym_log_change(ch);
+    ++k;
+  }
+  g_vrs.asym_proc_tick = k;
+  VrsState::AsymSlot &ns = g_vrs.asym_slots[tick % VrsState::kAsymSlots];
+  ns.done[0] = ns.done[1] = 0;
+  ns.start_ns = now;
+  ns.tick = tick;
+  g_vrs.frame_level = g_vrs.asym_engine.level();
+}
 
 // ensure_b：建第二張卡的裝置之前。不支援或條件不成立就不開（記 log），其他行為不變
 void vrs_enable_b(VkDeviceCreateInfo &ci, VkPhysicalDeviceFragmentShadingRateFeaturesKHR &f) {
@@ -291,6 +417,7 @@ void vrs_enable_b(VkDeviceCreateInfo &ci, VkPhysicalDeviceFragmentShadingRateFea
     g_vrs.gaze_win_frames = g_vrs.gaze_win_valid = g_vrs.gaze_win_switches = g_vrs.gaze_win_fallbacks = 0;
     g_vrs.gaze_logged = false;
   }
+  if (g_vrs.auto_mode) vrs_asym_start();
   g.exts.emplace_back("VK_KHR_fragment_shading_rate");
   g.ext_ptrs.clear();
   g.ext_ptrs.reserve(g.exts.size());
@@ -373,41 +500,49 @@ int vrs_level_gaze(float r, float clear_radius) {
 // 同一幀後續的 BeginCB 沿用 frame_layer，cell 存在各自的 Cb 裡，vrs_attach 只讀 c->vrs_layer（不拿鎖、不查設定、不找匯出）。
 void vrs_frame_begin(Cb *c) {
   c->vrs_layer = 0;
-  if (!g_vrs.ok || !g_vrs.gaze) return;
+  c->vrs_level = 0;
+  if (!g_vrs.ok || (!g_vrs.gaze && !g_vrs.auto_mode)) return;
   std::lock_guard lk(g_vrs.frame_mu);
   if (c->tick == g_vrs.frame_tick) {
     c->vrs_layer = g_vrs.frame_layer;
+    if (g_vrs.auto_mode) c->vrs_level = (uint8_t) g_vrs.frame_level;
     return;
   }
   g_vrs.frame_tick = c->tick;
   const uint64_t now = now_ns();
-  if (!g_vrs.gaze_log_ns) g_vrs.gaze_log_ns = (int64_t) now;
-  bool raw_valid = false;
-  float nx = 0.0f, ny = 0.0f;
-  int64_t arrival = 0;
-  if (g_vrs.gaze_test == 1) {
-    // 開發測試：半徑 0.4、4 秒一圈的合成視線（不看頭盔，也不經 runtime）
-    const double period_ns = 4000000000.0;
-    const double ang = (double) (now % 4000000000ull) * (6.28318530717958647692 / period_ns);
-    nx = (float) (0.4 * std::cos(ang));
-    ny = (float) (0.4 * std::sin(ang));
-    arrival = (int64_t) now;
-    raw_valid = true;
+  if (g_vrs.auto_mode) vrs_asym_new_frame(c->tick, now);
+  if (!g_vrs.gaze) {
+    g_vrs.frame_layer = 0;
   } else {
-    if (!g_vrs.gaze_fn && (!g_vrs.gaze_fn_tried || (int64_t) now >= g_vrs.gaze_fn_retry_ns)) {
-      g_vrs.gaze_fn = (VrsState::GazeFn) viple_vr_ipc::find_runtime_export("viple_vr_gaze_ndc");
-      g_vrs.gaze_fn_tried = true;
-      g_vrs.gaze_fn_retry_ns = (int64_t) now + 2000000000ll;
+    if (!g_vrs.gaze_log_ns) g_vrs.gaze_log_ns = (int64_t) now;
+    bool raw_valid = false;
+    float nx = 0.0f, ny = 0.0f;
+    int64_t arrival = 0;
+    if (g_vrs.gaze_test == 1) {
+      // 開發測試：半徑 0.4、4 秒一圈的合成視線（不看頭盔，也不經 runtime）
+      const double period_ns = 4000000000.0;
+      const double ang = (double) (now % 4000000000ull) * (6.28318530717958647692 / period_ns);
+      nx = (float) (0.4 * std::cos(ang));
+      ny = (float) (0.4 * std::sin(ang));
+      arrival = (int64_t) now;
+      raw_valid = true;
+    } else {
+      if (!g_vrs.gaze_fn && (!g_vrs.gaze_fn_tried || (int64_t) now >= g_vrs.gaze_fn_retry_ns)) {
+        g_vrs.gaze_fn = (VrsState::GazeFn) viple_vr_ipc::find_runtime_export("viple_vr_gaze_ndc");
+        g_vrs.gaze_fn_tried = true;
+        g_vrs.gaze_fn_retry_ns = (int64_t) now + 2000000000ll;
+      }
+      if (g_vrs.gaze_fn) raw_valid = g_vrs.gaze_fn(&nx, &ny, &arrival) != 0;
     }
-    if (g_vrs.gaze_fn) raw_valid = g_vrs.gaze_fn(&nx, &ny, &arrival) != 0;
+    const auto step = vrsmap::gaze_step(g_vrs.gaze_state, raw_valid, nx, ny, arrival, (int64_t) now);
+    g_vrs.frame_layer = (uint32_t) step.layer;
+    ++g_vrs.gaze_win_frames;
+    if (step.valid) ++g_vrs.gaze_win_valid;
+    if (step.switched) ++g_vrs.gaze_win_switches;
+    if (step.fell_back) ++g_vrs.gaze_win_fallbacks;
   }
-  const auto step = vrsmap::gaze_step(g_vrs.gaze_state, raw_valid, nx, ny, arrival, (int64_t) now);
-  g_vrs.frame_layer = (uint32_t) step.layer;
   c->vrs_layer = g_vrs.frame_layer;
-  ++g_vrs.gaze_win_frames;
-  if (step.valid) ++g_vrs.gaze_win_valid;
-  if (step.switched) ++g_vrs.gaze_win_switches;
-  if (step.fell_back) ++g_vrs.gaze_win_fallbacks;
+  if (g_vrs.auto_mode) c->vrs_level = (uint8_t) g_vrs.frame_level;
 }
 
 void vrs_request(uint32_t w, uint32_t h, uint32_t samples, vrsmap::kind_e kind) {
@@ -422,6 +557,8 @@ void vrs_request(uint32_t w, uint32_t h, uint32_t samples, vrsmap::kind_e kind) 
       a.layers = 0;
       a.view = VK_NULL_HANDLE;
       for (auto &v : a.gviews) v = VK_NULL_HANDLE;
+      for (auto &row : a.aviews)
+        for (auto &v : row) v = VK_NULL_HANDLE;
       a.st.store(1, std::memory_order_release);
       g_vrs.want.fetch_add(1, std::memory_order_relaxed);
       logfmt("[VIPLE-VR-DUAL] asym-vrs: weak-eye pass target %ux%u with %u samples (%s), building its shading-rate attachment on the next GPU B submit", w, h, samples, kind == vrsmap::right_half ? "right half" : "whole");
@@ -458,7 +595,14 @@ void vrs_attach(Cb *c, const VkRenderingInfo *info, VkRenderingInfo &bi, VkRende
     const uint64_t y1 = (uint64_t) std::max<int32_t>(0, bi.renderArea.offset.y) + bi.renderArea.extent.height;
     if (x1 > (uint64_t) a.tw * g_vrs.texel_w || y1 > (uint64_t) a.th * g_vrs.texel_h) return;
     const uint32_t sel = (g_vrs.gaze && c->vrs_layer > 0 && c->vrs_layer <= (uint32_t) vrsmap::kGridCount) ? c->vrs_layer : 0u;
-    const VkImageView picked = sel ? a.gviews[sel - 1] : a.view;
+    VkImageView picked = VK_NULL_HANDLE;
+    if (g_vrs.auto_mode) {
+      const int lv = (int) c->vrs_level;
+      if (lv <= 0 || lv >= asymlevel::kLevelCount) return;  // 第 0 級不省：不掛附件（維持 1x1）
+      picked = a.aviews[lv - 1][sel];
+    } else {
+      picked = sel ? a.gviews[sel - 1] : a.view;
+    }
     if (!picked) return;
     fsr = {VK_STRUCTURE_TYPE_RENDERING_FRAGMENT_SHADING_RATE_ATTACHMENT_INFO_KHR};
     fsr.imageView = picked;  // 陣列影像用單層 view（規格要求）
@@ -478,7 +622,9 @@ bool vrs_build(Disp &d, VkDevice dev, VkQueue qb, uint32_t famb, VrsAtt &a) {
       !d.create_cpool || !d.alloc_cb || !d.begin_cb || !d.end_cb || !d.cmd_barrier || !d.cmd_b2i || !d.queue_submit || !d.create_fence || !d.wait_fences || !d.reset_fences)
     return false;
   const bool gz = g_vrs.gaze;
-  const uint32_t layer_n = gz ? (1u + (uint32_t) vrsmap::kGridCount) : 1u;
+  const bool auto_lv = g_vrs.auto_mode;
+  const uint32_t center_n = gz ? (1u + (uint32_t) vrsmap::kGridCount) : 1u;
+  const uint32_t layer_n = auto_lv ? center_n * (uint32_t) asymlevel::kAttachLevels : center_n;
   a.layers = layer_n;
   a.tw = (a.w + g_vrs.texel_w - 1) / g_vrs.texel_w;
   a.th = (a.h + g_vrs.texel_h - 1) / g_vrs.texel_h;
@@ -511,37 +657,76 @@ bool vrs_build(Disp &d, VkDevice dev, VkQueue qb, uint32_t famb, VrsAtt &a) {
     vc.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, layer, 1};
     return d.create_view(dev, &vc, nullptr, &out) == VK_SUCCESS;
   };
-  if (!make_view(0, a.view)) return false;
-  if (gz)
-    for (uint32_t l = 1; l < layer_n; l++)
-      if (!make_view(l, a.gviews[l - 1])) return false;
+  if (!auto_lv) {
+    if (!make_view(0, a.view)) return false;
+    if (gz)
+      for (uint32_t l = 1; l < layer_n; l++)
+        if (!make_view(l, a.gviews[l - 1])) return false;
+  } else {
+    for (uint32_t li = 0; li < (uint32_t) asymlevel::kAttachLevels; li++)
+      for (uint32_t ci = 0; ci < center_n; ci++)
+        if (!make_view(li * center_n + ci, a.aviews[li][ci])) return false;
+  }
   // 內容：以眼睛中心為原點、半寬／半高為 1 的橢圓距離；視線開著時第 0 層是原本那張，其他層各自以格點為中心
   char lvn[4][12];
   for (int lv = 0; lv < 4; lv++) a.enc[lv] = vrs_pick(lv, a.samples, lvn[lv], sizeof lvn[lv]);
   std::vector<uint8_t> px((size_t) a.tw * a.th * layer_n);
   size_t n1 = 0;
-  for (uint32_t y = 0; y < a.th; y++)
-    for (uint32_t x = 0; x < a.tw; x++) {
-      const uint8_t v = a.enc[vrs_level(vrsmap::radius((x + 0.5f) * g_vrs.texel_w, (y + 0.5f) * g_vrs.texel_h, a.w, a.h, a.kind))];
-      px[(size_t) y * a.tw + x] = v;
-      n1 += v == 0;
+  if (!auto_lv) {
+    for (uint32_t y = 0; y < a.th; y++)
+      for (uint32_t x = 0; x < a.tw; x++) {
+        const uint8_t v = a.enc[vrs_level(vrsmap::radius((x + 0.5f) * g_vrs.texel_w, (y + 0.5f) * g_vrs.texel_h, a.w, a.h, a.kind))];
+        px[(size_t) y * a.tw + x] = v;
+        n1 += v == 0;
+      }
+    if (gz) {
+      n1 = 0;  // log 的比例改報「看正中央」那一張
+      for (int gy = 0; gy < vrsmap::kGridN; gy++)
+        for (int gx = 0; gx < vrsmap::kGridN; gx++) {
+          const int li = vrsmap::grid_layer(gx, gy);
+          const float cx = vrsmap::grid_pos(gx), cy = vrsmap::grid_pos(gy);
+          const float gaze_clear = vrsmap::widen_radius_cell(g_vrs.gaze_center, gx, gy);
+          uint8_t *dst = px.data() + (size_t) li * a.tw * a.th;
+          for (uint32_t y = 0; y < a.th; y++)
+            for (uint32_t x = 0; x < a.tw; x++) {
+              const float r = vrsmap::radius_at((x + 0.5f) * g_vrs.texel_w, (y + 0.5f) * g_vrs.texel_h, a.w, a.h, a.kind, cx, cy);
+              const uint8_t v = a.enc[vrs_level_gaze(r, gaze_clear)];
+              dst[(size_t) y * a.tw + x] = v;
+              n1 += v == 0 && gx == vrsmap::kGridN / 2 && gy == vrsmap::kGridN / 2;
+            }
+        }
     }
-  if (gz) {
-    n1 = 0;  // log 的比例改報「看正中央」那一張
-    for (int gy = 0; gy < vrsmap::kGridN; gy++)
-      for (int gx = 0; gx < vrsmap::kGridN; gx++) {
-        const int li = vrsmap::grid_layer(gx, gy);
-        const float cx = vrsmap::grid_pos(gx), cy = vrsmap::grid_pos(gy);
-        const float gaze_clear = vrsmap::widen_radius_cell(g_vrs.gaze_center, gx, gy);
-        uint8_t *dst = px.data() + (size_t) li * a.tw * a.th;
-        for (uint32_t y = 0; y < a.th; y++)
-          for (uint32_t x = 0; x < a.tw; x++) {
-            const float r = vrsmap::radius_at((x + 0.5f) * g_vrs.texel_w, (y + 0.5f) * g_vrs.texel_h, a.w, a.h, a.kind, cx, cy);
-            const uint8_t v = a.enc[vrs_level_gaze(r, gaze_clear)];
-            dst[(size_t) y * a.tw + x] = v;
-            n1 += v == 0 && gx == vrsmap::kGridN / 2 && gy == vrsmap::kGridN / 2;
+  } else {
+    // 各級一次建好：第 1 級周邊最粗 2x2、清晰 0.75；第 2／3 級 4x4、清晰 0.6／0.45
+    for (int lv = 1; lv < asymlevel::kLevelCount; lv++) {
+      const uint32_t li = (uint32_t) (lv - 1);
+      const int max_density = asymlevel::max_density_level(lv);
+      const float clear = asymlevel::clear_radius(lv, g_vrs.center);
+      uint8_t *lvpx = px.data() + (size_t) li * center_n * a.tw * a.th;
+      size_t lv_n1 = 0;
+      for (uint32_t y = 0; y < a.th; y++)
+        for (uint32_t x = 0; x < a.tw; x++) {
+          const float r = vrsmap::radius((x + 0.5f) * g_vrs.texel_w, (y + 0.5f) * g_vrs.texel_h, a.w, a.h, a.kind);
+          const uint8_t v = a.enc[vrsmap::level_for(r, clear, g_vrs.ring, max_density)];
+          lvpx[(size_t) y * a.tw + x] = v;
+          lv_n1 += v == 0;
+        }
+      if (gz) {
+        for (int gy = 0; gy < vrsmap::kGridN; gy++)
+          for (int gx = 0; gx < vrsmap::kGridN; gx++) {
+            const uint32_t ci = (uint32_t) vrsmap::grid_layer(gx, gy);
+            const float cx = vrsmap::grid_pos(gx), cy = vrsmap::grid_pos(gy);
+            const float gaze_clear = vrsmap::widen_radius_cell(clear, gx, gy);
+            uint8_t *dst = lvpx + (size_t) ci * a.tw * a.th;
+            for (uint32_t y = 0; y < a.th; y++)
+              for (uint32_t x = 0; x < a.tw; x++) {
+                const float r = vrsmap::radius_at((x + 0.5f) * g_vrs.texel_w, (y + 0.5f) * g_vrs.texel_h, a.w, a.h, a.kind, cx, cy);
+                dst[(size_t) y * a.tw + x] = a.enc[vrsmap::level_for(r, gaze_clear, g_vrs.ring, max_density)];
+              }
           }
       }
+      if (lv == 2) n1 = lv_n1;  // log 的比例報第 2 級（預設級）固定中心那一張
+    }
   }
   VkBuffer sb = VK_NULL_HANDLE;
   VkDeviceMemory sm = VK_NULL_HANDLE;
@@ -621,13 +806,24 @@ bool vrs_build(Disp &d, VkDevice dev, VkQueue qb, uint32_t famb, VrsAtt &a) {
   } while (false);
   if (sb && d.destroy_buffer) d.destroy_buffer(dev, sb, nullptr);
   if (sm && d.free_mem) d.free_mem(dev, sm, nullptr);
-  logfmt("[VIPLE-VR-DUAL] asym-vrs %s attachment for %ux%u %u samples: %ux%u tiles of %ux%u px, %.0f%% of tiles at 1x1, rings 2x1/2x2/4x4 use %s/%s/%s -> %s", vrs_name(g_vrs.mode), a.w, a.h, a.samples,
-    a.tw, a.th, g_vrs.texel_w, g_vrs.texel_h, px.empty() ? 0.0 : 100.0 * (double) n1 / ((double) a.tw * a.th), lvn[1], lvn[2], lvn[3], ok ? "ready" : "FAILED (this size stays 1x1)");
+  if (!auto_lv) {
+    logfmt("[VIPLE-VR-DUAL] asym-vrs %s attachment for %ux%u %u samples: %ux%u tiles of %ux%u px, %.0f%% of tiles at 1x1, rings 2x1/2x2/4x4 use %s/%s/%s -> %s", vrs_name(g_vrs.mode), a.w, a.h, a.samples,
+      a.tw, a.th, g_vrs.texel_w, g_vrs.texel_h, px.empty() ? 0.0 : 100.0 * (double) n1 / ((double) a.tw * a.th), lvn[1], lvn[2], lvn[3], ok ? "ready" : "FAILED (this size stays 1x1)");
+  } else {
+    logfmt("[VIPLE-VR-DUAL] asym-vrs auto attachment for %ux%u %u samples: %ux%u tiles of %ux%u px, %d levels x %u centres, 2x2/4x4 use %s/%s, level 2 clear %.2f has %.0f%% of tiles at 1x1 -> %s", a.w, a.h, a.samples,
+      a.tw, a.th, g_vrs.texel_w, g_vrs.texel_h, asymlevel::kAttachLevels, center_n, lvn[2], lvn[3], asymlevel::clear_radius(2, g_vrs.center),
+      px.empty() ? 0.0 : 100.0 * (double) n1 / ((double) a.tw * a.th), ok ? "ready" : "FAILED (this size stays 1x1)");
+  }
   if (gz && ok && !g_vrs.gaze_logged) {
     g_vrs.gaze_logged = true;
-    logfmt("[VIPLE-VR-DUAL] asym-vrs gaze: %u maps per target (%dx%d grid + 1 centre fallback), %llu bytes per target, centre radius %.2f (inner %.3f / corner %.3f 1x1)",
-      layer_n, vrsmap::kGridN, vrsmap::kGridN, (unsigned long long) mem_bytes, g_vrs.gaze_center,
-      vrsmap::widen_radius_cell(g_vrs.gaze_center, 4, 4), vrsmap::widen_radius_cell(g_vrs.gaze_center, 0, 0));
+    if (!auto_lv)
+      logfmt("[VIPLE-VR-DUAL] asym-vrs gaze: %u maps per target (%dx%d grid + 1 centre fallback), %llu bytes per target, centre radius %.2f (inner %.3f / corner %.3f 1x1)",
+        layer_n, vrsmap::kGridN, vrsmap::kGridN, (unsigned long long) mem_bytes, g_vrs.gaze_center,
+        vrsmap::widen_radius_cell(g_vrs.gaze_center, 4, 4), vrsmap::widen_radius_cell(g_vrs.gaze_center, 0, 0));
+    else
+      logfmt("[VIPLE-VR-DUAL] asym-vrs gaze: %u maps per target (%d levels x (%dx%d grid + 1 centre fallback)), %llu bytes per target, level clear %.2f/%.2f/%.2f",
+        layer_n, asymlevel::kAttachLevels, vrsmap::kGridN, vrsmap::kGridN, (unsigned long long) mem_bytes, asymlevel::clear_radius(1, g_vrs.center),
+        asymlevel::clear_radius(2, g_vrs.center), asymlevel::clear_radius(3, g_vrs.center));
   }
   return ok;
 }
@@ -640,6 +836,8 @@ void vrs_flush(VkQueue queue, VkQueue qb) {
     for (auto &a : g_vrs.att) {
       a.st.store(0, std::memory_order_release), a.img = VK_NULL_HANDLE, a.mem = VK_NULL_HANDLE, a.view = VK_NULL_HANDLE, a.layers = 0;
       for (auto &v : a.gviews) v = VK_NULL_HANDLE;
+      for (auto &row : a.aviews)
+        for (auto &v : row) v = VK_NULL_HANDLE;
     }
     g_vrs.want.store(0, std::memory_order_relaxed);
     g_vrs.gaze_logged = false;
@@ -667,7 +865,24 @@ void vrs_stats(double df) {
   if (!g_vrs.ok) return;
   const uint64_t p = g_vrs.n_pass.load(std::memory_order_relaxed), w = g_vrs.n_wait.load(std::memory_order_relaxed);
   const double d = df > 0 ? df : 1.0;
-  logfmt("[VIPLE-VR-DUAL] asym-vrs %s: weak-eye passes with the attachment %.2f/frame, without (not ready) %.2f/frame", vrs_name(g_vrs.mode), (p - g_vrs.s_pass) / d, (w - g_vrs.s_wait) / d);
+  if (!g_vrs.auto_mode) {
+    logfmt("[VIPLE-VR-DUAL] asym-vrs %s: weak-eye passes with the attachment %.2f/frame, without (not ready) %.2f/frame", vrs_name(g_vrs.mode), (p - g_vrs.s_pass) / d, (w - g_vrs.s_wait) / d);
+  } else {
+    int lv = 0;
+    double dwell_s[asymlevel::kLevelCount] {};
+    {
+      std::lock_guard lk(g_vrs.frame_mu);
+      const uint64_t now = now_ns();
+      if (g_vrs.level_since_ns != 0 && (int64_t) now >= g_vrs.level_since_ns) {
+        if (g_vrs.frame_level >= 0 && g_vrs.frame_level < asymlevel::kLevelCount) g_vrs.level_dwell_ns[g_vrs.frame_level] += now - (uint64_t) g_vrs.level_since_ns;
+        g_vrs.level_since_ns = (int64_t) now;
+      }
+      lv = g_vrs.frame_level;
+      for (int i = 0; i < asymlevel::kLevelCount; i++) dwell_s[i] = (double) g_vrs.level_dwell_ns[i] / 1e9;
+    }
+    logfmt("[VIPLE-VR-DUAL] asym-vrs %s: weak-eye passes with the attachment %.2f/frame, without (not ready) %.2f/frame | level=%d dwell_s=%.1f/%.1f/%.1f/%.1f",
+      vrs_name(g_vrs.mode), (p - g_vrs.s_pass) / d, (w - g_vrs.s_wait) / d, lv, dwell_s[0], dwell_s[1], dwell_s[2], dwell_s[3]);
+  }
   g_vrs.s_pass = p, g_vrs.s_wait = w;
   if (g_vrs.gaze) {
     std::lock_guard lk(g_vrs.frame_mu);

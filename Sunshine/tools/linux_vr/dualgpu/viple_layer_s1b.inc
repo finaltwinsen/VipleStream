@@ -1043,6 +1043,7 @@ void s1b_cap_finish(uint64_t tick, int e, VkResult r, uint64_t t) {
   } else {
     cf->t_sub[e] = (int64_t) t;
     if (cap_status_enabled()) cap_status_note_done(tick, e);  // §VR-CAP-WAIT：這一張卡的擷取完成
+    vrs_asym_note_done(tick, e, t);  // 自動省工級數：每張卡每一幀的完成時刻（背景執行緒、拿著 g.mu）
     if (e == 0) cf->diag_done_a = t;
     else {
       cf->diag_done_b = t;
