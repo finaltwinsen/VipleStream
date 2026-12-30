@@ -1427,6 +1427,9 @@ TEST(VrCompatLadder, OneTranslationLayerAbortDoesNotBlockTwoGpus) {
   vc::note_failure(d, vc::step_e::runtime, "1", "x", "d3d11_share", "v", 1);
   vc::note_ok(d, vc::step_e::dual, "1", "v", 2);
   EXPECT_EQ(d.failed.count(vc::step_e::runtime), 1u);
+  // Abort! 的下一行才是失敗的呼叫：要一起記
+  const auto s2 = vc::parse_shim_log("[1] a:1\t- Texture desc height: 3400\n[1] oovr_abort_raw_va:293\t- Abort!\n[1] XrBackend:88\t- OpenXR call failed: xrFoo XR_ERROR_X\n");
+  EXPECT_NE(s2.fatal_line.find("xrFoo XR_ERROR_X"), std::string::npos);
   // 只寫 Abort! 時把前一行一起記下來
   const auto s = vc::parse_shim_log("[1] a:1\t- swapchain creation failed\r\n\r\n[1] oovr_abort_raw_va:293\t- Abort!\r\n");
   EXPECT_TRUE(s.fatal);

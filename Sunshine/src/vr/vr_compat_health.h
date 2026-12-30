@@ -847,7 +847,7 @@ namespace vr::compat {
     shim_report_t r;
     size_t pos = 0;
     std::string before;  // 上一行有內容的：只寫 "Abort!" 時，原因在它前面
-    bool fatal_from_oc_error = false;  // 上一行才把 fatal 設起來，而且是 "OpenComposite Error"
+    bool fatal_from_oc_error = false;  // 上一行才把 fatal 設起來，而且是 "OpenComposite Error" 或 "Abort!"（原因在下一行）
     while (pos < text.size()) {
       const size_t nl = text.find('\n', pos);
       const std::string_view line = text.substr(pos, nl == std::string_view::npos ? std::string_view::npos : nl - pos);
@@ -876,7 +876,8 @@ namespace vr::compat {
       if (fatal && !r.fatal) {
         r.fatal = true;
         r.fatal_line = detail::printable(line, 200);
-        fatal_from_oc_error = line.find("OpenComposite Error") != std::string_view::npos;
+        // "Abort!" 也只是標題：OpenComposite 先記這一行，下一行才是失敗的呼叫與錯誤碼
+        fatal_from_oc_error = line.find("OpenComposite Error") != std::string_view::npos || line.find("Abort!") != std::string_view::npos;
         if (!before.empty() && line.find("Abort!") != std::string_view::npos) {
           r.fatal_line += " (after: " + before + ")";
         }
