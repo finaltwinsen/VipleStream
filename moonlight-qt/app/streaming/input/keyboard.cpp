@@ -69,19 +69,31 @@ void SdlInputHandler::performSpecialKeyCombo(KeyCombo combo)
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "Detected mouse mode toggle combo");
 
-        // Uncapture input
-        setCaptureActive(false);
+        // §CLIENT-CURSOR：使用者親自切模式 → 這一場不再自動切換（先還原本機指標）。
+        // 依「現在實際模式」對調：自動切到本機指標時畫面看起來就是絕對模式，
+        // 直接把使用者設定對調會按了沒反應、或跳回自動模式以為的另一邊。
+        {
+            const bool newAbsolute = !absoluteMouseEffective();
+            clientCursorUserOverride();
 
-        // Toggle mouse mode
-        m_AbsoluteMouseMode = !m_AbsoluteMouseMode;
+            // Uncapture input
+            setCaptureActive(false);
 
-        // Recapture input
-        setCaptureActive(true);
+            // Toggle mouse mode
+            m_AbsoluteMouseMode = newAbsolute;
+            m_ClientCursor.setUserAbsolute(newAbsolute);
+
+            // Recapture input
+            setCaptureActive(true);
+        }
         break;
 
     case KeyComboToggleCursorHide:
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "Detected show mouse combo");
+
+        // §CLIENT-CURSOR：使用者親自控制游標顯示 → 這一場不再自動切換
+        clientCursorUserOverride();
 
         if (!SDL_GetRelativeMouseMode()) {
             m_MouseCursorCapturedVisibilityState = !m_MouseCursorCapturedVisibilityState;

@@ -5656,6 +5656,12 @@ client（Qt `SDL_Log`／Android logcat）：
 - 遊戲由背景執行緒啟動，每秒看一次行程；遊戲結束後約 3 秒結束串流。5 分鐘都沒出現就不再監看，串流照常。
 - 結束時 `launched moments ago and no process yet; checking again`：剛送出啟動就按結束，會再等最多 10 秒把它關掉。`the game started before this session is still running; leaving it alone`：串流前使用者自己就開著的遊戲不關。
 
+### `[VIPLE-CLIENT-CURSOR]`：游標由觀看端系統指標顯示（§CLIENT-CURSOR，2.1.300 起）
+
+- client `[VIPLE-CLIENT-CURSOR] on|off (asked=N, hostReply=accepted|none)`（中繼版是 `(asked=N, relayVerified=N)`）：協商結果一行。直連與中繼的 /launch、/resume 都在設定開（`clientCursor`，預設開）、非 VR、非 Steam Frame、非 XR 桌面時帶 `clientCursor=1`，主機回 `<VipleStreamClientCursor>1` 才啟用（中繼還要通道已驗證）。沒啟用這一場就不收 0x5516，游標照舊畫進影像、行為不變。
+- client `[VIPLE-CLIENT-CURSOR] local pointer on|off (switch #N)`：自動模式切換一行，N 是累計切換次數；每 10 秒最多印一行，中間的切換只累計不印，不記座標。短時間內反覆出現多半是主機狀態在 FREE 與 HIDDEN／CAPTURED 之間來回（遊戲不停藏放游標），或形狀湊不齊。
+- client `[VIPLE-CLIENT-CURSOR] dropping a cursor message with bad length N`（最多每秒一行）：0x5516 的長度／內容驗不過（狀態至少 16 位元組、形狀段要通過 ClientCursor.h 的範圍檢查）就丟棄，影像游標照畫。`could not create the local cursor image - the host-drawn cursor stays` 是本機游標圖案建不出來、退回主機畫。
+
 ### `[VIPLE-WLR-DAMAGE]`、`[VIPLE-WLR-DMABUF]`、`[VIPLE-WLR-GBM]`：wlroots 桌面（sway 等）的擷取（2.1.299 起）
 
 host `wlgrab.cpp`／`wayland.cpp`：

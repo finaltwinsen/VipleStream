@@ -269,6 +269,8 @@ public:
     // §UI-DESKTOP-DEFAULT：所有主機都用桌面模式（點主機直接串流桌面，不顯示 App 清單）。單台的開關在主機選單
     Q_PROPERTY(bool defaultDesktopMode MEMBER defaultDesktopMode NOTIFY defaultDesktopModeChanged)
     Q_PROPERTY(bool absoluteMouseMode MEMBER absoluteMouseMode NOTIFY absoluteMouseModeChanged)
+    // §CLIENT-CURSOR：用本機系統指標顯示主機游標（預設開）；關閉或沒協商到就照畫進影像
+    Q_PROPERTY(bool clientCursor MEMBER clientCursor NOTIFY clientCursorChanged)
     Q_PROPERTY(bool absoluteTouchMode MEMBER absoluteTouchMode NOTIFY absoluteTouchModeChanged)
     Q_PROPERTY(bool framePacing MEMBER framePacing NOTIFY framePacingChanged)
     // §Q MP-QUIC multipath transport
@@ -361,6 +363,7 @@ public:
     bool quitAppAfter;
     bool defaultDesktopMode;
     bool absoluteMouseMode;
+    bool clientCursor;  // §CLIENT-CURSOR
     bool absoluteTouchMode;
     bool framePacing;
     bool connectionWarnings;
@@ -560,6 +563,7 @@ signals:
     void quitAppAfterChanged();
     void defaultDesktopModeChanged();
     void absoluteMouseModeChanged();
+    void clientCursorChanged();  // §CLIENT-CURSOR
     void absoluteTouchModeChanged();
     void audioConfigChanged();
     void videoCodecConfigChanged();

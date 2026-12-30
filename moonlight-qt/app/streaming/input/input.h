@@ -4,6 +4,7 @@
 #include "backend/computermanager.h"
 
 #include "SDL_compat.h"
+#include "streaming/input/clientcursor.h"  // §CLIENT-CURSOR
 
 #include <QHash>
 
@@ -159,6 +160,14 @@ public:
 
     void notifyFocusGained();
 
+    // §CLIENT-CURSOR：協商結果（Session 在連線開始前設定；主執行緒呼叫）
+    void setClientCursorEnabled(bool enabled);
+
+    // §CLIENT-CURSOR：common-c 回呼轉送來的狀態／形狀段（主執行緒；
+    // chunk 的資料只在呼叫期間有效，純邏輯層會複製留下的段落）
+    void handleClientCursorState(const VipleCcState& state);
+    void handleClientCursorChunk(const VipleCcShapeChunk& chunk);
+
     bool isCaptureActive();
 
     bool isSystemKeyCaptureActive();
@@ -198,6 +207,17 @@ private:
     findStateForGamepad(SDL_JoystickID id);
 
     void sendGamepadState(GamepadState* state);
+
+    // §CLIENT-CURSOR：自動模式的執行面（都只可以在主執行緒；m_AbsoluteMouseMode
+    // 恆為使用者的設定，本機指標切過去時看的是 absoluteMouseEffective()）
+    bool absoluteMouseEffective() const { return m_AbsoluteMouseMode || m_ClientCursorLocal; }
+    void clientCursorApply(ClientCursor::Action action, bool remainCaptured);
+    bool clientCursorSwitchToLocal();
+    void clientCursorSwitchToRelative(bool remainCaptured);
+    void clientCursorUserOverride();
+    bool clientCursorApplyShapeImage(const ClientCursor::Shape& shape, const SDL_Rect& videoRegion);
+    void clientCursorRefreshShape();
+    void clientCursorLogSwitch(bool toLocal);
 
     // 關掉一個手把 slot 並通知 host 它已移除（SDL 移除事件與 §SC-HOTPLUG 共用）
     void releaseGamepadState(GamepadState* state);
@@ -282,6 +302,18 @@ private:
     int m_StreamWidth;
     int m_StreamHeight;
     bool m_AbsoluteMouseMode;
+    // §CLIENT-CURSOR：自動切換的狀態（純邏輯在 m_ClientCursor；SDL 那一面在這裡）
+    ClientCursor::Controller m_ClientCursor;
+    bool m_ClientCursorLocal = false;        // 本機指標顯示中（使用者絕對模式時 m_AbsoluteMouseMode 本來就是 true）
+    bool m_ClientCursorDrawOffSent = false;  // 已送 LiSendClientCursorDraw(true)、還沒送回 false
+    SDL_Cursor* m_ClientCursorSdlCursor = nullptr;
+    uint16_t m_ClientCursorShownShapeId = 0;
+    int m_ClientCursorShownDstW = 0;
+    int m_ClientCursorShownDstH = 0;
+    uint32_t m_ClientCursorButtonMask = 0;
+    bool m_ClientCursorButtonHeld = false;
+    uint32_t m_ClientCursorLogLastMs = 0;
+    uint32_t m_ClientCursorSwitchCount = 0;
     bool m_AbsoluteTouchMode;
     bool m_DisabledTouchFeedback;
 

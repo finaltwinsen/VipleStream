@@ -2829,6 +2829,24 @@ Flickable {
                                   qsTr("NOTE: Due to a bug in GeForce Experience, this option may not work properly if your host PC has multiple monitors.")
                 }
 
+                // §CLIENT-CURSOR：游標由本機系統指標顯示（滑鼠那一節的第二個勾選）
+                CheckBox {
+                    id: clientCursorCheck
+                    hoverEnabled: true
+                    width: parent.width
+                    text: qsTr("Show the mouse cursor with this computer's own pointer")
+                    font.pointSize:  12
+                    checked: StreamingPreferences.clientCursor
+                    onCheckedChanged: {
+                        StreamingPreferences.clientCursor = checked
+                    }
+
+                    ToolTip.delay: 1000
+                    ToolTip.timeout: 10000
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Keeps the pointer smooth at any frame rate. Games that hide the pointer are not affected.")
+                }
+
                 Row {
                     spacing: 5
                     width: parent.width

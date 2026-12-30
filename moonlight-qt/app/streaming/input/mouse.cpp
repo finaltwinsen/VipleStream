@@ -1,6 +1,7 @@
 #include "input.h"
 
 #include <Limelight.h>
+#include <QScopeGuard>
 #include "SDL_compat.h"
 #include "streaming/streamutils.h"
 #include "streaming/xr/xrhotkeyevent.h"  // §XR-HOTKEYS
@@ -13,7 +14,29 @@ void SdlInputHandler::handleMouseButtonEvent(SDL_MouseButtonEvent* event)
         // Ignore synthetic mouse events
         return;
     }
-    else if (!isCaptureActive()) {
+
+    bool heldChanged = false;
+    // §CLIENT-CURSOR：記住按鍵是否按著（模式決定的輸入：按著時延後由相對切到本機指標）
+    if (event->button >= SDL_BUTTON_LEFT && event->button <= SDL_BUTTON_X2) {
+        const Uint32 bit = 1u << (event->button - SDL_BUTTON_LEFT);
+        if (event->state == SDL_PRESSED) {
+            m_ClientCursorButtonMask |= bit;
+        }
+        else {
+            m_ClientCursorButtonMask &= ~bit;
+        }
+        const bool held = m_ClientCursorButtonMask != 0;
+        heldChanged = held != m_ClientCursorButtonHeld;
+        m_ClientCursorButtonHeld = held;
+    }
+    // 等這一下按鍵送出去之後才換模式：先換的話，放開會落在搬過去的位置上
+    const auto applyHeld = qScopeGuard([&] {
+        if (heldChanged) {
+            clientCursorApply(m_ClientCursor.setButtonHeld(m_ClientCursorButtonHeld), isCaptureActive());
+        }
+    });
+
+    if (!isCaptureActive()) {
         if (event->button == SDL_BUTTON_LEFT && event->state == SDL_RELEASED &&
                 isMouseInVideoRegion(event->x, event->y)) {
             // Capture the mouse again if clicked when unbound.
@@ -27,7 +50,7 @@ void SdlInputHandler::handleMouseButtonEvent(SDL_MouseButtonEvent* event)
         // Not capturing
         return;
     }
-    else if (m_AbsoluteMouseMode && !isMouseInVideoRegion(event->x, event->y) && event->state == SDL_PRESSED) {
+    else if (absoluteMouseEffective() && !isMouseInVideoRegion(event->x, event->y) && event->state == SDL_PRESSED) {
         // Ignore button presses outside the video region, but allow button releases
         return;
     }
@@ -98,7 +121,7 @@ void SdlInputHandler::handleMouseMotionEvent(SDL_MouseMotionEvent* event)
     // We should not reference the original event anymore
     event = nullptr;
 
-    if (m_AbsoluteMouseMode) {
+    if (absoluteMouseEffective()) {
         int windowWidth, windowHeight;
         SDL_GetWindowSize(m_Window, &windowWidth, &windowHeight);
 
@@ -139,8 +162,11 @@ void SdlInputHandler::handleMouseMotionEvent(SDL_MouseMotionEvent* event)
         }
 
         // Adjust the cursor visibility if applicable
+        // §CLIENT-CURSOR：本機指標顯示時用「在影像區內才顯示」取代使用者藏游標的狀態
+        // （藏游標的快捷鍵已觸發 override，不會在自動模式下進來這裡）
         if (mouseInVideoRegion ^ m_MouseWasInVideoRegion) {
-            SDL_ShowCursor((mouseInVideoRegion && m_MouseCursorCapturedVisibilityState == SDL_DISABLE) ? SDL_DISABLE : SDL_ENABLE);
+            SDL_ShowCursor(m_ClientCursorLocal ? (mouseInVideoRegion ? SDL_ENABLE : SDL_DISABLE)
+                           : ((mouseInVideoRegion && m_MouseCursorCapturedVisibilityState == SDL_DISABLE) ? SDL_DISABLE : SDL_ENABLE));
             if (!mouseInVideoRegion && buttonState != 0) {
                 // If we still have a button pressed on leave, wait for that to come up
                 // before we stop sending mouse position events.
@@ -167,7 +193,7 @@ void SdlInputHandler::handleMouseWheelEvent(SDL_MouseWheelEvent* event)
         return;
     }
 
-    if (m_AbsoluteMouseMode) {
+    if (absoluteMouseEffective()) {
         int mouseX, mouseY;
         SDL_GetMouseState(&mouseX, &mouseY);
         if (!isMouseInVideoRegion(mouseX, mouseY)) {
@@ -271,10 +297,18 @@ void SdlInputHandler::updatePointerRegionLock()
     // toggled it themselves using the keyboard shortcut. If that's the case, they
     // have full control over it and we don't touch it anymore.
     if (!m_PointerRegionLockToggledByUser) {
+        // §CLIENT-CURSOR：使用者設定是相對模式、自動切到本機指標時指標一律鎖在影像區內
+        // （黑邊按不到）；使用者按過區域鎖快捷鍵（m_PointerRegionLockToggledByUser）
+        // 就照原本行為由使用者控制。
+        if (m_ClientCursorLocal && !m_AbsoluteMouseMode) {
+            m_PointerRegionLockActive = true;
+        }
+        else {
         // Lock the pointer in true full-screen mode or in any fullscreen mode when only a single monitor is present
         Uint32 fullscreenFlags = SDL_GetWindowFlags(m_Window) & SDL_WINDOW_FULLSCREEN_DESKTOP;
         m_PointerRegionLockActive = (fullscreenFlags == SDL_WINDOW_FULLSCREEN) ||
                                     (fullscreenFlags != 0 && SDL_GetNumVideoDisplays() == 1);
+        }
     }
 
     // If region lock is enabled, grab the cursor so it can't accidentally leave our window.
@@ -331,7 +365,7 @@ void SdlInputHandler::updatePointerRegionLock()
                     "stream=%dx%d absMode=%d",
                     dst.x, dst.y, dst.w, dst.h,
                     m_StreamWidth, m_StreamHeight,
-                    (int)m_AbsoluteMouseMode);
+                    (int)absoluteMouseEffective());
 #elif SDL_VERSION_ATLEAST(2, 0, 15)
         // SDL 2.0.15 only lets us lock the cursor to the whole window
         SDL_SetWindowMouseGrab(m_Window, SDL_TRUE);
@@ -349,6 +383,251 @@ void SdlInputHandler::updatePointerRegionLock()
         SDL_SetWindowGrab(m_Window, SDL_FALSE);
 #endif
     }
+
+    // §CLIENT-CURSOR：影像區大小變了（縮放／全螢幕切換）時游標圖案的縮放也要跟著重做
+    if (m_ClientCursorLocal) {
+        clientCursorRefreshShape();
+    }
+}
+
+// ── §CLIENT-CURSOR：本機指標的執行面（只在主執行緒）──────────────────────
+
+// 影像區（黑邊之外、畫面真正佔的矩形），跟 isMouseInVideoRegion 同一套算式。
+static SDL_Rect clientCursorVideoRegion(SDL_Window* window, int streamW, int streamH)
+{
+    int windowWidth = 0, windowHeight = 0;
+    SDL_GetWindowSize(window, &windowWidth, &windowHeight);
+    SDL_Rect src = {0, 0, streamW, streamH};
+    SDL_Rect dst = {0, 0, windowWidth, windowHeight};
+    StreamUtils::scaleSourceToDestinationSurface(&src, &dst);
+    return dst;
+}
+
+void SdlInputHandler::setClientCursorEnabled(bool enabled)
+{
+    m_ClientCursor.setEnabled(enabled);
+}
+
+void SdlInputHandler::handleClientCursorState(const VipleCcState& state)
+{
+    clientCursorApply(m_ClientCursor.onState(state), isCaptureActive());
+}
+
+void SdlInputHandler::handleClientCursorChunk(const VipleCcShapeChunk& chunk)
+{
+    clientCursorApply(m_ClientCursor.onShapeChunk(chunk), isCaptureActive());
+}
+
+void SdlInputHandler::clientCursorApply(ClientCursor::Action action, bool remainCaptured)
+{
+    switch (action) {
+    case ClientCursor::Action::SwitchToLocal:
+        clientCursorSwitchToLocal();
+        break;
+    case ClientCursor::Action::SwitchToRelative:
+        clientCursorSwitchToRelative(remainCaptured);
+        break;
+    case ClientCursor::Action::UpdateShape:
+        clientCursorRefreshShape();
+        break;
+    case ClientCursor::Action::None:
+        break;
+    }
+}
+
+// 用 shape（BGRA）建 SDL 游標並設上；像素依影像區與主機螢幕的比例縮放（純邏輯層算好尺寸）。
+// 成功才回 true 並記下（形狀編號＋影像區大小），失敗不動既有游標。
+bool SdlInputHandler::clientCursorApplyShapeImage(const ClientCursor::Shape& shape, const SDL_Rect& videoRegion)
+{
+    if (shape.width == 0 || shape.height == 0 ||
+            shape.bgra.size() < (size_t)shape.width * shape.height * 4) {
+        return false;
+    }
+    const VipleCcState* hostState = m_ClientCursor.state();
+    const ClientCursor::ScaledShape scaled = ClientCursor::scaledSize(
+        shape.width, shape.height, shape.hotX, shape.hotY,
+        videoRegion.w, videoRegion.h,
+        hostState != nullptr ? hostState->displayWidth : 0,
+        hostState != nullptr ? hostState->displayHeight : 0);
+    if (scaled.width <= 0 || scaled.height <= 0) {
+        return false;
+    }
+
+    SDL_Surface* surface = SDL_CreateRGBSurfaceWithFormat(0, scaled.width, scaled.height, 32, SDL_PIXELFORMAT_BGRA32);
+    if (surface == nullptr) {
+        return false;
+    }
+    if (SDL_LockSurface(surface) != 0) {
+        SDL_FreeSurface(surface);
+        return false;
+    }
+    const std::vector<uint8_t> pixels = ClientCursor::resample(shape, scaled.width, scaled.height);
+    for (int y = 0; y < scaled.height; y++) {
+        memcpy((uint8_t*)surface->pixels + (size_t)y * surface->pitch,
+               pixels.data() + (size_t)y * scaled.width * 4, (size_t)scaled.width * 4);
+    }
+    SDL_UnlockSurface(surface);
+    SDL_Cursor* cursor = SDL_CreateColorCursor(surface, scaled.hotX, scaled.hotY);
+    SDL_FreeSurface(surface);
+    if (cursor == nullptr) {
+        return false;
+    }
+    SDL_SetCursor(cursor);
+    if (m_ClientCursorSdlCursor != nullptr) {
+        SDL_FreeCursor(m_ClientCursorSdlCursor);
+    }
+    m_ClientCursorSdlCursor = cursor;
+    m_ClientCursorShownShapeId = shape.shapeId;
+    m_ClientCursorShownDstW = videoRegion.w;
+    m_ClientCursorShownDstH = videoRegion.h;
+    return true;
+}
+
+void SdlInputHandler::clientCursorRefreshShape()
+{
+    if (!m_ClientCursorLocal || m_Window == nullptr) {
+        return;
+    }
+    const ClientCursor::Shape* shape = m_ClientCursor.currentShape();
+    if (shape == nullptr) {
+        return;
+    }
+    const SDL_Rect region = clientCursorVideoRegion(m_Window, m_StreamWidth, m_StreamHeight);
+    if (m_ClientCursorSdlCursor != nullptr && shape->shapeId == m_ClientCursorShownShapeId &&
+            region.w == m_ClientCursorShownDstW && region.h == m_ClientCursorShownDstH) {
+        return;  // 圖案與大小都同上次，不重做
+    }
+    if (clientCursorApplyShapeImage(*shape, region)) {
+        SDL_ShowCursor(SDL_ENABLE);
+    }
+    // 失敗就留著舊圖案，下一個狀態／形狀／縮放事件再試（shown 沒記就不會誤判同上次）
+}
+
+// 切到本機指標：順序照任務約定——離開相對模式 → 把指標放到狀態位置（Wayland
+// 搬不動指標，失敗就算了）→ 換圖案並顯示 → 送一次絕對座標 → 最後才請主機不要畫。
+bool SdlInputHandler::clientCursorSwitchToLocal()
+{
+    const ClientCursor::Shape* shape = m_ClientCursor.currentShape();
+    const VipleCcState* hostState = m_ClientCursor.state();
+    if (shape == nullptr || hostState == nullptr || m_Window == nullptr) {
+        m_ClientCursor.noteSwitchFailed();
+        return false;
+    }
+
+    SDL_SetRelativeMouseMode(SDL_FALSE);
+
+    const SDL_Rect region = clientCursorVideoRegion(m_Window, m_StreamWidth, m_StreamHeight);
+    int warpX = region.x, warpY = region.y;
+    ClientCursor::fractionToRegion(hostState->x, hostState->y, region.x, region.y, region.w, region.h, warpX, warpY);
+    if (!m_AbsoluteMouseMode) {
+        SDL_WarpMouseInWindow(m_Window, warpX, warpY);
+        // 還排在佇列裡的移動是相對模式時產生的，座標不是指標真正的位置，不可以當絕對座標送
+        SDL_FlushEvent(SDL_MOUSEMOTION);
+    }
+
+    if (!clientCursorApplyShapeImage(*shape, region)) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-CLIENT-CURSOR] could not create the local cursor image - the host-drawn cursor stays");
+        m_ClientCursor.noteSwitchFailed();
+        if (!m_AbsoluteMouseMode) {
+            // 還原成原本的相對模式（平台不支援時退回 fake capture，跟 setCaptureActive(true) 同一套）
+            if (SDL_SetRelativeMouseMode(SDL_TRUE) < 0) {
+                m_FakeCaptureActive = true;
+                SDL_ShowCursor(m_MouseCursorCapturedVisibilityState);
+            }
+        }
+        updatePointerRegionLock();
+        return false;
+    }
+
+    m_ClientCursorLocal = true;
+    // 離開了真的相對模式，用 fake capture 維持 isCaptureActive()（之後的切回走本檔案的還原路徑）
+    m_FakeCaptureActive = true;
+    SDL_ShowCursor(SDL_ENABLE);
+
+    // 使用者本來就是絕對模式：指標已經在使用者放的位置，主機也跟著它，不搬、不送
+    if (!m_AbsoluteMouseMode) {
+        m_MouseWasInVideoRegion = true;
+    // 送一次絕對座標同步主機游標（影像區座標，跟 handleMouseMotionEvent 絕對分支同一套）
+    const int absX = qBound(0, warpX - region.x, 32767);
+    const int absY = qBound(0, warpY - region.y, 32767);
+    LiSendMousePositionEvent((short)absX, (short)absY, (short)qBound(0, region.w, 32767), (short)qBound(0, region.h, 32767));
+    }
+
+    // 最後才告訴主機影像裡不要畫游標
+    LiSendClientCursorDraw(true);
+    m_ClientCursorDrawOffSent = true;
+
+    clientCursorLogSwitch(true);
+    updatePointerRegionLock();
+    updateKeyboardGrabState();
+    return true;
+}
+
+// 切回相對：順序是先請主機照畫、還原預設指標，最後才（在擷取中時）重新進相對模式。
+// remainCaptured=false 是「正在放開擷取／失焦」的還原，只退出本機指標，不重新進相對模式。
+void SdlInputHandler::clientCursorSwitchToRelative(bool remainCaptured)
+{
+    const bool wasLocal = m_ClientCursorLocal;
+    m_ClientCursorLocal = false;
+
+    if (m_ClientCursorDrawOffSent) {
+        LiSendClientCursorDraw(false);
+        m_ClientCursorDrawOffSent = false;
+    }
+    if (m_ClientCursorSdlCursor != nullptr) {
+        SDL_SetCursor(nullptr);
+        SDL_FreeCursor(m_ClientCursorSdlCursor);
+        m_ClientCursorSdlCursor = nullptr;
+        m_ClientCursorShownShapeId = 0;
+        m_ClientCursorShownDstW = 0;
+        m_ClientCursorShownDstH = 0;
+    }
+
+    if (!m_AbsoluteMouseMode) {
+        // 自動模式翻過的是這一格：退出本機指標時還原（擷取中就重新進相對模式）
+        m_FakeCaptureActive = false;
+        if (remainCaptured) {
+            if (SDL_SetRelativeMouseMode(SDL_TRUE) < 0) {
+                m_FakeCaptureActive = true;
+                SDL_ShowCursor(m_MouseCursorCapturedVisibilityState);
+            }
+        }
+        else {
+            SDL_ShowCursor(SDL_ENABLE);
+        }
+    }
+    else {
+        // 使用者本來就是絕對模式：模式不動，只還原游標顯示狀態
+        SDL_ShowCursor(m_MouseCursorCapturedVisibilityState);
+    }
+
+    if (wasLocal) {
+        clientCursorLogSwitch(false);
+    }
+    updatePointerRegionLock();
+    updateKeyboardGrabState();
+}
+
+// 使用者按了「切換游標顯示」或「切換滑鼠模式」：停用自動切換，這一場以使用者為準。
+void SdlInputHandler::clientCursorUserOverride()
+{
+    if (m_ClientCursor.disableAutomation()) {
+        clientCursorSwitchToRelative(isCaptureActive());
+    }
+}
+
+void SdlInputHandler::clientCursorLogSwitch(bool toLocal)
+{
+    m_ClientCursorSwitchCount++;
+    const uint32_t nowMs = SDL_GetTicks();
+    if (m_ClientCursorLogLastMs != 0 && nowMs - m_ClientCursorLogLastMs < 10000) {
+        return;  // 每 10 秒最多一行，累計次數還在下一行
+    }
+    m_ClientCursorLogLastMs = nowMs;
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-CLIENT-CURSOR] %s (switch #%u)",
+                toLocal ? "local pointer on" : "local pointer off",
+                m_ClientCursorSwitchCount);
 }
 
 // §VR M3a X4：XR 射線滑鼠。座標以串流解析度為參考（host 依自己的桌面縮放），與 abstouch 的

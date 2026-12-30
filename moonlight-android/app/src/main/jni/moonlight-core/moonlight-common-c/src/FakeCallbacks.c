@@ -43,6 +43,7 @@ static void fakeClSetAdaptiveTriggers(uint16_t controllerNumber, uint8_t eventFl
 static void fakeClSetControllerLED(uint16_t controllerNumber, uint8_t r, uint8_t g, uint8_t b) {}
 static void fakeClVrMessage(const uint8_t* tlv, int length) {}
 static void fakeClDisplayTransientMessage(const char* message) { (void)message; }  // §CELL-CAP
+static void fakeClClientCursor(const VipleCcState* state, const VipleCcShapeChunk* chunk) { (void)state; (void)chunk; }  // §CLIENT-CURSOR
 
 static CONNECTION_LISTENER_CALLBACKS fakeClCallbacks = {
     .stageStarting = fakeClStageStarting,
@@ -60,6 +61,7 @@ static CONNECTION_LISTENER_CALLBACKS fakeClCallbacks = {
     .setAdaptiveTriggers = fakeClSetAdaptiveTriggers,
     .vrMessage = fakeClVrMessage,
     .displayTransientMessage = fakeClDisplayTransientMessage,  // §CELL-CAP
+    .clientCursor = fakeClClientCursor,  // §CLIENT-CURSOR
 };
 
 void fixupMissingCallbacks(PDECODER_RENDERER_CALLBACKS* drCallbacks, PAUDIO_RENDERER_CALLBACKS* arCallbacks,
@@ -155,6 +157,9 @@ void fixupMissingCallbacks(PDECODER_RENDERER_CALLBACKS* drCallbacks, PAUDIO_REND
         }
         if ((*clCallbacks)->displayTransientMessage == NULL) {
             (*clCallbacks)->displayTransientMessage = fakeClDisplayTransientMessage;  // §CELL-CAP
+        }
+        if ((*clCallbacks)->clientCursor == NULL) {
+            (*clCallbacks)->clientCursor = fakeClClientCursor;  // §CLIENT-CURSOR
         }
     }
 }
