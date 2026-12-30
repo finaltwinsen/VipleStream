@@ -16,7 +16,6 @@
 
 - **滑鼠游標改由觀看端顯示（§CLIENT-CURSOR）** — Windows 主機＋桌面 client（Windows、Linux）2.1.300 起預設開，實際串流驗過。差：Android 與瀏覽器正在寫；Linux 主機（游標平面沒有熱點，要用最後一次絕對座標推回來）與頭盔平面還沒動；使用者日常用一陣子看 `[VIPLE-CLIENT-CURSOR]` 有沒有來回跳。
 - **單一路徑的 QUIC 場次也補送** — 現在只有「兩條同送」的 client 會等缺的封包。差：量往返短的單一路徑場次常不常掉到 FEC 救不回，常見才讓 client 也等。
-- **Linux 主機沒有編入 QUIC** — 2.1.299 起不再對 client 說有。Linux 主機的多路徑目前走 VR 那套多連線。差：評估要不要在容器裡一起建 picoquic。
 
 ## B. 要寫程式
 
