@@ -29,6 +29,17 @@ TEST(FrucDisplayRate, PlainSessionsAreLeftAlone) {
   EXPECT_EQ(multiplier(0, true, false), 1);
 }
 
+TEST(FrucDisplayRate, LockedViewersMayDoubleWithoutInterpolation) {
+  using fruc_display_rate::may_double;
+  EXPECT_TRUE(may_double(60, false, false, true));
+  EXPECT_FALSE(may_double(60, false, false, false));  // 觀看端沒鎖住更新率：不動
+  EXPECT_FALSE(may_double(30, false, false, true));
+  // 補幀的場次照原本的規則，不受觀看端影響
+  EXPECT_TRUE(may_double(60, true, false, false));
+  EXPECT_FALSE(may_double(60, true, true, true));
+  EXPECT_FALSE(may_double(40, true, false, true));
+}
+
 TEST(FrucDisplayRate, DoubleNeedsAWholeMultiple) {
   EXPECT_TRUE(usable(120, 60, 2));
   EXPECT_TRUE(usable(119.88, 60, 2));

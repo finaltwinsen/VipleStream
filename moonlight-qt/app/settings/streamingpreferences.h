@@ -456,6 +456,7 @@ public:
     int  vrInjectDecStuckAt = 0;     // dev（§DEC-STUCK-RESET）：第 N 個送進解碼器的封包卡住不回來（模擬硬體解碼器卡死），0＝關；只觸發一次
     int  injectDecStuckAt = 0;       // dev（§WIN-RESCUE）：桌面串流第 N 個封包卡在解碼器裡（握著顯示卡的鎖），0＝關；只觸發一次
     int  injectRenderStuckAt = 0;    // dev（§WIN-RESCUE）：桌面串流第 N 張卡在繪製裡，0＝關；只觸發一次
+    bool assumeViewPhaseLocked = false;  // dev（§VIEW-PHASE）：開場當作螢幕更新率等於串流張數
     int  injectFrucSlowMs = 0;       // dev（§FRUC-GPU-SLOW）：補幀用的不是螢幕那張卡時，每張多花 N 毫秒，0＝關
     int  vrInjectLossSec = 0;        // dev：每 N 秒注入一次 LOSS，0＝關
     QString xrRuntimeJsonPath;       // dev（M3a X1）：xr-desktop 的 OpenXR runtime manifest，行程內設 XR_RUNTIME_JSON

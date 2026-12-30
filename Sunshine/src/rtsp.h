@@ -87,6 +87,8 @@ namespace rtsp_stream {
     // §VIEW-PHASE：這場協商了「觀看端回報等待、主機微調擷取節拍」（/launch 或 /resume 帶 viewPhase=1、
     // 不是 VR）。host 回 <VipleStreamViewPhase>1</...> 才算成立；沒協商時整場行為跟以前逐項相同。
     bool view_phase = false;
+    /// §VIEW-PHASE：觀看端在開場就確定每個更新週期顯示一張（開畫面同步與節拍、沒補幀、更新率等於張數）→ 主機螢幕可以開兩倍
+    bool view_phase_locked = false;
 
     // §FLAT-FRUC-SRV（2026-12-01）：平面場次協商了 server 協力補幀（/launch 或 /resume 帶 flatFrucSrv=1、不是 VR、
     // flat_fruc_srv 沒關、Windows）。server 在每張 H.264／HEVC（SEI）或 AV1（OBU_PADDING）影像尾端附向量（見 src/flat_mv_wire.h）

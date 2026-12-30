@@ -34,6 +34,18 @@ namespace fruc_display_rate {
   }
 
   /**
+   * @brief 這一場適不適合開兩倍（還要看遊戲有沒有餘裕）。
+   * @param viewer_locked 沒開補幀，而且觀看端每個更新週期剛好顯示一張（§VIEW-PHASE）：主機螢幕要比串流快，
+   *        才有空間微調擷取的時刻，讓每張剛好趕在觀看端更新之前到；一倍時主機與觀看端的時鐘差只能一路漂。
+   */
+  constexpr bool may_double(double stream_fps, bool server_assisted_fruc, bool triple, bool viewer_locked) {
+    if (server_assisted_fruc) {
+      return multiplier(stream_fps, true, triple, true) == 2;
+    }
+    return viewer_locked && stream_fps > 50.0;
+  }
+
+  /**
    * @brief 顯示器實際給得出的更新率（模式表裡最接近的）能不能用。
    *
    * 兩倍的場次要剛好是整數倍：60 張從 144 Hz 裡挑，有時隔兩格、有時隔三格，看起來會一頓一頓，不如留在 60 Hz。

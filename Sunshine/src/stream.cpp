@@ -10886,9 +10886,10 @@ namespace stream {
 
     BOOST_LOG(debug) << "Start capturing Video"sv;
 #if defined(_WIN32) || defined(__linux__)
+    // 沒補幀的場次只有設定顯示器時走到 begin()／begin_desktop() 的才會真的量（沒有目標就什麼都不做）
     // §FRUC-HOSTHZ：兩倍補幀的場次記下這個遊戲吃多少顯示卡，下一場決定主機螢幕要不要開到補完之後的更新率
     const auto &mon = session->config.monitor;
-    const fruc_display_learn::watch_t load_watch {!session->vr && mon.flatFrucSrv != 0 && fruc_display_rate::multiplier(mon.framerate, true, mon.flatFrucTriple, true) == 2};
+    const fruc_display_learn::watch_t load_watch {!session->vr && (mon.flatFrucSrv == 0 || fruc_display_rate::multiplier(mon.framerate, true, mon.flatFrucTriple, true) == 2)};
 #endif
     video::capture(session->mail, session->config.monitor, session);
   }

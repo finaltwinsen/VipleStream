@@ -725,6 +725,7 @@ namespace nvhttp {
     // 舊 client 不帶這個參數：host 不放元素、0x5515 handler 不收，行為不變；VR 場次在下面清掉。
     launch_session->view_phase = get_arg(args, "viewPhase", "0") == "1" &&
                                  get_arg(args, "vr", "0") != "1";
+    launch_session->view_phase_locked = launch_session->view_phase && get_arg(args, "viewPhaseLocked", "0") == "1";
     // §FLAT-FRUC-SRV（2026-12-01）：client 要求 server 協力補幀（支援 H.264=0 / HEVC=1 / AV1=2）。舊 client 不會送；VR 場次不理
     const bool flat_fruc_asked = get_arg(args, "flatFrucSrv", "0") == "1";
     const auto flat_fruc_codec = get_arg(args, "flatFrucSrvCodec", "");

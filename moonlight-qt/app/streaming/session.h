@@ -290,6 +290,11 @@ private:
     // §FLAT-FRUC-SRV：/launch、/resume 怎麼談補幀，直連與中繼共用。要求：接在後面的參數，這一場不打算補就是空字串；
     // 回覆：主機沒回（舊主機）或不是 1 都是拒絕，改收完整幀率（實際幀率在 RTSP 才送，還來得及）
     QString interpolationLaunchQuery() const;
+    // §VIEW-PHASE：這一場每個螢幕更新週期剛好顯示一張（Windows、開畫面同步與節拍、沒補幀、更新率等於張數）
+    // → 請主機把螢幕開到兩倍，才有空間調擷取的時刻。start() 在主執行緒算好，連線執行緒只讀。
+    void decideViewPhaseLocked();
+    QString viewPhaseLockedQuery() const { return m_ViewPhaseLocked ? QStringLiteral("&viewPhaseLocked=1") : QString(); }
+    bool m_ViewPhaseLocked = false;
     void applyInterpolationReply(const QString& response);
     // §FRUC-SESSION：主迴圈取走等著顯示的原因，換成要顯示的字（UTF-8）；沒有或不用講就是空的
     QByteArray takeInterpolationNotice();

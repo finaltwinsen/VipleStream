@@ -1,3 +1,4 @@
+#include "ViewPhase.h"  // §VIEW-PHASE
 #include "session.h"
 #include "startupsummary.h"
 #include "autoreconnect.h"         // §AUTO-RECONNECT
@@ -5264,6 +5265,23 @@ static int flatFrucCodec(int videoFormat)
            (videoFormat & VIDEO_FORMAT_MASK_H264) ? 0 : 3;
 }
 
+void Session::decideViewPhaseLocked()
+{
+    m_ViewPhaseLocked = false;
+#ifdef Q_OS_WIN32
+    // Linux 的顯示路徑沒有等垂直同步的那一段，主機調了也沒有用
+    if (m_VrRequested || m_Preferences->displayTarget == StreamingPreferences::DT_XR_DESKTOP ||
+            !m_Preferences->framePacing || m_Preferences->enableFrameInterpolation || FlatMv::planned()) {
+        return;
+    }
+    SDL_DisplayMode dm;
+    const int hz = SDL_GetDesktopDisplayMode(getStreamDisplayIndex(), &dm) == 0 ? dm.refresh_rate : 0;
+    m_ViewPhaseLocked = m_Preferences->assumeViewPhaseLocked || viewPhaseFpsWithin1Percent(hz, m_StreamConfig.fps);
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VIEW-PHASE] display %d Hz, stream %d fps: %s", hz, m_StreamConfig.fps,
+                m_ViewPhaseLocked ? "asking the host to run its display at twice the rate" : "not one frame per refresh");
+#endif
+}
+
 QString Session::interpolationLaunchQuery() const
 {
     if (!FlatMv::planned()) {
@@ -7544,7 +7562,7 @@ bool Session::startConnectionAsync()
             // §Q-DUP：使用者選了每條路同時送、這場會走 MPQUIC、非 VR 才提（中繼場次不走平面多連線）
             + (relayQuicDupAsked ? QStringLiteral("&quicDup=1&quicDupInput=1") : QString())  // §Q-DUP-INPUT：帶了代表看得懂 <VipleStreamQuicDupInput>
             + (relayQuicPunchAsked ? QStringLiteral("&quicPunch=1") : QString())  // §Q-PUNCH
-            + (relayViewPhaseAsked ? QStringLiteral("&viewPhase=1") : QString());  // §VIEW-PHASE
+            + (relayViewPhaseAsked ? QStringLiteral("&viewPhase=1") + viewPhaseLockedQuery() : QString());  // §VIEW-PHASE
 
         // Pre-cancel any app the previous session left running. The
         // normal quitApp() path goes through direct HTTPS which the
@@ -7940,7 +7958,7 @@ bool Session::startConnectionAsync()
                     + QStringLiteral("&vipleStreamId=") + m_VipleStreamId  // §STREAM-ID
                     + (quicDupAsked ? QStringLiteral("&quicDup=1&quicDupInput=1") : QString())  // §Q-DUP-INPUT
                     + (quicPunchAsked ? QStringLiteral("&quicPunch=1") : QString())  // §Q-PUNCH
-                    + (viewPhaseAsked ? QStringLiteral("&viewPhase=1") : QString());  // §VIEW-PHASE
+                    + (viewPhaseAsked ? QStringLiteral("&viewPhase=1") + viewPhaseLockedQuery() : QString());  // §VIEW-PHASE
             {
                 const std::string declared = RelayTunnelPeers::declarationValue(directPeers);
                 if (!declared.empty()) {
@@ -9455,6 +9473,8 @@ void Session::start()
     // Initialize the gamepad code with our preferences
     // NB: m_InputHandler must be initialize before starting the connection.
     m_InputHandler = new SdlInputHandler(*m_Preferences, m_StreamConfig.width, m_StreamConfig.height);
+
+    decideViewPhaseLocked();
 
     // Kick off the async connection thread then return to the caller to pump the event loop
     auto thread = new AsyncConnectionStartThread(this);

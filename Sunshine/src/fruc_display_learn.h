@@ -26,6 +26,9 @@ namespace fruc_display_learn {
    */
   std::shared_ptr<target_t> begin(int app_id, int width, int height, int fps, bool resumed);
 
+  /// 桌面（裡面會換不同的程式）：沒吃滿過就直接開兩倍；開著的時候顯示卡吃滿過，一陣子內不再開。
+  std::shared_ptr<target_t> begin_desktop(int width, int height, int fps, bool resumed);
+
   /// 目前這一場的目標（還沒 begin() 或已 clear() 回 nullptr）。Linux 的虛擬螢幕建立時取用，不重新決定。
   std::shared_ptr<target_t> current();
 

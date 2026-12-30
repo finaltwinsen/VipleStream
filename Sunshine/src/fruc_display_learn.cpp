@@ -146,20 +146,28 @@ namespace fruc_display_learn {
     store.current.reset();
   }
 
-  std::shared_ptr<target_t> begin(int app_id, int width, int height, int fps, bool resumed) {
+  static std::shared_ptr<target_t> begin_key(std::string key, bool raise_unknown, bool resumed) {
     auto target = std::make_shared<target_t>();
-    target->key = std::format("{}:{}x{}@{}", app_id, width, height, fps);
+    target->key = std::move(key);
     std::lock_guard lock {store.mutex};
     load_locked();
     const auto state = state_locked(target->key);
     const bool same_play = resumed && store.play_key == target->key;
-    target->raise = same_play ? store.play_raise : state == state_e::raise;
+    target->raise = same_play ? store.play_raise : state == state_e::raise || (raise_unknown && state == state_e::unknown);
     store.play_key = target->key;
     store.play_raise = target->raise;
     store.current = target;
-    BOOST_LOG(info) << "[VIPLE-FRUC-HOSTHZ] frame interpolation session: this game is "sv << name(state) << (same_play ? " (reconnected, same choice as before)"sv : ""sv)
+    BOOST_LOG(info) << "[VIPLE-FRUC-HOSTHZ] "sv << (raise_unknown ? "desktop session: the desktop is "sv : "this game is "sv) << name(state) << (same_play ? " (reconnected, same choice as before)"sv : ""sv)
                     << (target->raise ? ", asking for twice the stream rate"sv : ", keeping the stream rate"sv);
     return target;
+  }
+
+  std::shared_ptr<target_t> begin(int app_id, int width, int height, int fps, bool resumed) {
+    return begin_key(std::format("{}:{}x{}@{}", app_id, width, height, fps), false, resumed);
+  }
+
+  std::shared_ptr<target_t> begin_desktop(int width, int height, int fps, bool resumed) {
+    return begin_key(std::format("desktop:{}x{}@{}", width, height, fps), true, resumed);
   }
 
   std::shared_ptr<target_t> current() {

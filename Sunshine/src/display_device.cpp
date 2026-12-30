@@ -962,10 +962,18 @@ namespace display_device {
         // 只動「自動」；手動指定、使用者的對應表改過的值，或顯示器給不出來時不碰。
         const bool automatic = video_config.dd.refresh_rate_option == config::video_t::dd_t::refresh_rate_option_e::automatic &&
                                refresh_rate_hz(parsed_config->m_refresh_rate) == session.fps;
-        const bool doubles = automatic && session.single_game &&
-                             fruc_display_rate::multiplier(session.fps, session.flat_fruc_srv, session.flat_fruc_triple, true) == 2;
-        const auto learned = doubles ? fruc_display_learn::begin(session.appid, session.width, session.height, session.fps, session.resumed) : nullptr;
-        const int mult = automatic ? fruc_display_rate::multiplier(session.fps, session.flat_fruc_srv, session.flat_fruc_triple, learned && learned->raise) : 1;
+        // 沒補幀、觀看端鎖住更新率的場次（§VIEW-PHASE）也適用；這種場次連桌面都開，因為桌面平常很閒。
+        const bool viewer_locked = session.view_phase && session.view_phase_locked && !session.vr;
+        const bool doubles = automatic && (session.single_game || viewer_locked) &&
+                             fruc_display_rate::may_double(session.fps, session.flat_fruc_srv, session.flat_fruc_triple, viewer_locked);
+        const auto learned = !doubles             ? nullptr :
+                             session.single_game ? fruc_display_learn::begin(session.appid, session.width, session.height, session.fps, session.resumed) :
+                             session.flat_fruc_srv ? nullptr :
+                                                   fruc_display_learn::begin_desktop(session.width, session.height, session.fps, session.resumed);
+        const bool raise = learned && learned->raise;
+        const int mult = !automatic           ? 1 :
+                         session.flat_fruc_srv ? fruc_display_rate::multiplier(session.fps, true, session.flat_fruc_triple, raise) :
+                                                 (raise ? 2 : 1);
         if (mult > 1) {
           auto raised {*parsed_config};
           raised.m_refresh_rate = Rational {static_cast<unsigned int>(session.fps * mult), 1};
@@ -974,7 +982,7 @@ namespace display_device {
           // 顯示器還沒啟用時查不到模式表，snap 會原樣交回要求的值：兩倍的場次要真的在表裡才開
           const bool listed = mult != 2 || has_mode_list(snapped, devices);
           if (listed && fruc_display_rate::usable(hz, session.fps, mult)) {
-            BOOST_LOG(info) << "[VIPLE-RES] frame interpolation session: display refresh " << hz << "Hz for a " << session.fps << " fps stream";
+            BOOST_LOG(info) << "[VIPLE-RES] display refresh " << hz << "Hz for a " << session.fps << " fps stream";
             if (mult == 2) {
               configure_display_doubled(snapped, snap_display_mode(*parsed_config, devices), learned);
             } else {
@@ -982,7 +990,7 @@ namespace display_device {
             }
             return;
           }
-          BOOST_LOG(info) << "[VIPLE-RES] frame interpolation session: the display offers " << (listed ? hz : 0.0) << "Hz, not usable for a " << session.fps
+          BOOST_LOG(info) << "[VIPLE-RES] the display offers " << (listed ? hz : 0.0) << "Hz, not usable for a " << session.fps
                           << " fps stream at " << mult << "x; keeping the stream rate";
         }
         configure_display(snap_display_mode(*parsed_config, devices));

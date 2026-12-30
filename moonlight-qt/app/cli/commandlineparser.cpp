@@ -963,6 +963,7 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
     parser.addValueOption("vr-inject-dec-stuck", "(dev) N: the decoder thread hangs on the Nth packet it submits (once), to test the stuck-decoder recovery");
     parser.addValueOption("inject-dec-stuck", "(dev) desktop streaming: the Nth packet hangs inside the video decoder (once)");
     parser.addValueOption("inject-render-stuck", "(dev) desktop streaming: drawing the Nth frame hangs (once)");
+    parser.addFlagOption("inject-view-locked", "(dev) treat this display as refreshing exactly once per frame when asking the host for its display rate");
     parser.addValueOption("inject-fruc-slow", "(dev) interpolation on a GPU that does not drive the display takes N ms longer per frame");
     parser.addValueOption("vr-inject-loss", "(dev) N: inject a VR LOSS report every N seconds");
     parser.addFlagOption("vr-link-selftest", "(dev) PCVR multi-link: open a second link on the same network interface to exercise duplication and de-duplication. Not saved.");
@@ -1691,6 +1692,7 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
     if (parser.isSet("inject-fruc-slow")) {
         preferences->injectFrucSlowMs = parser.getIntOption("inject-fruc-slow");
     }
+    preferences->assumeViewPhaseLocked = parser.isSet("inject-view-locked");
     if (parser.isSet("vr-inject-loss")) {
         preferences->vrInjectLossSec = parser.getIntOption("vr-inject-loss");
     }
