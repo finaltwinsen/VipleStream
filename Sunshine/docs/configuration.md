@@ -3922,26 +3922,25 @@ not matter). Any other value is reported in the log as an invalid value and the 
             frame periods).
             Frames that are repaired this way are shown late, so a repaired loss costs one to three repeated
             display refreshes instead of a visibly broken picture for about 90 ms.
-            @note{Requires `vr_multilink_repair = enabled` (and with it `vr_multilink_ctrl = enabled`); when only
-            this option is set, a warning is logged and it stays off. Applies only when the client supports it;
-            with `disabled`, with an older client, or while two or more links carry video, the behaviour is
-            identical to earlier versions. The setting applies to all VR sessions of this host, including
-            single-link sessions on the local network. The default stays `disabled`: since 2.0.202 the paths
-            where these rules matter most (a round trip longer than one and a half frame periods) get them
-            through [vr_multilink_repair_far](#vr_multilink_repair_far), which is enabled by default and leaves
-            the local network on the original rules.}
+            @note{Requires `vr_multilink_repair = enabled` (and with it `vr_multilink_ctrl = enabled`); without them it
+            stays off. Applies only when the client supports it; with `disabled`, with an older client, or while two
+            or more links carry video, the behaviour is identical to earlier versions. Enabled by default since
+            2.1.284: on a headset with bursts of lost packets every frame could be repaired, where the frame-period
+            rules lost some on a 3 ms path and many on a 9 ms one. With `disabled`,
+            [vr_multilink_repair_far](#vr_multilink_repair_far) still applies these rules to paths the
+            frame-period rules do not repair at all.}
         </td>
     </tr>
     <tr>
         <td>Default</td>
         <td colspan="2">@code{}
-            disabled
+            enabled
             @endcode</td>
     </tr>
     <tr>
         <td>Example</td>
         <td colspan="2">@code{}
-            vr_multilink_repair_rtt = enabled
+            vr_multilink_repair_rtt = disabled
             @endcode</td>
     </tr>
 </table>
@@ -4387,7 +4386,7 @@ not matter). Any other value is reported in the log as an invalid value and the 
             round trip up to 50 ms), but only on such paths: where the original rules repair (a local network),
             nothing changes. Needs [vr_multilink_repair](#vr_multilink_repair); only clients that know this
             restriction (2.0.202 and later) get it, older clients behave as before. Has no effect when
-            `vr_multilink_repair_rtt` is enabled (the round-trip rules are then used everywhere).
+            `vr_multilink_repair_rtt` is enabled (the default; the round-trip rules are then used everywhere).
         </td>
     </tr>
     <tr>

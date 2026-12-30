@@ -471,11 +471,11 @@ namespace config {
     /// §VR-LINK-REPAIR：vr_multilink_repair（2026-10-29 起 enabled 預設；要 vr_multilink_ctrl 也開）。enabled＝server 保留最近
     /// 幾幀已加密的封包，client 回報某個 FEC block 缺哪些 shard 時原樣補送。
     bool multilink_repair = true;
-    /// §VR-REPAIR-RTT（2026-10-10）：vr_multilink_repair_rtt（disabled 預設；要 vr_multilink_repair 也開）。enabled＝client
+    /// §VR-REPAIR-RTT（2026-10-10）：vr_multilink_repair_rtt（2026-12-30 起 enabled 預設；要 vr_multilink_repair 也開）。enabled＝client
     /// 也支援時，補包的門檻、等待上限與重報由 client 照它量到的往返時間決定（只在一條連線送影像時），server 對這種回報
     /// 把年齡上限由三個幀週期放寬到 100 ms。原本這幾道上限都用幀週期訂，往返 10 ms 上下、120 Hz 時補包多半趕不上。
     /// 關著時（或 client 不支援）兩端的行為與之前完全相同。
-    bool multilink_repair_rtt = false;
+    bool multilink_repair_rtt = true;
     /// §VR-REPAIR-WAN（2026-11-15）：vr_multilink_repair_far（enabled 預設；要 vr_multilink_repair 也開）。往返時間的補包規則
     /// 只用在原本規則不補的路徑上（往返比一個半幀週期長：遠端）。原本那種路徑缺一個封包就是一次 intra refresh（恢復 120～190 ms、
     /// 破圖）；補一輪是 30～45 ms 的定格、畫面乾淨。區網（原本規則會補的）完全不變。vr_multilink_repair_rtt = enabled 時

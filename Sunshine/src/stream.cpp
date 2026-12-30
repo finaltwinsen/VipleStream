@@ -12071,9 +12071,6 @@ namespace stream {
           // §VR-REPAIR-RTT：要補包本身也開著（client 也要支援才會真的啟用，見 negotiate_link_features）
           opt.repair_rtt = config::vr.multilink_repair_rtt && opt.repair;
           opt.repair_far = config::vr.multilink_repair_far && opt.repair;  // §VR-REPAIR-WAN：RTT 規則只用在遠端路徑（預設）
-          if (config::vr.multilink_repair_rtt && !opt.repair) {
-            BOOST_LOG(warning) << "[VIPLE-VR-LINK] vr_multilink_repair_rtt needs vr_multilink_repair and vr_multilink_ctrl = enabled - it stays off"sv;
-          }
           // §VR-MULTILINK-HOTADD：串流中途插上適配器／主機後連熱點（client 也要支援才會啟用）
           opt.hotadd = config::vr.multilink_hotadd;
 #ifdef _WIN32
