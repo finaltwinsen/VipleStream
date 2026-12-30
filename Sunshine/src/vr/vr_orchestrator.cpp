@@ -5597,6 +5597,7 @@ namespace vr::orchestrator {
       // §VR-DUAL-AUTO（SteamVR 路徑＝Windows 單卡）：收集器在迴圈裡每 10 秒餵一次，收場由 guard 存。
       // 張數點是 bridge capture_health 的 pushed_fps（最近 1 秒視窗的概數，跟 outcome 的 mean_fps 同一個點；
       // 跟 runtime 路徑的累計推幀差值不是同一個精度，比較時要記得這一點，見回報文件的說明）。
+#if defined(_WIN32) || defined(__linux__)
       ::vr::dualgpu::collector_t dual_collect_svr;
       const auto dual_collect_t0 = steady::now();
       steady::time_point dual_collect_last {};
@@ -5614,6 +5615,7 @@ namespace vr::orchestrator {
           }
         }
       } dual_collect_guard {compat_appid, compat_buildid, dual_collect_svr};
+#endif
       while (!stop_requested()) {
         {
           std::unique_lock lk(g_mtx);
@@ -5656,6 +5658,7 @@ namespace vr::orchestrator {
                 outcome.data.mean_fps = steamvr_fps_sum / static_cast<double>(steamvr_fps_n);
               }
             }
+#if defined(_WIN32) || defined(__linux__)
             // §VR-DUAL-AUTO：每 10 秒餵一次收集器（這一格頭盔正在呈現、又有場景程式，worn 以 hmd_presenting 算）。
             // 每眼實際算圖像素照這一場 driver 實際套用的算圖比例（rscale 快照的 applied_pct）
             if (dual_collect_svr.begun() && (dual_collect_last.time_since_epoch().count() == 0 || now - dual_collect_last >= 10s)) {
@@ -5673,6 +5676,7 @@ namespace vr::orchestrator {
               s.worn = true;
               dual_collect_svr.feed(s);
             }
+#endif
             if (!compat_ok) {
               if (!steamvr_ok_since) {
                 steamvr_ok_since = now;
