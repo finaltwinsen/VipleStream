@@ -1831,6 +1831,7 @@ namespace platf::linux_vr {
                       << impl_->params.max_num_ref_frames
                       << " level=" << (impl_->level_pinned ? "pinned" : "auto");
     }
+    return true;
   }
 
   bool NvencCuda::import_ring(os_handle_t fds[3], const uint64_t sizes[3], uint32_t src_width, uint32_t src_height) {

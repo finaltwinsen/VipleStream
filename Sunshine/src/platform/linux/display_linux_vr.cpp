@@ -466,8 +466,12 @@ namespace platf::linux_vr {
       bool last_ok[2] = {false, false};       ///< 上一次 finish() 每隻眼的估計有沒有成功
       bool last_timeout[2] = {false, false};  ///< 上一次 finish() 哪隻眼逾時
 
+      /// 這隻眼的編碼器換了物件（§VR-ENC-OFFLOAD 退回強卡）：舊的參考影像不能再用
       void rebind_eye(int index, MotionEye eye) {
-        eye_[index] = eye;
+        if (eye_[index].enc != eye.enc) {
+          eye_[index] = eye;
+          ref_.drop();
+        }
       }
 
       Picture begin(const MotionInput &j) {
@@ -1391,7 +1395,7 @@ namespace platf::linux_vr {
       int weak_device_index = -1;
       ::nvenc::cuda_tune::speed_guard_t weak_tune_guard;  ///< weak 的 §VR-CUDA-TUNE（eye[1].tune_guard 是強卡右眼的）
       bool offload_requested = false;  ///< 測試鍵與協商都成立
-      bool offload_active = false;     ///< 現在真的用弱卡編右眼
+      std::atomic<bool> offload_active {false};  ///< 現在真的用弱卡編右眼。退回時由 enc_lane 改，convert() 可能同時在讀
       bool offload_dead = false;       ///< 這一場退回過強卡，不再試
       bool offload_mv_weak = true;     ///< encode_offload_mv：向量由哪張卡算（1＝第二張卡）
       int offload_fail_after = 0;      ///< encode_offload_fail_after：第 N 幀假裝失敗
@@ -1405,7 +1409,7 @@ namespace platf::linux_vr {
       uint32_t offload_stage_pitch = 0;
       uint32_t offload_stage_rows = 0;
       uint32_t offload_stage_width = 0;
-      std::mutex offload_conv_mu;  ///< 保護強卡轉換器：主執行緒 convert() 與右眼工作執行緒的搬運／就地接 NVENC 不重疊
+      std::mutex offload_conv_mu;  ///< 保護強卡轉換器：主執行緒 convert() 與退回時就地接 NVENC（enc_lane）不重疊
       vr::encode_offload::staging_ring_t offload_ring;
       EncoderRequest base;  ///< 單眼尺寸；cuda_device 與碼率每隻眼自己填
       std::string ptx;
@@ -1904,7 +1908,7 @@ namespace platf::linux_vr {
             const int hold = vr->eye_hold[index];
             ConvertResult converted;
             if (index == 1 && offload_active) {
-              // §VR-ENC-OFFLOAD：右眼轉換器同時被上一張的搬運／就地接 NVENC 使用，用同一個鎖排開
+              // §VR-ENC-OFFLOAD：上一張可能正在退回強卡、就地替轉換器接上 NVENC，用同一個鎖排開
               std::lock_guard conv_lock(offload_conv_mu);
               converted = tile_w > 0 ?
                             eye[index].enc.convert_slot_tiles(static_cast<int>(vr->holds[hold].slot), org[index][0], org[index][1], &last_crop[index], consist_seq) :
@@ -2241,6 +2245,8 @@ namespace platf::linux_vr {
         const bool pattern = j.pattern;
         const auto enc_start = j.enc_start;
 #if defined(VIPLE_VR_DUAL_MV)
+        // 換來源時（apply_eye）也可能退回強卡，那條路碰不到 motion_：每張開始前對齊一次
+        motion_->rebind_eye(1, MotionEye {(dev.offload_active && dev.offload_mv_weak) ? &dev.weak : &dev.eye[1].enc, MotionView::Whole});
         CudaMotion::Picture mv = motion_->begin(j);
 #endif
         auto encode_strong_eye = [&](int index, bool force_idr, bool with_motion) -> EncodedFrame {
@@ -2325,10 +2331,8 @@ namespace platf::linux_vr {
           double upload_ms = 0.0;
           std::string error;
           bool ok = false;
-          {
-            std::lock_guard conv_lock(dev.offload_conv_mu);
-            ok = dev.eye[1].enc.offload_read_front_to_host(stage, dev.offload_stage_pitch, dev.offload_stage_width, dev.offload_stage_rows, &copy_ms, &error);
-          }
+          // 不拿 offload_conv_mu：這裡讀 front、convert() 寫 back，跟平常邊轉邊編一樣不衝突；拿了會跟下一張的轉換互等
+          ok = dev.eye[1].enc.offload_read_front_to_host(stage, dev.offload_stage_pitch, dev.offload_stage_width, dev.offload_stage_rows, &copy_ms, &error);
           j.offload_copy_ms = copy_ms;
           if (!ok) {
             dev.offload_ring.mark_failed(slot);
@@ -2415,7 +2419,10 @@ namespace platf::linux_vr {
           }
 #if defined(VIPLE_VR_DUAL_MV)
           motion_->rebind_eye(1, MotionEye {&dev.eye[1].enc, MotionView::Whole});
-          enable_eye_motion(dev, MotionEye {&dev.eye[1].enc, MotionView::Whole}, 1, "offload-fallback");
+          {
+            std::lock_guard conv_lock(dev.offload_conv_mu);
+            enable_eye_motion(dev, MotionEye {&dev.eye[1].enc, MotionView::Whole}, 1, "offload-fallback");
+          }
 #endif
           dev.eye[1].tune_guard.reset();
           const auto t1 = std::chrono::steady_clock::now();
