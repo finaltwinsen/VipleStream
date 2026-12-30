@@ -503,6 +503,13 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateDSL(VkDevice dev, const VkDescriptorSetLayo
   if (r != VK_SUCCESS) return r;
   auto *d = new DslX;
   d->a = *out;
+  if (ci->flags & VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT) d->ubind = true;
+  for (auto *bn = (const VkBaseInStructure *) ci->pNext; bn; bn = bn->pNext)
+    if (bn->sType == VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO) {
+      const auto *bf = (const VkDescriptorSetLayoutBindingFlagsCreateInfo *) bn;
+      for (uint32_t i = 0; i < bf->bindingCount; i++)
+        if (bf->pBindingFlags[i] & (VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT | VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT)) d->ubind = true;
+    }
   for (uint32_t i = 0; i < ci->bindingCount; i++) {
     auto &b = ci->pBindings[i];
     const int t = pool_tslot(b.descriptorType);

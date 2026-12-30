@@ -64,6 +64,7 @@
 #include "viple_layer_memtype.h"  // §DUAL-REBAR：小 BAR heap 判斷與系統記憶體備援型別挑選
 #include "viple_layer_verify.h"  // §DUAL-VERIFY：核對第二張卡的純邏輯
 #include "viple_layer_inter.h"  // §EYE-INTER：中間貼圖屬於哪一眼的純邏輯
+#include "viple_layer_inter_cs.h"
 #include "viple_layer_inter_spv.h"
 #include "viple_layer_stats.h"  // 每幀統計只留最近一段
 #include "viple_layer_timing.h"  // §VR-ARRIVAL-JITTER：分段計時累積器與相位集中度
@@ -791,6 +792,7 @@ namespace {
       uint32_t c;
     } cnt[12] {};
     std::vector<uint32_t> pre_img;  // 光柵化之前的 stage 看得到的影像 binding（transform feedback 的輸出會受它影響）
+    bool ubind = false;             // updateAfterBind／variable descriptor count：綁定之後還會被改寫，錄製當下掃到的內容不算數（§EYE-INTER compute）
   };
   struct DPoolX;
   struct Arena {  // 只增不減的陣列（不清零、不建構），重設時 n 歸零
@@ -879,6 +881,7 @@ namespace {
     bool mod_ok = false;
     bool has_wbuf = false;
     std::vector<CsBufSlot> wbuf_slots;
+    viple_dual_inter::CsIo csio;  // §EYE-INTER compute 節點的 SPIR-V 統計（viple_layer_inter_cs.h）
   };
   struct CsPipe {  // compute pipeline 的分眼證據（viple_layer_cs.inc）
     uint32_t lx = 0, ly = 0;      // 一個 group 的大小；0＝不知道
@@ -887,6 +890,7 @@ namespace {
     bool mod_ok = false;
     bool has_wbuf = false;
     std::vector<CsBufSlot> wbuf_slots;
+    viple_dual_inter::CsIo csio;
   };
 #include "viple_layer_dev.inc"
 
@@ -1220,7 +1224,7 @@ namespace {
   void img_note_copy_ext(VkImage src, VkImage dst, const VkImageSubresourceLayers &ss, const VkImageSubresourceLayers &ds, VkOffset3D so, VkOffset3D dof, VkExtent3D e);
   void img_note_b2i(VkImage dst, const VkImageSubresourceLayers &ds, VkOffset3D o, VkExtent3D e);
   void img_cleared(VkImage img, uint32_t n, const VkImageSubresourceRange *r);
-  void img_note_dispatch(Cb *c, int eye = 2);
+  int img_note_dispatch(Cb *c, int eye = 2, int kind = 0, uint32_t gx = 0, uint32_t gy = 0, uint32_t gz = 0);
   void img_note_att(Cb *c, VkImageView v, bool clear, const VkRect2D &a);
   void img_note_resolve(Cb *c, const VkRenderingAttachmentInfo &a, VkImageAspectFlags asp);
   void img_apply_resolves(Cb *c);
@@ -1865,7 +1869,7 @@ namespace {
   void ei_end_rp(Cb *c);
   void ei_b_fail(Cb *c);
   void ei_draw(Cb *c);
-  void ei_dispatch(Cb *c, uint32_t mask);
+  int ei_dispatch(Cb *c, uint32_t mask, int kind, uint32_t gx, uint32_t gy, uint32_t gz, int cs_eye);
   void ei_other(Cb *c, VkImage x, uint16_t why);
   void ei_gen_img(VkImage x);
   void ei_legacy_rp(Cb *c, const Fb *fb);
@@ -4464,7 +4468,7 @@ namespace {
     if (r == VK_SUCCESS) {
       CsModInfo mi;
       spirv_cs_info(ci->pCode, ci->codeSize / 4, mi);
-      if (mi.lx || mi.mod_ok) g.cs_mod[K(*out)] = std::move(mi);
+      if (mi.lx || mi.mod_ok || mi.csio.known) g.cs_mod[K(*out)] = std::move(mi);
       else g.cs_mod.erase(K(*out));
       if (mvs_need()) mvs_mod_new(K(*out), ci->pCode, ci->codeSize / 4);
       if (ei_cfg()) ei_note_module(K(*out), ci->pCode, ci->codeSize / 4);  // §EYE-INTER
