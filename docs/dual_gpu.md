@@ -36,7 +36,7 @@ On the host, the VR page of the web settings has:
 
 ## Two cards of very different speed
 
-When the slower card is less than half as fast, it would need longer for one eye than the faster card needs for both. With "On" the host then shares the work in another way (2.1.293+): the faster card draws both eyes and the slower one only encodes the right eye.
+When the slower card is less than half as fast, it would need longer for one eye than the faster card needs for both. With "On" the host then shares the work in another way (2.1.294+): the faster card draws both eyes and the slower one only encodes the right eye.
 
 - It helps most at a high resolution per eye, where one encoder cannot keep up. On our Windows host (GeForce RTX 5060 Ti with a GeForce GTX 1660 Ti, Premium Bowling, three runs each):
 
