@@ -854,11 +854,115 @@ test('所有語言的 key 一致，tapStart 與 compatNoDecoder 每種語言都�
   for (const id of ids) {
     const text = rules.parseStrings(fs.readFileSync(path.join(langDir, id + '.js'), 'utf8'));
     assert.deepEqual(Object.keys(text).sort(), Object.keys(en).sort(), `${id} 的 key 要跟英文一致`);
-    for (const key of ['tapStart', 'compatNoDecoder']) {
+    for (const key of ['tapStart', 'compatNoDecoder', 'sDesktopMode', 'sDesktopModeHint', 'streamDesktop']) {
       assert.ok(typeof text[key] === 'string' && text[key].length > 0, `${id} 缺 ${key}`);
     }
     assert.equal(rules.tapStartText(text, en), text.tapStart, `${id} 的點一下開始要讀得到`);
   }
+});
+
+test('預設桌面模式純函式（相容版）：手寫 Desktop 優先、沒有 Desktop 回清單、手把邊緣觸發', () => {
+  const manual = { id: 1, title: 'Desktop' };
+  const steam = { id: 2, title: 'Desktop', source: 'steam-auto' };
+  assert.equal(rules.pickDesktopApp([steam, manual]), manual);
+  assert.equal(rules.pickDesktopApp([{ id: 3, title: 'Game' }]), null);
+  assert.equal(rules.pickDesktopApp([{ id: 4, title: 'Desktop', hidden: true }]), null);
+  assert.deepEqual(plain(rules.desktopHomeChoice(false, [manual])), { kind: 'list', app: null });
+  assert.equal(rules.desktopHomeChoice(true, [manual]).kind, 'desktop');
+  assert.equal(rules.desktopHomeChoice(true, []).kind, 'list');
+  const pad = (buttons, axes = []) => ({ buttons: buttons.map((p) => ({ pressed: p })), axes });
+  let r = rules.padUiAction(rules.padUiNeutral(), pad([true]));
+  assert.equal(r.action, 'activate');
+  assert.equal(rules.padUiAction(r.state, pad([true])).action, null, '按住不重複');
+  assert.equal(rules.padUiAction(rules.padUiNeutral(), pad([], [0.9, 0])).action, 'next');
+  assert.equal(rules.padUiAction(rules.padUiNeutral(), pad([], [-0.9, 0])).action, 'prev');
+});
+
+test('相容版預設桌面模式：只有大按鈕、忙線橫幅與設定還在、焦點在按鈕上、遙控器 OK 就開始', () => {
+  const env = makeCompatEnv({
+    mse: true, touch: true,
+    xhr(method, url) {
+      if (url === 'api/me') return { status: 200, body: JSON.stringify({ host: { name: 'Fake Host' }, busy: { owner: 'Someone' } }) };
+      if (url === 'api/apps') return { status: 200, body: JSON.stringify([{ id: 2, title: 'Desktop', source: 'steam-auto' }, { id: 1, title: 'Desktop' }, { id: 3, title: 'Game', source: 'steam-auto' }]) };
+      return undefined;
+    },
+  });
+  env.sandbox.localStorage.setItem('viple.compat', JSON.stringify({ desktopMode: true }));
+  env.load();
+  assert.equal(env.find('.poster').length, 0, '不列應用程式');
+  assert.equal(env.find('.filters').length, 0, '不顯示分頁與搜尋列');
+  const btns = env.find('.desktop-stream');
+  assert.equal(btns.length, 1);
+  assert.equal(btns[0].textContent, 'Stream the desktop');
+  assert.ok(env.root.textContent.includes('Someone'), '別人正在用的資訊還在畫面上');
+  assert.equal(env.find('.desktop-toggle')[0].getAttribute('aria-checked'), 'true');
+  assert.equal(env.document.activeElement, btns[0], '畫面打開時焦點就在按鈕上');
+  env.document.dispatchKey(13, 'Enter'); // 遙控器 OK
+  assert.ok(env.sockets.length > 0, '跟點清單裡的 Desktop 一樣開始串流');
+});
+
+test('相容版預設桌面模式：清單裡沒有 Desktop 就照原本顯示清單', () => {
+  const env = makeCompatEnv({});
+  env.sandbox.localStorage.setItem('viple.compat', JSON.stringify({ desktopMode: true }));
+  env.load(); // 假主機只給 Compat App 一款，沒有 Desktop
+  assert.equal(env.find('.desktop-stream').length, 0);
+  assert.ok(env.find('.poster').length >= 1, '照原本顯示清單');
+});
+
+test('相容版預設桌面模式：同一個設定鍵，現代頁的 viple.settings 開了這邊也開', () => {
+  const env = makeCompatEnv({
+    xhr(method, url) {
+      if (url === 'api/apps') return { status: 200, body: JSON.stringify([{ id: 1, title: 'Desktop' }]) };
+      return undefined;
+    },
+  });
+  env.sandbox.localStorage.setItem('viple.settings', JSON.stringify({ desktopMode: true }));
+  env.load();
+  assert.equal(env.find('.desktop-stream').length, 1);
+});
+
+test('相容版桌面模式開關：關掉立刻回清單，兩個存的地方都更新', () => {
+  const env = makeCompatEnv({
+    xhr(method, url) {
+      if (url === 'api/apps') return { status: 200, body: JSON.stringify([{ id: 1, title: 'Desktop' }, { id: 3, title: 'Game', source: 'steam-auto' }]) };
+      return undefined;
+    },
+  });
+  env.sandbox.localStorage.setItem('viple.compat', JSON.stringify({ desktopMode: true }));
+  env.load();
+  assert.equal(env.find('.desktop-stream').length, 1);
+  env.find('.desktop-toggle')[0].click();
+  assert.equal(env.find('.desktop-stream').length, 0, '關掉就不再顯示大按鈕');
+  assert.ok(env.find('.poster').length >= 1, '立刻回到清單，不必重整');
+  assert.equal(JSON.parse(env.sandbox.localStorage.getItem('viple.compat')).desktopMode, false);
+  assert.equal(JSON.parse(env.sandbox.localStorage.getItem('viple.settings')).desktopMode, false);
+});
+
+test('相容版桌面模式手把：方向鍵換焦點、A 確認開始', () => {
+  const mk = () => {
+    const padState = { connected: true, buttons: Array.from({ length: 16 }, () => ({ pressed: false })), axes: [0, 0] };
+    const env = makeCompatEnv({
+      mse: true, touch: true,
+      xhr(method, url) {
+        if (url === 'api/apps') return { status: 200, body: JSON.stringify([{ id: 1, title: 'Desktop' }]) };
+        return undefined;
+      },
+    });
+    env.sandbox.localStorage.setItem('viple.compat', JSON.stringify({ desktopMode: true }));
+    env.sandbox.navigator.getGamepads = () => [padState];
+    env.load();
+    return { env, padState };
+  };
+  const move = mk();
+  const btn = move.env.find('.desktop-stream')[0];
+  assert.equal(move.env.document.activeElement, btn);
+  move.padState.buttons[15].pressed = true; // 十字鍵右
+  move.env.advance(150);
+  assert.notEqual(move.env.document.activeElement, btn, '方向鍵把焦點移開');
+  const confirm = mk();
+  confirm.padState.buttons[0].pressed = true; // A
+  confirm.env.advance(150);
+  assert.ok(confirm.env.sockets.length > 0, 'A 就開始串流桌面的那一場');
 });
 
 test('Player 稀疏檢查：log 的 3 張與 38 張不降級、稀疏→動態會救、動態→稀疏不誤判', () => {

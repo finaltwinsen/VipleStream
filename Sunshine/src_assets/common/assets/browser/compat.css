@@ -39,6 +39,10 @@ h1 { font-size: 34px; line-height: 1.2; }
 .filter-search input { width: 280px; height: 52px; padding: 0 14px; border-radius: 14px; background: var(--panel); color: var(--text); }
 .filter-search .btn { min-height: 52px; margin-left: 8px; padding: 0 16px; }
 .filter-count { color: var(--soft); margin: 6px 12px 6px 0; }
+.desktop-toggle { margin: 4px 32px 12px 0; text-align: left; }
+.desktop-toggle small { display: block; font-weight: 400; }
+.desktop-home { text-align: center; padding: 28px 0; }
+.desktop-stream { min-height: 76px; width: 100%; max-width: 560px; padding: 0 44px; font-size: 24px; font-weight: 700; white-space: normal; }
 .filter-empty { text-align: center; padding: 40px 16px; }
 .filter-empty p { color: var(--soft); margin-bottom: 18px; }
 .grid { display: flex; flex-wrap: wrap; margin: 0 -10px; }
