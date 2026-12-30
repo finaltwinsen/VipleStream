@@ -91,6 +91,9 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
     // 所以跟 §HOST-OUTDATED 一樣用 static；claim／reset 只在 UI 執行緒，序號給背景執行緒比對晚到的結果。
     private static volatile int desktopAttemptSequence;
     private static volatile boolean desktopAttemptInFlight;
+    // 派發啟動的時間：清單在快取裡時查找只要幾毫秒，連點的第二下會在串流畫面蓋上來之前到，再開一次
+    private static long desktopDispatchedMs;
+    private static final long DESKTOP_RELAUNCH_GUARD_MS = 1500;
     private SpinnerDialog desktopLoadSpinner;
 
     private RelativeLayout noPcFoundLayout;
@@ -926,7 +929,9 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
     // 讀快取與網路都在背景執行緒；等待時顯示 AppView 載入清單時同一個進度提示，可按返回取消，
     // 取消後序號會被往前推，晚到的結果比對不到序號就不會啟動串流。
     private void startDesktopLookup(final ComputerDetails computer, final boolean newlyPaired) {
-        if (desktopAttemptInFlight) {
+        if (desktopAttemptInFlight ||
+                (desktopDispatchedMs != 0 &&
+                        android.os.SystemClock.elapsedRealtime() - desktopDispatchedMs < DESKTOP_RELAUNCH_GUARD_MS)) {
             return;
         }
         desktopAttemptInFlight = true;
@@ -1056,6 +1061,7 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
             return;
         }
 
+        desktopDispatchedMs = android.os.SystemClock.elapsedRealtime();
         LimeLog.info("[VIPLE-UI-DESKTOP] activate host=" + host.name + " via=default source=" + source);
         remindIfHostOutdated(host, newlyPaired);
         // 不經 AppView：串流結束（含返回鍵、連線錯誤）直接回到主機清單。
