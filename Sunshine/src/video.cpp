@@ -34,6 +34,7 @@ extern "C" {
 #include "avcodec_level_pin.h"
 #include "cap_verdict.h"
 #include "cbs.h"
+#include "content_fps.h"  // §CONTENT-FPS
 #include "config.h"
 #include "display_device.h"
 #include "flat_fruc_gpu_policy.h"
@@ -3950,6 +3951,17 @@ namespace video {
     // VipleStream 2.0 §VR：VR session 的 encode 端狀態。一般 session 的 vr_state 永遠是
     // nullptr，下面所有 VR 分支都不會進去（不變式 5）。
     auto vr_state = vr_state_for(config, channel_data);
+    // §CONTENT-FPS：只有 2D 場次、NVENC、而且碼率控制不是 VR 那套（vr_state 為空、非
+    // vrProfile、擷取來源不是 VR 的 1／2）才啟用。實際是不是 NVENC 在每一張餵入時才
+    // 確認（Linux 開場退回 FFmpeg 時 session 會被換掉，屆時自動停用）；
+    // 這裡只改編碼器的幀率與 VBV，不動擷取節拍、送出節拍、顯示模式與 config.framerate。
+    const bool content_fps_candidate = config::video.content_fps && !vr_state && !config.vrProfile && config.captureSource == 0;
+    ::content_fps::controller_t content_fps_ctrl {content_fps_candidate ? config.framerate : 0};
+    int content_fps_applied_fps = config.framerate;  // 編碼器建立時的幀率（就地改幀率成功時在餵入點對齊）
+    std::uint32_t content_fps_switch_total = 0;
+    std::uint32_t content_fps_switch_suppressed = 0;
+    std::chrono::steady_clock::time_point content_fps_log_at {};
+    bool content_fps_disabled = !content_fps_candidate;
     safe::mail_raw_t::event_t<int> vr_refresh_events;
     vr_wave_state_t vr_wave;
     bool vr_idr_retry_pending = false;  // encoder 沒有 IR、IDR 又在 VR cooldown 內：cooldown 一到就補送
@@ -5167,6 +5179,43 @@ namespace video {
                                                        frame_bitrate_changed, vr_state && !vr_meta.valid);
 
       const auto encode_t0 = std::chrono::steady_clock::now();
+      // §CONTENT-FPS：這一張進編碼器前先餵一次（新畫面或逾時重編的重複幀都算，frame_new_image
+      // 是 pop 的結果），控制器說要換幀率就立刻用 reconfigure_framerate 改（VBV 一起重算、
+      // 不 reset、不送 IDR）。client 用 fps_events 改了目標幀率時 config.framerate 已在這圈
+      // 前面被改掉（就地改成功時編碼器也跟著改了），控制器在這裡重新開始量測。
+      if (!content_fps_disabled) {
+        if (auto *content_nvenc = dynamic_cast<nvenc_encode_session_t *>(session.get()); !content_nvenc) {
+          content_fps_disabled = true;  // session 已不是 NVENC（例如 Linux 開場退回 FFmpeg）
+        } else {
+          if (content_fps_ctrl.target_fps() != config.framerate) {
+            content_fps_ctrl.reset(config.framerate);
+            content_fps_applied_fps = config.framerate;
+          }
+          const auto content_now_us = std::chrono::duration_cast<std::chrono::microseconds>(encode_t0.time_since_epoch()).count();
+          const int content_want_fps = content_fps_ctrl.feed(content_now_us, frame_new_image);
+          if (content_want_fps != content_fps_applied_fps) {
+            if (content_nvenc->reconfigure_framerate(content_want_fps)) {
+              ++content_fps_switch_total;
+              if (content_fps_log_at == std::chrono::steady_clock::time_point {} || encode_t0 - content_fps_log_at >= 10s) {
+                BOOST_LOG(info) << "[VIPLE-CONTENT-FPS] encoder fps " << content_fps_applied_fps << " -> " << content_want_fps
+                                << " (target " << config.framerate << " fps, new content " << content_fps_ctrl.content_in_last_sec()
+                                << "/s, switches=" << content_fps_switch_total
+                                << (content_fps_switch_suppressed ? std::format(" (+{} suppressed)", content_fps_switch_suppressed) : std::string {}) << ')';
+                content_fps_log_at = encode_t0;
+                content_fps_switch_suppressed = 0;
+              } else {
+                ++content_fps_switch_suppressed;
+              }
+              content_fps_applied_fps = content_want_fps;
+            } else {
+              // 驅動拒絕就不要每張重試：這一場維持目前的編碼器幀率，行為回到原本的樣子
+              BOOST_LOG(warning) << "[VIPLE-CONTENT-FPS] encoder fps " << content_fps_applied_fps << " -> " << content_want_fps
+                                 << " rejected by NVENC; content fps follow disabled for this encoder";
+              content_fps_disabled = true;
+            }
+          }
+        }
+      }
       session->last_encode = {};
       bool encoded_ok = encode(frame_nr, *session, packets, channel_data, frame_timestamp, vr_state ? &vr_meta : nullptr) == 0;
 #if defined(__linux__) && !defined(__FreeBSD__)
