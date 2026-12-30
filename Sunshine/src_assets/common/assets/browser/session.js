@@ -14,6 +14,7 @@ import {
 } from './settings.js';
 import { Trace } from './trace.js';
 import { splitText } from './typing.js';
+import { finePointer } from './local-cursor.js';
 
 /** 文字還沒確認送達時，後面的輸入最多等這麼久；再久就像當掉，寧可接受順序可能顛倒 */
 const FENCE_MS = 1500;
@@ -101,7 +102,7 @@ export function wakeAudio() {
 export class Session {
   /**
    * @param {HTMLCanvasElement} canvas
-   * @param {object} on 事件：stage、first、link、audio、end、video、size、stats、rumble、cursor、fatal、smaller、renew、blendOff、giveUp
+   * @param {object} on 事件：stage、first、link、audio、end、video、size、stats、rumble、cursor、cshape、cstate、fatal、smaller、renew、blendOff、giveUp
    * @param {{video?: HTMLVideoElement}} [opts] video 有給才能把 WebRTC 影像軌直接交給 <video>（直接播）
    */
   constructor(canvas, on, opts = {}) {
@@ -359,6 +360,9 @@ export class Session {
     return {
       t: 'start', app: this.app, w, h, fps, kbps: settings.auto ? entryLimit(w, h, fps, globalThis.location?.hostname) : settings.kbps, direct: settings.auto ? directLimit(w, h, fps) : settings.kbps, auto: settings.auto, from: settings.auto ? lastRate() : 0, fromDirect: settings.auto ? lastRate(true) : 0, motion, codecs,
       transport: rtc ? settings.transport : 'ws', takeover: !!takeover, role: 'view',
+      // §CLIENT-CURSOR：只有精準指標的裝置才請閘道協商（閘道據此在 /launch 帶 clientCursor=1）；
+      // 舊頁面／觸控裝置不帶，整場跟以前一樣。相容頁（compat.js）有自己的 start，不走這裡。
+      clientCursor: finePointer(),
     };
   }
 
@@ -1282,6 +1286,8 @@ export class Session {
         break;
       case 'rumble': this.on.rumble(m.pad | 0, m.lo | 0, m.hi | 0); break;
       case 'cursor': this.on.cursor(m.s); break;
+      case 'cshape': this.on.cshape?.(m); break; // §CLIENT-CURSOR：舊閘道沒有這兩則，頁面就一直用主機畫的游標
+      case 'cstate': this.on.cstate?.(m); break;
       case 'end':
         log('end ' + m.code);
         this.#gotPicture();
