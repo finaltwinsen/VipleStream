@@ -9,7 +9,8 @@
 
 #pragma once
 
-#ifdef Q_OS_ANDROID
+// 用編譯器的巨集：mediapipeline.cpp 不引用 Qt，看不到 Q_OS_ANDROID
+#ifdef __ANDROID__
 
 #include <cstdint>
 
@@ -41,12 +42,6 @@ public:
     uint64_t availableSeq() const;
     // 等序號改變（有新影像進來）、timeoutMs 到、或 stopAndWake() 之後回來；回傳 true＝序號有變
     bool waitForAvailable(uint64_t sinceSeq, int timeoutMs);
-    // 從現在起等下一張（sinceSeq 現抄）。影像已經在佇列裡時呼叫端應先 acquireNext() 試一次。
-    bool waitForImage(int timeoutMs)
-    {
-        return waitForAvailable(availableSeq(), timeoutMs);
-    }
-
     // 取佇列裡最舊的一張（FIFO）；沒有回 nullptr。取到的 AImage 由呼叫端負責 AImage_delete。
     AImage* acquireNext();
 
@@ -63,4 +58,4 @@ private:
     WaitState* m_Wait = nullptr;
 };
 
-#endif  // Q_OS_ANDROID
+#endif  // __ANDROID__

@@ -1787,6 +1787,7 @@ void MediaPipeline::videoThread()
         // 等影像進來（或逾時／被中止／序號變了）。取到的影像照 FIFO 配對：是別人的就先丟掉繼續等，
         // 所以逾時放棄過的那張晚到也只會被丟掉，不會被誤當成這一張；seek 之後才到的舊世代影像同樣丟掉
         while (!haveGot && !m_Abort.load(std::memory_order_acquire) && m_Serial.load(std::memory_order_acquire) == cur) {
+            const uint64_t seen = m_Ahb->availableSeq();  // 先記序號再取：這之間進來的影像才不會白等一輪
             img = m_Ahb->acquireNext();
             if (img != nullptr) {
                 const auto e = m_AhbPairing.acquire();
@@ -1809,11 +1810,14 @@ void MediaPipeline::videoThread()
             if (steadyNowNs() >= deadlineNs) {
                 break;
             }
-            m_Ahb->waitForImage(10);
+            m_Ahb->waitForAvailable(seen, 10);
         }
         if (!haveGot) {
             // 逾時／被中止／換世代：這一張標記放棄留在 FIFO 裡（影像晚到時會被丟掉），回 nullptr=丟這一張
             m_AhbPairing.drop(id);
+            if (m_Abort.load(std::memory_order_acquire) || m_Serial.load(std::memory_order_acquire) != cur) {
+                return nullptr;  // 關閉或 seek 打斷的不是 surface 的問題，不計入逾時（一開播就 seek 時才不會誤退回）
+            }
             return failStep("no image arrived from the surface in time");
         }
         m_AhbGotFirst = true;
