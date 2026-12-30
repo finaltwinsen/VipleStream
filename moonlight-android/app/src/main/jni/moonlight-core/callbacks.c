@@ -66,6 +66,8 @@ static jmethodID BridgeClSetMotionEventStateMethod;
 static jmethodID BridgeClSetControllerLEDMethod;
 static jmethodID BridgeClScHidFeatureRequestMethod;
 static jmethodID BridgeClDisplayTransientMessageMethod;  // §CELL-CAP
+static jmethodID BridgeClClientCursorStateMethod;  // §CLIENT-CURSOR
+static jmethodID BridgeClClientCursorChunkMethod;  // §CLIENT-CURSOR
 static jbyteArray DecodedFrameBuffer;
 // §PERF-1113：PyroWave 場次的影像資料由 native 直接從 bufferList 讀（thread-local 的 decode unit），
 // Java 那份 byte[] 沒人看，記下來好跳過每幀的整幀複製。只在 BridgeDrSetup 寫、解碼執行緒讀。
@@ -182,6 +184,8 @@ Java_com_limelight_nvstream_jni_MoonBridge_init(JNIEnv *env, jclass clazz) {
     BridgeClSetControllerLEDMethod = (*env)->GetStaticMethodID(env, clazz, "bridgeClSetControllerLED", "(SBBB)V");
     BridgeClScHidFeatureRequestMethod = (*env)->GetStaticMethodID(env, clazz, "scHidFeatureRequest", "(BBB[BB)V");
     BridgeClDisplayTransientMessageMethod = (*env)->GetStaticMethodID(env, clazz, "bridgeClDisplayTransientMessage", "(Ljava/lang/String;)V");  // §CELL-CAP
+    BridgeClClientCursorStateMethod = (*env)->GetStaticMethodID(env, clazz, "bridgeClClientCursorState", "(IIIIII)V");  // §CLIENT-CURSOR
+    BridgeClClientCursorChunkMethod = (*env)->GetStaticMethodID(env, clazz, "bridgeClClientCursorChunk", "(IIIIII[B)V");  // §CLIENT-CURSOR
 }
 
 int BridgeDrSetup(int videoFormat, int width, int height, int redrawRate, void* context, int drFlags) {
@@ -722,11 +726,41 @@ static void BridgeClVrMessage(const uint8_t* tlv, int length) {
     VipleVrBridgeOnMessage(tlv, length);
 }
 
-// §CLIENT-CURSOR：Android 端不顯示本機指標，這個回呼故意不接（common-c 的 fixup 也會
-// 換成空函式；這裡明掛是讓少了欄位的舊橋接程式碼在編譯時看得出來，而不是默默略過）。
+// §CLIENT-CURSOR：在 common-c 控制接收執行緒上呼叫。只把狀態欄位或形狀那一段的資料複製一份
+// 交給 Java（chunk->data 只在這次回呼期間有效），絕對不在這裡碰 UI；Java 端自己排到主執行緒。
 static void BridgeClClientCursor(const VipleCcState* state, const VipleCcShapeChunk* chunk) {
-    (void)state;
-    (void)chunk;
+    JNIEnv* env;
+    if ((state == NULL) == (chunk == NULL)) {
+        return;
+    }
+    env = GetThreadEnv();
+    if (env == NULL || (*env)->ExceptionCheck(env)) {
+        return;
+    }
+    if (state != NULL) {
+        (*env)->CallStaticVoidMethod(env, GlobalBridgeClass, BridgeClClientCursorStateMethod,
+                                     (jint)state->state, (jint)state->shapeId, (jint)state->x, (jint)state->y,
+                                     (jint)state->displayWidth, (jint)state->displayHeight);
+        HandleNativeThreadException(env);
+        return;
+    }
+    if (chunk->data == NULL || chunk->length == 0) {
+        return;
+    }
+    {
+        jbyteArray chunkData = (*env)->NewByteArray(env, chunk->length);
+        if (chunkData == NULL) {
+            // §REVIEW-1215 R043：配不到就清例外丟這一段；形狀湊不齊時主機會重送。
+            (*env)->ExceptionClear(env);
+            return;
+        }
+        (*env)->SetByteArrayRegion(env, chunkData, 0, chunk->length, (const jbyte*)chunk->data);
+        (*env)->CallStaticVoidMethod(env, GlobalBridgeClass, BridgeClClientCursorChunkMethod,
+                                     (jint)chunk->shapeId, (jint)chunk->width, (jint)chunk->height,
+                                     (jint)chunk->hotX, (jint)chunk->hotY, (jint)chunk->offset, chunkData);
+        (*env)->DeleteLocalRef(env, chunkData);
+        HandleNativeThreadException(env);
+    }
 }
 
 static DECODER_RENDERER_CALLBACKS BridgeVideoRendererCallbacks = {

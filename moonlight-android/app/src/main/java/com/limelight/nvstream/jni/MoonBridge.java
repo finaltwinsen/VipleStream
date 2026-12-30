@@ -377,6 +377,22 @@ public class MoonBridge {
         }
     }
 
+    // §CLIENT-CURSOR：common-c 接收執行緒呼叫，只轉給 listener；實作端不可在這裡碰 UI。
+    public static void bridgeClClientCursorState(int state, int shapeId, int x, int y, int displayWidth, int displayHeight) {
+        NvConnectionListener listener = connectionListener;
+        if (listener != null) {
+            listener.clientCursorState(state, shapeId, x, y, displayWidth, displayHeight);
+        }
+    }
+
+    // §CLIENT-CURSOR：data 是這一段形狀的副本（JNI 已複製），只轉給 listener，不在這裡碰 UI。
+    public static void bridgeClClientCursorChunk(int shapeId, int width, int height, int hotX, int hotY, int offset, byte[] data) {
+        NvConnectionListener listener = connectionListener;
+        if (listener != null && data != null) {
+            listener.clientCursorChunk(shapeId, width, height, hotX, hotY, offset, data);
+        }
+    }
+
     public static void bridgeClSetHdrMode(boolean enabled, byte[] hdrMetadata) {
         // §REVIEW-1104：先將靜態參考抄至區域變數再檢查與呼叫，防止與 cleanupBridge 產生資料競爭導致 NPE
         NvConnectionListener listener = connectionListener;
