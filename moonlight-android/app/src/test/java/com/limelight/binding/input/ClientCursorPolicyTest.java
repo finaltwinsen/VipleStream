@@ -257,6 +257,35 @@ public class ClientCursorPolicyTest {
     }
 
     @Test
+    public void localPointerStaysWhileIdleButYieldsToOtherPointers() {
+        Controller c = readyController(1000);
+        Assert.assertEquals(Action.SwitchToLocal,
+                c.onState(makeState(ClientCursorPolicy.STATE_FREE, 1), 2000));
+        // 看影片十分鐘沒動滑鼠，主機換了狀態：不收回
+        Assert.assertEquals(Action.None,
+                c.onState(makeState(ClientCursorPolicy.STATE_FREE, 1), 600_000));
+        // 改用觸控板模式的觸控或手把推游標：收回，影像照畫；之後沒動滑鼠就不再切過去
+        Assert.assertEquals(Action.SwitchToRelative, c.onOtherPointerUsed(601_000));
+        Assert.assertEquals(Action.None,
+                c.onState(makeState(ClientCursorPolicy.STATE_FREE, 1), 605_000));
+        Assert.assertEquals(Action.SwitchToLocal, c.onRealMouseUsed(610_000));
+    }
+
+    @Test
+    public void failedSwitchWaitsForCaptureInsteadOfGivingUp() {
+        // 重新擷取要幾毫秒；這段時間每個滑鼠事件都失敗一次的話，三次就會整場停用
+        Controller c = readyController(1000);
+        Assert.assertEquals(Action.SwitchToLocal,
+                c.onState(makeState(ClientCursorPolicy.STATE_FREE, 1), 2000));
+        c.noteSwitchFailed();
+        for (int i = 0; i < 20; i++) {
+            Assert.assertEquals(Action.None, c.onRealMouseUsed(2001 + i));
+        }
+        Assert.assertFalse(c.gaveUp());
+        Assert.assertEquals(Action.SwitchToLocal, c.setCaptured(true, 2030));
+    }
+
+    @Test
     public void modeUserOverrideStopsAutomation() {
         Controller c = readyController(1000);
         Assert.assertEquals(Action.SwitchToLocal,
@@ -403,24 +432,22 @@ public class ClientCursorPolicyTest {
     }
 
     @Test
-    public void bgraBecomesPremultipliedArgb() {
-        // 第一顆：BGRA 不預乘 (B=100,G=50,R=200,A=128) → 預乘後 R=100,G=25,B=50
-        // 第二顆：全透明但顏色非零 → 預乘後全 0，不可滲色
-        // 第三顆：不透明 (B=1,G=2,R=3,A=255) → 原樣換序
+    public void bgraBecomesStraightArgb() {
+        // createBitmap(int[]) 自己會預乘：這裡只換順序，半透明的顏色不可先乘
         byte[] bgra = new byte[] {
                 100, 50, (byte)200, (byte)128,
                 10, 20, 30, 0,
                 1, 2, 3, (byte)255,
         };
         Shape shape = new Shape(1, 3, 1, 0, 0, bgra);
-        int[] argb = ClientCursorPolicy.toPremultipliedArgb(shape);
+        int[] argb = ClientCursorPolicy.toArgb(shape);
         Assert.assertEquals(3, argb.length);
-        Assert.assertEquals(0x80641932, argb[0]);
-        Assert.assertEquals(0, argb[1]);
+        Assert.assertEquals(0x80C83264, argb[0]);
+        Assert.assertEquals(0x001E140A, argb[1]);
         Assert.assertEquals(0xFF030201, argb[2]);
 
         // 資料不夠長：回空陣列，呼叫端放棄這次切換
         Shape shortShape = new Shape(1, 2, 2, 0, 0, new byte[4]);
-        Assert.assertEquals(0, ClientCursorPolicy.toPremultipliedArgb(shortShape).length);
+        Assert.assertEquals(0, ClientCursorPolicy.toArgb(shortShape).length);
     }
 }
