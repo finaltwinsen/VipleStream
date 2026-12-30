@@ -1766,13 +1766,9 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
         final AppObject app = selectedApp;
         switch (item.getItemId()) {
             case START_WITH_QUIT:
-                // Display a confirmation dialog first
-                UiHelper.displayQuitConfirmationDialog(this, new Runnable() {
-                    @Override
-                    public void run() {
-                        ServerHelper.doStart(AppView.this, app.app, computer, managerBinder);
-                    }
-                }, null);
+                // §UI-DESKTOP-MODE：與主機清單「預設桌面模式」共用同一個「先問再開始」。
+                ServerHelper.startWithQuitConfirmation(AppView.this, app.app, computer, managerBinder,
+                        lastRunningAppId);
                 return true;
 
             case START_OR_RESUME_ID:

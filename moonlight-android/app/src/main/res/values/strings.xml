@@ -722,4 +722,7 @@
     <string name="app_filter_no_results">No games match</string>
     <string name="app_filter_show_all">Show all</string>
     <string name="app_filter_clear_search">Clear search</string>
+    <string name="title_default_desktop_mode">Default to desktop mode</string>
+    <string name="summary_default_desktop_mode">Choosing a PC starts streaming its desktop right away. The app list is not shown. To pick another app, open the PC\'s menu and choose View All Apps.</string>
+    <string name="default_desktop_mode_unavailable">Desktop was not found on %1$s, so the app list is shown instead.</string>
 </resources>

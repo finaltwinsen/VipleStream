@@ -195,6 +195,32 @@ public class ServerHelper {
     }
 
     /**
+     * §UI-DESKTOP-MODE：AppView 的「結束並開始」與主機清單「預設桌面模式」共用的啟動前確認。
+     * 主機上有別的 app 在跑時，先問要不要結束它再開始；正在跑的就是這個 app、沒有 app 在跑、
+     * 或是我們自己剛結束的那一場還在收尾，就直接開始。該問還是該直接開始由
+     * {@link DefaultDesktopPolicy} 判斷，這裡只負責問與開。
+     */
+    public static void startWithQuitConfirmation(Activity parent, NvApp app, ComputerDetails computer,
+                                                 ComputerManagerService.ComputerManagerBinder managerBinder,
+                                                 int runningAppId) {
+        boolean ending = computer != null && runningAppId != 0 &&
+                com.limelight.nvstream.SessionReleaseGate.SHARED.isEnding(computer.serverCert, runningAppId);
+        switch (DefaultDesktopPolicy.decideLaunch(app.getAppId(), runningAppId, ending)) {
+            case CONFIRM_QUIT:
+                UiHelper.displayQuitConfirmationDialog(parent, new Runnable() {
+                    @Override
+                    public void run() {
+                        doStart(parent, app, computer, managerBinder);
+                    }
+                }, null);
+                break;
+            default:
+                doStart(parent, app, computer, managerBinder);
+                break;
+        }
+    }
+
+    /**
      * §VITURE：跟 Frame 版的 VR 模式一樣，列出 host 標成 VR 的 app（VR 遊戲與 SteamVR Home）讓使用者選。
      * host 那邊照常由 server 帶起 SteamVR 與遊戲，使用者不必自己操作 SteamVR。
      */

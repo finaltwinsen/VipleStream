@@ -161,6 +161,11 @@
             android:title="@string/title_checkbox_design_bold"
             android:summary="@string/summary_checkbox_design_bold"
             android:defaultValue="false" />
+        <CheckBoxPreference
+            android:key="checkbox_default_desktop_mode"
+            android:title="@string/title_default_desktop_mode"
+            android:summary="@string/summary_default_desktop_mode"
+            android:defaultValue="false" />
         <com.limelight.preferences.LanguagePreference
             android:key="list_languages"
             android:title="@string/title_language_list"
