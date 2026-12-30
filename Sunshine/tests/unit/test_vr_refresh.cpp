@@ -253,7 +253,7 @@ TEST(VrRefresh, SessionStateStatusAndRetune) {
   EXPECT_EQ(st.live_hz(), 144);
   EXPECT_EQ(st.refresh().session_hz_x10(), 1440);
 
-  st.configure_latch(vr::latch::mode_e::v2, 50, 6'944'444);
+  st.configure_latch(50, 6'944'444);
   st.refresh().begin(900, 11, 0);
   ASSERT_TRUE(st.refresh().poll(90000, 20).has_value());
   EXPECT_EQ(st.live_hz(), 90);

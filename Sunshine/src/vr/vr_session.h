@@ -508,9 +508,8 @@ namespace vr {
 
     // ── M4a R3：LATCH／CLIENT_TIMING／HAPTIC ──
 
-    /// §VR-LATCH-V2：session 開始、第一則 LATCH 之前設定控制器（config vr_latch_mode／vr_latch_target_pct）。
-    /// options 是 §VR-LATCH-V3 的選配項（上一個 session 學到的積分、定時 burst），legacy／v2 不用。
-    void configure_latch(latch::mode_e mode, int target_pct, uint32_t host_period_ns, const latch::options_t &options = {});
+    /// session 開始、第一則 LATCH 之前設定控制器（config vr_latch_target_pct）。
+    void configure_latch(int target_pct, uint32_t host_period_ns, const latch::options_t &options = {});
 
     // ── §VR-RATE-AUTO（2026-11-08）：串流中途「每幾張送一張」────────────────────────────
     /// control 執行緒：client 要求的分頻（已驗證可接受）。下一張新影像由編碼執行緒套用並回 S2C_RATE
@@ -629,20 +628,9 @@ namespace vr {
       s.firstFrame = first_frame;
       queue_s2c(make_tlv(VIPLE_VR_S2C_HZ, &s, sizeof(s)), reliable);
     }
-    /// control 執行緒：host 的虛擬 vsync 週期換了。LATCH 控制器照新的週期重新開始（模式、目標、選項不變；上一個週期
-    /// 學到的積分不帶過來），分頻照舊
+    /// control 執行緒：host 的虛擬 vsync 週期換了。LATCH 控制器照新的週期重新開始（目標、選項不變；上一個週期
+    /// 的積分不帶過來），分頻照舊
     void retune_latch_period(uint32_t host_period_ns);
-
-    // §VR-LATCH-V3：以下三個都在 latch_mtx_ 內轉呼叫控制器（LATCH 可能從 control、QUIC IO 或多連線的接收執行緒進來）
-
-    /// v3 的相位還沒穩定（§VR-PREDICT 這時不採樣）。legacy／v2 恆為 false。
-    bool latch_unsettled(int64_t now_ns) const;
-
-    /// v3 連續追蹤夠久之後的積分（可以帶到下一個 session）；其他情況 nullopt
-    std::optional<double> latch_learned(int64_t now_ns) const;
-
-    /// 同一個 session 裡換模式或目標（config vr_latch_ab 的同場 A/B）：積分保留，樣本重來
-    void switch_latch(latch::mode_e mode, int target_pct);
 
     /**
      * @brief control 執行緒（或 QUIC IO 執行緒）：一則 LATCH。更新頻率鎖控制器並回傳建議的
@@ -652,7 +640,7 @@ namespace vr {
 
     /**
      * @brief §VR-FENCE-LATE：host 擷取端過載時的一則 LATCH——不餵進控制器（latch::controller_t::on_hold：
-     *        積分不動、輸出只留積分；v3 另外視同節拍閘門關著），只計數（stats 的 latch_held）。
+     *        積分不動、輸出只留積分），只計數（stats 的 latch_held）。
      *        要不要走這裡由呼叫端決定（stream.cpp 看 bridge 的擷取健康快照）；這個模組不碰 bridge。
      */
     latch::result_t hold_latch(const VIPLE_VR_TLV_LATCH &latch, int64_t now_ns);
@@ -665,8 +653,7 @@ namespace vr {
 
     /**
      * @brief §VR-CADENCE：LATCH 樣本的相位一致性（log 的 lockR，見 vr_latch_coherence.h）這個視窗的統計，取走後歸零
-     *        （10 s log 用）。只是診斷，不參與任何決定。on_latch() 與 hold_latch() 兩條路都餵——被擋掉的樣本也看得到；
-     *        switch_latch() 之後重來。
+     *        （10 s log 用）。只是診斷，不參與任何決定。on_latch() 與 hold_latch() 兩條路都餵——被擋掉的樣本也看得到。
      */
     latch::coherence_t::window_t take_latch_coherence();
 

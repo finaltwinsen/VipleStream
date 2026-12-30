@@ -27,7 +27,6 @@ namespace {
   namespace hp = vr::host_phase;
   namespace px = viple_xr;
   using vr::latch::controller_t;
-  using vr::latch::mode_e;
   using vr::latch::sample_e;
 
   constexpr int64_t k_ms = 1'000'000;
@@ -49,7 +48,6 @@ namespace {
     bool compositor = true;  ///< 頭盔合成器用 GPU 的那一段
     double seconds = 180;
     double settle_s = 60;
-    mode_e mode = mode_e::v2;
     /// 第 i 幀從放行到遊戲下一次呼叫 xrWaitFrame 多久（顯示時間單位：host 週期）
     std::function<double(double t_s, std::mt19937 &)> frame_periods;
   };
@@ -80,7 +78,7 @@ namespace {
     controller_t c;
     vr::latch::options_t opt;
     opt.acquire = true;
-    c.configure(sc.mode, 40, (uint32_t) host_nominal, opt);
+    c.configure(40, (uint32_t) host_nominal, opt);
     hp::image_gate_t gate;
     hp::frame_phases_t frames;
 
@@ -318,44 +316,42 @@ TEST(VrLatchOntime, FramePhases) {
 // ── 控制器 ──
 
 TEST(VrLatchOntime, SuspectSamplesDoNotMoveTheController) {
-  for (const auto mode : {mode_e::legacy, mode_e::v2, mode_e::v3}) {
-    controller_t c;
-    c.configure(mode, 40, 6'944'444);
-    int64_t now = 0;
-    uint32_t f = 0;
-    vr::latch::result_t r;
-    for (int i = 0; i < 100; ++i) {
-      r = c.on_latch(3600, 6'944'444, now += 100 * k_ms, f += 14, sample_e::clean);
-    }
-    const double integ = r.integral_ppm;
-    ASSERT_GT(integ, 1.0);
-    ASSERT_GT(r.ppm, (int32_t) std::lround(integ) + 10);
-    const int32_t held = c.on_latch(100, 6'944'444, now += 100 * k_ms, f += 14, sample_e::suspect).ppm;  // 最後送出的值（±2 的遲滯內）
-    EXPECT_NEAR(held, r.ppm, 2);
-    // 偶爾一兩筆：輸出不變
-    for (int i = 0; i < 4; ++i) {
-      r = c.on_latch(100, 6'944'444, now += 100 * k_ms, f += 14, sample_e::suspect);
-      EXPECT_EQ(r.ppm, held);
-      EXPECT_DOUBLE_EQ(r.integral_ppm, integ);
-    }
-    // 一直沒有可用的：只留學到的時鐘差，再久也不衰減
-    for (int i = 0; i < 3000; ++i) {
-      r = c.on_latch((i * 977) % 6900, 6'944'444, now += 100 * k_ms, f += 14, sample_e::suspect);
-      c.on_idle(now + 50 * k_ms);
-    }
-    EXPECT_DOUBLE_EQ(r.integral_ppm, integ);
-    EXPECT_EQ(r.ppm, (int32_t) std::lround(integ));
-    EXPECT_EQ(r.suspects, 3005u);
-    EXPECT_EQ(r.sample, sample_e::suspect);
-    EXPECT_EQ(r.burst_us, 0u);
+  controller_t c;
+  c.configure(40, 6'944'444);
+  int64_t now = 0;
+  uint32_t f = 0;
+  vr::latch::result_t r;
+  for (int i = 0; i < 100; ++i) {
+    r = c.on_latch(3600, 6'944'444, now += 100 * k_ms, f += 14, sample_e::clean);
   }
+  const double integ = r.integral_ppm;
+  ASSERT_GT(integ, 1.0);
+  ASSERT_GT(r.ppm, (int32_t) std::lround(integ) + 10);
+  const int32_t held = c.on_latch(100, 6'944'444, now += 100 * k_ms, f += 14, sample_e::suspect).ppm;  // 最後送出的值（±2 的遲滯內）
+  EXPECT_NEAR(held, r.ppm, 2);
+  // 偶爾一兩筆：輸出不變
+  for (int i = 0; i < 4; ++i) {
+    r = c.on_latch(100, 6'944'444, now += 100 * k_ms, f += 14, sample_e::suspect);
+    EXPECT_EQ(r.ppm, held);
+    EXPECT_DOUBLE_EQ(r.integral_ppm, integ);
+  }
+  // 一直沒有可用的：只留學到的時鐘差，再久也不衰減
+  for (int i = 0; i < 3000; ++i) {
+    r = c.on_latch((i * 977) % 6900, 6'944'444, now += 100 * k_ms, f += 14, sample_e::suspect);
+    c.on_idle(now + 50 * k_ms);
+  }
+  EXPECT_DOUBLE_EQ(r.integral_ppm, integ);
+  EXPECT_EQ(r.ppm, (int32_t) std::lround(integ));
+  EXPECT_EQ(r.suspects, 3005u);
+  EXPECT_EQ(r.sample, sample_e::suspect);
+  EXPECT_EQ(r.burst_us, 0u);
 }
 
 TEST(VrLatchOntime, AcquireReopensAfterALongBlindPeriod) {
   controller_t c;
   vr::latch::options_t opt;
   opt.acquire = true;
-  c.configure(mode_e::v2, 40, 6'944'444, opt);
+  c.configure(40, 6'944'444, opt);
   int64_t now = 0;
   uint32_t f = 0;
   const auto feed = [&](int32_t slack, int n, sample_e s) {
@@ -379,7 +375,7 @@ TEST(VrLatchOntime, RefreshChangeWhileLateStartsOver) {
   controller_t c;
   vr::latch::options_t opt;
   opt.acquire = true;
-  c.configure(mode_e::v2, 40, 6'944'444, opt);
+  c.configure(40, 6'944'444, opt);
   int64_t now = 0;
   uint32_t f = 0;
   const auto feed = [&](int32_t slack, uint32_t period, int n, sample_e s) {
@@ -400,7 +396,7 @@ TEST(VrLatchOntime, RefreshChangeWhileLateStartsOver) {
 // 對照真的一場：重送的 LATCH（同一個 frameId）不算恢復，也不會被當成新的相位
 TEST(VrLatchOntime, ResentLatchDoesNotEndTheLateRun) {
   controller_t c;
-  c.configure(mode_e::v2, 40, 6'944'444);
+  c.configure(40, 6'944'444);
   int64_t now = 0;
   for (uint32_t i = 1; i <= 30; ++i) {
     c.on_latch(3600, 6'944'444, now += 100 * k_ms, i, sample_e::clean);
@@ -521,18 +517,6 @@ TEST(VrLatchOntime, ArrivalJitterDoesNotPumpTheIntegral) {
   }
 }
 
-TEST(VrLatchOntime, V3) {
-  auto s = forty_fps();
-  s.mode = mode_e::v3;
-  avg(s, link_e::none, "v3 40 fps");
-  EXPECT_LT(avg(s, link_e::frame, "v3 40 fps").integ_max_abs, 15.0);
-  auto d = drops(25);
-  d.mode = mode_e::v3;
-  const auto before = avg(d, link_e::none, "v3 25% of frames miss");
-  const auto after = avg(d, link_e::frame, "v3 25% of frames miss");
-  EXPECT_LE(after.grid_rms_us, before.grid_rms_us + 20.0);
-}
-
 // ── T4：過場期重置、顯示週期去抖動與觀測計數 ──
 
 TEST(VrLatchOntime, IntroUnknownResetsIntegralAndReopensAcquire) {
@@ -543,7 +527,7 @@ TEST(VrLatchOntime, IntroUnknownResetsIntegralAndReopensAcquire) {
     controller_t c;
     vr::latch::options_t opt;
     opt.acquire = true;
-    c.configure(mode_e::v2, 40, kPeriod72, opt);
+    c.configure(40, kPeriod72, opt);
     int64_t now = 0;
     uint32_t f = 0;
     vr::latch::result_t r;
@@ -587,7 +571,7 @@ TEST(VrLatchOntime, IntroUnknownResetsIntegralAndReopensAcquire) {
   // (b) 過場 ≥ 2 s 後第一筆是 suspect：一樣重置積分，且之後 clean 不會二次重置
   {
     controller_t c;
-    c.configure(mode_e::v2, 40, kPeriod144);
+    c.configure(40, kPeriod144);
     int64_t now = 0;
     uint32_t f = 0;
     vr::latch::result_t r;
@@ -607,7 +591,7 @@ TEST(VrLatchOntime, IntroUnknownResetsIntegralAndReopensAcquire) {
   // (c) 零星一兩筆（以及 1.5 s < 2 s）unknown 不觸發重置
   {
     controller_t c;
-    c.configure(mode_e::v2, 40, kPeriod144);
+    c.configure(40, kPeriod144);
     int64_t now = 0;
     uint32_t f = 0;
     vr::latch::result_t r;
@@ -640,7 +624,7 @@ TEST(VrLatchOntime, AllUnknownSessionUnchanged) {
   controller_t c;
   vr::latch::options_t opt;
   opt.acquire = true;
-  c.configure(mode_e::v2, 40, 6'944'444, opt);
+  c.configure(40, 6'944'444, opt);
   int64_t now = 0;
   uint32_t f = 0;
   for (int i = 0; i < 500; ++i) {
@@ -668,7 +652,7 @@ TEST(VrLatchOntime, PeriodJitterIgnoredAndRealChangeResets) {
   // (a) 單筆／4 筆跳動不重置；重複 frameId 不累計；彼此相差 > 2% 不重置
   {
     controller_t c;
-    c.configure(mode_e::v2, 40, kPeriod144);
+    c.configure(40, kPeriod144);
     int64_t now = 0;
     uint32_t f = 0;
     vr::latch::result_t r;
@@ -717,7 +701,7 @@ TEST(VrLatchOntime, PeriodJitterIgnoredAndRealChangeResets) {
     controller_t c;
     vr::latch::options_t opt;
     opt.acquire = true;
-    c.configure(mode_e::v2, 40, 0, opt);  // 不固定 host_period，讓目標隨 display_period_ns 變化
+    c.configure(40, 0, opt);  // 不固定 host_period，讓目標隨 display_period_ns 變化
     int64_t now = 0;
     uint32_t f = 0;
     vr::latch::result_t r;
@@ -750,7 +734,7 @@ TEST(VrLatchOntime, PeriodJitterIgnoredAndRealChangeResets) {
 
 TEST(VrLatchOntime, CohFrozenCountsIncoherentCleanSamples) {
   controller_t c;
-  c.configure(mode_e::v2, 40, 6'944'444);
+  c.configure(40, 6'944'444);
   int64_t now = 0;
   uint32_t f = 0;
   vr::latch::result_t r;
