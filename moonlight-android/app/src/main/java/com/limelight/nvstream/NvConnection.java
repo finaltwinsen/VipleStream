@@ -1653,8 +1653,23 @@ public class NvConnection {
         }).start();
     }
     
+    private volatile Runnable relativeMoveHook;
+
+    /** §CLIENT-CURSOR：每次送出相對位移時呼叫（任何執行緒）；要很快，不可碰 UI。 */
+    public void setRelativeMoveHook(Runnable hook) {
+        relativeMoveHook = hook;
+    }
+
+    private void onRelativeMove() {
+        Runnable hook = relativeMoveHook;
+        if (hook != null) {
+            hook.run();
+        }
+    }
+
     public void sendMouseMove(final short deltaX, final short deltaY)
     {
+        onRelativeMove();
         if (!isMonkey) {
             MoonBridge.sendMouseMove(deltaX, deltaY);
         }
@@ -1678,6 +1693,7 @@ public class NvConnection {
 
     public void sendMouseMoveAsMousePosition(short deltaX, short deltaY, short referenceWidth, short referenceHeight)
     {
+        onRelativeMove();
         if (!isMonkey) {
             MoonBridge.sendMouseMoveAsMousePosition(deltaX, deltaY, referenceWidth, referenceHeight);
         }

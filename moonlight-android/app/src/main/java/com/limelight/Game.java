@@ -287,7 +287,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private InputCaptureProvider inputCaptureProvider;
     // §CLIENT-CURSOR：純邏輯控制器，只在主執行緒用；native 回呼（接收執行緒）先排到主執行緒才餵進來。
     private final ClientCursorPolicy.Controller clientCursorController = new ClientCursorPolicy.Controller();
-    private boolean clientCursorLocal;
+    private volatile boolean clientCursorLocal;  // 相對位移的回呼在別的執行緒讀
+    private volatile long clientCursorLocalSinceMs;
     private boolean clientCursorDrawOffSent;
     private int clientCursorShownShapeId;
     private int clientCursorShownDstW;
@@ -3204,6 +3205,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             @Override
             public void run() {
                 clientCursorController.setEnabled(enabled);
+                if (enabled) {
+                    conn.setRelativeMoveHook(Game.this::clientCursorOnRelativeMove);
+                }
             }
         });
     }
@@ -3251,6 +3255,20 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         });
     }
 
+    // 本機指標顯示中卻有相對位移送出去：是觸控板模式的觸控或手把，主機的游標跟本機指標分家了。
+    // 剛切過去的 300 ms 內不算：放開擷取之前的滑鼠事件可能還排在佇列裡。
+    private void clientCursorOnRelativeMove() {
+        if (!clientCursorLocal || SystemClock.elapsedRealtime() - clientCursorLocalSinceMs < 300) {
+            return;
+        }
+        runOnUiThread(() -> {
+            if (clientCursorLocal && !isDestroyed()) {
+                clientCursorApply(clientCursorController.onOtherPointerUsed(SystemClock.elapsedRealtime()),
+                        clientCursorGrabIntended());
+            }
+        });
+    }
+
     // 現在是否「想要」擷取（抓取中、沒被使用者切成顯示游標）：切回相對時要不要重新抓。
     private boolean clientCursorGrabIntended() {
         return grabbedInput && !cursorVisible && inputCaptureProvider != null
@@ -3273,7 +3291,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
     }
 
-    // 用 shape（BGRA 不預乘）建 PointerIcon，像素先轉成預乘 ARGB 再縮放。成功才回圖示，失敗回 null。
+    // 用 shape（BGRA 不預乘）建 PointerIcon，像素先轉成 ARGB 再縮放。成功才回圖示，失敗回 null。
     private PointerIcon clientCursorCreateIcon(ClientCursorPolicy.Shape shape, int dstW, int dstH) {
         ClientCursorPolicy.State hostState = clientCursorController.state();
         ClientCursorPolicy.ScaledShape scaled = ClientCursorPolicy.scaledSize(
@@ -3283,7 +3301,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         if (scaled.width <= 0 || scaled.height <= 0) {
             return null;
         }
-        int[] pixels = ClientCursorPolicy.toPremultipliedArgb(shape);
+        int[] pixels = ClientCursorPolicy.toArgb(shape);
         if (pixels.length == 0) {
             return null;
         }
@@ -3342,6 +3360,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             clientCursorController.noteSwitchFailed();
             return false;
         }
+        clientCursorLocalSinceMs = SystemClock.elapsedRealtime();
         clientCursorLocal = true;
         clientCursorShownShapeId = shape.shapeId;
         clientCursorShownDstW = dstW;

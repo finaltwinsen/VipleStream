@@ -346,6 +346,12 @@ public final class ClientCursorPolicy {
             return reevaluate(nowMs);
         }
 
+        /** 觸控板模式的觸控、手把等用相對位移推主機的游標：本機指標不會跟著動，要讓影像照畫。 */
+        public Action onOtherPointerUsed(long nowMs) {
+            hasRealMouse = false;
+            return reevaluate(nowMs);
+        }
+
         public Action setCaptured(boolean captured, long nowMs) {
             this.captured = captured;
             return reevaluate(nowMs);
@@ -380,8 +386,11 @@ public final class ClientCursorPolicy {
          * 呼叫端的切換沒成功（例如建不出指標圖案、或這時其實沒有擷取）：回到相對的判斷基準，
          * 下次條件齊了還可以再試，不會卡在 LocalPointer 以為自己在顯示。這次嘗試已經在
          * reevaluate 裡算進頻率限制，失敗也會算，避免兩邊一直搶。
+         * 視同還沒拿到擷取：等 onPointerCaptureChange 再試，不然每個滑鼠事件都試一次，
+         * 重新擷取的那幾毫秒就會把頻率額度用完、整場停用。
          */
         public void noteSwitchFailed() {
+            captured = false;
             mode = Mode.Relative;
             shownShapeId = 0;
         }
@@ -399,7 +408,8 @@ public final class ClientCursorPolicy {
             if (!captured || !focused) {
                 return Mode.Relative;
             }
-            if (!hasRecentRealMouse(nowMs)) {
+            // 切過去之後放著不動也留在本機指標；改用別的東西移動時 onOtherPointerUsed 會收回
+            if (mode == Mode.Relative ? !hasRecentRealMouse(nowMs) : !hasRealMouse) {
                 return Mode.Relative;  // 只有觸控、或滑鼠很久沒用過：不自己跳成本機指標
             }
             // 由相對切到本機指標時按鍵按著不切；由本機指標切回相對則不看按鍵（馬上切）。
@@ -544,27 +554,19 @@ public final class ClientCursorPolicy {
     }
 
     /**
-     * BGRA（不預乘，協定格式）→ 預乘 ARGB_8888 的像素陣列（Android Bitmap 要的格式）。
-     * 每個顏色分量乘上 alpha 再除以 255（四捨五入）；alpha 直接帶過去。
-     * 資料不夠長回空陣列，呼叫端據此放棄這次切換。
+     * BGRA（協定格式）→ Bitmap.createBitmap(int[]) 要的 ARGB。那個 API 收「不預乘」的顏色、自己預乘；
+     * 這裡先乘會變成乘兩次，半透明邊緣會發黑。資料不夠長回空陣列，呼叫端據此放棄這次切換。
      */
-    public static int[] toPremultipliedArgb(Shape shape) {
+    public static int[] toArgb(Shape shape) {
         if (shape == null || shape.bgra == null || shape.width <= 0 || shape.height <= 0
                 || shape.bgra.length < shape.width * shape.height * 4) {
             return new int[0];
         }
-        int count = shape.width * shape.height;
-        int[] out = new int[count];
-        for (int i = 0; i < count; i++) {
+        int[] out = new int[shape.width * shape.height];
+        for (int i = 0; i < out.length; i++) {
             int p = i * 4;
-            int b = shape.bgra[p] & 0xFF;
-            int g = shape.bgra[p + 1] & 0xFF;
-            int r = shape.bgra[p + 2] & 0xFF;
-            int a = shape.bgra[p + 3] & 0xFF;
-            int rPre = (r * a + 127) / 255;
-            int gPre = (g * a + 127) / 255;
-            int bPre = (b * a + 127) / 255;
-            out[i] = (a << 24) | (rPre << 16) | (gPre << 8) | bPre;
+            out[i] = ((shape.bgra[p + 3] & 0xFF) << 24) | ((shape.bgra[p + 2] & 0xFF) << 16)
+                    | ((shape.bgra[p + 1] & 0xFF) << 8) | (shape.bgra[p] & 0xFF);
         }
         return out;
     }
