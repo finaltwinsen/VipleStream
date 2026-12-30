@@ -11,6 +11,7 @@
 #include <libplacebo/utils/libav.h>
 
 #include <SDL_vulkan.h>
+#include "vkwindowsurface.h"  // §WIN-RESCUE
 
 extern "C" {
 #include <libavutil/hwcontext_vulkan.h>
@@ -450,7 +451,7 @@ bool PlVkRenderer::initialize(PDECODER_PARAMETERS params)
     POPULATE_FUNCTION(vkGetPhysicalDeviceSurfaceSupportKHR);
     POPULATE_FUNCTION(vkEnumerateDeviceExtensionProperties);
 
-    if (!SDL_Vulkan_CreateSurface(params->window, m_PlVkInstance->instance, &m_VkSurface)) {
+    if (!viple_create_window_surface(params->window, m_PlVkInstance->instance, m_PlVkInstance->get_proc_addr, &m_VkSurface)) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                      "SDL_Vulkan_CreateSurface() failed: %s",
                      SDL_GetError());

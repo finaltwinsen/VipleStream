@@ -546,6 +546,7 @@ ffmpeg {
         streaming/video/ffmpeg.h \
         streaming/video/av1hwgate.h \
         streaming/video/decabandonpolicy.h \
+        streaming/video/winrescue.h \
         streaming/video/pyrowave_decoder_bridge.h \
         streaming/video/ffmpeg-renderers/renderer.h \
         streaming/video/ffmpeg-renderers/genhwaccel.h \
@@ -702,6 +703,7 @@ win32:!winrt {
         streaming/video/ffmpeg-renderers/d3d11_vk_bridge.cpp \
         streaming/video/ffmpeg-renderers/srvfruc.cpp \
         streaming/video/ffmpeg-renderers/vulkanvideo.cpp \
+        streaming/video/renderwindow.cpp \
         streaming/video/ffmpeg-renderers/pacer/dxvsyncsource.cpp
 
     HEADERS += \
@@ -710,6 +712,7 @@ win32:!winrt {
         streaming/video/ffmpeg-renderers/d3d11_vk_bridge.h \
         streaming/video/ffmpeg-renderers/srvfruc.h \
         streaming/video/ffmpeg-renderers/vulkanvideo.h \
+        streaming/video/renderwindow.h \
         streaming/video/ffmpeg-renderers/pacer/dxvsyncsource.h
 }
 macx {

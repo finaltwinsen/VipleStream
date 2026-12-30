@@ -1,6 +1,7 @@
 #include "pacer.h"
 #include "present_skip.h"
 #include "streaming/streamutils.h"
+#include "settings/streamingpreferences.h"
 #include "ViewPhase.h"  // §VIEW-PHASE
 
 #ifdef Q_OS_WIN32
@@ -503,6 +504,20 @@ void Pacer::renderFrame(AVFrame* frame)
         m_ViewPhaseN = 0;
         m_ViewPhaseWindowStartUs = beforeRender;
     }
+
+#ifdef Q_OS_WIN32
+    // dev（--inject-render-stuck N）：第 N 張卡在繪製裡，整個行程只卡一次
+    {
+        static std::atomic<int> s_Drawn {0};
+        static const int injectAt = StreamingPreferences::get(nullptr) ? StreamingPreferences::get(nullptr)->injectRenderStuckAt : 0;
+        if (injectAt > 0 && s_Drawn.fetch_add(1) + 1 == injectAt) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-RESCUE] (dev) injected: drawing frame %d hangs", injectAt);
+            for (;;) {
+                SDL_Delay(60000);
+            }
+        }
+    }
+#endif
 
     // Render it
     m_VsyncRenderer->renderFrame(frame);

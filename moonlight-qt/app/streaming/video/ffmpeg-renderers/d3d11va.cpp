@@ -21,6 +21,7 @@
 
 #include "srvfruc.h"
 #include "../flatmvstore.h"
+#include "../renderwindow.h"  // §WIN-RESCUE
 #include "../flatmvwire.h"
 #include "settings/streamingpreferences.h"
 #include "dxdecoderprofiles.h"  // §DEC-HEVC-GATE
@@ -1016,9 +1017,10 @@ bool D3D11VARenderer::initialize(PDECODER_PARAMETERS params)
 
     // Always use windowed or borderless windowed mode.. SDL does mode-setting for us in
     // full-screen exclusive mode (SDL_WINDOW_FULLSCREEN), so this actually works out okay.
+    const HWND outputWindow = RenderWindow::target(info.info.win.window);  // §WIN-RESCUE
     ComPtr<IDXGISwapChain1> swapChain;
     hr = m_Factory->CreateSwapChainForHwnd(m_RenderDevice.Get(),
-                                           info.info.win.window,
+                                           outputWindow,
                                            &swapChainDesc,
                                            nullptr,
                                            nullptr,
@@ -1059,7 +1061,7 @@ bool D3D11VARenderer::initialize(PDECODER_PARAMETERS params)
     // Disable Alt+Enter, PrintScreen, and window message snooping. This makes
     // it safe to run the renderer on a separate rendering thread rather than
     // requiring the main (message loop) thread.
-    hr = m_Factory->MakeWindowAssociation(info.info.win.window, DXGI_MWA_NO_WINDOW_CHANGES);
+    hr = m_Factory->MakeWindowAssociation(outputWindow, DXGI_MWA_NO_WINDOW_CHANGES);
     if (FAILED(hr)) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                      "IDXGIFactory::MakeWindowAssociation() failed: %x",

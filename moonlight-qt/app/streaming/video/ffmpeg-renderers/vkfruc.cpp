@@ -46,6 +46,8 @@ std::atomic<double> g_VkFrucChainMs{0.0};
 
 #include <SDL.h>
 #include <SDL_vulkan.h>
+#include "vkwindowsurface.h"  // §WIN-RESCUE
+#include <QScopeGuard>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -1343,7 +1345,7 @@ bool VkFrucRenderer::createInstanceAndSurface(SDL_Window* window)
         return false;
     }
 
-    if (!SDL_Vulkan_CreateSurface(window, m_Instance, &m_Surface)) {
+    if (!viple_create_window_surface(window, m_Instance, m_pfnGetInstanceProcAddr, &m_Surface)) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                      "[VIPLE-VKFRUC] §J.3.e.2.i.2 SDL_Vulkan_CreateSurface: %s",
                      SDL_GetError());
@@ -1354,7 +1356,40 @@ bool VkFrucRenderer::createInstanceAndSurface(SDL_Window* window)
     return true;
 }
 
-bool VkFrucRenderer::pickPhysicalDeviceAndQueue()
+#ifdef Q_OS_WIN32
+namespace {
+// §FRUC-GPU-SLOW：這個行程已經判定獨顯跨卡太慢，之後一律用螢幕接的那張
+std::atomic<bool> s_UseMonitorGpu {false};
+
+// 串流視窗所在螢幕接的那張顯示卡。查不到回 false
+bool monitorAdapterLuid(SDL_Window* window, LUID* out)
+{
+    SDL_SysWMinfo info;
+    SDL_VERSION(&info.version);
+    Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
+    if (!SDL_GetWindowWMInfo(window, &info) || info.subsystem != SDL_SYSWM_WINDOWS ||
+            FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) {
+        return false;
+    }
+    const HMONITOR monitor = MonitorFromWindow(info.info.win.window, MONITOR_DEFAULTTONEAREST);
+    Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
+    for (UINT i = 0; SUCCEEDED(factory->EnumAdapters1(i, adapter.ReleaseAndGetAddressOf())) && adapter; i++) {
+        Microsoft::WRL::ComPtr<IDXGIOutput> output;
+        for (UINT o = 0; SUCCEEDED(adapter->EnumOutputs(o, output.ReleaseAndGetAddressOf())) && output; o++) {
+            DXGI_OUTPUT_DESC od = {};
+            DXGI_ADAPTER_DESC1 ad = {};
+            if (SUCCEEDED(output->GetDesc(&od)) && od.Monitor == monitor && SUCCEEDED(adapter->GetDesc1(&ad))) {
+                *out = ad.AdapterLuid;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+}  // namespace
+#endif
+
+bool VkFrucRenderer::pickPhysicalDeviceAndQueue([[maybe_unused]] SDL_Window* window)
 {
     auto pfnEnumPDs = (PFN_vkEnumeratePhysicalDevices)m_pfnGetInstanceProcAddr(
         m_Instance, "vkEnumeratePhysicalDevices");
@@ -1454,6 +1489,49 @@ bool VkFrucRenderer::pickPhysicalDeviceAndQueue()
                     "[VIPLE-VKFRUC] §J.3.e.2.i.2 PD[%u] '%s' type=%d apiVer=%u",
                     i, pdp.deviceName, (int)pdp.deviceType, pdp.apiVersion);
     }
+
+#ifdef Q_OS_WIN32
+    // §FRUC-GPU-SLOW：預設仍用獨顯（多數筆電它比較快）；不是螢幕接的那張時量繪製時間，太慢才換
+    int monitorIdx = -1;
+    uint32_t monitorQF = UINT32_MAX;
+    LUID monitorLuid = {};
+    auto pfnGetIdProps = (PFN_vkGetPhysicalDeviceProperties2)m_pfnGetInstanceProcAddr(m_Instance, "vkGetPhysicalDeviceProperties2");
+    if (pdCount > 1 && pfnGetIdProps && monitorAdapterLuid(window, &monitorLuid)) {
+        for (uint32_t i = 0; i < pdCount && monitorIdx < 0; i++) {
+            VkPhysicalDeviceIDProperties id = {};
+            id.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES;
+            VkPhysicalDeviceProperties2 p2 = {};
+            p2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+            p2.pNext = &id;
+            pfnGetIdProps(pds[i], &p2);
+            if (!id.deviceLUIDValid || memcmp(id.deviceLUID, &monitorLuid, sizeof(monitorLuid)) != 0) {
+                continue;
+            }
+            uint32_t qfCount = 0;
+            pfnGetQFP(pds[i], &qfCount, nullptr);
+            std::vector<VkQueueFamilyProperties> qfs(qfCount);
+            pfnGetQFP(pds[i], &qfCount, qfs.data());
+            for (uint32_t qf = 0; qf < qfCount; qf++) {
+                VkBool32 surfaceOk = VK_FALSE;
+                pfnGetSurfSupport(pds[i], qf, m_Surface, &surfaceOk);
+                if (surfaceOk && (qfs[qf].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0) {
+                    monitorIdx = (int)i;
+                    monitorQF = qf;
+                    break;
+                }
+            }
+        }
+    }
+    m_CrossGpu = monitorIdx >= 0 && discreteIdx >= 0 && monitorIdx != discreteIdx && !s_UseMonitorGpu.load();
+    if (monitorIdx >= 0 && s_UseMonitorGpu.load()) {
+        discreteIdx = monitorIdx;
+        discreteQF = monitorQF;
+    }
+    if (monitorIdx >= 0) {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VKFRUC-GPUPICK] display is on PD[%d], using PD[%d]%s",
+                    monitorIdx, discreteIdx >= 0 ? discreteIdx : anyIdx, m_CrossGpu ? " (watching for slow frames)" : "");
+    }
+#endif
 
     if (compIdx >= 0) {
         m_PhysicalDevice = pds[compIdx];
@@ -2556,7 +2634,7 @@ bool VkFrucRenderer::initialize(PDECODER_PARAMETERS params)
         teardown();
         return false;
     }
-    if (!pickPhysicalDeviceAndQueue()) {
+    if (!pickPhysicalDeviceAndQueue(params->window)) {
         m_InitFailureReason = InitFailureReason::NoSoftwareSupport;
         teardown();
         return false;
@@ -2577,6 +2655,9 @@ bool VkFrucRenderer::initialize(PDECODER_PARAMETERS params)
     // 1000/m_StreamFps 算 frame budget, chainBusy > budget*0.72 視為 chain 太重.
     if (params->frameRate > 0) {
         m_StreamFps.store(params->frameRate, std::memory_order_relaxed);
+#ifdef Q_OS_WIN32
+        m_SourceFps = params->frameRate;
+#endif
     }
     // §FRUC-SESSION：中途停補或三倍降級時請主機改過幀率，重建的渲染器要照現在的，不是開場的
     if (m_FrucMode && !params->testFrameOnly) {
@@ -7873,8 +7954,35 @@ bool VkFrucRenderer::runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, ui
 //   8. Update AVVkFrame.layout/access/queue_family/sem_value
 //   9. Unlock AVVkFrame
 //  10. vkQueuePresentKHR waiting on renderDoneSem[0]
+#ifdef Q_OS_WIN32
+void VkFrucRenderer::noteRenderTime(uint64_t startUs)
+{
+    if (!m_CrossGpu) {
+        return;
+    }
+    const int slowMs = StreamingPreferences::get(nullptr) ? StreamingPreferences::get(nullptr)->injectFrucSlowMs : 0;
+    if (slowMs > 0) {
+        SDL_Delay(slowMs);  // dev（--inject-fruc-slow）
+    }
+    if (!m_SlowRender.onFrame(startUs, LiGetMicroseconds(), 1000000ull / (uint64_t)(std::max)(m_SourceFps, 1)) ||
+            RenderWindow::minimized() || s_UseMonitorGpu.exchange(true)) {
+        return;
+    }
+    SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                "[VIPLE-VKFRUC-GPUPICK] drawing takes %llu ms per frame on a GPU that does not drive this display - "
+                "switching to the one that does", (unsigned long long)(m_SlowRender.meanUs() / 1000));
+    SDL_Event event;
+    event.type = SDL_RENDER_DEVICE_RESET;
+    SDL_PushEvent(&event);
+}
+#endif
+
 void VkFrucRenderer::renderFrame(AVFrame* frame)
 {
+#ifdef Q_OS_WIN32
+    const uint64_t renderStartUs = LiGetMicroseconds();
+    const auto timeGuard = qScopeGuard([this, renderStartUs] { noteRenderTime(renderStartUs); });
+#endif
     reapPresentedIds();     // §FRUC-VK-QUEUE：先收掉已經亮完的 present id
     logQueuePaceIfDue();    // 每 10 秒一行：少送幾張與估計的佇列深度
     logPresentHoldIfDue();  // §PRESENT-HOLD：量測開著時每 10 秒一行真幀／補幀停留時間

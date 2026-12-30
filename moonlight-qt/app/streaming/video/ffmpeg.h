@@ -306,6 +306,7 @@ private:
     // §DEC-STUCK-RESET（2026-11-11）：看門狗已確認解碼執行緒卡在送封包，reset() 不必等滿 3 秒
     // §VR-DEC-HANG：「吃得下、吐不出」時執行緒停得下來，但關閉解碼器一樣可能卡在驅動裡——也立這個旗標，reset() 才會限時關閉
     std::atomic<bool> m_DecoderKnownStuck{false};
+    std::atomic<bool> m_RendererKnownStuck{false};  // §WIN-RESCUE：繪製卡死，Pacer 與 renderer 不能照常刪
     bool closeDecodersWithTimeout(int timeoutMs);  // §VR-DEC-HANG
     // §DEC-ABANDON：這個實例的解碼執行緒被放生了沒有（獨立於物件的生命期，見 ffmpeg.cpp 的 parkIfAbandoned）
     // §REVIEW-1119：改成三個旗標的交接（見 ffmpeg.cpp 的 decEnterBlocking）。只看「放生了沒」不夠：旗標立起來的當下

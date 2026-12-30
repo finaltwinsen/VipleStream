@@ -10,6 +10,7 @@
 #include "dxdecoderprofiles.h"  // §DEC-HEVC-GATE
 #include "utils.h"
 #include "../ffmpeg.h"
+#include "../renderwindow.h"  // §WIN-RESCUE
 #include <streaming/streamutils.h>
 #include <streaming/session.h>
 
@@ -522,7 +523,7 @@ bool DXVA2Renderer::initializeDevice(SDL_Window* window, bool enableVsync)
     }
 
     D3DPRESENT_PARAMETERS d3dpp = {};
-    d3dpp.hDeviceWindow = info.info.win.window;
+    d3dpp.hDeviceWindow = RenderWindow::target(info.info.win.window);  // §WIN-RESCUE
     d3dpp.Flags = D3DPRESENTFLAG_VIDEO;
 
     if (m_VideoFormat & VIDEO_FORMAT_MASK_10BIT) {

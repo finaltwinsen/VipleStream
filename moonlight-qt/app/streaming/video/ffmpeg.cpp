@@ -18,6 +18,7 @@
 #include "flatmvstore.h"  // §FLAT-FRUC-SRV
 #include "av1hwgate.h"  // §AV1-HW-GATE
 #include "decabandonpolicy.h"  // §DEC-ABANDON-EXIT
+#include "winrescue.h"         // §WIN-RESCUE
 #include "utils.h"
 #include "streaming/session.h"
 #include "backend/nvcomputer.h"
@@ -25,6 +26,11 @@
 #include <QDir>
 #include <QFile>
 #include <QScopeGuard>  // §PERF-1113：每秒統計延到送完封包之後
+#ifdef Q_OS_WIN32
+#include <winsock2.h>  // 要在 windows.h 之前
+#include "renderwindow.h"
+#include <libavutil/hwcontext_d3d11va.h>
+#endif
 #ifdef __linux__
 #include <sys/prctl.h>  // §PERF-1113：PR_SET_TIMERSLACK（解碼執行緒的 100 µs 輪詢）
 #endif
@@ -133,10 +139,11 @@ extern "C" {
 //      扣著的都算），統計目前還活著的解碼幀；
 //   3. watchdog 執行緒：超過 1.5 s 沒出幀就印兩端相位與活幀數，平常每 10 s 印活幀數峰值。
 // 純診斷，不改變解碼或渲染行為。
-// §FREEZE-WIN（LD-006）：Windows 也開 1 與 3，但只記錄：不掛標記（liveFrames 印 -1）、不重建解碼器、不印 beat。
+// §FREEZE-WIN（LD-006）：Windows 也開 1 與 3：不掛標記（liveFrames 印 -1）、不印 beat；重建走 §WIN-RESCUE。
 // 匿名 log 有外部使用者（AMD 內顯、D3D11VA、AV1 4K）兩次在開場約 1.4 秒定格，結束時才發現解碼執行緒停不下來，
-// 而 Windows 沒有這個看門狗，看不出是卡在送封包、等輸出、交給 Pacer 還是繪製端。Windows 不自動重建，是因為卡住的
-// renderer 會留著同一個視窗的 swapchain，新的可能建不起來，會從定格變成整場中斷；沒有在實機確認過就不自動做。
+// 而 Windows 沒有這個看門狗，看不出是卡在送封包、等輸出、交給 Pacer 還是繪製端。
+// §WIN-RESCUE（2026-12-30）：卡住的 renderer 會留著同一個視窗的 swapchain，新的建不起來，所以重建前先蓋一層新的
+// 子視窗當畫面出口（renderwindow.h），再走平常的重建。
 namespace {
 enum DecoderPhase : int {
     DP_IDLE = 0,
@@ -152,6 +159,7 @@ std::atomic<int> s_LiveDecodedFrames {0};
 std::atomic<int> s_LiveDecodedMax {0};
 // §DEC-STUCK-RESET（2026-11-11）：連續幾次因為解碼執行緒卡在送封包而重建解碼器（解出任何一張就歸零）
 std::atomic<int> s_StuckResets {0};
+std::atomic<bool> s_InjectDecDone {false};  // dev：--inject-dec-stuck 已經觸發過
 std::atomic<uint64_t> s_LastStuckUs {0};  // 上一次判定卡住的時間；隔很久才又卡住＝另一場，不算連續
 // §VR-DEC-HANG：要求重建之前先記一筆，兩條規則（送封包 1.5 秒、VR 沒有進展）共用次數上限。回傳連續第幾次
 [[maybe_unused]] int noteStuckReset(uint64_t now)
@@ -1359,9 +1367,11 @@ bool FFmpegVideoDecoder::reset()
     // §REVIEW-1215 R069：不修——漏掉的 Pacer 仍拿著 &m_ActiveWndVideoStats 與捕捉 this 的 onRendered，解碼器隨後被釋放，
     // 它再畫出或丟掉一幀就寫到已釋放的記憶體。要讓 Pacer 自己持有統計並能原子地斷開回呼（pacer.h／pacer.cpp，
     // 繪製執行緒現在是不加鎖讀這兩個欄位）；這條路徑只在繪製執行緒卡在 GPU 超過 5 秒時才走到，沒有辦法重現來驗。
+    // §WIN-RESCUE：解碼執行緒停得下來、卡的是繪製執行緒時，一樣不能 delete m_Pacer（會一直等它）
+    const bool renderStuck = m_RendererKnownStuck.exchange(false);
     if (m_Pacer != nullptr) {
         const DecAbandonPolicy::PacerTeardownAction pacerAction =
-            DecAbandonPolicy::decidePacerTeardown(abandoned, stuckInPacer);
+            DecAbandonPolicy::decidePacerTeardown(abandoned || renderStuck, stuckInPacer);
         if (pacerAction == DecAbandonPolicy::PacerTeardownAction::DetachAndLeak) {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-DEC] leaking the pacer: the abandoned decoder thread is still inside it");
@@ -1378,6 +1388,11 @@ bool FFmpegVideoDecoder::reset()
                             DecAbandonPolicy::kPacerAbandonStopTimeoutMs,
                             pacerRes.vsyncStopped ? "stopped" : "stuck",
                             pacerRes.renderStopped ? "stopped" : "stuck");
+            }
+            if (!pacerRes.renderStopped && !abandoned) {
+                // 繪製執行緒還在 renderer 裡：跟放生解碼執行緒同一種處理，renderer 與解碼器都留給它
+                abandoned = true;
+                s_AbandonedDecoderCount.fetch_add(1, std::memory_order_release);
             }
         }
         else {
@@ -4502,6 +4517,8 @@ void FFmpegVideoDecoder::freezeWatchdogProc()
     const uint64_t kStuckResetUs = 1500000;  // §DEC-STUCK-RESET
     const int kMaxStuckResets = 4;
     bool stuckResetAsked = false;  // 這個解碼器實例只要求重建一次（重建後是新的實例、新的看門狗）
+#else
+    bool rescueAsked = false;  // §WIN-RESCUE：同上
 #endif
 
     while (!SDL_AtomicGet(&m_FreezeWatchdogQuit)) {
@@ -4582,6 +4599,38 @@ void FFmpegVideoDecoder::freezeWatchdogProc()
                     xrstatus::live().noteDecoderStall();  // §VR-HUD
                     SDL_Event event;
                     event.type = SDL_RENDER_DEVICE_RESET;  // Session 重建解碼器之後會 LiRequestIdrFrame()
+                    SDL_PushEvent(&event);
+                }
+            }
+        }
+#endif
+
+#ifdef Q_OS_WIN32
+        // §WIN-RESCUE：解碼或繪製卡在同一次呼叫裡就重建。等封包、等佇列都不算
+        if (!rescueAsked && m_CurrentTestMode != TestMode::TestFrameOnly && !m_VrDropOnMetaMiss) {
+            const int dp = s_DecPhase.load(std::memory_order_relaxed);
+            const uint64_t decSince = s_DecPhaseSinceUs.load(std::memory_order_relaxed);
+            const uint64_t renderSince = FreezeDiag::renderPhaseSinceUs();
+            const uint64_t decUs = (dp == DP_SUBMIT || dp == DP_RECEIVE) && decSince != 0 && now > decSince ? now - decSince : 0;
+            const uint64_t renderUs = FreezeDiag::renderPhase() == FreezeDiag::RP_RENDER && renderSince != 0 && now > renderSince
+                                          ? now - renderSince : 0;
+            const WinRescue::Action act = WinRescue::decide(decUs, renderUs, RenderWindow::minimized());
+            if (act != WinRescue::Action::None) {
+                rescueAsked = true;
+                const int n = noteStuckReset(now);
+                const bool retry = n <= WinRescue::kMaxRebuilds;
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-RESCUE] %s stuck (dec=%s %llu ms, render=%s %llu ms, in=%d out=%d) - %s (attempt %d of %d)",
+                            act == WinRescue::Action::RendererStuck ? "drawing" : "decoding",
+                            decPhaseName(dp), (unsigned long long)(decUs / 1000),
+                            FreezeDiag::renderPhaseName(FreezeDiag::renderPhase()), (unsigned long long)(renderUs / 1000),
+                            m_FramesIn, m_FramesOut, retry ? "rebuilding the video output" : "giving up",
+                            n, WinRescue::kMaxRebuilds);
+                if (retry) {
+                    m_RendererKnownStuck.store(act == WinRescue::Action::RendererStuck);
+                    m_DecoderKnownStuck.store(true);
+                    SDL_Event event;
+                    event.type = SDL_RENDER_DEVICE_RESET;
                     SDL_PushEvent(&event);
                 }
             }
@@ -6607,6 +6656,24 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
     }
     else {
         decEnterBlocking();  // §REVIEW-1119
+#ifdef Q_OS_WIN32
+        // dev（--inject-dec-stuck N）：握著顯示卡的鎖卡住，是最糟的一種——繪製也會跟著停
+        const int injectAt = m_VrDropOnMetaMiss || StreamingPreferences::get(nullptr) == nullptr
+                                 ? 0 : StreamingPreferences::get(nullptr)->injectDecStuckAt;
+        if (injectAt > 0 && m_FramesIn >= injectAt && !s_InjectDecDone.exchange(true)) {
+            if (m_VideoDecoderCtx->hw_device_ctx != nullptr) {
+                auto* dev = (AVHWDeviceContext*)m_VideoDecoderCtx->hw_device_ctx->data;
+                if (dev->type == AV_HWDEVICE_TYPE_D3D11VA) {
+                    auto* d3d = (AVD3D11VADeviceContext*)dev->hwctx;
+                    d3d->lock(d3d->lock_ctx);
+                }
+            }
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-RESCUE] (dev) injected: the decoder hangs on packet %d", m_FramesIn);
+            for (;;) {
+                SDL_Delay(60000);
+            }
+        }
+#endif
         err = avcodec_send_packet(m_VideoDecoderCtx, m_Pkt);
         decLeaveBlocking();  // §DEC-ABANDON
     }

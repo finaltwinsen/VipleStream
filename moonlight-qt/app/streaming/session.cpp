@@ -105,6 +105,7 @@
 #ifdef Q_OS_WIN32
 #include <windows.h>
 #include <SDL_syswm.h>   // §INPUT-STALL watchdog 需要 HWND
+#include "video/renderwindow.h"  // §WIN-RESCUE
 #include <dbghelp.h>     // §INPUT-STALL 主執行緒堆疊擷取
 #include <wct.h>         // §INPUT-STALL 等待鏈（Wait Chain Traversal，advapi32）
 #include <cstdarg>
@@ -9786,6 +9787,7 @@ void Session::exec()
     SDL_SetHint(SDL_HINT_TIMER_RESOLUTION, "1");
 
     int currentDisplayIndex = SDL_GetWindowDisplayIndex(m_Window);
+    [[maybe_unused]] uint32_t abandonedBefore = 0;  // §WIN-RESCUE
 
     // Now that we're about to stream, any SDL_QUIT event is expected
     // unless it comes from the connection termination callback where
@@ -10470,6 +10472,11 @@ void Session::exec()
             // We want to recreate the decoder for resizes (full-screen toggles) and the initial shown event.
             // We use SDL_WINDOWEVENT_SIZE_CHANGED rather than SDL_WINDOWEVENT_RESIZED because the latter doesn't
             // seem to fire when switching from windowed to full-screen on X11.
+#ifdef Q_OS_WIN32
+            if (event.window.event == SDL_WINDOWEVENT_SIZE_CHANGED) {
+                RenderWindow::fit(m_Window);  // §WIN-RESCUE：蓋過一層出口時跟著改大小
+            }
+#endif
             if (event.window.event != SDL_WINDOWEVENT_SIZE_CHANGED &&
                 (event.window.event != SDL_WINDOWEVENT_SHOWN || m_VideoDecoder != nullptr)) {
                 // Check that the window display hasn't changed. If it has, we want
@@ -10589,8 +10596,22 @@ void Session::exec()
 
             SDL_LockMutex(m_DecoderLock);
 
+#if defined(Q_OS_WIN32) && defined(HAVE_FFMPEG)
+            // §WIN-RESCUE：有執行緒卡死而留下來時，它的 renderer 還占著視窗。重建若也卡在驅動裡，寧可結束程式
+            abandonedBefore = FFmpegVideoDecoder::abandonedDecoderCount();
+            if (event.type != SDL_WINDOWEVENT && m_VideoDecoder != nullptr) {
+                RenderWindow::armExitGuard(30);
+            }
+#endif
+
             // Destroy the old decoder
             delete m_VideoDecoder;
+
+#if defined(Q_OS_WIN32) && defined(HAVE_FFMPEG)
+            if (FFmpegVideoDecoder::abandonedDecoderCount() != abandonedBefore) {
+                RenderWindow::cover(m_Window);
+            }
+#endif
 
             // Insert a barrier to discard any additional window events
             // that could cause the renderer to be and recreated again.
@@ -10669,6 +10690,9 @@ void Session::exec()
                                    s_ActiveSession->m_VideoDecoder,
                                    s_ActiveSession->m_XrContext,
                                    m_StreamConfig.viewPhase != 0)) {
+#if defined(Q_OS_WIN32) && defined(HAVE_FFMPEG)
+                    RenderWindow::disarmExitGuard();
+#endif
                     SDL_UnlockMutex(m_DecoderLock);
                     SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                                  "Failed to recreate decoder after reset");
@@ -10697,6 +10721,10 @@ void Session::exec()
                     needsPostDecoderCreationCapture = false;
                 }
             }
+
+#if defined(Q_OS_WIN32) && defined(HAVE_FFMPEG)
+            RenderWindow::disarmExitGuard();
+#endif
 
             // Request an IDR frame to complete the reset
             LiRequestIdrFrame();

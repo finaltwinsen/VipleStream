@@ -30,6 +30,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "../winrescue.h"  // §FRUC-GPU-SLOW
 #include "swapchain_watch.h"  // §SWAPCHAIN-WATCH：swapchain 失效時何時請 session 重建
 // §NO-RIFE（2026-12-21）：已移除 rifetierpolicy.h 與 rife_native_vk.h。
 #include "upscale_auto.h"  // §UPSCALE-AUTO：依實測成本選放大檔位
@@ -66,6 +67,13 @@ struct IDXGIAdapter1;
 #endif
 
 class VkFrucRenderer : public IFFmpegRenderer {
+#ifdef Q_OS_WIN32
+    // §FRUC-GPU-SLOW：補幀用的不是螢幕接的那張卡，而且每張都慢 → 重建一次、改用螢幕那張
+    bool m_CrossGpu = false;
+    WinRescue::SlowRender m_SlowRender;
+    int m_SourceFps = 60;
+    void noteRenderTime(uint64_t startUs);
+#endif
 public:
     // §B Phase B 重啟 — composite mode picked by ffmpeg.cpp cascade.
     //   None       : 既有 SW upload + Vulkan-native HW decode 雙路徑
@@ -137,7 +145,7 @@ public:
 private:
     // §J.3.e.2.i.2 sub-helpers — port from Android vk_backend.c
     bool createInstanceAndSurface(SDL_Window* window);
-    bool pickPhysicalDeviceAndQueue();
+    bool pickPhysicalDeviceAndQueue(SDL_Window* window);
     bool createLogicalDevice();
     bool createSwapchain();
     void destroySwapchain();
