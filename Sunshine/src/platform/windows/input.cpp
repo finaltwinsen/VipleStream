@@ -857,8 +857,8 @@ namespace platf {
     client_cursor::raw_image_t raw;
     raw.width = static_cast<std::uint16_t>(width);
     raw.height = static_cast<std::uint16_t>(height);
-    raw.hot_x = static_cast<std::uint16_t>(std::min(icon.xHotspot, 65535u));
-    raw.hot_y = static_cast<std::uint16_t>(std::min(icon.yHotspot, 65535u));
+    raw.hot_x = static_cast<std::uint16_t>(std::min(icon.xHotspot, static_cast<DWORD>(65535)));
+    raw.hot_y = static_cast<std::uint16_t>(std::min(icon.yHotspot, static_cast<DWORD>(65535)));
 
     HDC dc = CreateCompatibleDC(nullptr);
     if (!dc) {
@@ -938,8 +938,8 @@ namespace platf {
       return out;
     }
     out.ok = true;
-    out.x = info.ptScreenPosition.x;
-    out.y = info.ptScreenPosition.y;
+    out.x = info.ptScreenPos.x;
+    out.y = info.ptScreenPos.y;
 
     RECT clip {};
     if (GetClipCursor(&clip)) {
@@ -949,7 +949,7 @@ namespace platf {
       out.clip_right = clip.right;
       out.clip_bottom = clip.bottom;
     }
-    if (const HMONITOR mon = MonitorFromPoint(info.ptScreenPosition, MONITOR_DEFAULTTONULL)) {
+    if (const HMONITOR mon = MonitorFromPoint(info.ptScreenPos, MONITOR_DEFAULTTONULL)) {
       MONITORINFO mi {};
       mi.cbSize = sizeof(mi);
       if (GetMonitorInfo(mon, &mi)) {
