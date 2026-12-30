@@ -154,6 +154,92 @@ TEST(VrCompatStore, DualOkOnceRoundTrip) {
   EXPECT_TRUE(back.runtime_ok_once);
 }
 
+TEST(VrCompatStore, DualAutoRoundTripAndOldFile) {
+  namespace dg = vr::dualgpu;
+  dg::fingerprint_t f;
+  f.gpu0 = "GeForce RTX 5060 Ti";
+  f.gpu1 = "GeForce GTX 1660 Ti";
+  f.driver = "555.85";
+  f.buildid = "100";
+  f.panel_hz = 144;
+  f.eye_w = 2160;
+  f.eye_h = 2160;
+  dg::record_t one;
+  one.way = dg::way_e::one;
+  one.fp = f;
+  one.sample_sec = 70;
+  one.fps = 100.5;
+  one.panel_hz = 144;
+  one.eye_pixels = 4665600;
+  one.latency_p95_ms = 12.5;
+  one.time = 123;
+  dg::record_t split = one;
+  split.way = dg::way_e::split;
+  split.fps = 130.25;
+  split.latency_p95_ms = -1.0;  // 未知就不寫 lat_ms
+  split.from_on = true;
+
+  vc::records_t recs;
+  auto &r = recs[488310];
+  r.buildid = "100";
+  r.dual_records.fold(one);
+  r.dual_records.fold(split);
+  r.dual_records.has_last_auto = true;
+  r.dual_records.last_auto = dg::way_e::split;
+  const std::string text = vc::store_json(recs).dump();
+  EXPECT_NE(text.find("\"dual_auto\""), std::string::npos);
+  EXPECT_EQ(vc::store_json(recs)["version"].get<int>(), 1);  // 版號不升：舊版主機略過新鍵
+
+  vc::records_t back;
+  std::string err;
+  ASSERT_TRUE(vc::parse_store(text, &back, &err)) << err;
+  const auto &b = back.at(488310);
+  ASSERT_TRUE(b.dual_records.has_last_auto);
+  EXPECT_EQ(b.dual_records.last_auto, dg::way_e::split);
+  const auto eo = b.dual_records.effective(dg::way_e::one, f);
+  ASSERT_TRUE(eo.has_value());
+  EXPECT_DOUBLE_EQ(eo->fps, 100.5);
+  EXPECT_DOUBLE_EQ(eo->latency_p95_ms, 12.5);
+  EXPECT_EQ(eo->eye_pixels, 4665600u);
+  const auto es = b.dual_records.effective(dg::way_e::split, f);
+  ASSERT_TRUE(es.has_value());
+  EXPECT_DOUBLE_EQ(es->fps, 130.25);
+  EXPECT_DOUBLE_EQ(es->latency_p95_ms, -1.0);
+  EXPECT_TRUE(es->from_on);
+  EXPECT_FALSE(b.dual_records.effective(dg::way_e::one, [&] {
+                 auto g = f;
+                 g.driver = "556.12";
+                 return g;
+               }()).has_value());  // 指紋變了就當沒有
+
+  // 舊檔（沒有 dual_auto）讀進來就是空的，其他欄位照舊
+  vc::records_t old;
+  ASSERT_TRUE(vc::parse_store(R"({"version":1,"games":{"7":{"name":"x","buildid":"100"}}})", &old, &err));
+  EXPECT_TRUE(old.at(7).dual_records.empty());
+  // 沒有量測紀錄的遊戲寫檔時不帶 dual_auto（逐字跟以前一樣）
+  const std::string old_text = vc::store_json(old).dump();
+  EXPECT_EQ(old_text.find("dual_auto"), std::string::npos);
+}
+
+TEST(VrCompatStore, DualAutoBadEntriesSkipped) {
+  const char *text = R"json({"version":1,"games":{"7":{"buildid":"100","dual_auto":{"last_auto":"bogus","records":[
+    {"way":"one","fps":100.0,"sec":70,"panel_hz":144,"eye_px":4665600,"fp":{"gpu0":"A","gpu1":"B","driver":"1","buildid":"100","panel_hz":144,"eye_w":2160,"eye_h":2160}},
+    {"way":"warp","fps":100.0,"sec":70,"eye_px":4665600,"fp":{}},
+    {"way":"split","fps":"fast","sec":70,"eye_px":4665600,"fp":{"buildid":"100"}},
+    {"way":"split","fps":120.0,"sec":70,"eye_px":-5,"fp":{"buildid":"100"}},
+    "junk",
+    {"way":"split","fps":120.0,"sec":70,"eye_px":4665600,"lat_ms":"x","fp":{"buildid":"100","panel_hz":144,"eye_w":2160,"eye_h":2160}}
+  ]}}}})json";
+  vc::records_t recs;
+  std::string err;
+  ASSERT_TRUE(vc::parse_store(text, &recs, &err)) << err;
+  const auto &r = recs.at(7);
+  EXPECT_FALSE(r.dual_records.has_last_auto);  // 不認得的 last_auto 不算
+  EXPECT_EQ(r.dual_records.history[0].size(), 1u);
+  EXPECT_EQ(r.dual_records.history[1].size(), 1u);  // 只剩最後一筆好的 split（fps 字串、負像素都略過）
+  EXPECT_DOUBLE_EQ(r.dual_records.history[1][0].latency_p95_ms, -1.0);  // lat_ms 型別不對當未知
+}
+
 TEST(VrCompatStore, LegacyFileIsRetiredNotMerged) {
   temp_dir_t t;
   const fs::path legacy = t.dir / ::vr::dualgpu::kStateFile;

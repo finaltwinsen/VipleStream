@@ -1,0 +1,333 @@
+/**
+ * @file tests/unit/test_vr_dualgpu_record.cpp
+ * @brief Test §VR-DUAL-AUTO（異色瞳第 4 期）：src/vr/vr_dualgpu_record.h 的收集器、指紋、中位數彙總、
+ *        比較規則與「自動」選擇（pair_ok 成立／強弱配、只有一邊的紀錄、遲滯、延遲閘門）。
+ *        接進 decide() 的行為在 test_vr_dualgpu_auto（同檔後半）打 vr_dualgpu_negotiate.h 的 evaluate()。
+ */
+// test imports
+#include "../tests_common.h"
+
+// standard includes
+#include <cmath>
+#include <string>
+
+// local imports
+#include <src/vr/vr_dualgpu_record.h>
+
+namespace dg = vr::dualgpu;
+
+namespace {
+  dg::fingerprint_t fp(const char *driver = "555.85", const char *build = "100", int hz = 144, int ew = 2160, int eh = 2160) {
+    dg::fingerprint_t f;
+    f.gpu0 = "GeForce RTX 5060 Ti";
+    f.gpu1 = "GeForce GTX 1660 Ti";
+    f.driver = driver;
+    f.buildid = build;
+    f.panel_hz = hz;
+    f.eye_w = ew;
+    f.eye_h = eh;
+    return f;
+  }
+
+  dg::record_t rec(dg::way_e way, double fps, uint64_t eye_px, double lat = -1.0, bool from_on = false, double sec = 70.0,
+                   const dg::fingerprint_t &f = fp()) {
+    dg::record_t r;
+    r.way = way;
+    r.fp = f;
+    r.sample_sec = sec;
+    r.fps = fps;
+    r.panel_hz = f.panel_hz;
+    r.eye_pixels = eye_px;
+    r.latency_p95_ms = lat;
+    r.from_on = from_on;
+    r.time = 1000;
+    return r;
+  }
+
+  constexpr uint64_t k_full_px = 2160ull * 2160ull;
+
+  /// 收集器餵滿：start=0 起每 10 秒一筆到 end_sec，fps／px 固定，latency 全未知
+  dg::collector_t feed_steady(dg::way_e way, double end_sec, double fps, uint64_t px, bool from_on = false) {
+    dg::collector_t c;
+    c.begin(way, fp(), from_on, 0.0);
+    for (double t = 0.0; t <= end_sec; t += 10.0) {
+      dg::sample_t s;
+      s.now_sec = t;
+      s.fps = fps;
+      s.eye_pixels = px;
+      s.panel_hz = 144;
+      c.feed(s);
+    }
+    return c;
+  }
+}  // namespace
+
+// ── 指紋 ────────────────────────────────────────────────────────────────────
+
+TEST(VrDualAutoRecord, FingerprintDiffersOnEveryField) {
+  const auto base = fp();
+  EXPECT_EQ(base, fp());
+  EXPECT_NE(base, fp("556.12"));
+  EXPECT_NE(base, fp("555.85", "101"));
+  EXPECT_NE(base, fp("555.85", "100", 120));
+  EXPECT_NE(base, fp("555.85", "100", 144, 1920));
+  EXPECT_NE(base, fp("555.85", "100", 144, 2160, 1920));
+  auto g = base;
+  g.gpu1 = "GeForce RTX 4070";
+  EXPECT_NE(base, g);
+  EXPECT_EQ(base.negotiated_pixels(), k_full_px);
+  EXPECT_EQ(fp("555.85", "100", 144, 0, 0).negotiated_pixels(), 0u);
+}
+
+// ── 收集器 ──────────────────────────────────────────────────────────────────
+
+TEST(VrDualAutoCollector, WarmupSamplesDoNotCount) {
+  // 前 30 秒的樣本不算：0→90 秒餵樣，穩定的只有 30→90＝60 秒
+  const auto c = feed_steady(dg::way_e::one, 90.0, 120.0, k_full_px);
+  EXPECT_EQ(c.samples(), 6u);
+  const auto r = c.finish(2000);
+  ASSERT_TRUE(r.has_value());
+  EXPECT_DOUBLE_EQ(r->fps, 120.0);
+  EXPECT_DOUBLE_EQ(r->sample_sec, 60.0);
+  EXPECT_EQ(r->eye_pixels, k_full_px);
+  EXPECT_DOUBLE_EQ(r->latency_p95_ms, -1.0);  // 沒有量到延遲就標未知
+}
+
+TEST(VrDualAutoCollector, TooShortIsNotARecord) {
+  const auto c = feed_steady(dg::way_e::split, 80.0, 100.0, k_full_px);
+  EXPECT_EQ(c.finish(2000).has_value(), false);  // 穩定只有 50 秒
+  EXPECT_NE(c.why_not().find("50"), std::string::npos) << c.why_not();
+  const auto empty = dg::collector_t {};
+  EXPECT_FALSE(empty.finish(1).has_value());
+  EXPECT_EQ(empty.why_not(), "not started");
+}
+
+TEST(VrDualAutoCollector, NoNewFramesAndHeadsetOffAreNotStable) {
+  dg::collector_t c;
+  c.begin(dg::way_e::one, fp(), false, 0.0);
+  const auto feed = [&](double t, double fps, bool fresh, bool worn) {
+    dg::sample_t s;
+    s.now_sec = t;
+    s.fps = fps;
+    s.eye_pixels = k_full_px;
+    s.panel_hz = 144;
+    s.has_new_frames = fresh;
+    s.worn = worn;
+    c.feed(s);
+  };
+  for (double t = 0; t <= 30; t += 10) {
+    feed(t, 120.0, true, true);  // 暖機
+  }
+  for (double t = 40; t <= 70; t += 10) {
+    feed(t, 5.0, false, true);  // 選單停住／載入：沒有新畫面，不算
+  }
+  for (double t = 80; t <= 90; t += 10) {
+    feed(t, 120.0, true, false);  // 頭盔拿下：不算
+  }
+  for (double t = 100; t <= 150; t += 10) {
+    feed(t, 120.0, true, true);  // 穩定：100→150 這六格累計 60 秒
+  }
+  const auto r = c.finish(1);
+  ASSERT_TRUE(r.has_value()) << c.why_not();
+  EXPECT_DOUBLE_EQ(r->fps, 120.0);  // 停住那幾格的 5 fps 沒有進來
+  EXPECT_DOUBLE_EQ(r->sample_sec, 60.0);
+}
+
+TEST(VrDualAutoCollector, MediansAndKnownLatencyOnly) {
+  dg::collector_t c;
+  c.begin(dg::way_e::split, fp(), true, 0.0);
+  const double fps_seq[] = {90, 100, 110, 100, 100, 100, 100};  // 暖機之後取後 6 個的樣本間隔
+  for (int i = 0; i < 7; ++i) {
+    dg::sample_t s;
+    s.now_sec = i * 10.0;
+    s.fps = fps_seq[i];
+    s.eye_pixels = k_full_px;
+    s.panel_hz = 144;
+    s.latency_p95_ms = i >= 3 ? 10.0 + i : -1.0;  // 前幾格未知，後面有量到
+    c.feed(s);
+  }
+  for (double t = 70; t <= 90; t += 10) {
+    dg::sample_t s;
+    s.now_sec = t;
+    s.fps = 100.0;
+    s.eye_pixels = k_full_px;
+    s.panel_hz = 144;
+    s.latency_p95_ms = 20.0;
+    c.feed(s);
+  }
+  const auto r = c.finish(42);
+  ASSERT_TRUE(r.has_value());
+  EXPECT_TRUE(r->from_on);
+  EXPECT_EQ(r->time, 42);
+  EXPECT_DOUBLE_EQ(r->fps, 100.0);
+  EXPECT_GE(r->latency_p95_ms, 0.0);
+}
+
+TEST(VrDualAutoCollector, DiscardAndBackwardsClock) {
+  auto c = feed_steady(dg::way_e::split, 90.0, 100.0, k_full_px);
+  c.discard("layer stopped splitting");
+  EXPECT_FALSE(c.finish(1).has_value());
+  EXPECT_EQ(c.why_not(), "layer stopped splitting");
+
+  dg::collector_t b;
+  b.begin(dg::way_e::one, fp(), false, 0.0);
+  dg::sample_t back;
+  back.now_sec = 50;
+  back.fps = 120;
+  back.eye_pixels = k_full_px;
+  back.panel_hz = 144;
+  b.feed(back);
+  back.now_sec = 40;  // 時鐘倒退：忽略，不倒扣穩定秒數
+  b.feed(back);
+  EXPECT_EQ(b.samples(), 0u);  // 50 秒那筆還在暖機之後的第一格（沒有間隔）也不算樣本
+}
+
+// ── 最近三場中位數 ───────────────────────────────────────────────────────────
+
+TEST(VrDualAutoRecords, MedianOfRecentThreeBadSessionCannotTakeIt) {
+  dg::game_records_t gr;
+  gr.fold(rec(dg::way_e::one, 100.0, k_full_px));
+  gr.fold(rec(dg::way_e::one, 104.0, k_full_px));
+  gr.fold(rec(dg::way_e::one, 20.0, k_full_px));  // 單一壞場
+  const auto e = gr.effective(dg::way_e::one, fp());
+  ASSERT_TRUE(e.has_value());
+  EXPECT_DOUBLE_EQ(e->fps, 100.0);
+
+  // 第四場進來只留最近三場
+  gr.fold(rec(dg::way_e::one, 108.0, k_full_px));
+  const auto e2 = gr.effective(dg::way_e::one, fp());
+  ASSERT_TRUE(e2.has_value());
+  EXPECT_DOUBLE_EQ(e2->fps, 104.0);
+  EXPECT_EQ(gr.history[dg::way_index(dg::way_e::one)].size(), 3u);
+}
+
+TEST(VrDualAutoRecords, FingerprintChangeMeansNoRecord) {
+  dg::game_records_t gr;
+  gr.fold(rec(dg::way_e::split, 130.0, k_full_px, -1.0, true));
+  EXPECT_TRUE(gr.effective(dg::way_e::split, fp()).has_value());
+  EXPECT_FALSE(gr.effective(dg::way_e::split, fp("556.12")).has_value());       // 驅動換版
+  EXPECT_FALSE(gr.effective(dg::way_e::split, fp("555.85", "101")).has_value());  // 遊戲換 build
+  EXPECT_FALSE(gr.effective(dg::way_e::split, fp("555.85", "100", 120)).has_value());
+  EXPECT_FALSE(gr.effective(dg::way_e::one, fp()).has_value());
+  // 新指紋的一筆進來，舊指紋的自動清掉（不會混著算）
+  gr.fold(rec(dg::way_e::split, 90.0, k_full_px, -1.0, false, 70.0, fp("556.12")));
+  EXPECT_FALSE(gr.effective(dg::way_e::split, fp()).has_value());
+  const auto e = gr.effective(dg::way_e::split, fp("556.12"));
+  ASSERT_TRUE(e.has_value());
+  EXPECT_FALSE(e->from_on);
+}
+
+TEST(VrDualAutoRecords, FromOnSurvivesAMixedHistory) {
+  dg::game_records_t gr;
+  gr.fold(rec(dg::way_e::split, 100.0, k_full_px, -1.0, true));
+  gr.fold(rec(dg::way_e::split, 102.0, k_full_px, -1.0, false));
+  const auto e = gr.effective(dg::way_e::split, fp());
+  ASSERT_TRUE(e.has_value() && e->from_on);  // 最近三場裡有一場是「啟用」量到的
+}
+
+// ── 比較 ────────────────────────────────────────────────────────────────────
+
+TEST(VrDualAutoCompare, SingleAtPanelFullSizeStaysSingle) {
+  const auto one = rec(dg::way_e::one, 144.0, k_full_px);
+  const auto split = rec(dg::way_e::split, 144.0, k_full_px * 2);  // 張數一樣但像素多一倍也不換
+  const auto c = dg::compare_records(one, split, false);
+  EXPECT_EQ(c.way, dg::way_e::one);
+  // 到 97% 門檻（139.68）也算到面板
+  EXPECT_EQ(dg::compare_records(rec(dg::way_e::one, 141.0, k_full_px), split, false).way, dg::way_e::one);
+}
+
+TEST(VrDualAutoCompare, SingleAtPanelButScaleLoweredStillComparesPixels) {
+  const auto one = rec(dg::way_e::one, 144.0, k_full_px / 4);  // 張數到面板，但算圖被降到四分之一
+  const auto split = rec(dg::way_e::split, 100.0, k_full_px);
+  EXPECT_EQ(dg::compare_records(one, split, false).way, dg::way_e::split);
+}
+
+TEST(VrDualAutoCompare, PixelsPerSecondNotFps) {
+  // split 張數比較低，但每眼像素大很多 → 吞吐贏
+  EXPECT_EQ(dg::compare_records(rec(dg::way_e::one, 144.0, k_full_px / 4), rec(dg::way_e::split, 100.0, k_full_px), false).way, dg::way_e::split);
+  // split 張數比較高，但像素小很多 → 吞吐輸，用單卡
+  EXPECT_EQ(dg::compare_records(rec(dg::way_e::one, 100.0, k_full_px), rec(dg::way_e::split, 144.0, k_full_px / 4), false).way, dg::way_e::one);
+}
+
+TEST(VrDualAutoCompare, GainThresholdsAndHysteresis) {
+  const auto one = rec(dg::way_e::one, 100.0, k_full_px);
+  const auto faster3 = rec(dg::way_e::split, 103.0, k_full_px);   // 快 3%
+  const auto faster6 = rec(dg::way_e::split, 106.0, k_full_px);   // 快 6%
+  const auto faster105 = rec(dg::way_e::split, 105.0, k_full_px); // 快 5%
+  const auto faster1 = rec(dg::way_e::split, 101.0, k_full_px);   // 快 1%
+  const auto slower = rec(dg::way_e::split, 90.0, k_full_px);
+
+  EXPECT_EQ(dg::compare_records(one, faster6, false).way, dg::way_e::split);
+  EXPECT_EQ(dg::compare_records(one, faster105, false).way, dg::way_e::one);  // 5% 整不算「超過 5%」
+  EXPECT_EQ(dg::compare_records(one, faster3, false).way, dg::way_e::one);
+  EXPECT_EQ(dg::compare_records(one, slower, false).way, dg::way_e::one);
+  // 遲滯：已經是兩張卡時，快 3% 留著，快 1% 才換回來（不來回跳）
+  EXPECT_EQ(dg::compare_records(one, faster3, true).way, dg::way_e::split);
+  EXPECT_EQ(dg::compare_records(one, faster1, true).way, dg::way_e::one);
+  EXPECT_EQ(dg::compare_records(one, slower, true).way, dg::way_e::one);
+}
+
+TEST(VrDualAutoCompare, LatencyGateBothKnownOnly) {
+  const auto one = rec(dg::way_e::one, 100.0, k_full_px, 10.0);
+  EXPECT_EQ(dg::compare_records(one, rec(dg::way_e::split, 110.0, k_full_px, 11.5), false).way, dg::way_e::one);  // 多 1.5 ms 不用
+  EXPECT_EQ(dg::compare_records(one, rec(dg::way_e::split, 110.0, k_full_px, 11.0), false).way, dg::way_e::split);
+  // 任一邊未知就不看延遲
+  EXPECT_EQ(dg::compare_records(rec(dg::way_e::one, 100.0, k_full_px, -1.0), rec(dg::way_e::split, 110.0, k_full_px, 30.0), false).way,
+            dg::way_e::split);
+  EXPECT_EQ(dg::compare_records(one, rec(dg::way_e::split, 110.0, k_full_px, -1.0), false).way, dg::way_e::split);
+}
+
+// ── 「自動」的選擇 ──────────────────────────────────────────────────────────
+
+TEST(VrDualAutoChoose, SuitablePairProbesOnceEachWay) {
+  using dg::way_e;
+  // 沒有任何紀錄：照現在用兩張卡
+  EXPECT_TRUE(dg::auto_choose(true, std::nullopt, std::nullopt, false).dual);
+  // 只有兩張卡那筆、沒到面板 Hz：下一場改用一張卡量一次
+  const auto slow_split = rec(way_e::split, 80.0, k_full_px);
+  EXPECT_FALSE(dg::auto_choose(true, std::nullopt, slow_split, false).dual);
+  // 只有兩張卡那筆、到面板：用兩張卡
+  const auto fast_split = rec(way_e::split, 144.0, k_full_px);
+  EXPECT_TRUE(dg::auto_choose(true, std::nullopt, fast_split, false).dual);
+  // 只有單卡那筆：下一場用兩張卡量一次
+  EXPECT_TRUE(dg::auto_choose(true, rec(way_e::one, 70.0, k_full_px), std::nullopt, false).dual);
+  // 兩筆都有：照比較（單卡到面板且沒降 → 單卡；兩張卡快很多 → 兩張卡）
+  EXPECT_FALSE(dg::auto_choose(true, rec(way_e::one, 144.0, k_full_px), fast_split, false).dual);
+  EXPECT_TRUE(dg::auto_choose(true, rec(way_e::one, 70.0, k_full_px / 2), fast_split, false).dual);
+}
+
+TEST(VrDualAutoChoose, AsymmetricPairNeverProbesWithoutOnRecord) {
+  using dg::way_e;
+  const auto one = rec(way_e::one, 100.0, k_full_px);
+  const auto split_fast = rec(way_e::split, 180.0, k_full_px);  // 就算快很多…
+  // …沒有「啟用」留下的紀錄就永遠是單卡（不可以自己拿使用者的場次去試）
+  EXPECT_FALSE(dg::auto_choose(false, one, split_fast, false).dual);
+  EXPECT_FALSE(dg::auto_choose(false, one, split_fast, true).dual);
+  EXPECT_FALSE(dg::auto_choose(false, std::nullopt, split_fast, false).dual);
+  EXPECT_FALSE(dg::auto_choose(false, std::nullopt, std::nullopt, false).dual);
+  // 有「啟用」紀錄＋單卡紀錄、而且兩張卡贏 → 才用兩張卡
+  const auto split_on = rec(way_e::split, 180.0, k_full_px, -1.0, true);
+  EXPECT_TRUE(dg::auto_choose(false, one, split_on, false).dual);
+  // 有「啟用」紀錄但沒贏 → 單卡
+  const auto split_on_slow = rec(way_e::split, 90.0, k_full_px, -1.0, true);
+  EXPECT_FALSE(dg::auto_choose(false, one, split_on_slow, false).dual);
+  // 「啟用」紀錄有了，但單卡紀錄還沒有 → 單卡（下次啟用場次量到的單卡…實際上「啟用」不會量單卡，照舊單卡）
+  EXPECT_FALSE(dg::auto_choose(false, std::nullopt, split_on, false).dual);
+}
+
+TEST(VrDualAutoRecord, FormatLinesCarryBothRecords) {
+  const auto one = rec(dg::way_e::one, 100.0, k_full_px, 12.5);
+  const auto split = rec(dg::way_e::split, 110.0, k_full_px);
+  const std::string line = dg::format_auto_choice_line(488310, "split", "because", &one, &split);
+  EXPECT_NE(line.find("[VIPLE-VR-DUAL-AUTO]"), std::string::npos);
+  EXPECT_NE(line.find("choice=split"), std::string::npos);
+  EXPECT_NE(line.find("one["), std::string::npos);
+  EXPECT_NE(line.find("lat=12.50ms"), std::string::npos);
+  EXPECT_NE(line.find("lat=?ms"), std::string::npos);
+  const std::string end = dg::format_auto_session_line(488310, dg::way_e::one, &one, true, "");
+  EXPECT_NE(end.find("saved=yes"), std::string::npos);
+  const std::string end2 = dg::format_auto_session_line(488310, dg::way_e::one, nullptr, false, "only 40 s");
+  EXPECT_NE(end2.find("saved=no"), std::string::npos);
+  EXPECT_NE(end2.find("only 40 s"), std::string::npos);
+}
+

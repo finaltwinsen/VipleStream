@@ -31,6 +31,7 @@
 
 // local includes
 #include "src/platform/windows/vdf_parser.h"  // header-only、平台無關（Linux 的 Steam 掃描也用它）
+#include "vr_dualgpu_record.h"  // §VR-DUAL-AUTO：「自動」的量測紀錄（純邏輯，只用標準函式庫）
 
 namespace vr::compat {
 
@@ -152,6 +153,9 @@ namespace vr::compat {
     bool dual_ok_once = false;
     /// 這個 build 走我們的 runtime 成功過（一張或兩張卡）：遊戲偶發的開場閃退不該讓它從此退下一階，見 startup_flake()
     bool runtime_ok_once = false;
+    /// §VR-DUAL-AUTO：「自動」每種方式在這台主機量到的彙總紀錄（最近三場）與上次「自動」的選擇。
+    /// 指紋（含 buildid）不同時 effective() 當作沒有；換 build 時 adopt_build() 一併清掉（重新量）。
+    ::vr::dualgpu::game_records_t dual_records;
   };
 
   using records_t = std::map<uint32_t, game_record_t>;
@@ -181,6 +185,7 @@ namespace vr::compat {
     r.last_ok_time = 0;
     r.dual_ok_once = false;
     r.runtime_ok_once = false;
+    r.dual_records.clear();  // §VR-DUAL-AUTO：換了 build，舊 build 的量測不算，從頭量
     return true;
   }
 

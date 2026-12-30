@@ -10,9 +10,14 @@
  *                          "dual_ok_once": true,
  *                          "runtime_ok_once": true,
  *                          "failed": {"dual": {"reason": "...", "check": "second_gpu", "server_version": "...", "time": ..., "count": 1}},
- *                          "scan": {"buildid": "...", "server_version": "...", "verdict": "unsupported", "detail": "...", "time": ...}}}}
+ *                          "scan": {"buildid": "...", "server_version": "...", "verdict": "unsupported", "detail": "...", "time": ...},
+ *                          "dual_auto": {"last_auto": "split", "records": [{"way": "one", "fps": 120.0, "sec": 70, "panel_hz": 144,
+ *                                       "eye_px": 4665600, "lat_ms": 12.5, "time": 123,
+ *                                       "fp": {"gpu0": "...", "gpu1": "...", "driver": "...", "buildid": "...", "panel_hz": 144, "eye_w": 2160, "eye_h": 2160}}]}}}}
  * 讀檔時丟掉一律不算的失敗（failure_ignored()：速度、過熱、重複畫、故障注入、legacy），下一次寫檔就從檔案裡消失；舊版寫的
  * 單卡基準幀率（single_*）也不再讀。
+ * §VR-DUAL-AUTO：第 4 期「自動」量測紀錄併進同一個欄位（dual_auto，版號仍是 1）。舊版主機讀新檔時不認得這個鍵、
+ * 直接略過，不會壞掉；新版讀沒有這個鍵的舊檔就是沒有紀錄。壞掉的紀錄項目逐筆略過，不影響其他欄位。
  * 舊的一卡一眼失敗紀錄 vr_dualgpu_state.json（vr_dualgpu_state.h）：§DUAL-RULES 起不再併進來（不知道是哪個 build、哪一種失敗，
  * 拿它擋使用者的選擇沒有依據），只把舊檔改名成 .migrated 留作備份。
  * 網頁清除＝刪掉整款遊戲的紀錄（或全部）。
@@ -62,6 +67,14 @@ namespace vr::compat {
       return o[key].get<int64_t>();
     }
 
+    /// 浮點欄位（§VR-DUAL-AUTO 的 fps／sec／lat_ms）；不是數字回 fallback
+    inline double dbl(const nlohmann::json &o, const char *key, double fallback = -1.0) {
+      if (!o.is_object() || !o.contains(key) || !o[key].is_number()) {
+        return fallback;
+      }
+      return o[key].get<double>();
+    }
+
     inline uint32_t u32(const nlohmann::json &o, const char *key) {
       if (!o.is_object() || !o.contains(key) || !o[key].is_number_unsigned()) {
         return 0;
@@ -80,6 +93,62 @@ namespace vr::compat {
       return true;
     }
   }  // namespace store_detail
+
+  /// §VR-DUAL-AUTO：解析一款遊戲的 dual_auto 欄位。壞掉的項目逐筆略過；同方式只留最近三場（fold 的規則），
+  /// 指紋不同的舊筆在 fold 時清掉，順序照檔案裡的（最舊在前）。
+  inline void parse_dual_records(const nlohmann::json &g, ::vr::dualgpu::game_records_t *out) {
+    using namespace store_detail;
+    out->clear();
+    if (!g.contains("dual_auto") || !g["dual_auto"].is_object()) {
+      return;
+    }
+    const auto &da = g["dual_auto"];
+    if (da.contains("last_auto") && da["last_auto"].is_string()) {
+      const std::string s = da["last_auto"].get<std::string>();
+      if (s == "one" || s == "split" || s == "offload") {
+        out->has_last_auto = true;
+        out->last_auto = s == "split" ? ::vr::dualgpu::way_e::split : s == "offload" ? ::vr::dualgpu::way_e::offload : ::vr::dualgpu::way_e::one;
+      }
+    }
+    if (!da.contains("records") || !da["records"].is_array()) {
+      return;
+    }
+    for (const auto &it : da["records"]) {
+      if (!it.is_object() || !it.contains("fp") || !it["fp"].is_object()) {
+        continue;
+      }
+      const std::string way_s = str(it, "way");
+      ::vr::dualgpu::record_t r;
+      if (way_s == "split") {
+        r.way = ::vr::dualgpu::way_e::split;
+      } else if (way_s == "offload") {
+        r.way = ::vr::dualgpu::way_e::offload;
+      } else if (way_s == "one") {
+        r.way = ::vr::dualgpu::way_e::one;
+      } else {
+        continue;
+      }
+      const auto &f = it["fp"];
+      r.fp.gpu0 = str(f, "gpu0");
+      r.fp.gpu1 = str(f, "gpu1");
+      r.fp.driver = str(f, "driver");
+      r.fp.buildid = str(f, "buildid");
+      r.fp.panel_hz = static_cast<int>(i64(f, "panel_hz"));
+      r.fp.eye_w = static_cast<int>(i64(f, "eye_w"));
+      r.fp.eye_h = static_cast<int>(i64(f, "eye_h"));
+      r.sample_sec = dbl(it, "sec", 0.0);
+      r.fps = dbl(it, "fps", 0.0);
+      r.panel_hz = r.fp.panel_hz > 0 ? r.fp.panel_hz : static_cast<int>(i64(it, "panel_hz"));
+      r.eye_pixels = static_cast<uint64_t>(i64(it, "eye_px"));
+      r.latency_p95_ms = dbl(it, "lat_ms", -1.0);
+      r.from_on = it.contains("from_on") && it["from_on"].is_boolean() && it["from_on"].get<bool>();
+      r.time = i64(it, "time");
+      if (!r.valid()) {
+        continue;
+      }
+      out->fold(r);
+    }
+  }
 
   /// 解析檔案內容。壞掉的項目略過；整份不是物件、或沒有 games 物件回 false（*out 清空）
   inline bool parse_store(const std::string &text, records_t *out, std::string *err = nullptr) {
@@ -134,6 +203,7 @@ namespace vr::compat {
         r.scan.detail = str(s, "detail");
         r.scan.time = i64(s, "time");
       }
+      parse_dual_records(g, &r.dual_records);  // §VR-DUAL-AUTO（舊檔沒有這個欄位＝空）
       // 這個欄位之前的檔案沒有它：最近可用的那一步就是 dual 時當作成功過
       r.dual_ok_once = r.last_ok == step_e::dual || (g.contains("dual_ok_once") && g["dual_ok_once"].is_boolean() && g["dual_ok_once"].get<bool>());
       r.runtime_ok_once = r.dual_ok_once || r.last_ok == step_e::runtime || (g.contains("runtime_ok_once") && g["runtime_ok_once"].is_boolean() && g["runtime_ok_once"].get<bool>());
@@ -165,6 +235,43 @@ namespace vr::compat {
       }
       if (r.runtime_ok_once) {
         g["runtime_ok_once"] = true;
+      }
+      // §VR-DUAL-AUTO：量測紀錄（版號不升，舊版主機略過這個鍵）。沒有紀錄就不寫這個欄位，
+      // 讓還沒有量測的遊戲紀錄跟以前逐字相同。
+      if (!r.dual_records.history[0].empty() || !r.dual_records.history[1].empty() || !r.dual_records.history[2].empty() ||
+          r.dual_records.has_last_auto) {
+        nlohmann::json da = nlohmann::json::object();
+        if (r.dual_records.has_last_auto) {
+          da["last_auto"] = ::vr::dualgpu::way_name(r.dual_records.last_auto);
+        }
+        nlohmann::json arr = nlohmann::json::array();
+        for (const auto &h : r.dual_records.history) {
+          for (const auto &rec : h) {
+            nlohmann::json j = {{"way", ::vr::dualgpu::way_name(rec.way)},
+                                {"fps", rec.fps},
+                                {"sec", rec.sample_sec},
+                                {"panel_hz", rec.panel_hz},
+                                {"eye_px", static_cast<int64_t>(rec.eye_pixels)},
+                                {"time", rec.time},
+                                {"fp",
+                                 {{"gpu0", rec.fp.gpu0},
+                                  {"gpu1", rec.fp.gpu1},
+                                  {"driver", rec.fp.driver},
+                                  {"buildid", rec.fp.buildid},
+                                  {"panel_hz", rec.fp.panel_hz},
+                                  {"eye_w", rec.fp.eye_w},
+                                  {"eye_h", rec.fp.eye_h}}}};
+            if (rec.latency_p95_ms >= 0.0) {
+              j["lat_ms"] = rec.latency_p95_ms;
+            }
+            if (rec.from_on) {
+              j["from_on"] = true;
+            }
+            arr.push_back(std::move(j));
+          }
+        }
+        da["records"] = std::move(arr);
+        g["dual_auto"] = std::move(da);
       }
       games[std::to_string(id)] = std::move(g);
     }
