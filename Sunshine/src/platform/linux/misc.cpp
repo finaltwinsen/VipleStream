@@ -761,6 +761,11 @@ namespace platf {
     return cursor_visibility::g_captured.load(cursor_visibility::clock_ms());
   }
 
+  // §CLIENT-CURSOR：Linux 還沒有取樣（協商在 nvhttp 就只回 Windows），整份 unknown = 照舊畫游標。
+  client_cursor_sample_t client_cursor_sample() {
+    return {};
+  }
+
   void streaming_will_start() {
     // Nothing to do
   }

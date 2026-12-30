@@ -26,6 +26,7 @@
 // local includes
 #include "keylayout.h"
 #include "misc.h"
+#include "src/client_cursor.h"  // §CLIENT-CURSOR
 #include "src/config.h"
 #include "src/cursor_visibility.h"
 #include "src/globals.h"
@@ -802,6 +803,183 @@ namespace platf {
       seen.store(true, std::memory_order_relaxed);
     }
     return sample;
+  }
+
+  /// §CLIENT-CURSOR：把一支游標的點陣取出來轉成 BGRA 形狀（CopyIcon→GetIconInfo→GetDIBits）。
+  /// GetIconInfo 之後兩張點陣的擁有權在呼叫端：成功失敗每一條路徑都要 DeleteObject，CopyIcon 的複本要 DestroyIcon。
+  static bool client_cursor_fetch_shape(HCURSOR hcursor, client_cursor::shape_t &out) {
+    const HCURSOR copy = CopyIcon(hcursor);
+    if (!copy) {
+      return false;
+    }
+    ICONINFO icon {};
+    if (!GetIconInfo(copy, &icon)) {
+      DestroyIcon(copy);
+      return false;
+    }
+    DestroyIcon(copy);  // GetIconInfo 之後不再需要原複本，icon 裡的點陣歸呼叫端清理
+
+    const HBITMAP mask_bmp = icon.hbmMask;
+    const HBITMAP color_bmp = icon.hbmColor;
+    const auto fail = [&]() {
+      if (mask_bmp) {
+        DeleteObject(mask_bmp);
+      }
+      if (color_bmp) {
+        DeleteObject(color_bmp);
+      }
+      return false;
+    };
+    if (!mask_bmp) {
+      return fail();
+    }
+    BITMAP bm_mask {};
+    if (GetObjectW(mask_bmp, sizeof(bm_mask), &bm_mask) == 0) {
+      return fail();
+    }
+    const bool has_color = color_bmp != nullptr;
+    BITMAP bm_color {};
+    if (has_color && GetObjectW(color_bmp, sizeof(bm_color), &bm_color) == 0) {
+      return fail();
+    }
+    if (bm_mask.bmWidth <= 0 || bm_mask.bmHeight <= 0) {
+      return fail();
+    }
+    const int width = bm_mask.bmWidth;
+    const int mask_rows = bm_mask.bmHeight;
+    // 色彩游標的遮罩就是游標的高度；單色游標的遮罩是 AND＋XOR 上下疊在一起（兩倍高）。
+    const int height = has_color ? mask_rows : mask_rows / 2;
+    if (height <= 0 || width > client_cursor::kMaxSourceDim || height > client_cursor::kMaxSourceDim ||
+        (has_color && bm_color.bmHeight != height)) {
+      return fail();
+    }
+
+    client_cursor::raw_image_t raw;
+    raw.width = static_cast<std::uint16_t>(width);
+    raw.height = static_cast<std::uint16_t>(height);
+    raw.hot_x = static_cast<std::uint16_t>(std::min(icon.xHotspot, 65535u));
+    raw.hot_y = static_cast<std::uint16_t>(std::min(icon.yHotspot, 65535u));
+
+    HDC dc = CreateCompatibleDC(nullptr);
+    if (!dc) {
+      return fail();
+    }
+    const auto finish = [&](bool good) {
+      DeleteDC(dc);
+      if (mask_bmp) {
+        DeleteObject(mask_bmp);
+      }
+      if (color_bmp) {
+        DeleteObject(color_bmp);
+      }
+      return good;
+    };
+
+    {
+      BITMAPINFO bmi {};
+      bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+      bmi.bmiHeader.biWidth = width;
+      bmi.bmiHeader.biHeight = -mask_rows;  // 由上往下
+      bmi.bmiHeader.biPlanes = 1;
+      bmi.bmiHeader.biBitCount = 1;
+      bmi.bmiHeader.biCompression = BI_RGB;
+      const std::size_t stride = (static_cast<std::size_t>(width) + 31) / 32 * 4;  // 每列以 DWORD 對齊
+      raw.mask_stride = stride;
+      raw.mask.assign(stride * static_cast<std::size_t>(mask_rows), 0);
+      if (GetDIBits(dc, mask_bmp, 0, static_cast<UINT>(mask_rows), raw.mask.data(), &bmi, DIB_RGB_COLORS) != static_cast<UINT>(mask_rows)) {
+        return finish(false);
+      }
+    }
+    if (has_color) {
+      BITMAPINFO bmi {};
+      bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+      bmi.bmiHeader.biWidth = width;
+      bmi.bmiHeader.biHeight = -height;  // 由上往下
+      bmi.bmiHeader.biPlanes = 1;
+      bmi.bmiHeader.biBitCount = 32;
+      bmi.bmiHeader.biCompression = BI_RGB;
+      raw.color.assign(static_cast<std::size_t>(width) * height * 4, 0);
+      if (GetDIBits(dc, color_bmp, 0, static_cast<UINT>(height), raw.color.data(), &bmi, DIB_RGB_COLORS) != static_cast<UINT>(height)) {
+        return finish(false);
+      }
+    }
+    if (!finish(true)) {
+      return false;
+    }
+    return client_cursor::windows_to_bgra(raw, out);
+  }
+
+  client_cursor_sample_t client_cursor_sample() {
+    client_cursor_sample_t out;
+    static std::atomic<bool> seen {false};
+    // 每條取樣執行緒自己一份（多場同時取樣時互不干擾，也不必上鎖）；執行緒結束時隨執行緒收掉。
+    thread_local HCURSOR last_cursor = nullptr;     // 上次成功取到形狀的游標
+    thread_local HCURSOR attempt_cursor = nullptr;  // 上次嘗試取點陣的游標
+    thread_local std::uint64_t next_fetch_ms = 0;
+    thread_local client_cursor::shape_t shape;
+    thread_local bool has_shape = false;
+
+    CURSORINFO info {};
+    info.cbSize = sizeof(info);
+    const bool ok = follow_input_desktop() && GetCursorInfo(&info);
+    out.visibility = cursor_visibility::from_windows(ok, info.flags, info.hCursor != nullptr, seen.load(std::memory_order_relaxed));
+    if (out.visibility == cursor_visibility::sample_e::shown) {
+      seen.store(true, std::memory_order_relaxed);
+    }
+    if (!ok) {
+      return out;
+    }
+    out.ok = true;
+    out.x = info.ptScreenPosition.x;
+    out.y = info.ptScreenPosition.y;
+
+    RECT clip {};
+    if (GetClipCursor(&clip)) {
+      out.clip_valid = true;
+      out.clip_left = clip.left;
+      out.clip_top = clip.top;
+      out.clip_right = clip.right;
+      out.clip_bottom = clip.bottom;
+    }
+    if (const HMONITOR mon = MonitorFromPoint(info.ptScreenPosition, MONITOR_DEFAULTTONULL)) {
+      MONITORINFO mi {};
+      mi.cbSize = sizeof(mi);
+      if (GetMonitorInfo(mon, &mi)) {
+        out.screen_width = mi.rcMonitor.right - mi.rcMonitor.left;
+        out.screen_height = mi.rcMonitor.bottom - mi.rcMonitor.top;
+      }
+    }
+
+    if (!info.hCursor) {
+      attempt_cursor = nullptr;
+      last_cursor = nullptr;
+      return out;
+    }
+
+    const auto now_ms = cursor_visibility::clock_ms();
+    if (info.hCursor != attempt_cursor || now_ms >= next_fetch_ms) {
+      attempt_cursor = info.hCursor;
+      next_fetch_ms = now_ms + 500;  // 點陣每 500 ms 才重新取（失敗也是 500 ms 後再試，不要每 8 ms 硬打 GDI）
+      client_cursor::shape_t fetched;
+      if (client_cursor_fetch_shape(info.hCursor, fetched)) {
+        const bool first = info.hCursor != last_cursor;
+        last_cursor = info.hCursor;
+        if (first) {
+          shape = std::move(fetched);
+          has_shape = true;
+        }
+        // 同一個 hCursor 再次取到的內容（動畫游標的下一格）只留第一張，不送出去。
+        if (has_shape) {
+          out.has_shape = true;
+          out.shape = shape;
+          out.shape_fresh = first;
+        }
+      }
+    } else if (has_shape && info.hCursor == last_cursor) {
+      out.has_shape = true;
+      out.shape = shape;
+    }
+    return out;
   }
 
   void inject_mouse_button(int button, bool release) {
