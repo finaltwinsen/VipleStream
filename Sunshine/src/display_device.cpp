@@ -906,9 +906,15 @@ namespace display_device {
     // 讓串流執行緒的載入監看看得到同一個目標，虛擬螢幕才不會自己重新猜一次。只學自動更新率、單一遊戲、
     // 不是 VR 的兩倍補幀場次；其他場次剛才已經 clear()。
     const bool automatic = video_config.dd.refresh_rate_option == config::video_t::dd_t::refresh_rate_option_e::automatic;
-    if (automatic && session.single_game && !session.vr &&
-        fruc_display_rate::multiplier(session.fps, session.flat_fruc_srv, session.flat_fruc_triple, true) == 2) {
-      (void) fruc_display_learn::begin(session.appid, session.width, session.height, session.fps, session.resumed);
+    // 沒補幀、觀看端鎖住更新率的場次（§VIEW-PHASE）規則同 Windows：單一遊戲看餘裕，桌面先開
+    const bool viewer_locked = session.view_phase && session.view_phase_locked;
+    if (automatic && !session.vr && (session.single_game || viewer_locked) &&
+        fruc_display_rate::may_double(session.fps, session.flat_fruc_srv, session.flat_fruc_triple, viewer_locked)) {
+      if (session.single_game) {
+        (void) fruc_display_learn::begin(session.appid, session.width, session.height, session.fps, session.resumed);
+      } else if (!session.flat_fruc_srv) {
+        (void) fruc_display_learn::begin_desktop(session.width, session.height, session.fps, session.resumed);
+      }
     }
 #endif
     const auto result {parse_configuration(video_config, session)};

@@ -2563,7 +2563,10 @@ namespace platf {
     const bool learn_session = config.streamCapture && learned;
     const bool want_raise = learned && learned->raise;
     const double base_hz = kwin_vdisplay::logic::display_hz(config.framerate, config.framerateX100, config.flatFrucSrv != 0, config.flatFrucTriple);
-    double hz = kwin_vdisplay::logic::display_hz(config.framerate, config.framerateX100, config.flatFrucSrv != 0, config.flatFrucTriple, want_raise);
+    // 沒補幀也會有目標：觀看端鎖住更新率的場次（§VIEW-PHASE），開兩倍才有空間調擷取的時刻
+    double hz = config.flatFrucSrv == 0 && learn_session && want_raise ?
+                  base_hz * 2 :
+                  kwin_vdisplay::logic::display_hz(config.framerate, config.framerateX100, config.flatFrucSrv != 0, config.flatFrucTriple, want_raise);
     const bool raise_applied = learn_session && want_raise && hz > base_hz * 1.5;
     // capture = kms 之類的設定下 portal_display_names() 從沒被呼叫過，pw_init 也就沒做；
     // 沒有它 pw_thread_loop_new 回 NULL，pipewire_t 一建構就崩潰（實測 SIGSEGV）
