@@ -34,11 +34,21 @@ namespace vr::dualgpu {
     /// §AUTO-ALL，Linux：「自動」碰到沒有已知設定的遊戲時，問這款遊戲放不放得了我們的 layer（反作弊；會列遊戲資料夾的檔名）。
     /// 只有其他條件都成立才呼叫。Windows 的反作弊由 query_runtime 擋；「啟用」是使用者的選擇，Linux 照舊不問
     std::function<::vr::win_runtime::decision_t()> query_linux_game;
+    /// §VR-DUAL-AUTO：現在環境的指紋裡「協商就知道」的部分（build id、面板 Hz、協商每眼尺寸，由呼叫端填）。
+    /// 兩張卡名稱與驅動版本 evaluate() 查完顯示卡後自己補上；has_fp_context=false＝不看量測紀錄（舊呼叫端）
+    fingerprint_t fp_context;
+    bool has_fp_context = false;
   };
 
   struct negotiate_result_t {
     decision_t decision;
     ::vr::win_runtime::decision_t runtime;  ///< Windows：query_runtime 的結果；沒問過時 use=false、reason 說明為什麼沒問
+    /// §VR-DUAL-AUTO：evaluate() 實際比對用的指紋與兩筆有效紀錄（協商 log「兩筆的數字」用）
+    bool has_fp = false;
+    fingerprint_t fp;
+    std::optional<record_t> rec_one;
+    std::optional<record_t> rec_split;
+    bool prev_auto_dual = false;
   };
 
   namespace detail {
@@ -47,12 +57,14 @@ namespace vr::dualgpu {
     inline bool should_query_gpus(decision_inputs_t in) {
       in.gpus_usable = in.gpus_suitable = in.known_game = in.platform_ok = true;
       in.failed_before = false;
+      in.auto_records_apply = false;  // §VR-DUAL-AUTO：量測選的一張卡不該讓這裡以為條件不成立
       return decide(in).dual;
     }
 
     /// 平台要不要問：其他條件都成立才問（要讀遊戲資料夾）
     inline bool should_query_runtime(decision_inputs_t in) {
       in.platform_ok = true;
+      in.auto_records_apply = false;  // §VR-DUAL-AUTO：同上
       return decide(in).dual;
     }
   }  // namespace detail
@@ -74,11 +86,36 @@ namespace vr::dualgpu {
         in.failed_reason = by == ::vr::compat::blocked_by_e::interfaces ? why : why + "; clear it on the web UI's VR tab to try again";
       }
     }
+    pair_state_t pair;
+    bool have_pair = false;
     if (env.query_gpus && detail::should_query_gpus(in)) {
-      const pair_state_t pair = env.query_gpus();
+      pair = env.query_gpus();
+      have_pair = true;
       in.gpus_usable = pair.usable;
       in.gpus_suitable = pair.suitable;
       in.gpus_why = pair.why;
+    }
+    if (env.has_fp_context) {
+      // §VR-DUAL-AUTO：指紋＝呼叫端給的協商部分＋查到的前兩張卡；比對這款遊戲的量測紀錄
+      //（指紋不同在 game_records_t::effective 裡就被略掉，等於沒有）。查不到顯示卡時名稱是空的：
+      // 那種輸入下面本來就判一張卡，量測不影響結果。
+      fingerprint_t fp = env.fp_context;
+      if (have_pair) {
+        fp.gpu0 = pair.gpu0_name;
+        fp.gpu1 = pair.gpu1_name;
+        fp.driver = pair.driver_version;
+      }
+      r.has_fp = true;
+      r.fp = fp;
+      if (env.records.record) {
+        const auto &gr = env.records.record->dual_records;
+        in.auto_one = gr.effective(way_e::one, fp);
+        in.auto_split = gr.effective(way_e::split, fp);
+        in.auto_prev_dual = gr.has_last_auto && gr.last_auto == way_e::split;
+        r.rec_one = in.auto_one;
+        r.rec_split = in.auto_split;
+        r.prev_auto_dual = in.auto_prev_dual;
+      }
     }
     if (env.linux_host) {
       in.platform_ok = true;

@@ -28,6 +28,9 @@
 // lib includes
 #include <moonlight-common-c/src/VipleVr.h>
 
+// local includes
+#include "vr_dualgpu_record.h"  // §VR-DUAL-AUTO：「自動」量測紀錄與選擇規則
+
 namespace vr::dualgpu {
 
   enum class chipset_e : uint8_t {
@@ -117,6 +120,7 @@ namespace vr::dualgpu {
     chipset_e pcie_chipset = chipset_e::unknown;  ///< 是否經過晶片組或 PCIe switch
     double pcie_bw_gbps = 0.0;  ///< 最窄段換算成大約的單向頻寬（GB/s；0＝未知）
     hevc_enc_e hevc_encoder = hevc_enc_e::unknown;  ///< 有沒有 HEVC 編碼器
+    std::string driver_version;                     ///< 系統驅動版本（NVML；空＝查不到）。§VR-DUAL-AUTO 指紋用
   };
 
   inline constexpr uint64_t kMinVramBytes = 4ull << 30;
@@ -292,6 +296,10 @@ namespace vr::dualgpu {
     bool usable = false;  ///< 至少兩張 NVIDIA 卡，前兩張都沒有查到「沒有 HEVC 編碼器」
     bool suitable = false;  ///< usable 而且 pair_ok()
     std::string why;  ///< 不能用或不合適的原因；都成立時是描述
+    /// §VR-DUAL-AUTO：前兩張卡的名稱與驅動版本（指紋用，evaluate_pair 從 gpu_info 抄；查不到是空）
+    std::string gpu0_name;
+    std::string gpu1_name;
+    std::string driver_version;
   };
 
   /// nvml_ok＝載得到驅動的 NVML；a、b＝前兩張卡（不足兩張時給 nullptr）；pair_is_ok／pair_why＝pair_ok() 的結果（或「只有 N 張」）
@@ -312,6 +320,10 @@ namespace vr::dualgpu {
     }
     r.usable = true;
     r.suitable = pair_is_ok;
+    // §VR-DUAL-AUTO：指紋要的前兩張卡名稱與驅動版本（a、b 一定非空，見開頭的檢查）
+    r.gpu0_name = a->name;
+    r.gpu1_name = b->name;
+    r.driver_version = !a->driver_version.empty() ? a->driver_version : b->driver_version;
     return r;
   }
 
@@ -480,6 +492,14 @@ namespace vr::dualgpu {
     uint8_t platform_code = VIPLE_VR_DUAL_UNAVAIL_HOST_CONDITION;
     std::string platform_why;
     bool dual_av1 = false;  ///< §VR-DUAL-AV1：decide_dual_av1().use_av1 成立（預設 false，與原本 HEVC 行為相同）
+    /// §VR-DUAL-AUTO：「自動」用這台主機的量測紀錄（已由呼叫端比對過指紋，同方式最近三場的中位數）。
+    /// 都沒有（nullopt）＝照舊的行為：同級卡用兩張卡、強弱配用一張卡。
+    std::optional<record_t> auto_one;
+    std::optional<record_t> auto_split;
+    bool auto_prev_dual = false;  ///< 上一次「自動」選了兩張卡（比較的遲滯用）
+    /// 假輸入探測（要不要查顯示卡／平台）時關掉：探測問的是「其他條件都成立時會不會用兩張卡」，
+    /// 自動量測選的一張卡（量單卡一次）不該讓探測以為硬性條件不成立
+    bool auto_records_apply = true;
   };
 
   struct decision_t {
@@ -516,7 +536,13 @@ namespace vr::dualgpu {
     }
     const bool on = in.client_mode == client_mode_e::on;
     if (!on && !in.gpus_suitable) {
-      return single(VIPLE_VR_DUAL_UNAVAIL_PAIR, in.gpus_why.empty() ? std::string("the two GPUs are not a suitable pair") : in.gpus_why);
+      // §VR-DUAL-AUTO：強弱配（pair_ok 不成立）時「自動」自己不試兩張卡。只有使用者選「啟用」留下的
+      // 兩張卡紀錄加上單卡紀錄、而且比較判兩張卡贏，才放行到下面的判斷；其他照舊用一張卡（代碼 PAIR）
+      const bool records_win = in.auto_records_apply && in.client_mode == client_mode_e::automatic &&
+                               auto_choose(false, in.auto_one, in.auto_split, in.auto_prev_dual).dual;
+      if (!records_win) {
+        return single(VIPLE_VR_DUAL_UNAVAIL_PAIR, in.gpus_why.empty() ? std::string("the two GPUs are not a suitable pair") : in.gpus_why);
+      }
     }
     if (!on && !in.auto_all_games && !in.known_game) {
       return single(VIPLE_VR_DUAL_UNAVAIL_OTHER, "automatic only uses two GPUs for games with known settings; choose On to use them for this game");
@@ -527,11 +553,22 @@ namespace vr::dualgpu {
     if (!in.platform_ok) {
       return single(in.platform_code, in.platform_why.empty() ? std::string("this host cannot run the session through the VipleStream runtime") : in.platform_why);
     }
+    // §VR-DUAL-AUTO：「自動」照這台主機的量測結果選（相容性階梯的失敗紀錄已在上面先擋，優先於這裡）。
+    // 「啟用」「關閉」完全不受影響（off 已在開頭回一張卡，on 不走這段）。自動選單卡時代碼用 OTHER：
+    // 不是做不到、也不是配不起來，是量測說這一場用兩張卡不划算（原因字串寫得出兩筆數字）。
+    std::string auto_note;
+    if (!on && in.auto_records_apply) {
+      const auto_verdict_t v = auto_choose(in.gpus_suitable, in.auto_one, in.auto_split, in.auto_prev_dual);
+      if (!v.dual) {
+        return single(VIPLE_VR_DUAL_UNAVAIL_OTHER, std::string("automatic measured on this host: ") + v.why);
+      }
+      auto_note = std::string("; automatic measured: ") + v.why;
+    }
     if (on && !in.gpus_suitable) {
       // 不合適不是做不到：使用者選了「啟用」就照用，只在 log 留一行
       return {true, 0, "client asked for two GPUs; using a pair that automatic would not (" + in.gpus_why + ")"};
     }
-    return {true, 0, std::string(on ? "client asked for two GPUs" : in.known_game ? "automatic, game has known settings" : "automatic") + "; " + in.gpus_why};
+    return {true, 0, std::string(on ? "client asked for two GPUs" : in.known_game ? "automatic, game has known settings" : "automatic") + "; " + in.gpus_why + auto_note};
   }
 
 }  // namespace vr::dualgpu

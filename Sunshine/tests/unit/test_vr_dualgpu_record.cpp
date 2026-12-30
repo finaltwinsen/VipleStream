@@ -1,7 +1,8 @@
 /**
  * @file tests/unit/test_vr_dualgpu_record.cpp
  * @brief Test §VR-DUAL-AUTO（異色瞳第 4 期）：src/vr/vr_dualgpu_record.h 的收集器、指紋、中位數彙總、
- *        比較規則與「自動」選擇（pair_ok 成立／強弱配、只有一邊的紀錄、遲滯、延遲閘門）。
+ *        比較規則與「自動」選擇（pair_ok 成立／強弱配、只有一邊的紀錄、遲滯、延遲閘門）；
+ *        接進 decide()／evaluate() 的行為（後半）打 vr_dualgpu_negotiate.h 的 evaluate()，系統查詢換成假的。
  *        接進 decide() 的行為在 test_vr_dualgpu_auto（同檔後半）打 vr_dualgpu_negotiate.h 的 evaluate()。
  */
 // test imports
@@ -12,6 +13,7 @@
 #include <string>
 
 // local imports
+#include <src/vr/vr_dualgpu_negotiate.h>
 #include <src/vr/vr_dualgpu_record.h>
 
 namespace dg = vr::dualgpu;
@@ -329,5 +331,156 @@ TEST(VrDualAutoRecord, FormatLinesCarryBothRecords) {
   const std::string end2 = dg::format_auto_session_line(488310, dg::way_e::one, nullptr, false, "only 40 s");
   EXPECT_NE(end2.find("saved=no"), std::string::npos);
   EXPECT_NE(end2.find("only 40 s"), std::string::npos);
+}
+
+// ── 接進 decide()／evaluate() 的「自動」路徑 ────────────────────────────────
+
+namespace {
+  dg::gpu_info_t auto_gpu(const char *name, uint32_t cores, uint32_t mhz) {
+    dg::gpu_info_t g;
+    g.name = name;
+    g.vram_bytes = 8ull << 30;
+    g.cores = cores;
+    g.max_clock_mhz = mhz;
+    g.pcie_max_gen = g.pcie_narrowest_gen = 4;
+    g.pcie_max_width = g.pcie_narrowest_width = 8;
+    g.hevc_encoder = dg::hevc_enc_e::yes;
+    g.driver_version = "555.85";
+    return g;
+  }
+
+  /// 一場協商的假環境：一強一弱（suitable=false）或同級卡（true），Linux 路徑（省掉 Windows runtime 查詢）
+  struct auto_host_t {
+    bool suitable = true;
+    vr::compat::game_record_t record;
+    int gpu_queries = 0;
+
+    dg::negotiate_env_t env(dg::client_mode_e mode) {
+      dg::negotiate_env_t e;
+      e.base.client_dual = true;
+      e.base.client_mode = mode;
+      e.base.pcvr = true;
+      e.base.steam_appid = 488310;
+      e.base.auto_all_games = true;
+      e.linux_host = true;
+      record.buildid = "100";
+      e.records = {&record, "100", "2.1.280", false};
+      dg::fingerprint_t f;
+      f.gpu0 = "GeForce RTX 5060 Ti";
+      f.gpu1 = suitable ? "GeForce RTX 5060 Ti" : "GeForce GTX 1660 Ti";
+      f.driver = "555.85";
+      f.buildid = "100";
+      f.panel_hz = 144;
+      f.eye_w = 2160;
+      f.eye_h = 2160;
+      e.fp_context = f;
+      e.has_fp_context = true;
+      e.query_gpus = [this]() {
+        ++gpu_queries;
+        const auto strong = auto_gpu("GeForce RTX 5060 Ti", 4608, 3090);
+        const auto weak = auto_gpu("GeForce GTX 1660 Ti", 1536, 2100);
+        const auto &a = strong;
+        const auto &b = suitable ? strong : weak;
+        std::string why;
+        return dg::evaluate_pair(true, &a, &b, dg::pair_ok(a, b, &why), why);
+      };
+      e.query_linux_game = []() { return vr::win_runtime::decision_t {true, "ok", 0}; };
+      return e;
+    }
+
+    dg::decision_t run(dg::client_mode_e mode = dg::client_mode_e::automatic) {
+      return dg::evaluate(env(mode), true).decision;
+    }
+
+    void fold(const dg::record_t &r) {
+      record.dual_records.fold(r);
+    }
+  };
+
+  dg::record_t auto_rec(dg::way_e way, double fps, uint64_t px, bool from_on, bool suitable) {
+    dg::fingerprint_t f;
+    f.gpu0 = "GeForce RTX 5060 Ti";
+    f.gpu1 = suitable ? "GeForce RTX 5060 Ti" : "GeForce GTX 1660 Ti";
+    f.driver = "555.85";
+    f.buildid = "100";
+    f.panel_hz = 144;
+    f.eye_w = 2160;
+    f.eye_h = 2160;
+    return rec(way, fps, px, -1.0, from_on, 70.0, f);
+  }
+}  // namespace
+
+TEST(VrDualAutoDecide, SuitableWithoutRecordsUsesTwoAsBefore) {
+  auto_host_t h;
+  EXPECT_TRUE(h.run().dual);
+  EXPECT_EQ(h.run().code, 0);
+}
+
+TEST(VrDualAutoDecide, SuitableProbesSingleOnceThenCompares) {
+  auto_host_t h;
+  h.fold(auto_rec(dg::way_e::split, 80.0, k_full_px, false, true));
+  EXPECT_FALSE(h.run().dual);  // 只有兩張卡那筆、沒到面板 Hz：下一場改用一張卡量一次
+  EXPECT_GT(h.gpu_queries, 0);  // 量測選單卡不該讓「要不要查顯示卡」的探測失效
+  h.fold(auto_rec(dg::way_e::one, 144.0, k_full_px, false, true));
+  EXPECT_FALSE(h.run().dual);  // 單卡到面板且算圖沒被降 → 單卡
+
+  auto_host_t h2;
+  h2.fold(auto_rec(dg::way_e::split, 144.0, k_full_px, false, true));
+  h2.fold(auto_rec(dg::way_e::one, 70.0, k_full_px / 2, false, true));
+  EXPECT_TRUE(h2.run().dual);  // 兩張卡吞吐贏很多 → 兩張卡
+}
+
+TEST(VrDualAutoDecide, AsymmetricNeedsOnRecord) {
+  auto_host_t h;
+  h.suitable = false;
+  h.fold(auto_rec(dg::way_e::one, 100.0, k_full_px, false, false));
+  h.fold(auto_rec(dg::way_e::split, 160.0, k_full_px, false, false));  // 沒有 from_on：永遠單卡
+  auto d = h.run();
+  EXPECT_FALSE(d.dual);
+  EXPECT_EQ((int) d.code, (int) VIPLE_VR_DUAL_UNAVAIL_PAIR);
+  h.fold(auto_rec(dg::way_e::split, 160.0, k_full_px, true, false));  // 「啟用」留下的紀錄＋贏 → 兩張卡
+  EXPECT_TRUE(h.run().dual);
+}
+
+TEST(VrDualAutoDecide, OnAndOffIgnoreRecords) {
+  auto_host_t h;
+  h.suitable = false;
+  h.fold(auto_rec(dg::way_e::one, 144.0, k_full_px, false, false));
+  h.fold(auto_rec(dg::way_e::split, 60.0, k_full_px, true, false));
+  EXPECT_TRUE(h.run(dg::client_mode_e::on).dual);   // 「啟用」照用兩張卡（紀錄說它慢也一樣）
+  EXPECT_FALSE(h.run(dg::client_mode_e::off).dual);  // 「關閉」照用一張卡
+}
+
+TEST(VrDualAutoDecide, HysteresisInDecide) {
+  auto_host_t h;
+  h.fold(auto_rec(dg::way_e::one, 100.0, k_full_px, false, true));
+  h.fold(auto_rec(dg::way_e::split, 103.0, k_full_px, false, true));  // 快 3%
+  EXPECT_FALSE(h.run().dual);                                          // 之前不是兩張卡 → 單卡
+  h.record.dual_records.has_last_auto = true;
+  h.record.dual_records.last_auto = dg::way_e::split;
+  EXPECT_TRUE(h.run().dual);  // 已經選了兩張卡 → 留著（遲滯）
+}
+
+TEST(VrDualAutoDecide, FailureRecordBeatsAutoRecords) {
+  auto_host_t h;
+  h.fold(auto_rec(dg::way_e::one, 70.0, k_full_px / 2, false, true));
+  h.fold(auto_rec(dg::way_e::split, 144.0, k_full_px, false, true));
+  ASSERT_TRUE(h.run().dual);
+  {
+    auto e = h.env(dg::client_mode_e::automatic);
+    vr::compat::game_record_t failed = h.record;
+    vr::compat::note_failure(failed, vr::compat::step_e::dual, "100", "second GPU failed", "second_gpu", "2.1.280", 1);
+    failed.dual_records = h.record.dual_records;  // adopt_build 清掉的還原：這裡要測的是失敗優先、不是清紀錄
+    e.records = {&failed, "100", "2.1.280", false};
+    EXPECT_FALSE(dg::evaluate(e, true).decision.dual);
+  }
+}
+
+TEST(VrDualAutoDecide, FingerprintMismatchIsNoRecord) {
+  auto_host_t h;
+  auto r = auto_rec(dg::way_e::split, 80.0, k_full_px, false, true);
+  r.fp.driver = "556.12";  // 驅動換版：當作沒有紀錄 → 照舊兩張卡
+  h.fold(r);
+  EXPECT_TRUE(h.run().dual);
 }
 
