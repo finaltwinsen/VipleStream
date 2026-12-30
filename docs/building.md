@@ -230,6 +230,10 @@ bash moonlight-qt/scripts/quest/build-quest.sh --clean
 需求：Qt 6.10.3（`android_arm64_v8a` 與 `mingw_64`）、JDK 21、Android SDK／NDK
 27.2.12479018、`temp/quest_port/deps/install/arm64-v8a` 的相依套件；細節在腳本開頭。
 
+**picoquic 換版後要重編 Quest 的那一份**：Quest 連結的是相依套件資料夾裡預先編好的 picotls 與 picoquic，不會跟著子模組更新；
+忘了重編，`picoquic_internal.h` 會報 `unknown type name`。先把 picotls 原始碼切到 picoquic 的 `CMakeLists.txt` 裡
+`PICOQUIC_FETCH_PTLS_DEFAULT_TAG` 那個版本，再依序跑相依套件資料夾的 `build_picotls.sh`、`build_picoquic.sh`。
+
 **簽章**：`--release` 在執行時讀 gitignored 的
 `moonlight-android/keystore.properties`（欄位同 §2.4 的 `storeFile`／
 `storePassword`／`keyAlias`／`keyPassword`），只透過 `QT_ANDROID_KEYSTORE_*`
