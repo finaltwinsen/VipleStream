@@ -284,6 +284,18 @@ TEST(VrDualAutoCompare, LatencyGateBothKnownOnly) {
 
 // ── 「自動」的選擇 ──────────────────────────────────────────────────────────
 
+TEST(VrDualAutoRecords, OlderMethodIsIgnored) {
+  dg::game_records_t g;
+  auto old = rec(dg::way_e::offload, 108.0, k_full_px, 50.5);
+  old.fp.method_rev = 0;  // 舊檔沒有這個欄位
+  g.fold(old);
+  EXPECT_FALSE(g.effective(dg::way_e::offload, fp()).has_value());
+  g.fold(rec(dg::way_e::offload, 113.0, k_full_px, 31.5));
+  const auto r = g.effective(dg::way_e::offload, fp());
+  ASSERT_TRUE(r.has_value());
+  EXPECT_DOUBLE_EQ(r->latency_p95_ms, 31.5);
+}
+
 TEST(VrDualAutoChoose, WhichTwoGpuWay) {
   using dg::way_e;
   const auto split = rec(way_e::split, 70.0, k_full_px);

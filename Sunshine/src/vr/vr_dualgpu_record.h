@@ -70,6 +70,9 @@ namespace vr::dualgpu {
 
   /// 環境指紋：任一欄位不同＝換了環境，舊紀錄不算（當成沒有）
   struct fingerprint_t {
+    /// 兩張卡的分工或量法大改、舊數字不能再比時加 1。2＝邊編邊搬、張數改算編完的（2.1.284）
+    static constexpr int k_method_rev = 2;
+
     std::string gpu0;    ///< 第一張卡名稱（空＝查不到）
     std::string gpu1;    ///< 第二張卡名稱（同上）
     std::string driver;  ///< 驅動版本（NVML 系統驅動版本；空＝查不到，兩邊都空時當相同）
@@ -77,6 +80,7 @@ namespace vr::dualgpu {
     int panel_hz = 0;    ///< 這一場協商的串流更新率（0＝不知道）
     int eye_w = 0;       ///< 協商的每眼尺寸寬（0＝不知道）
     int eye_h = 0;       ///< 協商的每眼尺寸高
+    int method_rev = k_method_rev;  ///< 量的時候是哪一版做法（紀錄檔沒寫＝0，對不上就作廢）
 
     bool operator==(const fingerprint_t &) const = default;
 

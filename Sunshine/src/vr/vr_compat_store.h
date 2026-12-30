@@ -13,7 +13,7 @@
  *                          "scan": {"buildid": "...", "server_version": "...", "verdict": "unsupported", "detail": "...", "time": ...},
  *                          "dual_auto": {"last_auto": "split", "records": [{"way": "one", "fps": 120.0, "sec": 70, "panel_hz": 144,
  *                                       "eye_px": 4665600, "lat_ms": 12.5, "time": 123,
- *                                       "fp": {"gpu0": "...", "gpu1": "...", "driver": "...", "buildid": "...", "panel_hz": 144, "eye_w": 2160, "eye_h": 2160}}]}}}}
+ *                                       "fp": {"gpu0": "...", "gpu1": "...", "driver": "...", "rev": 2, "buildid": "...", "panel_hz": 144, "eye_w": 2160, "eye_h": 2160}}]}}}}
  * 讀檔時丟掉一律不算的失敗（failure_ignored()：速度、過熱、重複畫、故障注入、legacy），下一次寫檔就從檔案裡消失；舊版寫的
  * 單卡基準幀率（single_*）也不再讀。
  * §VR-DUAL-AUTO：第 4 期「自動」量測紀錄併進同一個欄位（dual_auto，版號仍是 1）。舊版主機讀新檔時不認得這個鍵、
@@ -132,6 +132,7 @@ namespace vr::compat {
       r.fp.gpu0 = str(f, "gpu0");
       r.fp.gpu1 = str(f, "gpu1");
       r.fp.driver = str(f, "driver");
+      r.fp.method_rev = f.contains("rev") && f["rev"].is_number_integer() ? f["rev"].get<int>() : 0;
       r.fp.buildid = str(f, "buildid");
       r.fp.panel_hz = static_cast<int>(i64(f, "panel_hz"));
       r.fp.eye_w = static_cast<int>(i64(f, "eye_w"));
@@ -256,7 +257,7 @@ namespace vr::compat {
                                 {"fp",
                                  {{"gpu0", rec.fp.gpu0},
                                   {"gpu1", rec.fp.gpu1},
-                                  {"driver", rec.fp.driver},
+                                  {"driver", rec.fp.driver}, {"rev", rec.fp.method_rev},
                                   {"buildid", rec.fp.buildid},
                                   {"panel_hz", rec.fp.panel_hz},
                                   {"eye_w", rec.fp.eye_w},

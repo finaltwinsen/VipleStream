@@ -2616,7 +2616,7 @@ namespace platf::linux_vr {
           // §VR-DUAL-AUTO：兩眼都編完的這一刻才是終點（管線開著時 encode() 早就回來了）
           ::vr::dualgpu_latency::note_encoded(j.vr_meta->echo_published_ns, (j.vr_meta->flags & VIPLE_VR_FF_ECHO_MATCHED) != 0,
                                               (j.vr_meta->flags & VIPLE_VR_FF_REPEATED) != 0,
-                                              ::vr::clk::ticks_to_ns(platf::vr_clock_ticks(), platf::vr_clock_frequency()));
+                                              vr_ticks_to_runtime_ns(platf::vr_clock_ticks()));
         }
         j.packets->raise(std::move(packet));
 #if defined(VIPLE_VR_DUAL_MV)
