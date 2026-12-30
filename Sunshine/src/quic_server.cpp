@@ -616,6 +616,75 @@ namespace quic_server {
     }
   }
 
+  // §Q-RESEND：client 只有在複製模式才會等缺的封包，其他場次補了也用不到
+  void QuicSession::noteVideoLost(const uint8_t *dgram, size_t len, uint64_t sentUs) {
+    if (dgram == nullptr || len < DGRAM_HDR_SIZE || !_dupMode.load(std::memory_order_relaxed)) {
+      return;
+    }
+    const auto *h = reinterpret_cast<const QuicDgramHeader *>(dgram);
+    if (h->flowType != FLOW_VIDEO || (h->reserved & FEC_PARITY_FLAG)) {
+      return;
+    }
+    _resendStats.lost++;
+    switch (_resendPolicy.on_lost(ntohs(h->seq), sentUs, picoquic_current_time())) {
+      case quic_loss_resend::verdict_e::resend:
+        _resendQueue.emplace_back(dgram, dgram + len);
+        break;
+      case quic_loss_resend::verdict_e::acked: _resendStats.acked++; break;
+      case quic_loss_resend::verdict_e::late: _resendStats.late++; break;
+      case quic_loss_resend::verdict_e::repeated: _resendStats.repeated++; break;
+      case quic_loss_resend::verdict_e::budget: _resendStats.budget++; break;
+    }
+  }
+
+  void QuicSession::flushResends() {
+    if (!_resendQueue.empty()) {
+      std::vector<quic_loss_resend::path_t> paths;
+      for (int i = 0; i < _cnx->nb_paths; i++) {
+        const auto *p = _cnx->path[i];
+        if (p == nullptr) {
+          continue;
+        }
+        quic_dup_policy::path_t c;
+        c.index = i;
+        c.id = p->unique_path_id;
+        c.verified = p->first_tuple != nullptr && p->first_tuple->challenge_verified;
+        c.demoted = p->path_is_demoted;
+        c.backup = p->path_is_backup;
+        c.cwin = p->cwin;
+        if (quic_dup_policy::eligible(c)) {
+          paths.push_back({i, p->smoothed_rtt, p->bytes_in_transit < p->cwin,
+                           std::find(_dupStandbyIds.begin(), _dupStandbyIds.end(), c.id) != _dupStandbyIds.end()});
+        }
+      }
+      const int idx = quic_loss_resend::pick_path(paths);
+      for (auto &dg : _resendQueue) {
+        if (idx < 0 || picoquic_queue_datagram_frame_on_path(_cnx, idx, dg.size(), dg.data()) != 0) {
+          _resendStats.noPath++;
+          continue;
+        }
+        // 對方正在等這一份，排到還沒送的影像前面。同一批的先後不重要，client 照序號排
+        auto *p = _cnx->path[idx];
+        quic_video_backlog::move_last_before_first_video(p->first_datagram, p->last_datagram, [](const auto *f) {
+          return picoquic_queued_datagram_flow(f) == FLOW_VIDEO;
+        });
+        _dupPaths[p->unique_path_id].depthVideo++;
+        _approxVideoQueueDepth++;
+        _resendStats.sent++;
+      }
+      _resendQueue.clear();
+    }
+    const uint64_t now = picoquic_current_time();
+    if (_resendStats.lost != _resendLoggedLost && now - _resendLogUs >= 10000000) {
+      _resendLogUs = now;
+      _resendLoggedLost = _resendStats.lost;
+      BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-RESEND: lost=" << _resendStats.lost << " resent=" << _resendStats.sent
+                      << " otherPathDelivered=" << _resendStats.acked << " tooLate=" << _resendStats.late
+                      << " again=" << _resendStats.repeated << " overBudget=" << _resendStats.budget
+                      << " noPath=" << _resendStats.noPath << " (whole session)";
+    }
+  }
+
   void QuicSession::acctDump(bool closing) {
     // §LOG-TRIM：每次都掃 65536 格、印三行，大多跟上一次一樣。序號清單只在有新的遺失（或連線結束）時印；
     // 沒有新遺失時總數那一行 60 秒一次。
@@ -703,6 +772,10 @@ namespace quic_server {
         BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-PARITY-HOLD: repair packets " << (hold ? "paused - the line is full, not lossy" : "back on")
                         << " (sent=" << _cnx->nb_packets_sent << " lost=" << lost << ')';
       }
+    }
+
+    if (_cnx != nullptr) {
+      flushResends();  // §Q-RESEND
     }
 
     if (batch.empty())
@@ -2540,6 +2613,7 @@ namespace quic_server {
           _dgramQueuedByFlow[ft]++;
           _bytesByFlow[ft] += dg.data.size();
           if (isVid) {
+            _resendPolicy.on_queued();  // §Q-RESEND：補送額度
             _approxVideoQueueDepth++;
             const uint32_t wire = (uint32_t) std::clamp<size_t>(dg.data.size() + 32, 200, 1500);
             if (wire != _videoDgramWireLen) {
@@ -4855,7 +4929,12 @@ namespace quic_server {
           const auto *hdr = reinterpret_cast<const QuicDgramHeader *>(bytes);
           if (hdr->flowType == FLOW_VIDEO) {
             session->_videoPathConfirmed.store(true, std::memory_order_release);  // §PACE-2D 開場
+            if (!(hdr->reserved & FEC_PARITY_FLAG)) {
+              session->_resendPolicy.on_acked(ntohs(hdr->seq), picoquic_current_time());  // §Q-RESEND
+            }
           }
+        } else if (st == 3) {
+          session->noteVideoLost(bytes, length, stream_id);  // §Q-RESEND：這個事件的 stream_id 是送出時刻
         }
       }
       break;

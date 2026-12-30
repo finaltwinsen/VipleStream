@@ -39,6 +39,7 @@
 #include "quic_session_proof.h"
 #include "quic_session_registry.h"
 #include "quic_dup_policy.h"  // §Q-DUP
+#include "quic_loss_resend.h"  // §Q-RESEND
 #include "quic_punch_policy.h"  // §Q-PUNCH
 #include "quic_video_backlog.h"  // §Q-STALE-RATE
 
@@ -599,6 +600,17 @@ namespace quic_server {
       uint64_t standbySkips = 0;  // §CELL-BIND：非關鍵幀在這條 standby（計量）路徑故意不送的累計（不是丟，log 用）
     };
     std::unordered_map<uint64_t, DupPathState> _dupPaths;
+    // §Q-RESEND：被判遺失的影像 datagram。callback 只收下來，下一輪 drain 才排進 picoquic
+    // （callback 是在 picoquic 組封包的途中呼叫的）。只有 IO 執行緒會碰。
+    quic_loss_resend::policy_t _resendPolicy;
+    std::vector<std::vector<uint8_t>> _resendQueue;
+    struct {
+      uint64_t lost = 0, sent = 0, acked = 0, late = 0, repeated = 0, budget = 0, noPath = 0;
+    } _resendStats;
+    uint64_t _resendLogUs = 0;
+    uint64_t _resendLoggedLost = 0;
+    void noteVideoLost(const uint8_t *dgram, size_t len, uint64_t sentUs);
+    void flushResends();
     std::vector<uint64_t> _dupPrevEligibleIds;  // 上一輪 drain 的複製集（判「還有另一條在送」與集合變動）
     uint64_t _dupAllDropped = 0;                 // 所有合格路徑都丟了的同一段（真的丟）累計
     uint64_t _dupLogUs = 0;                      // §Q-DUP 10s 行的節流
