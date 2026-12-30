@@ -830,6 +830,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         // 沒有競爭的 synchronized）。補幀／PyroWave／直接輸出時 setOutputSurface 仍會拒絕，那時選檔回報 unsupported
         decoderRenderer.armOutputSurfaceSwap();
         decoderRenderer.setFrucStopListener(this::showInterpolationNotice);
+        decoderRenderer.setTestDecoderStall(getIntent().getIntExtra("cli_testDecoderStall", 0));  // §DEC-STALL：開發用
 
         // Don't stream HDR if the decoder can't support it
         boolean pyroWaveSupported = (prefConfig.videoFormat == PreferenceConfiguration.FormatOption.FORCE_PYROWAVE && MoonBridge.isPyroWaveSupported());

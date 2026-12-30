@@ -335,6 +335,8 @@ public class CliStreamActivity extends Activity {
             gameIntent.putExtra("cli_autoAdjustBitrate", in.getBooleanExtra("autoAdjustBitrate", true));
         if (in.hasExtra("enableMpQuic"))
             gameIntent.putExtra("cli_enableMpQuic", in.getBooleanExtra("enableMpQuic", false));
+        if (in.hasExtra("testDecoderStall"))  // §DEC-STALL：開發用，見 MediaCodecDecoderRenderer.testStallAfterSec
+            gameIntent.putExtra("cli_testDecoderStall", in.getIntExtra("testDecoderStall", 0));
         if (in.hasExtra("quicAllPaths"))
             gameIntent.putExtra("cli_quicAllPaths", in.getBooleanExtra("quicAllPaths", false));
         // §QXR-VIDEO-TEST：開發用，見 Game.startQxrVideoTestIfRequested。

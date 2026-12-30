@@ -152,6 +152,14 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private int codecRecoveryThreadQuiescedFlags = 0;
     private int codecRecoveryAttempts = 0;
 
+    // §DEC-STALL：解碼器收了畫面卻不再輸出、也不丟例外時自己重啟（見 DecoderStallPolicy）
+    private final DecoderStallPolicy stallPolicy = new DecoderStallPolicy();
+    private volatile long renderLoopMs;           // 輸出執行緒最近一次轉完一圈
+    private volatile boolean stallRecovery;       // 進行中的復原是停擺引起的：不計入例外的重試上限
+    private long renderThreadStuckLogMs;          // 只有送幀執行緒碰
+    private volatile int testStallAfterSec;       // 測試用：開始幾秒後假裝停擺（正＝吃掉輸出，負＝不取輸出讓輸入塞滿），0＝關
+    private volatile long testStallAtMs;
+
     private MediaFormat inputFormat;
     private MediaFormat outputFormat;
     private MediaFormat configuredFormat;
@@ -1899,7 +1907,9 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
                 // We don't count flushes as codec recovery attempts
                 if (codecRecoveryType.get() != CR_RECOVERY_TYPE_NONE) {
-                    codecRecoveryAttempts++;
+                    if (!stallRecovery) {
+                        codecRecoveryAttempts++;
+                    }
                     LimeLog.info("Codec recovery attempt: "+codecRecoveryAttempts);
                 }
 
@@ -2007,6 +2017,11 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                     }
                 }
 
+                // §DEC-STALL：新的解碼器從頭算
+                stallRecovery = false;
+                testStallAtMs = 0;
+                stallPolicy.onRecovered();
+
                 // Wake all quiesced threads and allow them to begin work again
                 codecRecoveryThreadQuiescedFlags = 0;
                 codecRecoveryMonitor.notifyAll();
@@ -2033,6 +2048,53 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         }
 
         return true;
+    }
+
+    // §DEC-STALL：只由送幀執行緒呼叫。停擺時安排重啟，真正的重啟照原本的流程等各執行緒都停好才做。
+    private void checkDecoderStall() {
+        // VR 的輸出由另一端取走，那端停住會讓解碼器跟著停，重啟解碼器沒有用
+        if (vrSession || stopping || codecRecoveryType.get() != CR_RECOVERY_TYPE_NONE) {
+            return;
+        }
+        final long nowMs = SystemClock.uptimeMillis();
+        final Thread renderer = rendererThread;
+        if (renderer == null || nowMs - renderLoopMs > 1000) {
+            // 輸出執行緒自己卡住：它不會來配合復原，送幀執行緒等它只會一起卡。留下位置供查。
+            if (renderer != null && renderLoopMs != 0 && nowMs - renderThreadStuckLogMs > 10_000) {
+                renderThreadStuckLogMs = nowMs;
+                final StackTraceElement[] st = renderer.getStackTrace();
+                LimeLog.warning("[VIPLE-DEC-STALL] output thread has not looped for " + (nowMs - renderLoopMs) + " ms at " +
+                        (st.length > 0 ? st[0] : "?") + (st.length > 1 ? " < " + st[1] : "") + (st.length > 2 ? " < " + st[2] : ""));
+            }
+            return;
+        }
+        final int attempt = stallPolicy.shouldRecover(nowMs);
+        if (attempt == 0) {
+            return;
+        }
+        // 第一次停掉重開就好；還是沒有畫面就整個重設
+        stallRecovery = true;
+        if (codecRecoveryType.compareAndSet(CR_RECOVERY_TYPE_NONE,
+                attempt == 1 ? CR_RECOVERY_TYPE_RESTART : CR_RECOVERY_TYPE_RESET)) {
+            LimeLog.warning("[VIPLE-DEC-STALL] decoder accepted frames but returned no picture for " +
+                    stallPolicy.waitedMs(nowMs) + " ms (in=" + numFramesIn + " out=" + numFramesOut + "); restarting it, attempt " + attempt);
+        }
+        else {
+            stallRecovery = false;
+        }
+    }
+
+    /** 測試用（命令列串流的 testDecoderStall）：見 testStallAfterSec。 */
+    public void setTestDecoderStall(int afterSec) {
+        testStallAfterSec = afterSec;
+    }
+
+    /** 輸出執行緒：測試用的假停擺是否進行中。只發生一次，重啟後恢復正常。 */
+    private boolean testStallActive() {
+        if (testStallAfterSec == 0 || testStallAtMs == 0) {
+            return false;
+        }
+        return SystemClock.uptimeMillis() >= testStallAtMs;
     }
 
     // §REVIEW-1119：為什麼當成已經清掉——prepareForStop 與復原成功都會把類型設回 NONE。
@@ -2337,7 +2399,19 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             public void run() {
                 BufferInfo info = new BufferInfo();
                 while (!stopping) {
+                    renderLoopMs = SystemClock.uptimeMillis();
                     try {
+                        if (testStallAfterSec != 0 && testStallActive()) {
+                            if (testStallAfterSec < 0) {
+                                SystemClock.sleep(20);
+                                continue;
+                            }
+                            final int eaten = dequeueOutputBufferSync(info, 50000);
+                            if (eaten >= 0) {
+                                releaseOutputBufferSync(eaten, false);
+                            }
+                            continue;
+                        }
                         // Try to output a frame
                         final long[] waiting = frucBacklog.pollFirst();
                         int outIndex = waiting != null ? (int) waiting[0] : dequeueOutputBufferSync(info, 50000);
@@ -2348,6 +2422,10 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                                 onOutputBufferDequeued(outIndex, presentationTimeUs, System.nanoTime());
 
                                 numFramesOut++;
+                                final long stalledMs = stallPolicy.onOutput(SystemClock.uptimeMillis());
+                                if (stalledMs >= 0) {
+                                    LimeLog.info("[VIPLE-DEC-STALL] picture is back after " + stalledMs + " ms");
+                                }
                             }
 
                             // Render the latest frame now if frame pacing isn't in balanced mode
@@ -2511,6 +2589,13 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             // If we don't have an input buffer index yet, fetch one now
             while (nextInputBufferIndex < 0 && !stopping) {
                 nextInputBufferIndex = dequeueInputBufferSync(10000);
+                if (nextInputBufferIndex < 0) {
+                    checkDecoderStall();
+                    // §DEC-STALL：有人要求復原就先出去配合；留在這裡等，那邊會一直等不到這條執行緒
+                    if (codecRecoveryType.get() != CR_RECOVERY_TYPE_NONE) {
+                        break;
+                    }
+                }
             }
 
             // Get the backing ByteBuffer for the input buffer index
@@ -2555,7 +2640,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         if (nextInputBuffer == null) {
             // We've been hung for 5 seconds and no other exception was reported,
             // so generate a decoder hung exception
-            if (deltaMs >= 5000 && initialException == null) {
+            // 使用者正在離開時不算：停擺中按離開，不該變成當掉
+            if (deltaMs >= 5000 && initialException == null && !stopping) {
                 DecoderHungException decoderHungException = new DecoderHungException(deltaMs);
                 if (!reportedCrash) {
                     reportedCrash = true;
@@ -2585,6 +2671,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         if (frucEnabled && prefs.framePacing == PreferenceConfiguration.FRAME_PACING_BALANCED) {
             LimeLog.info("[VIPLE-FRUC-PACE] balanced pacing with frame interpolation: presenting from the decoder output thread (no Choreographer wait)");
         }
+        testStallAtMs = testStallAfterSec == 0 ? 0 : SystemClock.uptimeMillis() + Math.abs(testStallAfterSec) * 1000L;
         startRendererThread();
         startChoreographerThread();
     }
@@ -2762,6 +2849,10 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             // We need a new buffer now
             nextInputBufferIndex = -1;
             nextInputBuffer = null;
+            if ((codecFlags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                stallPolicy.onQueued(SystemClock.uptimeMillis());
+                checkDecoderStall();
+            }
         } catch (IllegalStateException e) {
             if (handleDecoderException(e)) {
                 // We encountered a transient error. In this case, just hold onto the buffer
