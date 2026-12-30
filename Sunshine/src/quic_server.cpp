@@ -54,6 +54,7 @@
   #define closesocket(fd) (::close(fd))
   #include <cerrno>
   #include <fcntl.h>
+  #include "quic_linux_sock.h"
 #endif
 
 #include <algorithm>
@@ -4152,6 +4153,11 @@ namespace quic_server {
     // 實際本地地址。沒有這個，addr_to 永遠是 in6addr_any，
     // picoquic 無法區分不同本地介面的 PATH_CHALLENGE，multipath
     // 的 path validation 會完全失敗。
+#ifdef __linux__
+    if (!quic_linux_sock::enable_pktinfo(sock)) {
+      BOOST_LOG(warning) << "[VIPLE-MPQUIC] cannot tell which local address packets arrive on (errno " << errno << "); extra paths will fail";
+    }
+#else
     {
       int yes = 1;
       setsockopt(sock, IPPROTO_IPV6, IPV6_PKTINFO,
@@ -4159,6 +4165,7 @@ namespace quic_server {
       setsockopt(sock, IPPROTO_IP, IP_PKTINFO,
                  (const char *)&yes, sizeof(yes));
     }
+#endif
 
     if (bind(sock, (struct sockaddr *)&listenAddr,
              sizeof(listenAddr)) != 0) {
@@ -4409,13 +4416,14 @@ namespace quic_server {
         {
           // fallback: WSARecvMsg 不可用時用 recvfrom（addr_to
           // 退回 listenAddr，multipath 會失敗但單路正常）
-          // §REVIEW-1215 SV-R020：不修——Linux／macOS 一律走這條 recvfrom，localDest 固定是 listenAddr（wildcard），上面設的
-          // PKTINFO 沒有讀（Linux 收端其實要 IPV6_RECVPKTINFO）。改成 recvmsg＋cmsg 會換掉非 Windows 的整條收包路徑，
-          // 而 picoquic 在 wildcard addr_to 下的實際行為沒有實機確認過；要 Linux 主機有兩個本地位址（區網＋Tailscale 或
-          // 第二張網卡）、client 的第二條路徑連到另一個位址的 MP-QUIC 場次才驗得了。單路徑正常。
+          // §MPQUIC-LINUX：Linux 用 recvmsg 拿寄達的位址；macOS 還是 recvfrom
+          memcpy(&localDest, &listenAddr, sizeof(listenAddr));
+#ifdef __linux__
+          recvLen = (int) quic_linux_sock::recv_from(sock, recvBuf, sizeof(recvBuf), peerAddr, peerLen, localDest, htons(_port), recvIfIndex);
+#else
           recvLen = recvfrom(sock, (char *)recvBuf, sizeof(recvBuf), 0,
                              (struct sockaddr *)&peerAddr, &peerLen);
-          memcpy(&localDest, &listenAddr, sizeof(listenAddr));
+#endif
         }
 
         // §QUIC-MAXPKT（對應上游 picoquic 06c9eebe／132ba611）：picoquic 能處理的封包上限是 PICOQUIC_MAX_PACKET_SIZE，
@@ -4535,8 +4543,14 @@ namespace quic_server {
           memcpy(&actualDest, &destAddr, sizeof(destAddr));
           destLen = sizeof(sockaddr_in6);
         }
-        int sendResult = sendto(sock, (const char *)sendBuf, (int)sendLen, 0,
-               (struct sockaddr *)&actualDest, destLen);
+        const auto sendPacket = [&]() -> int {
+#ifdef __linux__
+          return (int) quic_linux_sock::send_to(sock, sendBuf, sendLen, actualDest, destLen, fromAddr, ifIndex);
+#else
+          return (int) sendto(sock, (const char *) sendBuf, (int) sendLen, 0, (struct sockaddr *) &actualDest, destLen);
+#endif
+        };
+        int sendResult = sendPacket();
         // §Q-SOCK-SNDBUF：緩衝滿的時候等它消化再送一次，每包最多等 2 ms、這一輪合計最多 8 ms
         // （卡住的網卡不會讓整個 IO 迴圈停擺；短暫的突發不必丟包）。
         for (int retry = 0; sendResult <= 0 && retry < 2 && wouldBlockWaitUs < 8000; retry++) {
@@ -4557,7 +4571,7 @@ namespace quic_server {
           select((int) sock + 1, nullptr, &wfds, nullptr, &tv);
           wouldBlockWaitUs += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - w0).count();
           wouldBlockRetries++;
-          sendResult = sendto(sock, (const char *) sendBuf, (int) sendLen, 0, (struct sockaddr *) &actualDest, destLen);
+          sendResult = sendPacket();
         }
         if (sendResult > 0) {
           totalSent++;

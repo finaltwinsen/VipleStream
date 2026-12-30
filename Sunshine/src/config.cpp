@@ -1749,7 +1749,7 @@ namespace config {
     // VipleStream: MP-QUIC multipath transport
     bool_f(vars, "mpquic_enabled", stream.mpquic_enabled);
 #ifndef VIPLE_MPQUIC
-    // 這一版沒有編入 QUIC（Linux、macOS 套件）：不可以對 client 說有，不然它會先連一個沒人聽的埠
+    // 這一版沒有編入 QUIC（macOS、沒抓子模組的 Linux 建置）：不可以對 client 說有，不然它會先連一個沒人聽的埠
     stream.mpquic_enabled = false;
 #endif
     int_between_f(vars, "mpquic_port", stream.mpquic_port, {1024, 65535});

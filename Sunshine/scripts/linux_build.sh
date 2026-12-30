@@ -707,6 +707,11 @@ function run_step_cmake() {
     cmake_args+=("-DSUNSHINE_PUBLISHER_ISSUE_URL=${publisher_issue_url}")
   fi
 
+  # §MPQUIC-LINUX：多路徑 QUIC（client 早就編入）。子模組沒初始化就不開，主機會照實說沒有 QUIC
+  if [[ -f "third-party/picoquic/CMakeLists.txt" ]]; then
+    cmake_args+=("-DVIPLE_MPQUIC=ON" "-DBUILD_DEMO=OFF" "-DBUILD_LOGREADER=OFF" "-Dpicoquic_BUILD_TESTS=OFF" "-DCMAKE_POLICY_VERSION_MINIMUM=3.5")
+  fi
+
   # Handle doxygen docs flag
   if ! check_version "${DOXYGEN}" "$doxygen_min" "$doxygen_max" && [[ "${SUNSHINE_COMPILE_DOXYGEN}" != "true" ]]; then
     cmake_args+=("-DBUILD_DOCS=OFF")
