@@ -34,13 +34,17 @@ GPL-3.0。用 git apply 套用；開頭這段說明會被 git apply 略過。
           正在啟動的遊戲連不上 Steam。改成回 VRInitError_Init_LowPowerWatchdogNotSupported
         - Steam 用戶端問有沒有頭盔（VR_IsHmdPresent）回「沒有」，不為它載入 OpenXR runtime
         - 其他不是場景的程式（overlay、監看、儀表板）回 VRInitError_Init_InvalidApplicationType
+  0011  輸入動作集每個 OpenXR 場次一定附加一次：遊戲在一條執行緒建 IVRInput（建構時就載入 manifest 並附加動作集）、同時在繪圖執行緒交出
+        第一張貼圖（場次換成用遊戲的裝置重建）時，新場次建好的那一刻輸入物件還沒公開，重新附加被跳過，之後第一次
+        UpdateActionState 收到 XR_ERROR_ACTIONSET_NOT_ATTACHED 就中止遊戲（Premium Bowling 偶爾開場結束）。改成用一把鎖管場次換手、
+        附加與同步，載入完成的輸入物件先登記；場次不在時由換場次的那條執行緒補附加
 
 建置（Windows x64）：子模組 libs/openxr-sdk＝KhronosGroup/OpenXR-SDK 91a8a8d9、libs/glm＝g-truc/glm bf71a834；
 libs/vulkan 用 Vulkan SDK 的 Include 與 vulkan-1.lib。cmake -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo，target OCOVR，
 產物 bin/vrclient_x64.dll。沒有 ATL 的 Build Tools 需要一個只含 CComPtr／CComQIPtr 的 atlbase.h 替身（建置環境的檔案，不是 OpenComposite 的修改）。
 
 diff --git a/DrvOpenXR/DrvOpenXR.cpp b/DrvOpenXR/DrvOpenXR.cpp
-index 8e3bd9c..0fe8857 100644
+index 8e3bd9c..f156382 100644
 --- a/DrvOpenXR/DrvOpenXR.cpp
 +++ b/DrvOpenXR/DrvOpenXR.cpp
 @@ -16,9 +16,11 @@
@@ -55,7 +59,17 @@ index 8e3bd9c..0fe8857 100644
  
  static XrBackend* currentBackend;
  static bool initialised = false;
-@@ -329,7 +331,7 @@ void DrvOpenXR::SetupSession()
+@@ -322,6 +324,9 @@ void DrvOpenXR::SetupSession()
+ 		ShutdownSession();
+ 	}
+ 
++	// VipleStream: other threads may only see the new session once its action sets are attached
++	std::unique_lock<std::recursive_mutex> bindLock(BaseInput::sessionBindMutex);
++
+ 	XrSessionCreateInfo sessionInfo{};
+ 	sessionInfo.type = XR_TYPE_SESSION_CREATE_INFO;
+ 	sessionInfo.systemId = xr_system;
+@@ -329,16 +334,17 @@ void DrvOpenXR::SetupSession()
  	OOVR_FAILED_XR_ABORT(xrCreateSession(xr_instance, &sessionInfo, &xr_session.get()));
  
  	// Setup the OpenXR globals, which uses the current session so we have to do this last
@@ -64,12 +78,27 @@ index 8e3bd9c..0fe8857 100644
  
  	// Print the current version for diagnostic purposes
  	OOVR_LOGF("Started OpenXR session on runtime '%s', hand tracking supported: %d",
-@@ -355,8 +357,13 @@ void DrvOpenXR::ShutdownSession()
+ 	    xr_gbl->systemProperties.systemName, xr_gbl->handTrackingProperties.supportsHandTracking);
+ 
+ 	// If required, re-setup the input system for this new session
+-	BaseInput* input = GetUnsafeBaseInput();
+-	if (input)
++	// VipleStream: not GetUnsafeBaseInput(), which misses an instance that is still inside its constructor
++	if (BaseInput* input = BaseInput::bindableInput)
+ 		input->BindInputsForSession();
++	bindLock.unlock();
+ 
+ 	currentBackend->OnSessionCreated();
+ }
+@@ -355,8 +361,16 @@ void DrvOpenXR::ShutdownSession()
  			backend->PrepareForSessionShutdown();
  	}
  
 -	delete xr_gbl;
 -	xr_gbl = nullptr;
++	// VipleStream: from here until the session is gone nobody may attach action sets to it
++	std::unique_lock<std::recursive_mutex> bindLock(BaseInput::sessionBindMutex);
++
 +	// VipleStream: retire old session globals without deleting them; another thread may still be inside GetCachedViews()
 +	if (XrSessionGlobals* oldGbl = xr_gbl.take()) {
 +		static std::mutex retiredGblMutex;
@@ -80,6 +109,14 @@ index 8e3bd9c..0fe8857 100644
  
  	if (currentBackend->sessionActive) {
  		// Hey it turns out that xrDestroySession can be called whenever - how convenient
+@@ -377,6 +391,7 @@ void DrvOpenXR::ShutdownSession()
+ 
+ 	OOVR_FAILED_XR_ABORT(xrDestroySession(xr_session.get()));
+ 	xr_session.reset();
++	bindLock.unlock();
+ 
+ 	CreateSystemID();
+ }
 diff --git a/DrvOpenXR/XrBackend.cpp b/DrvOpenXR/XrBackend.cpp
 index 3e246d9..6977475 100644
 --- a/DrvOpenXR/XrBackend.cpp
@@ -164,7 +201,7 @@ index 775c088..c8c33b5 100644
  	// The views for the two main eye layers
  	XrCompositionLayerProjectionView projectionViews[XruEyeCount];
 diff --git a/OCOVR/openvr_api.cpp b/OCOVR/openvr_api.cpp
-index a49444a..f9ffd66 100644
+index a49444a..eb55f0e 100644
 --- a/OCOVR/openvr_api.cpp
 +++ b/OCOVR/openvr_api.cpp
 @@ -214,6 +214,29 @@ VR_INTERFACE const char* VR_CALLTYPE VR_GetVRInitErrorAsSymbol(EVRInitError erro
@@ -898,10 +935,128 @@ index 458cc6a..b699b4d 100644
  	 * compositor to show the grid until Submit is called again. */
  	void ClearLastSubmittedFrame();
 diff --git a/OpenOVR/Reimpl/BaseInput.cpp b/OpenOVR/Reimpl/BaseInput.cpp
-index 1091a21..4b67d6c 100644
+index 1091a21..2fee028 100644
 --- a/OpenOVR/Reimpl/BaseInput.cpp
 +++ b/OpenOVR/Reimpl/BaseInput.cpp
-@@ -2502,13 +2502,14 @@ EVRInputError BaseInput::GetActionBindingInfo(VRActionHandle_t actionHandle, OOV
+@@ -340,6 +340,12 @@ BaseInput::BaseInput()
+ }
+ BaseInput::~BaseInput()
+ {
++	{
++		std::lock_guard<std::recursive_mutex> bindLock(sessionBindMutex);
++		if (bindableInput == this)
++			bindableInput = nullptr;
++	}
++
+ 	for (XrHandTrackerEXT& handTracker : handTrackers) {
+ 		if (handTracker != XR_NULL_HANDLE)
+ 			xr_ext->xrDestroyHandTrackerEXT(handTracker);
+@@ -369,6 +375,10 @@ EVRInputError BaseInput::SetActionManifestPath(const char* pchActionManifestPath
+ 			return vr::VRInputError_None;
+ 
+ 		OOVR_LOG("Received another manifest! Restarting session to reattach inputs...");
++		{
++			std::lock_guard<std::recursive_mutex> bindLock(sessionBindMutex);
++			bindingsReady = false;
++		}
+ 		for (std::unique_ptr<ActionSet>& as : actionSets.GetItems()) {
+ 			OOVR_FAILED_XR_ABORT(xrDestroyActionSet(as->xr));
+ 		}
+@@ -380,9 +390,7 @@ EVRInputError BaseInput::SetActionManifestPath(const char* pchActionManifestPath
+ 		usingLegacyInput = false;
+ 	}
+ 
+-	restartingSession = true;
+ 	XrBackend::MaybeRestartForInputs();
+-	restartingSession = false;
+ 
+ 	hasLoadedActions = true;
+ 	loadedActionsPath = pchActionManifestPath;
+@@ -654,7 +662,7 @@ EVRInputError BaseInput::SetActionManifestPath(const char* pchActionManifestPath
+ 	}
+ 
+ 	// Attach everything to the current session
+-	BindInputsForSession();
++	BindInputsForSession(true);
+ 	return vr::VRInputError_None;
+ }
+ 
+@@ -663,9 +671,7 @@ void BaseInput::LoadEmptyManifestIfRequired()
+ 	if (hasLoadedActions)
+ 		return;
+ 
+-	restartingSession = true;
+ 	XrBackend::MaybeRestartForInputs();
+-	restartingSession = false;
+ 
+ 	OOVR_LOG("Loading virtual empty manifest");
+ 
+@@ -701,18 +707,28 @@ void BaseInput::LoadEmptyManifestIfRequired()
+ 	}
+ 
+ 	// Attach everything to the current session
+-	BindInputsForSession();
++	BindInputsForSession(true);
+ 
+ 	// Finally mark the inputs as being set up
+ 	usingLegacyInput = true;
+ }
+ 
+-void BaseInput::BindInputsForSession()
++void BaseInput::BindInputsForSession(bool finishedLoading)
+ {
+-	// This is called from DrvOpenXR::SetupSession. If we requested a session restart ourselves, we're also
+-	// going to bind the inputs ourselves anyway, so we don't want to do that twice.
+-	// If we didn't request the restart but we also haven't even loaded actions yet, there's nothing to bind yet.
+-	if (restartingSession || !hasLoadedActions)
++	std::lock_guard<std::recursive_mutex> bindLock(sessionBindMutex);
++
++	// VipleStream: this is called both from DrvOpenXR::SetupSession and from the manifest loaders, which may run on
++	// different threads (Unity submits its first frame while another thread constructs IVRInput). SetupSession only
++	// binds complete actions; a loader that is still working binds them itself when it is done.
++	if (finishedLoading) {
++		bindingsReady = true;
++		bindableInput = this;
++	}
++	if (!bindingsReady)
++		return;
++
++	// Another thread is between destroying the old session and creating the new one: it will bind us afterwards
++	if (xr_session.get() == XR_NULL_HANDLE)
+ 		return;
+ 
+ 	// Since the session has changed, any actionspaces we previously created are now invalid
+@@ -1337,7 +1353,13 @@ EVRInputError BaseInput::UpdateActionState(VR_ARRAY_COUNT(unSetCount) VRActiveAc
+ 	XrActionsSyncInfo syncInfo = { XR_TYPE_ACTIONS_SYNC_INFO };
+ 	syncInfo.activeActionSets = aas.data();
+ 	syncInfo.countActiveActionSets = aas.size();
+-	OOVR_FAILED_XR_ABORT(xrSyncActions(xr_session.get(), &syncInfo));
++	{
++		// VipleStream: never sync a session whose action sets are about to be attached by another thread
++		std::lock_guard<std::recursive_mutex> bindLock(sessionBindMutex);
++		if (xr_session.get() == XR_NULL_HANDLE)
++			return vr::VRInputError_None;
++		OOVR_FAILED_XR_ABORT(xrSyncActions(xr_session.get(), &syncInfo));
++	}
+ 	syncSerial++;
+ 
+ 	for (size_t i = 0; i < allSubactionPaths.size(); i++) {
+@@ -1365,7 +1387,13 @@ void BaseInput::InternalUpdate()
+ 	XrActionsSyncInfo syncInfo = { XR_TYPE_ACTIONS_SYNC_INFO };
+ 	syncInfo.activeActionSets = &aas;
+ 	syncInfo.countActiveActionSets = 1;
+-	OOVR_FAILED_XR_ABORT(xrSyncActions(xr_session.get(), &syncInfo));
++	{
++		// VipleStream: never sync a session whose action sets are about to be attached by another thread
++		std::lock_guard<std::recursive_mutex> bindLock(sessionBindMutex);
++		if (xr_session.get() == XR_NULL_HANDLE)
++			return;
++		OOVR_FAILED_XR_ABORT(xrSyncActions(xr_session.get(), &syncInfo));
++	}
+ 	syncSerial++;
+ }
+ 
+@@ -2502,13 +2530,14 @@ EVRInputError BaseInput::GetActionBindingInfo(VRActionHandle_t actionHandle, OOV
  
  EVRInputError BaseInput::ShowActionOrigins(VRActionSetHandle_t actionSetHandle, VRActionHandle_t ulActionHandle)
  {
@@ -919,7 +1074,7 @@ index 1091a21..4b67d6c 100644
  }
  
  EVRInputError BaseInput::GetComponentStateForBinding(const char* pchRenderModelName, const char* pchComponentName,
-@@ -2528,7 +2529,8 @@ bool BaseInput::IsUsingLegacyInput()
+@@ -2528,7 +2557,8 @@ bool BaseInput::IsUsingLegacyInput()
  EVRInputError BaseInput::OpenBindingUI(const char* pchAppKey, VRActionSetHandle_t ulActionSetHandle,
      VRInputValueHandle_t ulDeviceHandle, bool bShowOnDesktop)
  {
@@ -929,6 +1084,52 @@ index 1091a21..4b67d6c 100644
  }
  
  EVRInputError BaseInput::GetBindingVariant(vr::VRInputValueHandle_t ulDevicePath, char* pchVariantArray, uint32_t unVariantArraySize)
+diff --git a/OpenOVR/Reimpl/BaseInput.h b/OpenOVR/Reimpl/BaseInput.h
+index 09286c4..c6a12b6 100644
+--- a/OpenOVR/Reimpl/BaseInput.h
++++ b/OpenOVR/Reimpl/BaseInput.h
+@@ -4,6 +4,7 @@
+ // FIXME don't do that, it's ugly and slows down the build when modifying headers
+ 
+ #include "Drivers/Backend.h"
++#include <mutex>
+ #include <numbers>
+ #include <span>
+ #include <string>
+@@ -367,8 +368,19 @@ public: // INTERNAL FUNCTIONS
+ 	/**
+ 	 * Bind all the inputs to the current OpenXR session. This must be called after swapping the session to keep
+ 	 * the inputs working.
++	 *
++	 * VipleStream: finishedLoading is set by the manifest loaders once every action and binding is ready. Without it
++	 * this is the session owner rebinding after a swap, which does nothing while a manifest is still being loaded.
+ 	 */
+-	void BindInputsForSession();
++	void BindInputsForSession(bool finishedLoading = false);
++
++	// VipleStream: held while the session is swapped and while action sets are attached or synced, so that every session
++	// gets the action sets exactly once. Take it after the session lock and applicationGraphicsMutex, never before them.
++	inline static std::recursive_mutex sessionBindMutex;
++
++	// VipleStream: the instance whose actions are ready. GetUnsafeBaseInput() stays null until the constructor returns,
++	// but the constructor itself loads the startup manifest. Guarded by sessionBindMutex.
++	inline static BaseInput* bindableInput = nullptr;
+ 
+ 	/**
+ 	 * Similar to setting the manifest, but doesn't actually load one. Equivalent to passing in a blank manifest.
+@@ -780,9 +792,9 @@ private:
+ 	Registry<ActionSet> actionSets;
+ 	Registry<Action> actions;
+ 	bool allowSetDominantHand = false;
+-	// True while we are in the middle of a session restart request
+-	// Necessary for BindInputsForSession (see comments there)
+-	bool restartingSession = false;
++	// VipleStream: true once the actions and bindings are complete and can be attached to any new session.
++	// Guarded by sessionBindMutex.
++	bool bindingsReady = false;
+ 
+ 	vr::ETrackedControllerRole dominantHand = vr::TrackedControllerRole_RightHand;
+ 
 diff --git a/OpenOVR/Reimpl/BaseOverlay.cpp b/OpenOVR/Reimpl/BaseOverlay.cpp
 index f095f4e..1f1b473 100644
 --- a/OpenOVR/Reimpl/BaseOverlay.cpp

@@ -28,7 +28,8 @@
 ## B. 要寫程式
 
 - **異色瞳下一階段** — 計畫在 `docs/plans/odd_eye_next.md`。第 2、4 期、少排隊、省工時的核對都完成（12-30）。差：第 3 期自動升降級與 compute 節點上機量、Linux 主機實測左右對調與視線。
-- **保齡球偶爾開場就中止** — Windows 主機弱卡編碼時，12-30 有 3 次在 OpenComposite 開場中止（同一天連開 10 次又都正常；緊接在別款遊戲之後較常見）。2.1.290 起相容紀錄會留下真正的錯誤碼，再看到時從那裡查。
+- **保齡球偶爾開場就中止** — Windows 主機弱卡編碼時，12-30 有 3 次在 OpenComposite 開場中止（同一天連開 10 次又都正常）。原因是場次換成遊戲的裝置重建時，還在建構的輸入物件沒有重新附加動作集；2.1.291 的 OpenComposite patch 0011 已改，還差連跑多次都不再中止。
+- **下次發佈前重出 OpenComposite 原始碼包** — patch 多了 0011，`Export-OpenCompositeSource.ps1` 要重跑，換上永久 tag 的附件，並更新 `vr_pkg_pins.json` 的 `source_archive`。
 - **跟著觀看端的螢幕調主機節拍（§VIEW-PHASE）** — 2.1.267 起已做好、自動啟用（Windows 觀看端、開畫面同步、螢幕與串流張數相同、主機螢幕至少快 1.8 倍）。差：60 Hz 的 Windows 電腦用新版串一次，看主機 `[VIPLE-VIEW-PHASE] state=track` 與 client `PACER10 pace p50` 有沒有從 10～15 ms 降下來。Linux 觀看端的顯示路徑沒有這段等待，不適用。
 - **第二張卡偶爾停 5～17 ms（§VR-GPU-PRIO）** — 懷疑跟開機後出過顯示驅動錯誤有關，log 已會記（`[VIPLE-VR-GPU-STATE]`）。差：遇到一次後重開機再跑同一款；有效就把「建議重開機」放到常駐圖示通知。
 - **主機升到 FFmpeg 9** — 已換 9.1，NVENC 的 H.264／HEVC 在兩個平台都串過。差：NVIDIA 570～609 舊驅動、AMF、QuickSync、VAAPI（要別的機器）。
@@ -55,8 +56,8 @@
 |---|---|---|
 | `VIPLE_MIRROR_ASYM_VRS` | 弱卡那隻眼周邊畫粗 | 進行中（異色瞳第 3 期）；跟著視線走之後戴頭盔看 |
 | `VIPLE_MIRROR_ASYM_MSAA` | 弱卡那隻眼降抗鋸齒 | 同上 |
-| `VIPLE_MIRROR_SWAP_EYES` | 左右眼對調，強卡畫右眼 | 同上；另外 Linux 主機編過了、還沒實測 |
-| `VIPLE_MIRROR_INTER_CS` | 只寫影像的 compute 也分給一張卡做 | 有遊戲因此變快、核對 0 錯就預設開；常見遊戲都沒有這種 compute 就刪掉 |
+| `VIPLE_MIRROR_SWAP_EYES` | 左右眼對調，強卡畫右眼 | 同上（Linux 主機 12-30 跑過，核對一致） |
+| `VIPLE_MIRROR_INTER_CS` | 只寫影像的 compute 也分給一張卡做 | 有遊戲因此變快、核對 0 錯就預設開；常見遊戲都沒有這種 compute 就刪掉。12-30 查過：Moss II、Arizona、保齡球進遊戲後都沒有，累積紀錄裡的 158 次執行也沒有，要換別款遊戲試 |
 
 **先不動（3 項）**：`videoDc`（相容頁影像走 UDP，商用觸控螢幕那條線暫停中）；熱點自動換 5 GHz
 （`VIPLE_HOTSPOT_5G_SWITCH`，量過沒有比較好，要先做到影像只走一條）；`vr10bit`（頭盔的硬體解碼只輸出 8-bit，不生效）。

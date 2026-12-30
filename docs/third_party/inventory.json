@@ -2490,7 +2490,7 @@
       },
       "delta": {
         "patch": "docs/third_party/patches/opencomposite.patch",
-        "summary": "0001 DX11 compositor 釋放 shader 與 sampler（遊戲的 D3D11 裝置才會被銷毀）；0002 Windows 上 Background 類型的 VR_Init 回錯誤碼而不中止（DXVK 會這樣呼叫）；0003 OpenVR SDK 2.12.14：IVRSystem_023、IVRCompositor_029、IVROverlay_028，新方法不支援的回錯誤碼，SubmitWithArrayIndex 依標頭簽章改成依 slice 處理 texture array（未經實際執行驗證）；0004 BC1／BC2／BC3／BC7 壓縮貼圖改用 RGBA8 swapchain 以著色器畫入，不中止遊戲；0005 IVRRenderModels 查不到模型或緩衝區太小時回錯誤碼而不中止；0006 SetSkyboxOverride／SetOverlayTexture 收到空的貼圖 handle 時略過而不讀空指標；0007 對遊戲的 D3D11 immediate context 開多執行緒保護、多步驟繪圖整段上鎖；0008 換成遊戲的顯示裝置重建 OpenXR 場次時整段上鎖、換好才設旗標，舊的場次資料不釋放"
+        "summary": "0001 DX11 compositor 釋放 shader 與 sampler（遊戲的 D3D11 裝置才會被銷毀）；0002 Windows 上 Background 類型的 VR_Init 回錯誤碼而不中止（DXVK 會這樣呼叫）；0003 OpenVR SDK 2.12.14：IVRSystem_023、IVRCompositor_029、IVROverlay_028，新方法不支援的回錯誤碼，SubmitWithArrayIndex 依標頭簽章改成依 slice 處理 texture array（未經實際執行驗證）；0004 BC1／BC2／BC3／BC7 壓縮貼圖改用 RGBA8 swapchain 以著色器畫入，不中止遊戲；0005 IVRRenderModels 查不到模型或緩衝區太小時回錯誤碼而不中止；0006 SetSkyboxOverride／SetOverlayTexture 收到空的貼圖 handle 時略過而不讀空指標；0007 對遊戲的 D3D11 immediate context 開多執行緒保護、多步驟繪圖整段上鎖；0008 換成遊戲的顯示裝置重建 OpenXR 場次時整段上鎖、換好才設旗標，舊的場次資料不釋放；0009 遊戲問一下就中止的方法改成回答；0010 Steam 用戶端與其他不是遊戲的程式不再被中止；0011 每個 OpenXR 場次一定附加一次輸入動作集，換場次時輸入物件還在建構也不會漏掉"
       }
     },
     {
