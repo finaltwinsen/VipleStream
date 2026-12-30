@@ -21,6 +21,10 @@
 // 量測式切斷（cut，另一個開關）：第一筆 draw 蓋滿整張的層，保留的舊內容不算讀。先量滿 kCovTrust 次才相信；相信之後每一次照樣量，
 // 結果不對（cut_result）那一層就不再切、走同一套補救，may_send() 擋下已經錄好還沒送的；短時間內錯太多次才整場不切。條件與理由見 viple_layer_inter_cut.h。
 //
+// compute 節點（dispatch，另一個開關）：只寫 storage image 的 dispatch 也當成上面同樣的節點——它的輸出被哪一眼讀到，
+// 就只需要它讀進來的東西在那張卡上是對的；讀到上一幀寫的內容（跨幀保留）就整筆退回兩張卡都做。條件見 viple_layer_inter_cs.h，
+// 接線在 viple_layer_inter.inc。形狀與往回推（needs）完全沿用這裡的圖，猜錯走同一套停送與補救。
+//
 // 呼叫順序必須等於執行順序（D3D 轉譯層用一條執行緒依序錄製就是這樣）；做不到的呼叫端要呼叫 disable()。
 #pragma once
 
@@ -33,6 +37,7 @@
 #include <utility>
 #include <vector>
 
+#include "viple_layer_inter_cs.h"
 #include "viple_layer_inter_cut.h"
 #include "viple_layer_inter_diag.h"
 
@@ -108,6 +113,8 @@ namespace viple_dual_inter {
   struct Stats {  // 累計
     uint64_t frames = 0, nodes = 0, split_a = 0, split_b = 0, miss = 0, keep_cross = 0;
     uint64_t cuts = 0, cut_ok = 0, cut_fail = 0, cut_broken = 0;  ///< 切斷：幾次、核對過幾次、不符幾次、幾個節點錄製當下就不再符合
+    uint64_t cs_seen = 0, cs_split = 0;  ///< compute 節點：看過幾筆、幾筆（Probe 是「會」）只給一張卡
+    uint64_t cs_fail[kCsWhys] {};       ///< compute 節點沒省下來的原因（照 CsWhy；kCsOk 那格不用）
   };
   struct Summary {  // 目前這張表的樣子
     uint32_t keys = 0, left = 0, right = 0, both = 0, unread = 0, learning = 0, bad = 0;
@@ -143,7 +150,7 @@ namespace viple_dual_inter {
 
   class Tracker {
    public:
-    explicit Tracker(Mode m = Mode::Off, bool cut = false): mode_(m), cut_(cut && m == Mode::Split) {}
+    explicit Tracker(Mode m = Mode::Off, bool cut = false, bool inter_cs = false): mode_(m), cut_(cut && m == Mode::Split), cs_(inter_cs) {}
 
     Mode mode() const { return mode_; }
     bool on() const { return mode_ != Mode::Off && !(off_ && heal_ == 0); }
@@ -365,6 +372,64 @@ namespace viple_dual_inter {
       if (k) k->add_flags(3, kByStorage, *this);
       for (int c = 0; c < 2; c++)
         if (!(x.valid & (1 << c))) miss(0, x.by[c], 3, x.valid);
+    }
+
+    /// 一筆只寫影像的 compute dispatch（能不能當節點由呼叫端用 cs_classify 先判斷；why≠0 就這一筆兩張卡都做）。
+    /// pipe：pipeline 的識別（參加節點鍵）；out／shape：寫出的影像與形狀；keeps：這一張蓋不滿、舊內容還算讀到；
+    /// in：讀到的影像。回傳哪張卡要畫（1 第一張、2 第二張、3 兩張；Probe 也回 3，但會省的記在 cs_split）。
+    /// 讀到上一幀寫的影像（跨幀保留）在這裡定性：往回推的圖處理跨幀迴圈本來就會建議兩張卡都畫，
+    /// 但任務書把 compute 的這一種直接退回，所以先在 dispatch 當下就退，不等圖推完才發現。
+    /// 開關關著只做舊行為（讀到的影像記成兩張卡都要；不建節點）。
+    uint8_t dispatch(uint64_t pipe, const uint64_t *out, const uint64_t *shape, int nout, const uint64_t *in, int nin, const bool *keeps, uint8_t why, bool may_split) {
+      if (!cs_ || !on()) {
+        if (on())
+          for (int i = 0; i < nin; i++) {
+            Ctx none;
+            read(none, in[i], kByCompute);
+          }
+        return 3;
+      }
+      bool stale = false;
+      for (int i = 0; i < nin && !stale; i++) {
+        const auto it = imgs_.find(in[i]);
+        stale = it != imgs_.end() && it->second.f && it->second.f < frame_;
+      }
+      uint64_t h = mix(0xcbf29ce484222325ull ^ 0x6373206e6f6465ull, pipe);  // "cs node"
+      for (int i = 0; i < nout; i++) h = mix(mix(h, out[i] ^ (keeps && keeps[i] ? 1ull << 63 : 0)), shape ? shape[i] : 0);
+      Ctx x;
+      Key *k = node(h, x);
+      if (!k) {
+        cs_fail(why ? why : (uint8_t) kCsUnknown);
+        for (int i = 0; i < nin; i++) {
+          Ctx none;
+          read(none, in[i], kByCompute);
+        }
+        return 3;
+      }
+      for (int i = 0; i < nout; i++) k->add_img(out[i]);
+      if (why == kCsOk && stale) why = kCsCrossFrame;
+      if (why == kCsOk && !may_split) why = kCsNotReady;
+      const bool can = why == kCsOk && assignable(*k);
+      if (why == kCsOk && !can)
+        why = k->streak < kLearn ? (uint8_t) kCsLearning : (cause_of(*k) & kByCpu) ? (uint8_t) kCsCpuReadback : (uint8_t) kCsBothEyes;
+      st_.cs_seen++;
+      if (can) {
+        st_.cs_split++;
+        if (mode_ == Mode::Split) x.exec = k->needs, x.valid = x.exec, x.by[k->needs == 1] = x.key;
+      } else if (why)
+        st_.cs_fail[why]++;
+      for (int i = 0; i < nout; i++)
+        if (keeps && keeps[i]) read(x, out[i], kByOpaque, kKeep);
+      for (int i = 0; i < nin; i++) read(x, in[i], kByCompute);
+      for (int i = 0; i < nout; i++) write(x, out[i]);
+      const uint8_t exec = x.exec;  // end() 會把 x 清掉，要先記下來
+      end(x, 1);
+      return exec;
+    }
+
+    /// compute 節點沒建起來時（分類已定性、但不建節點的那幾種）只記原因
+    void cs_fail(uint8_t why) {
+      if (cs_ && on() && why && why < kCsWhys) st_.cs_seen++, st_.cs_fail[why]++;
     }
 
     /// image→image 的複製（兩張卡都照做）。eyes：目的是哪一眼的眼睛貼圖或 XR swapchain（位元；0 不是）。
@@ -864,7 +929,7 @@ namespace viple_dual_inter {
     }
 
     Mode mode_;
-    bool cut_ = false, off_ = false, dirty_ = false;
+    bool cut_ = false, cs_ = false, off_ = false, dirty_ = false;
     int heal_ = 0;
     uint64_t hold_ = 0;  ///< 到這一幀為止都不送
     uint8_t phase_ = 0, sc_mask_ = 0;
