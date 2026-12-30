@@ -343,7 +343,7 @@ namespace config {
     /// §VR-RENDER-CAP（2026-10-30）：vr_render_target_max。上面倍率算出來的每眼算圖尺寸上限（像素，不低於串流尺寸）。
     /// 倍率固定時串流尺寸一大算圖跟著暴增（每眼 2160 × 188%＝4060），較重的遊戲撐不住 144 fps；2700 約等於 Steam 內建串流的算圖。
     int render_target_max = 2700;
-    /// §VR-DIRECT-KICK（2026-10-10）：vr_direct_kick（disabled 預設）。enabled＝host 直通落在「多一格」的時序（合成器送的是
+    /// §VR-DIRECT-KICK（2026-10-10；2026-12-30 起預設開）：vr_direct_kick。enabled＝host 直通落在「多一格」的時序（合成器送的是
     /// 遊戲上一格就交好的幀，多一個 host 週期的延遲）滿 3 秒時，bridge 自動讓 driver 的 PostPresent 立刻返回一小段
     /// （週期 × 1.25，夾在 20～40 ms），把它推回「等遊戲這一格」；之後確認有沒有成功，沒有就退避再試
     /// （判斷都在 src/vr/vr_direct_kick.h）。只在 host 的週期 ≥ 11 ms（約 90 Hz 以下，例如半速串流的 60 Hz）時動作。
@@ -351,7 +351,7 @@ namespace config {
     /// 它用的姿態被發布的時刻；多一格時多將近一個週期，60 Hz 量到多 13 ms）——所以只有串流在擷取、影像對得到姿態時
     /// 才會動作。
     /// 開著時 WELCOME 會帶 dev 旗標（driver 才接受那個節拍模式）。只有 Windows 的 PCVR 會用到。
-    bool direct_kick = false;
+    bool direct_kick = true;
     /// §VR-HEAD-SMOOTH（2026-12-26；第二輪 2026-12-27）：vr_head_smooth（enabled 預設）。兩條頭盔路徑都套用頭部
     /// 位置與轉動的加速度修正（轉動也吃 vr_head_smooth，關掉時兩者都照舊）：
     ///   - 走我們自己 OpenXR runtime 的場次（雙卡／Linux 全部／Windows runtime 路徑）：server 從未扣 lead 的姿態時刻

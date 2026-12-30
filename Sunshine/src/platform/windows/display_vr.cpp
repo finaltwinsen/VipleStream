@@ -17,7 +17,7 @@
  * - §VR-CADENCE（2026-10-10；config `vr_capture_overload`，預設 late＝決定不變）：`vr_capture_late` 開著時，每次餵健康判定
  *   之前讀 bridge 執行緒發布的 Present 節拍摘要（一次 atomic 讀取，在交出影像之後），由 vr_capture_health.h 合併成
  *   發布給 stream.cpp 的兩個決定（LATCH、PREDICT 各自要不要取樣）。late 模式只是影子：照算、照印，不影響決定。
- * - §VR-DIRECT-KICK（2026-10-11；config `vr_direct_kick`，預設關）：開著時，每一張對到姿態的影像在交出去之後，把它的
+ * - §VR-DIRECT-KICK（2026-10-11；config `vr_direct_kick`，預設開）：開著時，每一張對到姿態的影像在交出去之後，把它的
  *   回聲年齡（Present 的時刻減掉那個姿態被發布給 driver 的時刻；10 s 行的 echoAge 是同一個數）交給 bridge 執行緒的
  *   偵測器（vr::bridge::report_echo_age()）。關著時不呼叫。
  * - log 衛生（S1-02）：不印 handle 值、完整 GUID、SID。LUID 只印 match／n/a。

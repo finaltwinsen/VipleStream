@@ -2745,7 +2745,7 @@ editing the `conf` file in a text editor. Use the examples as reference.
     <tr>
         <td>Description</td>
         <td colspan="2">
-            VipleStream 2.0 (experimental): when SteamVR passes the game's image straight to the VR driver, its
+            When SteamVR passes the game's image straight to the VR driver, its
             compositor can settle into a timing where every virtual vsync presents a frame the game finished one
             period earlier. That costs one extra refresh period of latency (16.7 ms at 60 Hz) and, at 60 Hz, it
             stays that way; it typically starts after the game stalled for a second or the SteamVR dashboard was
@@ -2778,25 +2778,27 @@ editing the `conf` file in a text editor. Use the examples as reference.
             Accepts `enabled`/`disabled` like the on/off options below.
             @note{Windows hosts with `vr_pcvr = enabled` only. The thresholds come from sessions recorded on
             2026-10-10 and 2026-10-11. The detection ran in live sessions on 2026-10-10 while it looked at the
-            position of the present only; the pose-age condition added on 2026-10-11 has only run in unit tests
-            so far. With a headset that lies still and unattended the pose age is not reliable, so the late
+            position of the present only. On 2026-12-30 it was compared on and off with a real headset at 72 Hz
+            (two runs each, the game paused for 1.5 seconds): with it off the delay went from 50 to 59-60 ms and
+            stayed there; with it on the delay was back at 50 ms after about 5 seconds, with one attempt per run
+            and no false triggers. With a headset that lies still and unattended the pose age is not reliable, so the late
             timing may go undetected in such a test. The pose-age threshold (5.5 ms plus half a refresh period)
             rests on measurements at 60 Hz only, where it lies 6.1 ms above the normal range and 3.9 ms below
-            the late one; at 72 and 90 Hz it is extrapolated and the margin on the late side shrinks to about
-            2.4 and 1.0 ms, so the late timing may go undetected there as well (the `not kicking` line shows
+            the late one; at 72 Hz the late timing was 3 ms above the threshold in both runs. At 90 Hz it is
+            extrapolated with a margin of about 1.0 ms, so the late timing may go undetected there (the `not kicking` line shows
             how close it was).}
         </td>
     </tr>
     <tr>
         <td>Default</td>
         <td colspan="2">@code{}
-            disabled
+            enabled
             @endcode</td>
     </tr>
     <tr>
         <td>Example</td>
         <td colspan="2">@code{}
-            vr_direct_kick = enabled
+            vr_direct_kick = disabled
             @endcode</td>
     </tr>
 </table>
