@@ -186,6 +186,9 @@ namespace config {
     /// §FLAT-FRUC-SRV（2026-12-01）：flat_fruc_srv。平面串流的補幀——client 開了補幀並要求時，在編碼前
     /// 用原始畫面算動態向量、隨影像送出。預設開；只在 client 要求的場次才會做事。
     bool flat_fruc_srv = true;
+    /// §CONTENT-FPS：內容張數比目標低很多時，NVENC 的每張額度跟著內容走（只改編碼器幀率與 VBV）。
+    /// 預設開；設 disabled 只供量測對照，不進網頁設定頁。
+    bool content_fps = true;
     /// §FLAT-FRUC-SRV-AUTO（2026-12-02，診斷用）：故意在每幀向量計算後加延遲，模擬慢主機，驗證「自動停用／再試」。
     /// delay_secs = 0 表示整場都加延遲；> 0 表示只在前 N 秒加，之後恢復正常（同一場可看到停用後再試成功）。
     /// 正式使用保持 0（關閉）。
