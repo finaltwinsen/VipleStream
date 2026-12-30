@@ -99,8 +99,8 @@ PvDev *pv_dev() {
   }
   if (g.nvk) p.off = true, p.off_why = "native Vulkan engine";
   else if (g.verify || g_mp.verify) p.off = true, p.off_why = "whole-session verify is on";
-  else if (vrs_ok()) p.off = true, p.off_why = "reduced shading density on the second GPU";  // 核對中右眼那幾層不掛密度附件，頭盔看到的清晰度會跳一下
-  else if (asym_ms_cap()) p.off = true, p.off_why = "fewer samples on the second GPU";
+  // 弱卡那隻眼有省工（降周邊密度、降抗鋸齒）時照樣核對：核對中右眼那幾層不掛密度附件，比的是同樣密度的畫面；一樣的話幾張就結束，
+  // 頭盔上看不出那一下變清楚。抗鋸齒倍數不同只差在邊緣，比的是 16 格一塊的平均，不會因此算成不一樣。
   if (p.off) logfmt("[VIPLE-DUAL-VERIFY] second-GPU check off: %s", p.off_why.c_str());
   else
     logfmt("[VIPLE-DUAL-VERIFY] second-GPU check on: first after %.0f s of content, then every %.0f s; %s", p.sched.t.start / 1e9, p.sched.t.period / 1e9,
