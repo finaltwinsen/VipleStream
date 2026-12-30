@@ -243,6 +243,7 @@ private:
     uint32_t      m_PresentRealTotal = 0;    // cumulative, never cleared
     uint32_t      m_PresentInterpTotal = 0;  // cumulative, never cleared
     uint64_t      m_PresentLastLogMs = 0;    // SDL_GetTicks() of last flush
+    uint32_t m_PresentLogWindows = 0;  // 已經寫過幾行，決定下一行隔 5 秒還是 30 秒
     uint32_t      m_PresentStatFlushes = 0;  // §LOGHYG-PRESENT-CUMUL
     std::atomic<bool> m_PresentStatsDirty { false };  // §D3D11-PRESENT-RESET：視窗事件要下一張清掉呈現統計
     void resetPresentStats();

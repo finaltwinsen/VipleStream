@@ -1431,9 +1431,11 @@ void PlVkRenderer::recordPresentStats(uint64_t submitBeginNs, uint64_t submitEnd
         m_PresentLastLogNs = submitEndNs;
         return;
     }
-    if (submitEndNs - m_PresentLastLogNs < 5000000000ULL) {
+    // 開場 2 分鐘每 5 秒一行，之後 30 秒一行（同 d3d11va）
+    if (submitEndNs - m_PresentLastLogNs < (m_PresentLogWindows < 24 ? 5000000000ULL : 30000000000ULL)) {
         return;
     }
+    m_PresentLogWindows++;
     m_PresentLastLogNs = submitEndNs;
 
     if (m_PresentIntervalsMs.empty()) {

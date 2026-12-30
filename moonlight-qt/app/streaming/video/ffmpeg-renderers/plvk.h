@@ -163,6 +163,7 @@ private:
     std::vector<double> m_PresentSubmitMs;
     uint64_t m_LastSubmitNs = 0;
     uint64_t m_PresentLastLogNs = 0;
+    uint32_t m_PresentLogWindows = 0;  // 已經寫過幾行，決定下一行隔 5 秒還是 30 秒
     uint32_t m_PresentTotal = 0;
     uint32_t m_PresentStatFlushes = 0;  // §LOGHYG-PRESENT-CUMUL
     void recordPresentStats(uint64_t submitBeginNs, uint64_t submitEndNs);

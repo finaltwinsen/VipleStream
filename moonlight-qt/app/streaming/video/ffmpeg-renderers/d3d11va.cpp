@@ -1862,7 +1862,9 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
     // for non-FRUC ("off") configs and the FRUC skip path — FRUC-Stats
     // only fires inside the server-assisted FRUC branch. Buckets are sorted
     // and flushed in-place; cumulative totals persist.
-    if (now - m_PresentLastLogMs > 5000) {
+    // 開場 2 分鐘每 5 秒一行（量測腳本靠它），之後 30 秒一行，長場次的匿名 log 才留得住前半場
+    if (now - m_PresentLastLogMs > (m_PresentLogWindows < 24 ? 5000 : 30000)) {
+        m_PresentLogWindows++;
         auto flushBucket = [&](PresentBucket& b, const char* label) {
             if (b.intervalMs.empty()) {
                 // Still emit a line so parsers see the config had this bucket

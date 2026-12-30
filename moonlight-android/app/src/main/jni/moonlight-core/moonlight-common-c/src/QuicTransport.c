@@ -62,6 +62,7 @@
 #define MISSED_ALT_FAST_TRIES    3        // 前幾次跟著復原週期重試，之後放慢
 #define MISSED_ALT_SLOW_US       60000000ULL
 #define ICMP_PROBE_TIMEOUT_MS    200      // ICMP probe timeout for reachability check
+#define PROBE_LOG_EVERY 20                // 一直探不到的網卡：每幾輪才寫一次 log
 #define RECOVERY_POLL_INTERVAL_S 10       // §Q.path-recovery: seconds between recovery checks
 #define RECOVERY_POLL_DUP_S 5             // §Q-DUP：每條路同時送時，斷掉的那條要快點補回來，這段時間沒有保護
 #define RECOVERY_INITIAL_DELAY_DUP_S 10
@@ -422,6 +423,7 @@ typedef struct _QUIC_TRANSPORT_CTX {
     QUIC_PUNCH_IF_ENTRY punchIfs[QUIC_MAX_SUBFLOWS];
     uint32_t punchIfFingerprint;  // 上一輪介面集合指紋（變了就重置退避計數）
     volatile bool subflowSetupDone;  // Connection.c 的開場建路徑跑完了
+    volatile bool probeQuiet;        // 只有復原執行緒設：同一批網卡一直探不到時不再每次都寫 log
     bool probePatient;               // 只有復原執行緒重試 missedAlt 時設，探測用較長的逾時
     // §M01-E：復原執行緒已建立、尚未 join。recoveryRunning 只代表「請繼續跑」，
     // §K.13 bail 會把它設成 false 卻不 join，所以是否需要 join 要另外記。
@@ -1510,7 +1512,7 @@ static unsigned int quicIcmpProbeReachable(
             return rtt;
         }
     }
-    Limelog("[VIPLE-MPQUIC] ICMP probe FAILED: %u.%u.%u.%u → %u.%u.%u.%u "
+    if (!g_ctx.probeQuiet) Limelog("[VIPLE-MPQUIC] ICMP probe FAILED: %u.%u.%u.%u → %u.%u.%u.%u "
             "(timeout=%u ms)\n",
             (src->sin_addr.s_addr) & 0xFF,
             (src->sin_addr.s_addr >> 8) & 0xFF,
@@ -1750,7 +1752,7 @@ static unsigned int quicProbeReachable(
     // TCP 三向交握的時間不等於路徑 RTT（實測 LAN 0.2 ms 的路徑量到 12 ms），
     // 拿去套 §Q-MP-STANDBY 的「比 path0 慢 10 ms」會把好路徑誤放 standby。
     // 只用它判斷通不通（回 1＝RTT 不明）；實際延遲交給 QUIC 的 RTT（§Q-MP-DYN-STANDBY）。
-    Limelog("[VIPLE-MPQUIC] §Q-PROBE-TCP: ICMP failed, TCP probe %s (connect=%u ms, reported as RTT unknown)\n",
+    if (rtt > 0 || !g_ctx.probeQuiet) Limelog("[VIPLE-MPQUIC] §Q-PROBE-TCP: ICMP failed, TCP probe %s (connect=%u ms, reported as RTT unknown)\n",
             rtt ? "OK" : "FAILED", rtt);
     if (rtt > 0)
         rtt = 1;
@@ -1926,7 +1928,7 @@ static int quicAddSubflowImpl(int interfaceIndex,
         const struct sockaddr_in* sin = (const struct sockaddr_in*)localAddr;
         uint32_t ip = ntohl(sin->sin_addr.s_addr);
         if ((ip & 0xFFFF0000) == 0xA9FE0000) {
-            Limelog("[VIPLE-MPQUIC] Rejecting if %d: link-local 169.254.x.x "
+            if (!g_ctx.probeQuiet) Limelog("[VIPLE-MPQUIC] Rejecting if %d: link-local 169.254.x.x "
                     "(no real connectivity)\n", interfaceIndex);
             if (premade) closeSocket(premadeSock);
             return -1;
@@ -2131,7 +2133,7 @@ static int quicAddSubflowImpl(int interfaceIndex,
     // §Q-PUNCH：略過探測——打洞成功本身已證明那條路雙向通（收到正確 nonce 的封包）。
     if (!skipProbes && effPeer && effPeer->ss_family != 0 && effPeerLen > 0) {
         if (connect(sock, (const struct sockaddr*)effPeer, effPeerLen) != 0) {
-            Limelog("[VIPLE-MPQUIC] Subflow on if %d cannot reach peer "
+            if (!g_ctx.probeQuiet) Limelog("[VIPLE-MPQUIC] Subflow on if %d cannot reach peer "
                     "(route check failed); skipping path\n",
                     interfaceIndex);
             closeSocket(sock);
@@ -2162,7 +2164,7 @@ static int quicAddSubflowImpl(int interfaceIndex,
             if (icmpRtt == 0) {
                 if (peerOverride != NULL && !g_ctx.subflowSetupDone)
                     quicNoteMissedAlt(interfaceIndex, peerOverride, peerOverrideLen);
-                Limelog("[VIPLE-MPQUIC] Subflow on if %d cannot reach peer "
+                if (!g_ctx.probeQuiet) Limelog("[VIPLE-MPQUIC] Subflow on if %d cannot reach peer "
                         "(ICMP probe failed); skipping path\n",
                         interfaceIndex);
                 // 記入 ICMP 拒絕快取，quicRecheckPaths 可據此跳過
@@ -3298,19 +3300,20 @@ static void quicCheckPathHealth(void) {
     if (quicCheckStallFallback(now))
         return;
 
-    // §Q-INPUT-DIAG: 每 5 秒彙總 QUIC input datagram 統計
+    // §Q-INPUT-DIAG: 彙總 QUIC input datagram 統計。每 5 秒看一次，有送失敗馬上寫，否則 30 秒一行
     {
         static uint64_t lastInputDiag = 0;
-        if (now - lastInputDiag > 5000000 &&
-            (g_quicInputQueued > 0 || g_quicInputFailed > 0)) {
+        const uint64_t sinceDiag = now - lastInputDiag;
+        if ((sinceDiag > 30000000 && g_quicInputQueued > 0) || (sinceDiag > 5000000 && g_quicInputFailed > 0)) {
             int q = g_quicInputQueued;
             int f = g_quicInputFailed;
             g_quicInputQueued = 0;
             g_quicInputFailed = 0;
             Limelog("[VIPLE-MPQUIC] §Q-INPUT-DIAG: QUIC input queued=%d "
-                    "failed=%d (last 5s)\n", q, f);
+                    "failed=%d (last %us)\n", q, f,
+                    lastInputDiag != 0 ? (unsigned)(sinceDiag / 1000000) : 0u);
             lastInputDiag = now;
-        } else if (now - lastInputDiag > 5000000) {
+        } else if (sinceDiag > 30000000) {
             lastInputDiag = now;
         }
     }
@@ -4251,7 +4254,9 @@ static void quicRetryMissedAlt(void) {
         ifIndex = g_ctx.missedAlt[k].ifIndex;
         peer = g_ctx.missedAlt[k].peer;
         len = g_ctx.missedAlt[k].len;
-        if (++g_ctx.missedAlt[k].tries >= MISSED_ALT_FAST_TRIES)
+        const int tries = ++g_ctx.missedAlt[k].tries;
+        const bool quiet = tries > MISSED_ALT_FAST_TRIES && tries % PROBE_LOG_EVERY != 0;
+        if (tries >= MISSED_ALT_FAST_TRIES)
             g_ctx.missedAlt[k].nextTryUs = picoquic_current_time() + MISSED_ALT_SLOW_US;
         for (int s = 0; s < g_ctx.subflowCount; s++) {
             if (g_ctx.subflows[s].interfaceIndex == ifIndex && !g_ctx.subflows[s].picoquicDeleted &&
@@ -4268,11 +4273,13 @@ static void quicRetryMissedAlt(void) {
                 if (interfaces[i].index != ifIndex || !interfaces[i].up || interfaces[i].family != peer.ss_family)
                     continue;
                 g_ctx.probePatient = true;
+                g_ctx.probeQuiet = quiet;
                 ret = quicAddSubflowEx2(interfaces[i].index, interfaces[i].name, interfaces[i].type,
                                         &interfaces[i].addr, interfaces[i].addrLen, &peer, len,
                                         interfaces[i].netHandle, interfaces[i].metered);  // §CELL-BIND
                 g_ctx.probePatient = false;
-                Limelog("[VIPLE-MPQUIC] §Q-MISSED-ALT: retry if %d '%s' to an address that did not answer at start: %s\n",
+                g_ctx.probeQuiet = false;
+                if (ret >= 0 || !quiet) Limelog("[VIPLE-MPQUIC] §Q-MISSED-ALT: retry if %d '%s' to an address that did not answer at start: %s\n",
                         interfaces[i].index, interfaces[i].name, ret >= 0 ? "joined" : "still no answer");
                 if (ret >= 0)
                     quicArmRecoveredStandby(ret);
@@ -4298,6 +4305,8 @@ void quicSubflowSetupDone(void) {
 }
 
 static void quicTryRecoverPaths(int* rejectedIfs, int* rejectedCount) {
+    static int quietRounds = 0;       // 只有復原執行緒碰；沒有路不見時連續重試了幾輪
+    static bool probeQuiet = false;
     if (!g_ctx.cnx)
         return;
 
@@ -4339,6 +4348,8 @@ static void quicTryRecoverPaths(int* rejectedIfs, int* rejectedCount) {
                 Limelog("[VIPLE-MPQUIC] §Q.path-recovery: interface set changed, "
                         "clearing %d rejected cache entries\n", *rejectedCount);
                 *rejectedCount = 0;
+                quietRounds = 0;
+                probeQuiet = false;
             }
             lastIfFingerprint = fp;
         }
@@ -4361,8 +4372,11 @@ static void quicTryRecoverPaths(int* rejectedIfs, int* rejectedCount) {
             live += g_ctx.subflows[i].active && !g_ctx.subflows[i].picoquicDeleted;
         if (live > g_ctx.peakLivePaths)
             g_ctx.peakLivePaths = live;
-        if (g_ctx.rejectWatchSinceUs == 0)
+        if (g_ctx.rejectWatchSinceUs == 0) {  // 新的一場
             g_ctx.rejectWatchSinceUs = nowR;
+            quietRounds = 0;
+            probeQuiet = false;
+        }
         // 剛開場的 30 秒也算：閒置的 VPN 要叫幾次才會醒
         bool pathMissing = g_ctx.dupMode && (live < g_ctx.peakLivePaths ||
                                              nowR - g_ctx.rejectWatchSinceUs < 30000000u);
@@ -4370,8 +4384,12 @@ static void quicTryRecoverPaths(int* rejectedIfs, int* rejectedCount) {
             lastRejectPurge = nowR;  // 快取空 → 滑動基準
         } else if (lastRejectPurge != 0 &&
                    (nowR - lastRejectPurge) > (pathMissing ? 4000000u : 30000000u)) {
-            Limelog("[VIPLE-MPQUIC] §Q-REJECT-CACHE-TTL: purging %d rejected "
-                    "interface(s) for periodic re-probe\n", *rejectedCount);
+            // 到不了主機的虛擬網卡每 30 秒重試一次、每次 9 行，一小時就把匿名 log 的前半場擠掉。
+            // 前兩輪照寫，之後約 10 分鐘寫一輪；有路不見時照常每輪都寫
+            quietRounds = pathMissing ? 0 : quietRounds + 1;
+            probeQuiet = quietRounds > 2 && quietRounds % PROBE_LOG_EVERY != 0;
+            if (!probeQuiet) Limelog("[VIPLE-MPQUIC] §Q-REJECT-CACHE-TTL: purging %d rejected "
+                    "interface(s) for periodic re-probe (round %d)\n", *rejectedCount, quietRounds);
             *rejectedCount = 0;
             lastRejectPurge = nowR;
         }
@@ -4668,7 +4686,8 @@ static void quicTryRecoverPaths(int* rejectedIfs, int* rejectedCount) {
         if (quicDeadIfShouldWait(&interfaces[i], ol ? ol : &g_ctx.peerAddr))
             continue;
 
-        Limelog("[VIPLE-MPQUIC] §Q.path-recovery: probing if %d '%s' (%s)\n",
+        g_ctx.probeQuiet = probeQuiet;
+        if (!probeQuiet) Limelog("[VIPLE-MPQUIC] §Q.path-recovery: probing if %d '%s' (%s)\n",
                 interfaces[i].index, interfaces[i].name,
                 lcNetIfTypeName(interfaces[i].type));
 
@@ -4680,6 +4699,7 @@ static void quicTryRecoverPaths(int* rejectedIfs, int* rejectedCount) {
             interfaces[i].addrLen,
             ol, ol ? olLen : 0,
             interfaces[i].netHandle, interfaces[i].metered);  // §CELL-BIND
+        g_ctx.probeQuiet = false;
 
         if (ret >= 0) {
             recovered++;
@@ -4704,7 +4724,7 @@ static void quicTryRecoverPaths(int* rejectedIfs, int* rejectedCount) {
                                    interfaces[i].netHandle, interfaces[i].metered);
             if (*rejectedCount < QUIC_MAX_SUBFLOWS) {
                 rejectedIfs[(*rejectedCount)++] = interfaces[i].index;
-                Limelog("[VIPLE-MPQUIC] §Q.path-recovery: if %d '%s' rejected, "
+                if (!probeQuiet) Limelog("[VIPLE-MPQUIC] §Q.path-recovery: if %d '%s' rejected, "
                         "cached (%d total)\n",
                         interfaces[i].index, interfaces[i].name, *rejectedCount);
             }

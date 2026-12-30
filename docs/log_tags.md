@@ -236,7 +236,7 @@ Client log 位置：`%TEMP%\VipleStream-*.log`（檔名的數字是啟動時的 
 ## 3. 呈現節奏（判斷「順不順」的主要依據）
 
 ### `[VIPLE-PRESENT-Stats]`
-`d3d11va.cpp:1482`，每 **5 秒**一批。
+`d3d11va.cpp`，開場 2 分鐘每 **5 秒**一批，之後每 **30 秒**一批（2.1.300 起）。
 
 **Linux PlVk**（`plvk.cpp` `recordPresentStats`，§SF-PRESENT-STATS，2026-09-28 起）印同樣格式、只有 `real`：間隔取相鄰兩次
 `pl_swapchain_submit_frame` 成功的時間差，`call_*` 是 submit 本身花的時間。Steam Frame 的 stutter 指標來自這裡；EGL／SDL
@@ -261,7 +261,7 @@ D3D11 在視窗最小化或被完全遮住（§FRUC-SESSION／§D3D11-OCCLUDED�
 | 欄位 | 意義 |
 |---|---|
 | label | `real` = 真實幀；`interp` = FRUC 內插幀（§LOGHYG-A6：整場沒有 interp 時會抑制該行） |
-| `n` | 該 5 秒內的 Present 次數 |
+| `n` | 這一批時間內的 Present 次數 |
 | `fps` | `1000 / ft_mean`，**有效呈現速率** |
 | `p50/p95/p99/p99.9` | **inter-Present 間隔**（幀間隔）的分位數 —— 卡頓看這裡 |
 | `call_mean` / 末尾 `p95` | `Present()` 呼叫本身阻塞的時間。⚠ 末尾那個 `p95` 是 **callLat 的 p95**，與前面 interval 的 p95 同名不同義 |
