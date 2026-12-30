@@ -1413,7 +1413,8 @@ namespace platf::linux_vr {
       uint32_t offload_stage_pitch = 0;
       uint32_t offload_stage_rows = 0;
       uint32_t offload_stage_width = 0;
-      std::mutex offload_conv_mu;  ///< 保護強卡轉換器：主執行緒 convert() 與退回時就地接 NVENC（enc_lane）不重疊
+      /// 主執行緒的 convert()／搬運，與退回時關掉弱卡、就地接 NVENC（enc_lane）不重疊；也保護 offload_ring 與中繼
+      std::mutex offload_conv_mu;
       vr::encode_offload::staging_ring_t offload_ring;
       EncoderRequest base;  ///< 單眼尺寸；cuda_device 與碼率每隻眼自己填
       std::string ptx;
@@ -1481,6 +1482,61 @@ namespace platf::linux_vr {
       /// §VR-DUAL-PIPE：等在途的那一張編完、送出（沒有在途時立刻回來）
       void wait_encode() {
         enc_lane.wait();
+      }
+
+      /// §VR-ENC-OFFLOAD：右眼一張從強卡經中繼搬到弱卡的結果
+      struct OffloadMove {
+        bool done = false;
+        vr::encode_offload::failure_e failure = vr::encode_offload::failure_e::none;
+        std::string error;
+        double copy_ms = -1;
+        double upload_ms = -1;
+      };
+
+      /// §VR-ENC-OFFLOAD：搬右眼。back＝剛轉好的那塊（上一張還在編時就先搬），否則是前面那塊。
+      /// 弱卡已經退回（或正在退回）時什麼都不做、done=false
+      OffloadMove move_right_eye(uint64_t frame_nr, bool back) {
+        using vr::encode_offload::failure_e;
+        OffloadMove m;
+        std::lock_guard lock(offload_conv_mu);
+        if (!offload_active || offload_host == nullptr) {
+          return m;
+        }
+        if (back && !(test.pipeline && eye[1].enc.double_nv12() && weak.double_nv12())) {
+          return m;  // 只有一塊 NV12：編碼中不能寫，輪到這一張時再搬
+        }
+        const int slot = offload_ring.acquire(frame_nr);
+        const auto fail = [&](failure_e kind, std::string why) {
+          if (slot >= 0) {
+            offload_ring.mark_failed(slot);
+          }
+          m.failure = kind;
+          m.error = std::move(why);
+          return m;
+        };
+        if (slot < 0) {
+          return fail(failure_e::copy_to_staging, "staging ring has no free slot");
+        }
+        char *stage = static_cast<char *>(offload_host) + static_cast<size_t>(slot) * offload_slot_bytes;
+        std::string error;
+        if (!eye[1].enc.offload_read_to_host(back, stage, offload_stage_pitch, offload_stage_width, offload_stage_rows, &m.copy_ms, &error)) {
+          return fail(failure_e::copy_to_staging, error.empty() ? "copy to staging failed" : error);
+        }
+        if (vr::encode_offload::exceeded_timeout(m.copy_ms)) {
+          return fail(failure_e::timeout, "copy to staging took " + std::to_string(m.copy_ms) + " ms");
+        }
+        if (!offload_ring.mark_filled(slot) || !offload_ring.begin_move(slot)) {
+          return fail(failure_e::copy_to_staging, "staging ring state error");
+        }
+        if (!weak.offload_write_from_host(back, stage, offload_stage_pitch, offload_stage_width, offload_stage_rows, &m.upload_ms, &error)) {
+          return fail(failure_e::copy_to_weak, error.empty() ? "copy to second GPU failed" : error);
+        }
+        if (vr::encode_offload::exceeded_timeout(m.upload_ms)) {
+          return fail(failure_e::timeout, "copy to second GPU took " + std::to_string(m.upload_ms) + " ms");
+        }
+        offload_ring.finish_move(slot);
+        m.done = true;
+        return m;
       }
 
       /// §VR-DUAL-PIPE：兩隻眼都有兩塊 NV12 才交給編碼執行緒；否則照以前在呼叫端先轉再編
@@ -2122,6 +2178,12 @@ namespace platf::linux_vr {
           return -1;
         }
         linux_vr_dual_device_t &dev = *device_;
+        // §VR-ENC-OFFLOAD：上一張還在編的時候就先把這一張的右眼搬到弱卡後面那塊，搬運不再占用編碼的一格
+        // （3400×3400：搬 4.1 ms＋編 7.7 ms，接著做時遊戲畫 108 張只送得出 84 張）。失敗留到輪到這一張時才處理
+        linux_vr_dual_device_t::OffloadMove early_move;
+        if (dev.fresh && !dev.pattern) {
+          early_move = dev.move_right_eye(static_cast<uint64_t>(frame_nr), true);
+        }
         // §VR-DUAL-PIPE：上一張還在編就等它編完、送出。每隻眼一次只編一張，封包順序與 NV12 交換都靠這個點
         const auto wait_t0 = std::chrono::steady_clock::now();
         dev.wait_encode();
@@ -2190,6 +2252,7 @@ namespace platf::linux_vr {
         job->async = dev.pipelined() && first_done_;
         first_done_ = true;
         job->fresh = dev.fresh && !dev.pattern;
+        job->offload_move = std::move(early_move);
         job->hz = mv_live_fps_ > 0 ? mv_live_fps_ : static_cast<int>(dev.base.fps);
         job->mv_div = mv_enc_div_;
         job->mv_fps = mv_live_fps_ > 0 ? mv_live_fps_ : dev.vr_mv_fps;
@@ -2199,7 +2262,7 @@ namespace platf::linux_vr {
           dev.eye[0].enc.swap_nv12();
           dev.eye[1].enc.swap_nv12();
           if (dev.offload_active) {
-            dev.weak.swap_nv12();  // 第二張卡那一塊也跟著換，搬運寫前面那塊、編碼讀前面那塊
+            dev.weak.swap_nv12();  // 第二張卡那一塊也跟著換：先搬好的在後面那塊，換過來就能編
           }
           dev.fresh = false;
         }
@@ -2240,6 +2303,7 @@ namespace platf::linux_vr {
         int hz = 0;  ///< §VR-CUDA-TUNE：目前的更新率（一幀的編碼預算）
         bool async = false;
         // §VR-ENC-OFFLOAD：這一張右眼走弱卡的各段時間；offload_failed 由右眼工作執行緒寫，enc_lane 等它結束才讀
+        linux_vr_dual_device_t::OffloadMove offload_move;  ///< 送出前就先搬好的（沒有先搬時 done=false、failure=none）
         bool offload_used = false;
         bool offload_failed = false;
         int offload_fail_kind = 0;  ///< vr::encode_offload::failure_e
@@ -2337,47 +2401,16 @@ namespace platf::linux_vr {
             fail(vr::encode_offload::failure_e::weak_encode, "development fault injection (encode_offload_fail_after)");
             return;
           }
-          const int slot = dev.offload_ring.acquire(static_cast<uint64_t>(frame_nr));
-          if (slot < 0) {
-            fail(vr::encode_offload::failure_e::copy_to_staging, "staging ring has no free slot");
+          linux_vr_dual_device_t::OffloadMove move = j.offload_move;
+          if (!move.done && move.failure == vr::encode_offload::failure_e::none) {
+            move = dev.move_right_eye(static_cast<uint64_t>(frame_nr), false);  // 第一張、重編上一張、或沒有兩塊 NV12
+          }
+          j.offload_copy_ms = move.copy_ms;
+          j.offload_upload_ms = move.upload_ms;
+          if (!move.done) {
+            fail(move.failure, move.error);
             return;
           }
-          char *stage = static_cast<char *>(dev.offload_host) + static_cast<size_t>(slot) * dev.offload_slot_bytes;
-          double copy_ms = 0.0;
-          double upload_ms = 0.0;
-          std::string error;
-          bool ok = false;
-          // 不拿 offload_conv_mu：這裡讀 front、convert() 寫 back，跟平常邊轉邊編一樣不衝突；拿了會跟下一張的轉換互等
-          ok = dev.eye[1].enc.offload_read_front_to_host(stage, dev.offload_stage_pitch, dev.offload_stage_width, dev.offload_stage_rows, &copy_ms, &error);
-          j.offload_copy_ms = copy_ms;
-          if (!ok) {
-            dev.offload_ring.mark_failed(slot);
-            fail(vr::encode_offload::failure_e::copy_to_staging, error.empty() ? "copy to staging failed" : error);
-            return;
-          }
-          if (vr::encode_offload::exceeded_timeout(copy_ms)) {
-            dev.offload_ring.mark_failed(slot);
-            fail(vr::encode_offload::failure_e::timeout, "copy to staging took " + std::to_string(copy_ms) + " ms");
-            return;
-          }
-          if (!dev.offload_ring.mark_filled(slot) || !dev.offload_ring.begin_move(slot)) {
-            dev.offload_ring.mark_failed(slot);
-            fail(vr::encode_offload::failure_e::copy_to_staging, "staging ring state error");
-            return;
-          }
-          ok = dev.weak.offload_write_host_to_front(stage, dev.offload_stage_pitch, dev.offload_stage_width, dev.offload_stage_rows, &upload_ms, &error);
-          j.offload_upload_ms = upload_ms;
-          if (!ok) {
-            dev.offload_ring.mark_failed(slot);
-            fail(vr::encode_offload::failure_e::copy_to_weak, error.empty() ? "copy to second GPU failed" : error);
-            return;
-          }
-          if (vr::encode_offload::exceeded_timeout(upload_ms)) {
-            dev.offload_ring.mark_failed(slot);
-            fail(vr::encode_offload::failure_e::timeout, "copy to second GPU took " + std::to_string(upload_ms) + " ms");
-            return;
-          }
-          dev.offload_ring.finish_move(slot);
           const auto t0 = std::chrono::steady_clock::now();
 #if defined(VIPLE_VR_DUAL_MV)
           dev.eye[1].out = dev.weak.encode_copied(static_cast<uint64_t>(frame_nr), want_idr, want_intra, [&] {
@@ -2416,18 +2449,19 @@ namespace platf::linux_vr {
           EncoderRequest req = dev.base;
           req.cuda_device = dev.eye[1].device_index;
           req.bitrate_kbps = std::max<uint32_t>(dev.eye[1].kbps, 1);
-          dev.offload_ring.reset_encoder();
-          dev.free_offload_host();
-          dev.close_weak();
-          dev.weak_device_index = -1;
           dev.offload_dead = true;
           ++dev.offload_fallback_count;
           bool promoted = false;
           {
+            // 主執行緒可能正在轉或搬下一張：等它做完才收弱卡與中繼；之後它進來看到中繼沒了就不搬
             std::lock_guard conv_lock(dev.offload_conv_mu);
+            dev.offload_ring.reset_encoder();
+            dev.free_offload_host();
+            dev.close_weak();
+            dev.weak_device_index = -1;
             promoted = dev.eye[1].enc.promote_to_encoder(req);
+            dev.offload_active = false;  // 接好才放：convert() 看到 true 會來等這個鎖
           }
-          dev.offload_active = false;
           if (!promoted) {
             BOOST_LOG(error) << "[VIPLE-VR-OFFLOAD] promoting the right converter to an encoder failed: " << dev.eye[1].enc.last_error();
             job_failed_.store(true);
@@ -3671,7 +3705,6 @@ namespace platf::linux_vr {
         const bool pushed = push(std::move(img), true);
         if (pushed && size_ok) {
           note_capture_pushed();
-          ::vr::bridge::set_capture_pushed_total(capture_pushed_stats().frames);  // §VR-DUAL-AUTO：累計推幀數（同一個計數）
           health_image(::vr::runtime_health::eye_wait_ns(frame.t_submit_ns, frame.t_ready_ns), -1, frame.tick);
           rscale_image(frame.tick, frame.display_time_ns, frame.t_submit_ns, ::vr::runtime_health::eye_wait_ns(frame.t_submit_ns, frame.t_ready_ns), -1);
         }
@@ -4277,7 +4310,6 @@ namespace platf::linux_vr {
         const bool pushed = push(std::move(img), true);
         if (pushed) {
           note_capture_pushed();
-          ::vr::bridge::set_capture_pushed_total(capture_pushed_stats().frames);  // §VR-DUAL-AUTO：累計推幀數（同一個計數）
           health_image(::vr::runtime_health::eye_wait_ns(first.t_submit_ns, first.t_ready_ns), second != nullptr ? ::vr::runtime_health::eye_wait_ns(second->t_submit_ns, second->t_ready_ns) : -1, first.tick);
           rscale_image(first.tick, first.display_time_ns, second != nullptr ? std::min(first.t_submit_ns, second->t_submit_ns) : first.t_submit_ns, ::vr::runtime_health::eye_wait_ns(first.t_submit_ns, first.t_ready_ns),
                        second != nullptr ? ::vr::runtime_health::eye_wait_ns(second->t_submit_ns, second->t_ready_ns) : -1);

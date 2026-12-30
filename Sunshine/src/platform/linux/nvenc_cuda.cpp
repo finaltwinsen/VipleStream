@@ -739,7 +739,7 @@ namespace platf::linux_vr {
     uint32_t src_height = 0;
     CUcontext ctx = nullptr;
     CUstream stream = nullptr;
-    CUstream xfer_stream = nullptr;  ///< §VR-ENC-OFFLOAD：強卡→釘住中繼的 2D 複製，不跟轉換的 stream 排隊
+    CUstream xfer_stream = nullptr;  ///< §VR-ENC-OFFLOAD：強卡→釘住中繼、中繼→第二張卡的 2D 複製，不跟轉換與向量的 stream 排隊
     bool convert_only = false;       ///< §VR-ENC-OFFLOAD：只用來轉 NV12，沒有 NVENC session
     CUmodule module = nullptr;
     CUfunction kernel = nullptr;
@@ -3156,7 +3156,7 @@ namespace platf::linux_vr {
     }
   }
 
-  bool NvencCuda::offload_read_front_to_host(void *dst_host, size_t dst_pitch, uint32_t width, uint32_t rows, double *ms, std::string *error) {
+  bool NvencCuda::offload_read_to_host(bool back, void *dst_host, size_t dst_pitch, uint32_t width, uint32_t rows, double *ms, std::string *error) {
     auto fail = [&](const std::string &text) {
       if (ms) {
         *ms = 0.0;
@@ -3168,10 +3168,13 @@ namespace platf::linux_vr {
       return false;
     };
     if (impl_->ctx == nullptr || impl_->nv12 == 0) {
-      return fail("offload_read_front_to_host before open");
+      return fail("offload_read_to_host before open");
+    }
+    if (back && !impl_->registered_alt_live) {
+      return fail("offload_read_to_host: no second NV12 buffer");
     }
     if (dst_host == nullptr || width == 0 || rows == 0 || dst_pitch < width) {
-      return fail("offload_read_front_to_host: bad layout");
+      return fail("offload_read_to_host: bad layout");
     }
     CudaApi &cu = cuda_api();
     if (cu.cuMemcpy2DAsync == nullptr || cu.cuStreamCreate == nullptr || cu.cuStreamSynchronize == nullptr) {
@@ -3187,7 +3190,7 @@ namespace platf::linux_vr {
     }
     CUDA_MEMCPY2D copy {};
     copy.srcMemoryType = CU_MEMORYTYPE_DEVICE;
-    copy.srcDevice = impl_->nv12_at(impl_->front);
+    copy.srcDevice = impl_->nv12_at(back ? impl_->back : impl_->front);
     copy.srcPitch = impl_->pitch;
     copy.dstMemoryType = CU_MEMORYTYPE_HOST;
     copy.dstHost = dst_host;
@@ -3209,7 +3212,7 @@ namespace platf::linux_vr {
     return true;
   }
 
-  bool NvencCuda::offload_write_host_to_front(const void *src_host, size_t src_pitch, uint32_t width, uint32_t rows, double *ms, std::string *error) {
+  bool NvencCuda::offload_write_from_host(bool back, const void *src_host, size_t src_pitch, uint32_t width, uint32_t rows, double *ms, std::string *error) {
     auto fail = [&](const std::string &text) {
       if (ms) {
         *ms = 0.0;
@@ -3221,31 +3224,39 @@ namespace platf::linux_vr {
       return false;
     };
     if (impl_->ctx == nullptr || impl_->nv12 == 0) {
-      return fail("offload_write_host_to_front before open");
+      return fail("offload_write_from_host before open");
+    }
+    if (back && !impl_->registered_alt_live) {
+      return fail("offload_write_from_host: no second NV12 buffer");
     }
     if (src_host == nullptr || width == 0 || rows == 0 || src_pitch < width) {
-      return fail("offload_write_host_to_front: bad layout");
+      return fail("offload_write_from_host: bad layout");
     }
     CudaApi &cu = cuda_api();
-    if (cu.cuMemcpy2DAsync == nullptr || impl_->stream == nullptr || cu.cuStreamSynchronize == nullptr) {
+    if (cu.cuMemcpy2DAsync == nullptr || cu.cuStreamCreate == nullptr || cu.cuStreamSynchronize == nullptr) {
       return fail("cuMemcpy2DAsync_v2 is unavailable");
     }
     if (!impl_->push()) {
       return fail(impl_->error.empty() ? "cuCtxPushCurrent failed" : impl_->error);
+    }
+    if (impl_->xfer_stream == nullptr && cu.cuStreamCreate(&impl_->xfer_stream, CU_STREAM_NON_BLOCKING) != CUDA_SUCCESS) {
+      impl_->xfer_stream = nullptr;
+      impl_->pop();
+      return fail("cuStreamCreate failed for the upload copy");
     }
     CUDA_MEMCPY2D copy {};
     copy.srcMemoryType = CU_MEMORYTYPE_HOST;
     copy.srcHost = src_host;
     copy.srcPitch = src_pitch;
     copy.dstMemoryType = CU_MEMORYTYPE_DEVICE;
-    copy.dstDevice = impl_->nv12_at(impl_->front);
+    copy.dstDevice = impl_->nv12_at(back ? impl_->back : impl_->front);
     copy.dstPitch = impl_->pitch;
     copy.WidthInBytes = width;
     copy.Height = rows;
     const auto t0 = std::chrono::steady_clock::now();
-    CUresult result = cu.cuMemcpy2DAsync(&copy, impl_->stream);
+    CUresult result = cu.cuMemcpy2DAsync(&copy, impl_->xfer_stream);
     if (result == CUDA_SUCCESS) {
-      result = cu.cuStreamSynchronize(impl_->stream);
+      result = cu.cuStreamSynchronize(impl_->xfer_stream);
     }
     if (ms) {
       *ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();

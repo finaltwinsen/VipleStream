@@ -3838,9 +3838,6 @@ namespace vr::bridge {
     /// §VR-FENCE-LATE：擷取端的健康快照（capture::pack 的值；0＝預設）。不經 bridge 執行緒：擷取執行緒寫、
     /// control／QUIC IO／連線接收執行緒讀，各自只做一次 atomic 存取。
     std::atomic<uint64_t> g_capture_health {0};
-
-    /// §VR-DUAL-AUTO：擷取執行緒累計推給編碼器的張數（單一寫入者；歸零＝換 session）。
-    std::atomic<uint64_t> g_capture_pushed_total {0};
   }  // namespace
 
   // ── frame_source_t／frame_reader_t／fence_waiter_t ─────────────────────────
@@ -4369,14 +4366,6 @@ namespace vr::bridge {
 
   capture::snapshot_t capture_health() {
     return capture::unpack(g_capture_health.load(std::memory_order_relaxed));
-  }
-
-  void set_capture_pushed_total(uint64_t total) {
-    g_capture_pushed_total.store(total, std::memory_order_relaxed);
-  }
-
-  uint64_t capture_pushed_total() {
-    return g_capture_pushed_total.load(std::memory_order_relaxed);
   }
 
   cadence::info_t present_cadence() {

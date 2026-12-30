@@ -201,6 +201,7 @@ TEST(VrDualGpuLatency, OnlyMatchedFreshPicturesCount) {
   const int64_t t0 = 1'000'000'000'000LL;
   lat::reset_for_session(t0);
   const uint64_t gen = lat::session_generation();
+  const uint64_t encoded_before = lat::encoded_total().load();
   for (int i = 0; i < 1000; ++i) {
     const int64_t done = t0 + i * 10'000'000LL;
     lat::note_encoded(done - 20'000'000LL, true, false, done);  // 20 ms
@@ -208,6 +209,7 @@ TEST(VrDualGpuLatency, OnlyMatchedFreshPicturesCount) {
     lat::note_encoded(done - 200'000'000LL, false, false, done);  // 沒對到姿態
     lat::note_encoded(0, true, false, done);  // 查不到發布時刻
   }
+  EXPECT_EQ(lat::encoded_total().load() - encoded_before, 3000u);  // 重編的舊張不算；沒對到姿態的仍是一張新畫面
   const int64_t end = t0 + 10'000'000'000LL;
   lat::note_encoded(end - 20'000'000LL, true, false, end);
   const auto p95 = lat::latest_p95_ms(end, gen);

@@ -1080,9 +1080,6 @@ namespace platf::dxgi {
     // 它記著已發布的值（stream.cpp 看到的過載旗標與 §VR-CADENCE 的兩個決定）。時間用 QPC，一秒＝QPC 的頻率
     vr::capture::publisher_t health_pub;
     health_pub.configure(overload_mode, platf::qpc_frequency());
-    // §VR-DUAL-AUTO：累計推給編碼器的張數（只有這條擷取執行緒寫；換 generation、離開 capture()
-    // 歸零，編排器的收集段看到變小就作廢跨 session 的那一段）
-    uint64_t pushed_total = 0;
     vr::cadence::info_t cadence_info {};  ///< §VR-CADENCE：最近一次從 bridge 讀到的摘要（log 用；發預設快照時一起清掉）
     bool cadence_info_fresh = false;  ///< 那一份摘要夠不夠新（不夠新＝當成沒有報告）
 
@@ -1177,8 +1174,6 @@ namespace platf::dxgi {
         cadence_info = {};  // 最近一次讀到的摘要跟著作廢（10 s 行的 slips10 印 0）
         cadence_info_fresh = false;
       }
-      pushed_total = 0;  // §VR-DUAL-AUTO：沒有 frame source／換 generation／離開：累計歸零
-      vr::bridge::set_capture_pushed_total(0);
     };
     // 任何出口：退避連同現在的時刻存回行程層級的備份、快照清成預設
     const auto on_leave = util::fail_guard([&]() {
@@ -1493,8 +1488,6 @@ namespace platf::dxgi {
         // §VR-FENCE-LATE：新 generation 的 ring／fence 都是新的——發布間隔、完成值、卡死／餓死、過載全部重來（退避不動）
         health_gen = cur->generation;
         health_.begin_generation(platf::qpc_ticks_to_ns(platf::qpc_counter()));
-        pushed_total = 0;  // §VR-DUAL-AUTO：新 generation 的累計重新起算
-        vr::bridge::set_capture_pushed_total(0);
         // 開完先「排空」：上一個消費者沒交還的 slot 直接放回（不複製；避免拿到早就過期的幀）。
         // §VR-RING-RELEASE：不能用 read_latest()——停過 1 s 以上的那一筆會被判不合格而不交還，driver 就沒有 slot 可用
         const uint64_t baseline = cs->last_consumed;
@@ -1963,8 +1956,6 @@ namespace platf::dxgi {
         echo_age_qpc = d.present_qpc - pub;
       }
       const bool keep_going = push_captured_image_cb(std::move(img_base), true);
-      ++pushed_total;  // §VR-DUAL-AUTO：這張已推給編碼器（半速在複製前丟掉的張在上面就 continue 了，不算）
-      vr::bridge::set_capture_pushed_total(pushed_total);
       last_push_cb_qpc = push_qpc;
       // §VR-FENCE-LATE：這個功能加的量測與健康判定全部放在交出影像之後——準時那條路徑在 push 之前只多讀一次時鐘
       // （fence_qpc）。新的樣本另開一個鎖區段記（配置記憶體也在這裡，不在 push 之前）。

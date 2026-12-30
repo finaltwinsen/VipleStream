@@ -33,6 +33,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <atomic>
 #include <cstdint>
 #include <mutex>
 #include <optional>
@@ -192,8 +193,18 @@ namespace vr::dualgpu_latency {
     global_tracker().sample(age_ms_value, now_ns);
   }
 
+  /// 累計編完幾張新畫面（重編的舊張不算）。張數比較用它，不用擷取端推了幾張：編碼來不及時遊戲畫 108 張、
+  /// 只送得出 84 張，拿前者會高估
+  inline std::atomic<uint64_t> &encoded_total() {
+    static std::atomic<uint64_t> total {0};
+    return total;
+  }
+
   /// 一張真的編完時呼叫（單卡：encode() 返回；一卡一眼：兩眼都編完的工作執行緒）。對不到姿態、重編的舊張不列入
   inline void note_encoded(int64_t echo_published_ns, bool echo_matched, bool repeated, int64_t done_ns) {
+    if (!repeated) {
+      encoded_total().fetch_add(1, std::memory_order_relaxed);
+    }
     if (echo_published_ns <= 0 || !echo_matched || repeated) {
       return;
     }

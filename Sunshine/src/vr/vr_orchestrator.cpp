@@ -2415,8 +2415,8 @@ namespace vr::orchestrator {
         black_fps_prev_ms = now_ms;
         black_fps_prev_frames = pushed_now.frames;
 
-        // §VR-DUAL-AUTO：每 10 秒餵給收集器。張數點＝上面 recent_fps 同一個：推給編碼端的累計張數差
-        //（runtime 路徑的單卡與一卡一眼都是這個點）。沒有人在串流（watched_ms<0）或遊戲不在時 worn=false，
+        // §VR-DUAL-AUTO：每 10 秒餵給收集器。張數點＝編完的新畫面累計差（各條路同一個點）。
+        //沒有人在串流（watched_ms<0）或遊戲不在時 worn=false，
         // 這一段不算穩定——頭盔拿下時串流場次通常也跟著停。延遲讀最近一個完整 10 秒窗口的 p95
         //（姿態發布→編碼完成，編碼執行緒累計，定義見 vr_dualgpu_latency.h）；過期或換場次是未知。
         if (dual_collect_on) {
@@ -2424,8 +2424,8 @@ namespace vr::orchestrator {
             dual_collect.discard("the layer stopped splitting the eyes");
           } else if (dual_collect_last_ms < 0 || now_ms - dual_collect_last_ms >= 10000) {
             const bool have_base = dual_collect_last_ms >= 0 && now_ms > dual_collect_last_ms;
-            const uint64_t delta =
-              have_base && pushed_now.frames >= dual_collect_last_frames ? pushed_now.frames - dual_collect_last_frames : 0;
+            const uint64_t encoded_now = ::vr::dualgpu_latency::encoded_total().load(std::memory_order_relaxed);
+            const uint64_t delta = have_base ? encoded_now - dual_collect_last_frames : 0;
             ::vr::dualgpu::sample_t s;
             s.now_sec = now_ms / 1000.0;
             s.fps = have_base && delta > 0 ? static_cast<double>(delta) * 1000.0 / static_cast<double>(now_ms - dual_collect_last_ms) : -1.0;
@@ -2436,7 +2436,7 @@ namespace vr::orchestrator {
             s.worn = watched_ms >= 0 && game_alive;
             dual_collect.feed(s);
             dual_collect_last_ms = now_ms;
-            dual_collect_last_frames = pushed_now.frames;
+            dual_collect_last_frames = encoded_now;
           }
         }
 
@@ -5702,7 +5702,7 @@ namespace vr::orchestrator {
               ::vr::dualgpu::sample_t s;
               s.now_sec = std::chrono::duration<double>(now - dual_collect_t0).count();
               // 累計差 ÷ 實際間隔；跨 session（計數歸零）與沒有新張的那一段作廢，基準照樣更新成這一次
-              const uint64_t frames_now = bridge::capture_pushed_total();
+              const uint64_t frames_now = ::vr::dualgpu_latency::encoded_total().load(std::memory_order_relaxed);
               const auto cum_fps = dual_collect_svr_have_frames
                 ? ::vr::capture::cumulative_fps(dual_collect_svr_frames, dual_collect_svr_frames_sec, frames_now, s.now_sec)
                 : std::nullopt;

@@ -520,7 +520,6 @@ namespace vr::bridge {
   // vr_bridge_win.cpp：一個 atomic 交換整份快照）。macOS 沒有人發布，恆為預設值
   namespace {
     std::atomic<uint64_t> g_capture_health {0};
-    std::atomic<uint64_t> g_capture_pushed_total {0};  // §VR-DUAL-AUTO：累計推幀數（同 Windows）
   }
 
   void set_capture_health(const capture::snapshot_t &snapshot) {
@@ -529,14 +528,6 @@ namespace vr::bridge {
 
   capture::snapshot_t capture_health() {
     return capture::unpack(g_capture_health.load(std::memory_order_relaxed));
-  }
-
-  void set_capture_pushed_total(uint64_t total) {
-    g_capture_pushed_total.store(total, std::memory_order_relaxed);
-  }
-
-  uint64_t capture_pushed_total() {
-    return g_capture_pushed_total.load(std::memory_order_relaxed);
   }
 
   pipe_sd_report_t check_pipe_security(bool) {

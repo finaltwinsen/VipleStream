@@ -244,10 +244,8 @@ namespace vr::capture {
     return s;
   }
 
-  // §VR-DUAL-AUTO：快照旁邊的累計張數（bridge 的另一個 atomic，見 vr_bridge.h 的
-  // set_capture_pushed_total／capture_pushed_total；不併進上面打包的 64 位元）。快照的
-  // pushed_fps 只涵蓋最近 1 s 視窗、會少算約一成（見 snapshot_t 的說明），拿來和另一條路的
-  // 累計差比張數會把 5% 的門檻推向累計的那一邊，所以量測收集改用累計差 ÷ 實際間隔。
+  // §VR-DUAL-AUTO：張數比較用編完的新畫面累計差 ÷ 實際間隔（vr_dualgpu_latency.h 的 encoded_total()）。
+  // 快照的 pushed_fps 只涵蓋最近 1 s、會少算約一成（見 snapshot_t 的說明），不拿來比。
   /// 累計張數算張數的上限：超過當成不可信（換 session 後基準對不上、計數被寫壞都長這樣）。
   /// 330 Hz 的面板在 10 秒間隔累計 3300 張，離這個上限還很遠。
   inline constexpr double k_pushed_fps_max = 1000.0;

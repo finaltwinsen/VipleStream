@@ -257,11 +257,13 @@ namespace platf::linux_vr {
     bool alloc_portable_host(size_t bytes, void **out, std::string *error);
     void free_portable_host(void *ptr);
 
-    // §VR-ENC-OFFLOAD：把前面那塊 NV12（front）用 cuMemcpy2DAsync 搬到釘住的 host 中繼，同步完才回。
+    // §VR-ENC-OFFLOAD：把一塊 NV12 用 cuMemcpy2DAsync 搬到釘住的 host 中繼，同步完才回。
+    // back＝剛轉好、還沒換到前面的那塊（要 double_nv12()），否則是前面那塊。
     // 存取的列是 width bytes × rows 列（rows＝height×3/2，Y 與 UV 平面連續），pitch 用 dst_pitch。
-    bool offload_read_front_to_host(void *dst_host, size_t dst_pitch, uint32_t width, uint32_t rows, double *ms, std::string *error);
-    // 從 host 中繼用 cuMemcpy2DAsync 寫進前面那塊 NV12（front），同步完才回（第二張卡的編碼器用）。
-    bool offload_write_host_to_front(const void *src_host, size_t src_pitch, uint32_t width, uint32_t rows, double *ms, std::string *error);
+    bool offload_read_to_host(bool back, void *dst_host, size_t dst_pitch, uint32_t width, uint32_t rows, double *ms, std::string *error);
+    // 從 host 中繼用 cuMemcpy2DAsync 寫進一塊 NV12，同步完才回（第二張卡的編碼器用）。
+    // back＝true 時可以跟 encode_copied() 同時跑：它讀前面那塊，這裡寫後面那塊，走各自的 stream。
+    bool offload_write_from_host(bool back, const void *src_host, size_t src_pitch, uint32_t width, uint32_t rows, double *ms, std::string *error);
 
     // 已載入的 CUDA 裝置數。失敗回 0。不會建立 context。
     static int device_count();
