@@ -166,6 +166,7 @@ namespace {
     bool layer_capture = false;
     bool stall_log = false;
     bool wait_capture_fence = false;  // §VR-CAP-WAIT：xrWaitFrame 等第 k−2 幀的擷取 fence（預設關）
+    bool wait_trim = true;  // §VR-QUEUE-TRIM：等完再往後挪到剛好接上前一張（只在 wait_capture_fence 開著時有作用；0＝對照用）
     // §VR-IPC：server 下發的（ipc=false 時都沒有意義）
     bool ipc = false;
     uint32_t ipc_generation = 0;
@@ -200,6 +201,7 @@ namespace {
       else if (k == "layer_capture") c.layer_capture = v != 0;
       else if (k == "stall_log") c.stall_log = v != 0;
       else if (k == "wait_capture_fence") c.wait_capture_fence = v != 0;
+      else if (k == "wait_trim") c.wait_trim = v != 0;
     }
     fclose(f);
     return c;
@@ -1791,6 +1793,8 @@ namespace {
     }
     const bool layer_wait_ready = inst->cfg.layer_capture && s->layer_status != nullptr;
     s->capture.set_wait_enabled(inst->cfg.wait_capture_fence && (!inst->cfg.layer_capture || layer_wait_ready));
+    s->capture.set_trim_enabled(inst->cfg.wait_trim);
+    if (!inst->cfg.wait_trim) logf("wait_trim=0: frames are released as soon as frame k-2 is done");
     if (inst->cfg.wait_capture_fence) {
       if (!inst->cfg.layer_capture) {
         logf("wait_capture_fence=1 (xrWaitFrame waits for capture fence of frame k-2)");

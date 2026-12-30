@@ -30,6 +30,7 @@
 #include "viple_xr_capture_link.h"
 #include "viple_xr_capture_slots.h"
 #include "viple_xr_capture_wait.h"
+#include "viple_xr_queue_trim.h"
 #include "viple_xr_log.h"
 #include "viple_xr_platform.h"
 #include "viple_xr_proto.h"
@@ -87,6 +88,7 @@ namespace viple_xr {
   public:
     void init(VkInstance, VkPhysicalDevice phys, VkDevice dev, uint32_t queue_family, VkQueue queue) {
       wait_.reset();
+      trim_.reset();
       phys_ = phys;
       dev_ = dev;
       queue_ = queue;
@@ -503,7 +505,10 @@ namespace viple_xr {
         note("[VIPLE-XR-CAP] vkQueueSubmit 失敗");
         return;
       }
-      if (frame_id != 0 && wait_tracking_.load(std::memory_order_relaxed)) wait_.note_submitted(frame_id, 1);
+      if (frame_id != 0 && wait_tracking_.load(std::memory_order_relaxed)) {
+        wait_.note_submitted(frame_id, 1);
+        trim_.note_submitted(frame_id, t_submit, trim_period_ns_);
+      }
       // §VR-RSCALE-RT：server 用 t_ready − t_submit 量顯示卡時間；把這一幀的等待時間往前放，避免佇列變淺被當成變閒。
       const int64_t reported_submit = capture_wait_adjusted_submit_ns(t_submit, frame_wait_ns);
       pending_.push_back({tick_, (uint32_t) slot, epoch_, conn_gen_, reported_submit, display_time_ns, frame_id});
@@ -526,14 +531,36 @@ namespace viple_xr {
     void reset_wait() {
       std::lock_guard lk(m_);
       wait_.reset();
+      trim_.reset();
       cv_.notify_all();
     }
 
     /// §VR-CAP-WAIT：等 frame_k−2 幀的擷取 fence（單卡一個 fence），最多 period_ns。
     /// 呼叫端不可持有 inst->m；這裡只在 m_ 下查狀態，等待時放掉 m_ 睡在 cv_ 上。
     /// 回傳實際等了幾 ns（0＝不用等）。期限到、被取消、場次結束或錯誤都不會卡住遊戲。
+    /// 等完之後再照 §VR-QUEUE-TRIM 往後挪一小段（最多兩格，顯示卡沒吃滿時是 0）。
     int64_t wait_frame_fence(uint64_t frame_k, int64_t period_ns) {
+      const int64_t start = mono();
+      const int64_t waited = wait_frame_fence_only(frame_k, period_ns);
+      int64_t release = 0;
+      {
+        std::lock_guard lk(m_);
+        if (!stop_ && !wait_.session_disabled()) release = trim_.release_at(frame_k);
+      }
+      if (release <= mono()) return waited;
+      plat::sleep_until_ns(release);  // 不拿鎖；時間有上限，離場時不必叫醒
+      return mono() - start;
+    }
+
+    /// §VR-QUEUE-TRIM：runtime.conf 的 wait_trim（預設開；0＝只等第 k−2 張，對照用）
+    void set_trim_enabled(bool on) {
+      std::lock_guard lk(m_);
+      trim_.set_enabled(on);
+    }
+
+    int64_t wait_frame_fence_only(uint64_t frame_k, int64_t period_ns) {
       std::unique_lock lk(m_);
+      trim_period_ns_ = period_ns;
       const int64_t start = mono();
       const CaptureWaitDecision d = wait_.decide(frame_k, CaptureWaitMode::Single, start, period_ns);
       if (!d.wait) {
@@ -649,9 +676,12 @@ namespace viple_xr {
     std::string wait_stats() {
       std::lock_guard lk(m_);
       const CaptureWaitWindow w = wait_.take_window();
-      char buf[192];
-      snprintf(buf, sizeof(buf), "wait=%llu p50=%.2fms p95=%.2fms timeout=%llu wait_off=%d", (unsigned long long) w.waited,
-        (double) w.p50_ns / 1e6, (double) w.p95_ns / 1e6, (unsigned long long) w.timeouts, w.disabled ? 1 : 0);
+      uint64_t starved = 0, samples = 0;
+      trim_.take_counts(starved, samples);
+      char buf[256];
+      snprintf(buf, sizeof(buf), "wait=%llu p50=%.2fms p95=%.2fms timeout=%llu wait_off=%d trim=%.2fms slack=%.2fms starved=%llu/%llu",
+        (unsigned long long) w.waited, (double) w.p50_ns / 1e6, (double) w.p95_ns / 1e6, (unsigned long long) w.timeouts, w.disabled ? 1 : 0,
+        (double) trim_.delay_ns() / 1e6, (double) trim_.slack_ns() / 1e6, (unsigned long long) starved, (unsigned long long) samples);
       return buf;
     }
 
@@ -1162,6 +1192,7 @@ namespace viple_xr {
         lk.lock();
         if (r == VK_SUCCESS && p.frame_id != 0 && wait_tracking_.load(std::memory_order_relaxed)) {
           wait_.note_fence_done(p.frame_id, 1);
+          trim_.note_done(p.frame_id, t_ready);
           cv_.notify_all();  // 叫醒 xrWaitFrame 的等待（§VR-CAP-WAIT）
         }
         // §REVIEW-1213 U065#2：逾時不是失敗。複製排在遊戲的佇列上，DXVK／驅動編 pipeline 時可以超過 2 秒；
@@ -1275,6 +1306,8 @@ namespace viple_xr {
     bool quad_objects_ok_ = false, quad_ok_ = false;
     uint64_t quads_drawn_ = 0, quads_failed_ = 0;
 
+    QueueTrim trim_;  ///< §VR-QUEUE-TRIM：等完再往後挪多少（m_ 保護）
+    int64_t trim_period_ns_ = 0;
     CaptureWaitPolicy wait_;  ///< §VR-CAP-WAIT：第 k−2 幀的擷取 fence 等待決策與統計（m_ 保護）
     std::atomic<bool> wait_tracking_ {false};  ///< 關閉時 on_end_frame／worker 不多碰 wait_，行為與原本相同
     std::mutex name_m_;
