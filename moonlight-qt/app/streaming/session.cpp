@@ -979,6 +979,11 @@ static constexpr int kVrMsgQueueMax = 256;
 #define SDL_CODE_XFER_PICKER 120
 // §VR-HUD：頭盔控制器按了「開關串流狀態面板」（XR frame thread 推）
 #define SDL_CODE_XR_STATUS 121
+// §CLIENT-CURSOR：data2＝clClientCursor 配置的 ClientCursorEventPayload（主執行緒釋放）
+#define SDL_CODE_CLIENT_CURSOR 122
+// §CLIENT-CURSOR：還在 SDL 佇列裡、沒被主執行緒處理的游標訊息數（形狀一段恰一則，上限比照 VR）
+static std::atomic<int> s_ClientCursorQueued{0};
+static constexpr int kClientCursorQueueMax = 256;
 
 #include <openssl/rand.h>
 #include "streaming/xr/xrhotkeyevent.h"  // §XR-HOTKEYS
@@ -1134,6 +1139,17 @@ static long long startupNowMs()
                                       std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 
+// §CLIENT-CURSOR：clClientCursor 從 common-c 的接收執行緒把一則 0x5516 複製成 payload
+// 推 SDL_USEREVENT，主執行緒在 handleClientCursorEvent 處理（SDL cursor 只能在主執行緒動）。
+// payload 是自有副本、不指回 Session，所以串流結束後才到的事件在主迴圈排水時就地回收
+// （freeQueuedUserPayloads），不會碰已釋放的東西。
+struct ClientCursorEventPayload {
+    bool isState = false;
+    VipleCcState state{};
+    VipleCcShapeChunk chunk{};
+    uint8_t chunkData[VIPLE_CC_SHAPE_CHUNK_MAX] = {};
+};
+
 CONNECTION_LISTENER_CALLBACKS Session::k_ConnCallbacks = {
     Session::clStageStarting,
     nullptr,
@@ -1149,7 +1165,9 @@ CONNECTION_LISTENER_CALLBACKS Session::k_ConnCallbacks = {
     Session::clSetControllerLED,
     Session::clSetAdaptiveTriggers,
     Session::clScHidFeatureRequest,  // §SC-HID feature tunnel
-    Session::clVrMessage             // §VR 0x5508（Limelight.h 的 struct 尾端）
+    Session::clVrMessage,            // §VR 0x5508（Limelight.h 的 struct 尾端）
+    nullptr,                         // §CELL-CAP displayTransientMessage（fixupMissingCallbacks 換空函式）
+    Session::clClientCursor          // §CLIENT-CURSOR 0x5516（Limelight.h 的 struct 尾端）
 };
 
 Session* Session::s_ActiveSession;
@@ -1536,6 +1554,61 @@ void Session::clVrMessage(const uint8_t* tlv, int length)
                 }
             }
         }
+    }
+}
+
+void Session::clClientCursor(const VipleCcState* state, const VipleCcShapeChunk* chunk)
+{
+    // §CLIENT-CURSOR：在 common-c 控制接收執行緒上呼叫。只複製成 payload 推 SDL_USEREVENT
+    // 給主執行緒，絕對不在這裡碰 SDL cursor／滑鼠模式（那些只能在主執行緒）。
+    // payload 是自有副本，所以串流收尾後才到的事件由 freeQueuedUserPayloads 就地回收。
+    if ((state == nullptr) == (chunk == nullptr)) {
+        return;  // 恰一個要非 NULL（common-c 的解析保證；這裡再擋一次，長度不可信）
+    }
+    if (chunk != nullptr &&
+            (chunk->data == nullptr || chunk->length == 0 || chunk->length > VIPLE_CC_SHAPE_CHUNK_MAX)) {
+        return;
+    }
+    if (s_ClientCursorQueued.load(std::memory_order_relaxed) >= kClientCursorQueueMax) {
+        return;  // 佇列堆積時丟棄新的一則（形狀晚到就靠主機重送／下一張，狀態下一則會蓋過去）
+    }
+    ClientCursorEventPayload* payload = (ClientCursorEventPayload*)SDL_malloc(sizeof(*payload));
+    if (payload == nullptr) {
+        return;
+    }
+    SDL_zero(*payload);
+    payload->isState = state != nullptr;
+    if (state != nullptr) {
+        payload->state = *state;
+    }
+    else {
+        payload->chunk = *chunk;
+        memcpy(payload->chunkData, chunk->data, chunk->length);
+        payload->chunk.data = payload->chunkData;  // data 指回 payload 自己，釋放只需 free 整塊
+    }
+    SDL_Event event = {};
+    event.type = SDL_USEREVENT;
+    event.user.code = SDL_CODE_CLIENT_CURSOR;
+    event.user.data2 = payload;
+    if (SDL_PushEvent(&event) <= 0) {
+        SDL_free(payload);
+    }
+    else {
+        s_ClientCursorQueued.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+// §CLIENT-CURSOR：主執行緒處理（由 SDL_CODE_CLIENT_CURSOR 事件呼叫）
+void Session::handleClientCursorEvent(bool isState, const VipleCcState& state, const VipleCcShapeChunk& chunk)
+{
+    if (m_InputHandler == nullptr) {
+        return;
+    }
+    if (isState) {
+        m_InputHandler->handleClientCursorState(state);
+    }
+    else {
+        m_InputHandler->handleClientCursorChunk(chunk);
     }
 }
 
@@ -4484,9 +4557,13 @@ static void freeQueuedUserPayloads(bool producersStillRunning)
                                SDL_USEREVENT, SDL_USEREVENT)) > 0) {
         for (int i = 0; i < n; i++) {
             if (pending[i].user.code == SDL_CODE_VR_MESSAGE ||
-                    pending[i].user.code == SDL_CODE_GAMECONTROLLER_SET_ADAPTIVE_TRIGGERS) {
+                    pending[i].user.code == SDL_CODE_GAMECONTROLLER_SET_ADAPTIVE_TRIGGERS ||
+                    pending[i].user.code == SDL_CODE_CLIENT_CURSOR) {
                 if (pending[i].user.code == SDL_CODE_VR_MESSAGE) {
                     s_VrMsgQueued.fetch_sub(1, std::memory_order_relaxed);
+                }
+                if (pending[i].user.code == SDL_CODE_CLIENT_CURSOR) {
+                    s_ClientCursorQueued.fetch_sub(1, std::memory_order_relaxed);
                 }
                 SDL_free(pending[i].user.data2);
             }
@@ -7462,6 +7539,10 @@ bool Session::startConnectionAsync()
         const bool relayQuicPunchAsked = m_Preferences->enableMpQuic && relayMpQuic && !m_VrRequested;
         // §VIEW-PHASE（中繼）：桌面場次提（host 回元素才算數；未驗證的中繼回應下面不採信）
         const bool relayViewPhaseAsked = !m_VrRequested;
+        // §CLIENT-CURSOR（中繼）：設定開、非 VR、非 Steam Frame、非 XR 桌面才提；
+        // host 回 <VipleStreamClientCursor>1 且中繼已驗證才算數（未驗證回應不採信，比照 viewPhase）
+        const bool relayClientCursorAsked = m_Preferences->clientCursor && !m_VrRequested &&
+            !SfEnv::isSteamFrame() && m_Preferences->displayTarget != StreamingPreferences::DT_XR_DESKTOP;
         QString verb = relayResumeSent ? "resume" : "launch";
         QString launchPath = QString("/%1?appid=%2&mode=%3x%4x%5&additionalStates=1&sops=%6"
             "&rikey=%7&rikeyid=%8&localAudioPlayMode=%9&surroundAudioInfo=%10"
@@ -7482,7 +7563,8 @@ bool Session::startConnectionAsync()
             // §Q-DUP：使用者選了每條路同時送、這場會走 MPQUIC、非 VR 才提（中繼場次不走平面多連線）
             + (relayQuicDupAsked ? QStringLiteral("&quicDup=1&quicDupInput=1") : QString())  // §Q-DUP-INPUT：帶了代表看得懂 <VipleStreamQuicDupInput>
             + (relayQuicPunchAsked ? QStringLiteral("&quicPunch=1") : QString())  // §Q-PUNCH
-            + (relayViewPhaseAsked ? QStringLiteral("&viewPhase=1") + viewPhaseLockedQuery() : QString());  // §VIEW-PHASE
+            + (relayViewPhaseAsked ? QStringLiteral("&viewPhase=1") + viewPhaseLockedQuery() : QString())  // §VIEW-PHASE
+            + (relayClientCursorAsked ? QStringLiteral("&clientCursor=1") : QString());  // §CLIENT-CURSOR
 
         // Pre-cancel any app the previous session left running. The
         // normal quitApp() path goes through direct HTTPS which the
@@ -7607,6 +7689,16 @@ bool Session::startConnectionAsync()
                         "[VIPLE-VIEW-PHASE] %s (asked=%d, relayVerified=%d)",
                         m_StreamConfig.viewPhase ? "on" : "off",
                         relayViewPhaseAsked ? 1 : 0, relayTlsVerified ? 1 : 0);
+            // §CLIENT-CURSOR（中繼）：回 <VipleStreamClientCursor>1 才啟用；未驗證的中繼回應不可採信
+            m_StreamConfig.clientCursor = 0;
+            if (relayClientCursorAsked && relayTlsVerified &&
+                NvHTTP::getXmlString(launchResp, "VipleStreamClientCursor") == QLatin1String("1")) {
+                m_StreamConfig.clientCursor = 1;
+            }
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-CLIENT-CURSOR] %s (asked=%d, relayVerified=%d)",
+                        m_StreamConfig.clientCursor ? "on" : "off",
+                        relayClientCursorAsked ? 1 : 0, relayTlsVerified ? 1 : 0);
             rtspSessionUrl = NvHTTP::getXmlString(launchResp, "sessionUrl0");
             useRelayForStream = true;
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
@@ -7872,13 +7964,18 @@ bool Session::startConnectionAsync()
                 !m_VrRequested && !flatMlAsked;
             // §VIEW-PHASE：桌面場次提（不要求 MPQUIC）；host 回 <VipleStreamViewPhase>1 才算數
             const bool viewPhaseAsked = !m_VrRequested;
+            // §CLIENT-CURSOR：設定開、非 VR、非 Steam Frame、非 XR 桌面才提（不要求 MPQUIC）；
+            // host 回 <VipleStreamClientCursor>1 才算數。瀏覽器閘道不是這支 Qt client 的路徑，不提。
+            const bool clientCursorAsked = m_Preferences->clientCursor && !m_VrRequested &&
+                !SfEnv::isSteamFrame() && m_Preferences->displayTarget != StreamingPreferences::DT_XR_DESKTOP;
             QString directExtraQuery =
                 (m_VrRequested ? m_VrLaunch.toQuery() : (flatMlAsked ? QStringLiteral("&flatMl=1") : QString()))
                     + interpolationLaunchQuery()  // §FLAT-FRUC-SRV
                     + QStringLiteral("&vipleStreamId=") + m_VipleStreamId  // §STREAM-ID
                     + (quicDupAsked ? QStringLiteral("&quicDup=1&quicDupInput=1") : QString())  // §Q-DUP-INPUT
                     + (quicPunchAsked ? QStringLiteral("&quicPunch=1") : QString())  // §Q-PUNCH
-                    + (viewPhaseAsked ? QStringLiteral("&viewPhase=1") + viewPhaseLockedQuery() : QString());  // §VIEW-PHASE
+                    + (viewPhaseAsked ? QStringLiteral("&viewPhase=1") + viewPhaseLockedQuery() : QString())  // §VIEW-PHASE
+                    + (clientCursorAsked ? QStringLiteral("&clientCursor=1") : QString());  // §CLIENT-CURSOR
             {
                 const std::string declared = RelayTunnelPeers::declarationValue(directPeers);
                 if (!declared.empty()) {
@@ -7951,6 +8048,18 @@ bool Session::startConnectionAsync()
                             viewPhaseAccepted ? "on" : "off",
                             viewPhaseAsked ? 1 : 0,
                             viewPhaseAccepted ? "accepted" : "none");
+            }
+            // §CLIENT-CURSOR：提了 clientCursor=1 而且 server 回 <VipleStreamClientCursor>1 才啟用；
+            // 沒元素（舊 host）維持 0＝不收0x5516、行為不變。每個嘗試都先清回 0。
+            {
+                const bool clientCursorAccepted = clientCursorAsked &&
+                    NvHTTP::getXmlString(launchResponse, "VipleStreamClientCursor") == QLatin1String("1");
+                m_StreamConfig.clientCursor = clientCursorAccepted ? 1 : 0;
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-CLIENT-CURSOR] %s (asked=%d, hostReply=%s)",
+                            clientCursorAccepted ? "on" : "off",
+                            clientCursorAsked ? 1 : 0,
+                            clientCursorAccepted ? "accepted" : "none");
             }
 #ifdef VIPLE_MPQUIC
             // §REVIEW-1213 H4：host（2.1.14 起）在已配對的 /launch、/resume 回應帶 QUIC 憑證的 SHA-256 指紋，交給
@@ -8840,6 +8949,12 @@ bool Session::startConnectionAsync()
                 (m_BitrateFollowsDefault ? "default" : (m_Preferences->bitrateFromCli ? "--bitrate" : "user setting")),
                 m_StreamConfig.tunnelMaxBitrateKbps > 0 ?
                     qPrintable(QString(", relay start, limit %1").arg(m_StreamConfig.tunnelMaxBitrateKbps)) : "");
+    // §CLIENT-CURSOR：協商結果在連線開始前餵給 input handler（handler 在 Session::start
+    // 就建好了，那時還沒 /launch、clientCursor 還是 0；這裡是連線執行緒，主迴圈尚未開始，
+    // 之後 0x5516 都只經 SDL 事件在主執行緒處理）
+    if (m_InputHandler != nullptr) {
+        m_InputHandler->setClientCursorEnabled(m_StreamConfig.clientCursor != 0);
+    }
     int err = LiStartConnection(&hostInfo, &m_StreamConfig, &k_ConnCallbacks,
                                 &m_VideoCallbacks, &m_AudioCallbacks,
                                 NULL, 0, NULL, 0);
@@ -10369,6 +10484,16 @@ void Session::exec()
                 handleVrMessage((const uint8_t*)event.user.data2, (int)(uintptr_t)event.user.data1);
                 SDL_free(event.user.data2);
                 break;
+            case SDL_CODE_CLIENT_CURSOR: {
+                // §CLIENT-CURSOR：payload 是 clClientCursor 的副本，主執行緒用完就釋放
+                s_ClientCursorQueued.fetch_sub(1, std::memory_order_relaxed);
+                ClientCursorEventPayload* payload = static_cast<ClientCursorEventPayload*>(event.user.data2);
+                if (payload != nullptr) {
+                    handleClientCursorEvent(payload->isState, payload->state, payload->chunk);
+                    SDL_free(payload);
+                }
+                break;
+            }
             default:
                 SDL_assert(false);
             }

@@ -446,6 +446,12 @@ private:
     static
     void clVrMessage(const uint8_t* tlv, int length);  // §VR 0x5508
 
+    static
+    void clClientCursor(const VipleCcState* state, const VipleCcShapeChunk* chunk);  // §CLIENT-CURSOR 0x5516
+
+    // §CLIENT-CURSOR：主執行緒處理轉送來的游標狀態／形狀（payload 由 clClientCursor 配置）
+    void handleClientCursorEvent(bool isState, const VipleCcState& state, const VipleCcShapeChunk& chunk);
+
     // §VR：主執行緒處理 VR_S2C（由 clVrMessage 包成 SDL_USEREVENT 送來）
     void handleVrMessage(const uint8_t* tlv, int length);
 

@@ -35,6 +35,9 @@ SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs, int streamWidth, i
       m_RightButtonReleaseTimer(0),
       m_DragTimer(0)
 {
+    // §CLIENT-CURSOR：使用者設定先餵給模式決定（自動切換不改 m_AbsoluteMouseMode）
+    m_ClientCursor.setUserAbsolute(prefs.absoluteMouseMode);
+
     // System keys are always captured when running without a DE
     if (!WMUtils::isRunningDesktopEnvironment()) {
         m_CaptureSystemKeysMode = StreamingPreferences::CSK_ALWAYS;
@@ -287,6 +290,18 @@ SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs, int streamWidth, i
 
 SdlInputHandler::~SdlInputHandler()
 {
+    // §CLIENT-CURSOR：收尾兜底（一般路徑在 setCaptureActive(false) 已先還原；
+    // 沒送出去或連線已停時 common-c 的閘門會直接回失敗，不影響收尾）
+    if (m_ClientCursorDrawOffSent) {
+        LiSendClientCursorDraw(false);
+        m_ClientCursorDrawOffSent = false;
+    }
+    if (m_ClientCursorSdlCursor != nullptr) {
+        SDL_SetCursor(nullptr);
+        SDL_FreeCursor(m_ClientCursorSdlCursor);
+        m_ClientCursorSdlCursor = nullptr;
+    }
+
     for (int i = 0; i < MAX_GAMEPADS; i++) {
         if (m_GamepadState[i].mouseEmulationTimer != 0) {
             Session::get()->notifyMouseEmulationMode(false);
@@ -373,7 +388,7 @@ void SdlInputHandler::notifyMouseLeave()
     //
     // On macOS and X11, capturing the mouse allows us to receive mouse motion outside the
     // window (button up already worked without capture).
-    if (m_AbsoluteMouseMode && isCaptureActive()) {
+    if (absoluteMouseEffective() && isCaptureActive()) {
         // NB: Not using SDL_GetGlobalMouseState() because we want our state not the system's
         Uint32 mouseState = SDL_GetMouseState(nullptr, nullptr);
         for (Uint32 button = SDL_BUTTON_LEFT; button <= SDL_BUTTON_X2; button++) {
@@ -387,11 +402,18 @@ void SdlInputHandler::notifyMouseLeave()
 
 void SdlInputHandler::notifyFocusLost()
 {
+    // §CLIENT-CURSOR：失焦期間不顯示本機指標，先退出（送 draw(false)）；
+    // 焦點回來時在 notifyFocusGained 用最新主機狀態重新決定。
+    // 全螢幕時既有路徑不放開擷取，這時 remainCaptured=true 直接回到相對模式，
+    // 焦點回來不用多一次點擊重新擷取（視窗模式則在下面放開，remainCaptured=false）。
+    clientCursorApply(m_ClientCursor.setFocused(false),
+                      (SDL_GetWindowFlags(m_Window) & SDL_WINDOW_FULLSCREEN) != 0);
+
     // Release mouse cursor when another window is activated (e.g. by using ALT+TAB).
     // This lets user to interact with our window's title bar and with the buttons in it.
     // Doing this while the window is full-screen breaks the transition out of FS
     // (desktop and exclusive), so we must check for that before releasing mouse capture.
-    if (!(SDL_GetWindowFlags(m_Window) & SDL_WINDOW_FULLSCREEN) && !m_AbsoluteMouseMode) {
+    if (!(SDL_GetWindowFlags(m_Window) & SDL_WINDOW_FULLSCREEN) && !absoluteMouseEffective()) {
         setCaptureActive(false);
     }
 
@@ -402,6 +424,8 @@ void SdlInputHandler::notifyFocusLost()
 
 void SdlInputHandler::notifyFocusGained()
 {
+    // §CLIENT-CURSOR：焦點回來了，依最新主機狀態重新決定（失焦期間狀態改變了也不在失焦時切）
+    clientCursorApply(m_ClientCursor.setFocused(true), isCaptureActive());
 }
 
 bool SdlInputHandler::isCaptureActive()
@@ -475,7 +499,7 @@ void SdlInputHandler::setCaptureActive(bool active)
         // desktop env) 可能 silent SDL_SetRelativeMouseMode fail 落 m_FakeCapture
         // path; fake capture 不送 xrel/yrel → host 收 0 deltas → mouse 看似不傳.
         // 拆 short-circuit 為獨立變數方便 log return value + SDL error 訊息.
-        const bool relModeSkipped = m_AbsoluteMouseMode;
+        const bool relModeSkipped = absoluteMouseEffective();  // §CLIENT-CURSOR：本機指標顯示中也不重新進相對模式
         const int  relModeResult  = relModeSkipped ? 0
                                                    : SDL_SetRelativeMouseMode(SDL_TRUE);
         const char* relModeErr    = (!relModeSkipped && relModeResult < 0)
@@ -483,13 +507,14 @@ void SdlInputHandler::setCaptureActive(bool active)
         // If we're in relative mode, try to activate SDL's relative mouse mode
         if (relModeSkipped || relModeResult < 0) {
             // Relative mouse mode didn't work or was disabled, so we'll just hide the cursor
-            SDL_ShowCursor(m_MouseCursorCapturedVisibilityState);
+            // §CLIENT-CURSOR：本機指標圖案顯示中不要藏（解碼器重建會走這條）
+            SDL_ShowCursor(m_ClientCursorLocal ? SDL_ENABLE : m_MouseCursorCapturedVisibilityState);
             m_FakeCaptureActive = true;
         }
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
             "[VIPLE-INPUT] §N.5.linux setCaptureActive: absMouse=%d relModeSkipped=%d "
             "rc=%d err='%s' fakeCapture=%d",
-            (int)m_AbsoluteMouseMode, (int)relModeSkipped, relModeResult,
+            (int)absoluteMouseEffective(), (int)relModeSkipped, relModeResult,
             relModeErr, (int)m_FakeCaptureActive);
 #if defined(Q_OS_LINUX)
         // 診斷散文只在 Linux 有意義（Hyper-V VM console / Wayland 常見）
@@ -501,7 +526,7 @@ void SdlInputHandler::setCaptureActive(bool active)
 #endif
 
         // Synchronize the client and host cursor when activating absolute capture
-        if (m_AbsoluteMouseMode) {
+        if (absoluteMouseEffective()) {
             int mouseX, mouseY;
             int windowX, windowY;
 
@@ -527,6 +552,9 @@ void SdlInputHandler::setCaptureActive(bool active)
         }
     }
     else {
+        // §CLIENT-CURSOR：放開擷取時先退出本機指標（送 draw(false)、還原指標），
+        // 不重新進相對模式；重新擷取時在函式末尾依現況再決定。
+        clientCursorApply(m_ClientCursor.setCaptured(false), false);
         if (m_FakeCaptureActive) {
             // Display the cursor again
             SDL_ShowCursor(SDL_ENABLE);
@@ -542,6 +570,11 @@ void SdlInputHandler::setCaptureActive(bool active)
 
     // Now update the keyboard grab
     updateKeyboardGrabState();
+
+    // §CLIENT-CURSOR：重新擷取之後依現在的主機狀態決定（放開的那條在入口已還原）
+    if (active) {
+        clientCursorApply(m_ClientCursor.setCaptured(true), true);
+    }
 }
 
 void SdlInputHandler::handleTouchFingerEvent(SDL_TouchFingerEvent* event)
