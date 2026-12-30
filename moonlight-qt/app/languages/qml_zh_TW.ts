@@ -1500,8 +1500,8 @@ Streaming still works, but new features need the host to be updated. On the host
         <translation>自動網路喚醒：關閉</translation>
     </message>
     <message>
-        <source>Desktop mode (on in Settings)</source>
-        <translation>桌面模式（已在設定開啟）</translation>
+        <source>Desktop mode (default)</source>
+        <translation>桌面模式（預設）</translation>
     </message>
 </context>
 <context>

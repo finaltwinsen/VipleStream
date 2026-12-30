@@ -943,7 +943,7 @@ CenteredGridView {
                     readonly property bool byDefault: StreamingPreferences.defaultDesktopMode && desktopModeAllowed()
                     enabled: !byDefault
                     checked: byDefault || model.directLaunchDesktop
-                    text: byDefault ? qsTr("Desktop mode (on in Settings)") : qsTr("Desktop mode")
+                    text: byDefault ? qsTr("Desktop mode (default)") : qsTr("Desktop mode")
                     onTriggered: {
                         var on = !model.directLaunchDesktop
                         console.warn("[VIPLE-UI-DESKTOP] desktop mode " + (on ? "on" : "off") + " host=" + model.name)
