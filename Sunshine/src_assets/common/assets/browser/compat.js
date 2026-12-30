@@ -1212,6 +1212,61 @@
     return !!alreadyShown || visibleCount >= FILTER_MIN_APPS;
   }
 
+  // ---- 預設桌面模式（與 desktop-mode.js 同一套規則） ----
+  function desktopAppName(app) {
+    var v = filterField(app, 'title', 'Title');
+    if (v === undefined || v === null) v = filterField(app, 'name', 'Name');
+    return filterText(v);
+  }
+  /** 是不是桌面項目：名稱剛好是 Desktop，隱藏的不算 */
+  function isDesktopApp(app) {
+    return !!app && !filterHidden(app) && desktopAppName(app) === 'Desktop';
+  }
+  /** 挑桌面項目：手寫的（沒有來源）優先，同名的其他項目只有在沒有手寫時才用；沒有回 null */
+  function pickDesktopApp(apps) {
+    var fallback = null;
+    for (var i = 0; i < (apps || []).length; i++) {
+      var app = apps[i];
+      if (!isDesktopApp(app)) continue;
+      if (filterSource(app).replace(/^\s+|\s+$/g, '') === '') return app;
+      if (!fallback) fallback = app;
+    }
+    return fallback;
+  }
+  /** 這一頁該顯示清單還是桌面按鈕：設定沒開、或清單裡沒有 Desktop，就照原本顯示清單 */
+  function desktopHomeChoice(enabled, apps) {
+    var app = enabled ? pickDesktopApp(apps) : null;
+    return app ? { kind: 'desktop', app: app } : { kind: 'list', app: null };
+  }
+  function padUiNeutral() { return { confirm: false, next: false, prev: false }; }
+  function padButtonPressed(pad, i) {
+    var b = pad && pad.buttons ? pad.buttons[i] : undefined;
+    return b === true || !!(b && b.pressed);
+  }
+  /** 把一支手把的快照收成確認／下一個／上一個三個布林；沒有手把就當作都沒按 */
+  function padSnapshot(pad) {
+    if (!pad) return padUiNeutral();
+    var axes = pad.axes || [];
+    var x = typeof axes[0] === 'number' && isFinite(axes[0]) ? axes[0] : 0;
+    var y = typeof axes[1] === 'number' && isFinite(axes[1]) ? axes[1] : 0;
+    return {
+      confirm: padButtonPressed(pad, 0),
+      next: padButtonPressed(pad, 15) || padButtonPressed(pad, 13) || x > 0.5 || y > 0.5,
+      prev: padButtonPressed(pad, 14) || padButtonPressed(pad, 12) || x < -0.5 || y < -0.5,
+    };
+  }
+  /** 這一次輪詢對畫面操作有沒有新動作（邊緣觸發，按住不重複）：回動作與新的狀態 */
+  function padUiAction(prev, pad) {
+    var state = padSnapshot(pad);
+    // 還沒讀過手把：第一次只記狀態。畫面打開時 A 正按著（剛結束串流）不算新的一下
+    if (!prev) return { action: null, state: state };
+    var was = prev;
+    var action = state.confirm && !was.confirm ? 'activate'
+      : state.next && !was.next ? 'next'
+        : state.prev && !was.prev ? 'prev' : null;
+    return { action: action, state: state };
+  }
+
   function fullscreenElement(doc) {
     return (doc && (doc.fullscreenElement || doc.mozFullScreenElement || doc.webkitFullscreenElement || doc.webkitCurrentFullScreenElement || doc.msFullscreenElement)) || null;
   }
@@ -2207,14 +2262,29 @@
     if (window.screen) { w = window.screen.width || w; h = window.screen.height || h; }
     return compatDefaultHeight(w, h, window.devicePixelRatio);
   })();
-  var settings = { h: screenDefault, fps: 60, touch: 'direct', videoDc: false };
+  var settings = { h: screenDefault, fps: 60, touch: 'direct', videoDc: false, desktopMode: false };
   try {
     var kept = JSON.parse(localStorage.getItem('viple.compat')) || {};
     if (kept.h === 2160 || kept.h === 1080 || kept.h === 720) settings.h = kept.h;
     if (kept.fps === 30) settings.fps = 30;
     if (kept.touch === 'pad' || kept.touch === 'direct') settings.touch = kept.touch;
     settings.videoDc = videoDcSetting(kept); // 影像走 DataChannel 的開關：預設關，沒有介面選項
+    settings.desktopMode = kept.desktopMode === true;
+    // 同一個設定鍵：現代頁的 viple.settings 有這個值時以那邊為準，兩頁切來切去不用各開一次
+    var modernKept = JSON.parse(localStorage.getItem('viple.settings')) || {};
+    if (typeof modernKept.desktopMode === 'boolean') settings.desktopMode = modernKept.desktopMode;
   } catch (e) { /* 用預設值 */ }
+
+  /** 相容頁的設定存兩處：自己的 viple.compat，另外把同一個 desktopMode 鍵寫回現代頁的 viple.settings */
+  function saveCompatSettings() {
+    try { localStorage.setItem('viple.compat', JSON.stringify(settings)); } catch (e) { /* 只在這次有效 */ }
+    try {
+      var modern = {};
+      try { modern = JSON.parse(localStorage.getItem('viple.settings')) || {}; } catch (e2) { modern = {}; }
+      modern.desktopMode = settings.desktopMode === true;
+      localStorage.setItem('viple.settings', JSON.stringify(modern));
+    } catch (e) { /* 現代頁那份寫不了就只留在這頁 */ }
+  }
 
   function choice(label, key, options) {
     var box = h('div.seg', { role: 'radiogroup', 'aria-label': label });
@@ -2223,7 +2293,7 @@
         var changed = settings[key] !== o[0];
         settings[key] = o[0];
         [].forEach.call(box.children, function (x) { x.setAttribute('aria-checked', String(x === b)); });
-        try { localStorage.setItem('viple.compat', JSON.stringify(settings)); } catch (e) { /* 只在這次有效 */ }
+        saveCompatSettings();
         // 使用者自己改畫質或張數：之前自動記住的降階不算了，下次照新的設定重來
         if (changed && (key === 'h' || key === 'fps')) {
           try {
@@ -2237,6 +2307,45 @@
       box.appendChild(b);
     });
     return h('label.set', null, [h('span', null, label), box]);
+  }
+
+  /** 預設桌面模式的開關；在清單頁上直接開關，畫面立刻換，沒有對話框 */
+  function desktopToggle() {
+    return h('button.btn.toggle.desktop-toggle', { type: 'button', role: 'switch', 'aria-checked': String(settings.desktopMode === true), onclick: function () {
+      settings.desktopMode = settings.desktopMode !== true;
+      saveCompatSettings();
+      appsView();
+    } }, [h('span', null, [h('b', null, t('sDesktopMode')), h('small', null, t('sDesktopModeHint'))])]);
+  }
+
+  function moveHomeFocusCompat(dir) {
+    var els = focusables();
+    if (!els.length) return;
+    var at = els.indexOf(document.activeElement);
+    var next = els[(at + dir + els.length) % els.length] || els[0];
+    if (next && next.focus) next.focus();
+  }
+
+  /** 桌面模式畫面上的手把：A 確認、方向鍵與搖桿換焦點；按鈕離開畫面就停 */
+  function watchDesktopPad(btn) {
+    if (typeof navigator === 'undefined' || !navigator.getGamepads) return;
+    var prev = null;
+    var timer = setInterval(function () {
+      if (!insideNode(btn, root) || stream) { clearInterval(timer); return; }
+      var pad = null;
+      try {
+        var pads = navigator.getGamepads() || [];
+        for (var i = 0; i < pads.length; i++) if (pads[i] && pads[i].connected) { pad = pads[i]; break; }
+      } catch (e) { pad = null; }
+      var r = padUiAction(prev, pad);
+      prev = r.state;
+      if (!r.action) return;
+      if (r.action === 'activate') {
+        var a = document.activeElement;
+        if (a && a !== document.body && a.click) a.click();
+        else btn.click();
+      } else moveHomeFocusCompat(r.action === 'next' ? 1 : -1);
+    }, 120);
   }
 
   function hasClass(el, name) {
@@ -2458,6 +2567,7 @@
         var apps = JSON.parse(list);
         // 先把每款名稱與別名的正規化結果快取起來，打字時不對每款重做正規化（別名只供搜尋，顯示名不變）
         filterPrepareApps(apps);
+        var desktopApp = desktopHomeChoice(settings.desktopMode, apps).app;
         // 遙控器那一頁要 2021 年以後的瀏覽器，更舊的不列
         var modern = !!Array.prototype.at;
         var page = {
@@ -2471,7 +2581,7 @@
         page.filterShown = filterBarVisible(page.visibleTotal, false);
         // 瀏覽器不列純 VR 遊戲，所以只有全部、最近玩過、沒玩過
         page.state.tabs = page.filterShown ? filterVisibleTabs(apps, { canVr: false, now: page.now }) : ['all'];
-        for (i = 0; i < apps.length; i++) {
+        for (i = 0; !desktopApp && i < apps.length; i++) {
           (function (a) {
             var key = String(a.id);
             var img = h('img', { alt: '', src: 'api/apps/' + encodeURIComponent(a.id) + '/art' });
@@ -2485,7 +2595,7 @@
         var filterBar = null, tabsBox = null, searchBtn = null, searchBox = null, input = null, clearBtn = null, countEl = null;
         var emptyBox = null, emptyBtn = null;
         var tabLabelKeys = { all: 'filterAll', vr: 'filterVr', flat: 'filterFlat', recent: 'filterRecent', new: 'filterNew' };
-        if (apps.length > 0 && page.filterShown) {
+        if (!desktopApp && apps.length > 0 && page.filterShown) {
           tabsBox = h('div.filter-tabs', { role: 'radiogroup' });
           for (i = 0; i < page.state.tabs.length; i++) {
             (function (tab) {
@@ -2533,7 +2643,7 @@
           setShown(clearBtn, false);
         }
         var grid = h('div.grid');
-        if (apps.length > 0) {
+        if (!desktopApp && apps.length > 0) {
           emptyBtn = button(t('filterShowAll'), 'primary', function () { resetFilterPage(page); });
           emptyBox = h('div.filter-empty', null, [h('p', null, t('filterNoMatch')), emptyBtn]);
           setShown(emptyBox, false);
@@ -2565,16 +2675,27 @@
             choice(t('sRes'), 'h', [[720, '720p'], [1080, '1080p'], [2160, '4K']]),
             choice(t('sFps'), 'fps', [[30, '30'], [60, '60']]),
             choice(t('sTouch'), 'touch', [['direct', t('sTouchDirect')], ['pad', t('sTouchPad')]]),
+            desktopToggle(),
           ]),
         ];
         if (apps.length === 0) mainKids.push(h('p', null, t('noApps')));
+        else if (desktopApp) {
+          // 跟點清單裡的 Desktop 走同一個 play()；要使用者按那一下，不自動開始（全螢幕與聲音要手勢）
+          mainKids.push(h('div.desktop-home', null, h('button.btn.primary.desktop-stream', { type: 'button', onclick: function () { play(desktopApp, false); } }, t('streamDesktop'))));
+        }
         else {
           if (filterBar) mainKids.push(filterBar);
           mainKids.push(grid);
           if (emptyBox) mainKids.push(emptyBox);
         }
         show(h('main.apps', null, mainKids));
-        if (apps.length > 0) {
+        if (desktopApp) {
+          var deskBtn = root.querySelector('.desktop-stream');
+          if (deskBtn) {
+            if (deskBtn.focus) deskBtn.focus(); // 電視遙控器一開頁就在按鈕上
+            watchDesktopPad(deskBtn);
+          }
+        } else if (apps.length > 0) {
           appPage = page;
           applyFilterPage(page, 'initial');
           var first = root.querySelector('.poster');
@@ -5814,6 +5935,8 @@
     matchesFields: filterMatchesFields, prepareApps: filterPrepareApps,
     matchesSearch: filterMatchesSearch, visibleTabs: filterVisibleTabs, tabsFor: filterVisibleTabs, filterApps: filterApps,
     filterBarVisible: filterBarVisible,
+    isDesktopApp: isDesktopApp, pickDesktopApp: pickDesktopApp, desktopHomeChoice: desktopHomeChoice,
+    padUiNeutral: padUiNeutral, padSnapshot: padSnapshot, padUiAction: padUiAction,
     isBackKey: isBackKey, playRefused: playRefused, pickText: pickText, tapStartText: tapStartText, parseStrings: parseStrings,
     fullscreenElement: fullscreenElement, fullscreenRequest: fullscreenRequest, fullscreenExit: fullscreenExit,
     pointerLockElement: pointerLockElement, pointerLockRequest: pointerLockRequest, pointerLockExit: pointerLockExit,

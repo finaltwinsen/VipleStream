@@ -81,6 +81,7 @@ export async function openSettings(o) {
       matchMedia('(any-pointer: fine)').matches ? toggle(t('sLock'), t('sLockHint'), settings.lock, live('lock')) : null,
       matchMedia('(any-pointer: fine)').matches ? toggle(t('sHint'), t('sHintHint'), settings.hint, live('hint')) : null,
       toggle(t('sSwap'), null, settings.padSwap, live('padSwap')),
+      toggle(t('sDesktopMode'), t('sDesktopModeHint'), settings.desktopMode, live('desktopMode')),
       row(t('sLang'), languageButton(() => {
         relang = true;
       }))));
