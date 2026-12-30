@@ -5638,6 +5638,15 @@ client（Qt `SDL_Log`／Android logcat）：
 - 遊戲由背景執行緒啟動，每秒看一次行程；遊戲結束後約 3 秒結束串流。5 分鐘都沒出現就不再監看，串流照常。
 - 結束時 `launched moments ago and no process yet; checking again`：剛送出啟動就按結束，會再等最多 10 秒把它關掉。`the game started before this session is still running; leaving it alone`：串流前使用者自己就開著的遊戲不關。
 
+### `[VIPLE-WLR-DAMAGE]`、`[VIPLE-WLR-DMABUF]`、`[VIPLE-WLR-GBM]`：wlroots 桌面（sway 等）的擷取（2.1.295 起）
+
+host `wlgrab.cpp`／`wayland.cpp`：
+- `[VIPLE-WLR-DAMAGE] damage-gated capture started version=N`：畫面有變化才擷取（screencopy 第 2 版以上）；`grabbing every frame`＝合成器太舊，照舊每張都抓。
+  每 10 秒 `stats grabbed= idle= insurance=`：交付幾張、空轉幾輪、其中幾張是約每 0.1 秒一次的保險擷取。靜止桌面 `grabbed` 與 `insurance` 都約 85；
+  畫面在動而 `insurance` 占多數＝合成器沒有報變化。
+- `[VIPLE-WLR-DMABUF] node=… linear=0|1 modifier=… planes=…`：這次用哪張顯示卡、哪種緩衝成功（每個組合只印一次）。編碼器跟著用同一張卡（`[VIPLE-CUDA-GPU]`）。
+- `[VIPLE-WLR-GBM] all GBM buffer candidates failed; retrying in 1 s`：每張卡、每種緩衝都建不出來或被合成器拒絕，沒有畫面。
+
 ### `[VIPLE-VIEW-PHASE]`：主機擷取節拍原點跟著觀看端垂直同步微調（§VIEW-PHASE，2.1.295 起）
 
 - host `[VIPLE-VIEW-PHASE] host=<主機螢幕更新率>Hz wait p05/p50=<ms>/<ms>ms step=<µs>us pending=<µs>us state=<track|idle> inactive reason=<原因>`：觀看端有回報 pacer 等待（控制訊息 0x5515）之後，擷取端約每 30 秒一行；沒協商到的場次不印。`host`＝目前擷取的那個顯示器的更新率（拿不到印 `0.00`），用來判斷有沒有過 1.8 倍的閘。`wait p05/p50`＝觀看端最近一則回報的等待分位數。`step`＝這一張把節拍原點（Windows 的錨點、Linux 的 `next_frame`）移多少，正＝往後移、絕對值最多 100 µs；`pending`＝已決定但還沒移完的量。累計移量留在原點上，不設上限、沒有半格繞回；觀看端停用或停報超過 5 秒就停住（`step` 恆 0），原點停在目前相位，不收回 0。
