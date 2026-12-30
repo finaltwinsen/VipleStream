@@ -910,6 +910,20 @@ TEST(ClientCursor, TrackerCleanSixtySecondsResetsDoubling) {
   EXPECT_EQ(t.captured_until_ms(), at2 + 2000);
 }
 
+TEST(ClientCursor, SuppressSessionOk) {
+  // 一般（非瀏覽器）場次：唯一一場、且沒有瀏覽器場次在跑才抑制（改瀏覽器場次前後的行為一致）。
+  EXPECT_TRUE(suppress_session_ok(1, false, false, false));
+  EXPECT_FALSE(suppress_session_ok(1, false, false, true));   // 有瀏覽器場次在跑：不抑制
+  EXPECT_FALSE(suppress_session_ok(0, false, false, false));  // 沒有場次在跑
+  EXPECT_FALSE(suppress_session_ok(2, false, false, false));  // 第二場在跑：不抑制
+  // 瀏覽器場次：這一場自己就是登記中的那個瀏覽器場次、而且是唯一一場才抑制。
+  EXPECT_TRUE(suppress_session_ok(1, true, true, true));
+  EXPECT_FALSE(suppress_session_ok(1, true, false, true));   // 登記中的不是這一場（上一場的殘留或另一場）
+  EXPECT_FALSE(suppress_session_ok(1, true, true, false));   // 已登記卻說沒有任何瀏覽器場次：自相矛盾，不抑制
+  EXPECT_FALSE(suppress_session_ok(2, true, true, true));    // 第二場在跑（例如桌面 client 也連著）：不抑制
+  EXPECT_FALSE(suppress_session_ok(0, true, true, true));
+}
+
 TEST(ClientCursor, TrackerStaleAbsoluteAfterCapturedDoesNotInstantlyRetrigger) {
   tracker_t t;
   std::uint64_t now = 1000;

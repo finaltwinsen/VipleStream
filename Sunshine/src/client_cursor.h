@@ -43,6 +43,20 @@ namespace client_cursor {
   /// 位置重送間隔下限（毫秒）：觀看端還沒自己畫、狀態 FREE 且位置變了時，狀態訊息最多這麼頻繁重送一次。
   constexpr std::uint64_t kPositionResendMs = 100;
 
+  /**
+   * @brief 「影像裡不要畫游標」允許哪一種場次（其餘條件由呼叫端看：協商成功、觀看端送了 0x5517 的 1、狀態 FREE）。
+   * @details 仍然只有唯一一場在跑時才抑制。瀏覽器場次要「這一場自己就是登記中的那個瀏覽器場次」才行
+   *          （頁面真的換好本機指標後閘道才送 0x5517 的 1，見 stream.cpp 的 client_cursor_suppress_wanted）；
+   *          一般場次則在沒有任何瀏覽器場次在跑時才行，跟以前一樣。
+   */
+  inline bool suppress_session_ok(int running_sessions, bool session_is_browser, bool session_is_registered_browser,
+                                  bool any_browser_session) {
+    if (running_sessions != 1) {
+      return false;
+    }
+    return session_is_browser ? (session_is_registered_browser && any_browser_session) : !any_browser_session;
+  }
+
   /// 狀態值與線格式相同（ClientCursor.h 的 VIPLE_CC_STATE_*），不可以改。
   enum class state_e : std::uint8_t {
     unknown = 0,   ///< 主機看不出來：影像裡照畫

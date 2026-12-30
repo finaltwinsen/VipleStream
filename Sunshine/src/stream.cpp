@@ -5300,6 +5300,11 @@ namespace stream {
     return g_browserSession != nullptr;
   }
 
+  static bool browser_session_is(const session_t &session) {
+    std::lock_guard lg(g_browserSessionMtx);
+    return g_browserSession == &session;
+  }
+
   // §CLIENT-CURSOR：清掉「影像裡不畫游標」旗標（只有擁有者那一場清得掉；任何執行緒、解構兜底都可以呼叫）。
   static void client_cursor_clear_suppress(void *owner) {
     if (owner && client_cursor_suppress_owner.load(std::memory_order_relaxed) == owner) {
@@ -5309,13 +5314,14 @@ namespace stream {
   }
 
   /// 「影像裡不要畫」成立的全部條件（缺一不可）：協商成功、觀看端送了 0x5517 的 1、狀態 FREE、
-  /// 這台只有這一場在跑、而且不是瀏覽器閘道那一場（也沒有瀏覽器場次在跑）。
+  /// 這台只有這一場在跑、而且場次身分合乎 client_cursor::suppress_session_ok：
+  /// 一般場次要沒有瀏覽器場次在跑（跟以前一樣）；瀏覽器場次要這一場自己就是登記中的那個瀏覽器場次。
   static bool client_cursor_suppress_wanted(session_t *session, client_cursor::state_e effective) {
     return session->config.clientCursor &&
            session->control.client_cursor_no_draw.load(std::memory_order_relaxed) &&
            effective == client_cursor::state_e::free &&
-           abr_running_sessions() == 1 &&
-           !is_browser_session(*session) && !browser_session_exists();
+           client_cursor::suppress_session_ok(abr_running_sessions(), is_browser_session(*session),
+                                               browser_session_is(*session), browser_session_exists());
   }
 
   /// 依現在的條件開關旗標。control 執行緒每圈呼叫（條件變化在一圈內生效），0x5517 handler 收到時也呼叫一次。
