@@ -13,7 +13,8 @@
 //   busy(k) = done(k) − max(start(k), done(k−1))
 // 弱卡 busy 的 p75（最近約 1 秒）超過目標（面板週期的 88%），而且比強卡慢 15% 以上，連續 1 秒 → 升一級；
 // 弱卡 busy 的 p75 低於目標的 70%，連續 5 秒 → 降一級試。降級後 10 秒內又升回來，下一次試降要再等
-// 10 秒，每次都加倍（上限 5 分鐘），避免來回跳。很長的幀（超過 2.5 個面板週期）與換級後的 30 幀不列入。
+// 10 秒，每次都加倍（上限 5 分鐘），避免來回跳。很長的幀（超過 2.5 個面板週期，至少 80 ms）
+// 與換級後的 30 幀不列入。下限 80 ms：144 Hz 的 2.5 個週期只有 17 ms，弱卡慢到 57 張以下時正是最需要省的時候，不可以被當成卡頓丟掉。
 #pragma once
 
 #include <algorithm>
@@ -40,6 +41,7 @@ namespace asymlevel {
   inline constexpr int kMaxSamples = 512;
   inline constexpr int kSettleFrames = 30;                       // 剛換級後不列入的幀數
   inline constexpr double kLongFramePeriods = 2.5;               // 超過這麼多個面板週期＝很長的幀，不列入
+  inline constexpr int64_t kLongFrameMinNs = 80'000'000LL;       // 但至少要這麼長才算（持續很慢不是卡頓）
   inline constexpr int64_t kUpgradeHoldNs = 1'000'000'000LL;
   inline constexpr int64_t kDowngradeHoldNs = 5'000'000'000LL;
   inline constexpr int64_t kQuickReturnNs = 10'000'000'000LL;    // 降級後這麼快升回來＝試降失敗
@@ -199,7 +201,7 @@ namespace asymlevel {
       last_busy_weak_ns_ = busy_weak;
 
       const int64_t now = start_ns;
-      const int64_t long_limit_ns = static_cast<int64_t>(static_cast<double>(panel_ns_) * kLongFramePeriods + 0.5);
+      const int64_t long_limit_ns = detail::imax(static_cast<int64_t>(static_cast<double>(panel_ns_) * kLongFramePeriods + 0.5), kLongFrameMinNs);
 
       // 很長的幀（讀取畫面、卡頓）不列入，也不讓它延續之前的連續計時
       bool long_frame = busy_strong > long_limit_ns || busy_weak > long_limit_ns;

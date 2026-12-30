@@ -234,7 +234,7 @@ TEST(DualGpuAsymLevel, NoiseAndSparseSpikesDoNotFlipTheLevel) {
   {
     Sim s(panel);
     for (int i = 0; i < 1200; ++i) {
-      const double weak = (i % 40 == 20) ? 80.0 : 9.0;
+      const double weak = (i % 40 == 20) ? 90.0 : 9.0;
       s.step_ms(3.0, weak);
     }
     EXPECT_EQ(s.changes.size(), 0u);
@@ -256,6 +256,14 @@ TEST(DualGpuAsymLevel, VeryLongFramesAreSkippedAndResetTheHold) {
   EXPECT_EQ(s.eng.level(), 2);  // 長幀把連續時間打斷，還沒滿 1 秒
   for (int i = 0; i < 120; ++i) s.step_ms(3.0, 9.0);
   EXPECT_EQ(s.eng.level(), 3);  // 之後連續超過 1 秒才升
+}
+
+// 反例：弱卡持續 22 ms（144 Hz 的 3 個多週期）是最需要省的情況，不可以被當成卡頓整段丟掉
+TEST(DualGpuAsymLevel, SteadyVerySlowWeakCardStillUpgrades) {
+  Sim s(6'944'444LL, 1);
+  for (int i = 0; i < 1200; ++i) s.step_ms(8.0, 22.0);
+  EXPECT_EQ(s.eng.dropped_long(), 0u);
+  EXPECT_EQ(s.eng.level(), 3);
 }
 
 TEST(DualGpuAsymLevel, BusyExcludesWaitingForThePreviousFrame) {
