@@ -30,6 +30,7 @@
 #include "src/steam_relaunch.h"  // §STEAM-RELAUNCH：proc::steam_game_closing()
 #include "vr_bridge.h"
 #include "vr_compat_host.h"  // §VR-COMPAT：相容性階梯（紀錄、健康檢查）
+#include "vr_compat_store.h"  // §VR-DUAL-AUTO：量測紀錄併進相容性紀錄檔（update_record 原子寫入）
 #include "vr_compat_outcome.h"  // §VR-COMPAT-LOGDROP：單次啟動結果行
 #include "vr_dev_session.h"  // §VR-DEV-NOLEARN：開發用無人場次不寫回學到的姿態預測時間
 #include "vr_game_exit.h"  // §VR-GAME-STUCK-NOTIFY：k_state_code_stuck
@@ -2035,6 +2036,57 @@ namespace vr::orchestrator {
     }
 
 #if defined(_WIN32) || defined(__linux__)
+    /// §VR-DUAL-AUTO：現在環境的指紋（編排執行緒組，探測結果有快取）。兩張卡查不到時名稱是空的
+    ::vr::dualgpu::fingerprint_t dual_auto_fingerprint(const std::string &buildid, const launch_params_t &p) {
+      ::vr::dualgpu::fingerprint_t fp;
+      fp.buildid = buildid;
+      fp.panel_hz = p.hz;
+      fp.eye_w = p.eye_width;
+      fp.eye_h = p.eye_height;
+      const auto probe = platf::linux_vr::probe_dual_gpu();
+      if (probe.gpus.size() > 0) {
+        fp.gpu0 = probe.gpus[0].name;
+        if (fp.driver.empty()) {
+          fp.driver = probe.gpus[0].driver_version;
+        }
+      }
+      if (probe.gpus.size() > 1) {
+        fp.gpu1 = probe.gpus[1].name;
+        if (fp.driver.empty()) {
+          fp.driver = probe.gpus[1].driver_version;
+        }
+      }
+      return fp;
+    }
+
+    /// §VR-DUAL-AUTO：場次收場——量到了就併進相容性紀錄（沿用它的原子寫入；編排執行緒上呼叫，
+    /// 不在擷取或編碼執行緒上），印一行 [VIPLE-VR-DUAL-AUTO] 說量到什麼、有沒有存。
+    /// buildid 空時不存：指紋缺了 build 就對不上任何一場，留著也用不到
+    void dual_auto_finish_collect(uint32_t appid, const std::string &buildid, const ::vr::dualgpu::collector_t &collector) {
+      const int64_t now_unix =
+        std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+      const auto rec = collector.finish(now_unix);
+      bool saved = false;
+      std::string why = rec ? std::string() : collector.why_not();
+      if (rec) {
+        if (appid == 0 || buildid.empty()) {
+          why = "no appid/buildid to key the record";
+        } else {
+          std::string err;
+          saved = ::vr::compat::update_record(::vr::compat::store_path(), appid,
+                                              [&](::vr::compat::game_record_t &r) {
+                                                ::vr::compat::adopt_build(r, buildid);
+                                                r.dual_records.fold(*rec);
+                                              },
+                                              &err);
+          if (!saved) {
+            why = "save failed: " + err;
+          }
+        }
+      }
+      BOOST_LOG(info) << ::vr::dualgpu::format_auto_session_line(appid, collector.way(), rec ? &*rec : nullptr, saved, why);
+    }
+
     /// §VR-COMPAT：一次嘗試裡相容性階梯的帳——這一次算哪一步、紀錄、接上之後的健康檢查、轉換層的 log、開場前的介面掃描
     struct compat_track_t {
       uint32_t appid = 0;
@@ -2063,6 +2115,13 @@ namespace vr::orchestrator {
       ::vr::compat::black_judge_t black_judge;
       int64_t black_fps_prev_ms = -1;
       uint64_t black_fps_prev_frames = 0;
+      /// §VR-DUAL-AUTO：這一次嘗試的量測收集器（tick() 每 10 秒餵一次，finish_dual_collect() 收場）
+      ::vr::dualgpu::collector_t dual_collect;
+      bool dual_collect_on = false;
+      uint64_t dual_collect_eye_px = 0;  ///< 這一次嘗試每眼實際算圖像素（begin_runtime_render 的尺寸）
+      int dual_collect_panel_hz = 0;
+      int64_t dual_collect_last_ms = -1;  ///< 上一次餵樣本的 now_ms（active_t0 起算）與當時的累計推幀數
+      uint64_t dual_collect_last_frames = 0;
       ::vr::compat::shim_watch_t shim;
       steady::time_point active_t0 {};
       outcome_tracker_t *outcome = nullptr;  ///< §VR-COMPAT-LOGDROP：所屬啟動的結果追蹤
@@ -2093,6 +2152,9 @@ namespace vr::orchestrator {
         black_judge = {};
         black_fps_prev_ms = -1;
         black_fps_prev_frames = 0;
+        dual_collect_on = false;
+        dual_collect_last_ms = -1;
+        dual_collect_last_frames = 0;
         step = dual_with_layer ? ::vr::compat::step_e::dual : ::vr::compat::step_e::runtime;
         outcome = out;
         if (outcome) {
@@ -2229,6 +2291,25 @@ namespace vr::orchestrator {
         active_t0 = steady::now();
       }
 
+      /// §VR-DUAL-AUTO：ACTIVE 開始時起收集器（時間零點跟 active_t0 同一個，tick() 的 now_ms 直接用）
+      void begin_dual_collect(::vr::dualgpu::way_e way, const ::vr::dualgpu::fingerprint_t &fp, bool from_on, uint64_t eye_px) {
+        dual_collect.begin(way, fp, from_on, 0.0);
+        dual_collect_on = true;
+        dual_collect_eye_px = eye_px;
+        dual_collect_panel_hz = fp.panel_hz;
+        dual_collect_last_ms = -1;
+        dual_collect_last_frames = 0;
+      }
+
+      /// §VR-DUAL-AUTO：收場（attempt 的 scope guard 呼叫；只在編排執行緒上）
+      void finish_dual_collect() {
+        if (!dual_collect_on) {
+          return;
+        }
+        dual_collect_on = false;
+        dual_auto_finish_collect(appid, buildid, dual_collect);
+      }
+
       /// ACTIVE 期間每秒一次。回 failed＝這一次要收場（已經記進紀錄）
       ::vr::compat::verdict_t tick(bool game_alive, const std::optional<platf::linux_vr::gpu_thermal_reading_t> &eye1_thermal = std::nullopt) {
         using namespace ::vr::compat;
@@ -2304,6 +2385,31 @@ namespace vr::orchestrator {
         }
         black_fps_prev_ms = now_ms;
         black_fps_prev_frames = pushed_now.frames;
+
+        // §VR-DUAL-AUTO：每 10 秒餵給收集器。張數點＝上面 recent_fps 同一個：推給編碼端的累計張數差
+        //（runtime 路徑的單卡與一卡一眼都是這個點）。沒有人在串流（watched_ms<0）或遊戲不在時 worn=false，
+        // 這一段不算穩定——頭盔拿下時串流場次通常也跟著停。延遲 p95 在 stream 執行緒的 [VIPLE-VR-LAT10]
+        // 裡、編排器沒有讀取介面，這裡一律標未知（比較規則在任一邊未知時不看延遲）。
+        if (dual_collect_on) {
+          if (dual_collect.way() == ::vr::dualgpu::way_e::split && !running_dual_layer()) {
+            dual_collect.discard("the layer stopped splitting the eyes");
+          } else if (dual_collect_last_ms < 0 || now_ms - dual_collect_last_ms >= 10000) {
+            const bool have_base = dual_collect_last_ms >= 0 && now_ms > dual_collect_last_ms;
+            const uint64_t delta =
+              have_base && pushed_now.frames >= dual_collect_last_frames ? pushed_now.frames - dual_collect_last_frames : 0;
+            ::vr::dualgpu::sample_t s;
+            s.now_sec = now_ms / 1000.0;
+            s.fps = have_base && delta > 0 ? static_cast<double>(delta) * 1000.0 / static_cast<double>(now_ms - dual_collect_last_ms) : -1.0;
+            s.eye_pixels = dual_collect_eye_px;
+            s.panel_hz = dual_collect_panel_hz;
+            s.latency_p95_ms = -1.0;
+            s.has_new_frames = delta > 0;
+            s.worn = watched_ms >= 0 && game_alive;
+            dual_collect.feed(s);
+            dual_collect_last_ms = now_ms;
+            dual_collect_last_frames = pushed_now.frames;
+          }
+        }
 
         if (watched_ms < 0) {
           if (!unwatched_logged && game_alive) {
@@ -3602,6 +3708,20 @@ namespace vr::orchestrator {
       // 5 ACTIVE：這一場遊戲的 runtime 連線與遊戲行程連續 3 秒都不在＝遊戲結束，正常收這一場
       set_state(state_e::active);
       compat.active();
+      // §VR-DUAL-AUTO：這一場開始收集（量測點在 compat.tick()，收場由 guard 存）；方式跟這一次嘗試實際放了什麼一致
+      if (appid != 0 && render.w > 0 && render.h > 0) {
+        const ::vr::dualgpu::way_e collect_way = encode_offload ? ::vr::dualgpu::way_e::offload :
+                                                  compat.dual_layer ? ::vr::dualgpu::way_e::split : ::vr::dualgpu::way_e::one;
+        compat.begin_dual_collect(collect_way, dual_auto_fingerprint(compat.buildid, job.neg.params),
+                                  job.neg.params.dual_gpu == dual_gpu_req_e::on,
+                                  static_cast<uint64_t>(render.w) * static_cast<uint64_t>(render.h));
+      }
+      struct dual_collect_guard_t {
+        compat_track_t &track;
+        ~dual_collect_guard_t() {
+          track.finish_dual_collect();
+        }
+      } dual_guard {compat};
       bool game_gone = false;
       int empty_scans = 0;
       auto last_active_scan = steady::now();
@@ -4503,6 +4623,20 @@ namespace vr::orchestrator {
       // 5 ACTIVE：遊戲行程連續 3 秒都不在＝遊戲結束（像 Windows 的遊戲結束），正常收這一場
       set_state(state_e::active);
       compat.active();
+      // §VR-DUAL-AUTO：這一場開始收集（量測點在 compat.tick()，收場由 guard 存）；方式跟這一次嘗試實際放了什麼一致
+      if (launch && appid != 0 && render.w > 0 && render.h > 0) {
+        const ::vr::dualgpu::way_e collect_way = encode_offload ? ::vr::dualgpu::way_e::offload :
+                                                  compat.dual_layer ? ::vr::dualgpu::way_e::split : ::vr::dualgpu::way_e::one;
+        compat.begin_dual_collect(collect_way, dual_auto_fingerprint(compat.buildid, job.neg.params),
+                                  job.neg.params.dual_gpu == dual_gpu_req_e::on,
+                                  static_cast<uint64_t>(render.w) * static_cast<uint64_t>(render.h));
+      }
+      struct dual_collect_guard_t {
+        compat_track_t &track;
+        ~dual_collect_guard_t() {
+          track.finish_dual_collect();
+        }
+      } dual_guard {compat};
       bool game_gone = false;
       int empty_scans = 0;
       auto last_scan = steady::now();
@@ -5460,6 +5594,26 @@ namespace vr::orchestrator {
 #endif
       bool launcht_logged = !app_launch_sent;  // §VR-LAUNCHT：這一場有送 steam:// 才記啟動分段
       uint32_t launcht_checked_pid = 0;
+      // §VR-DUAL-AUTO（SteamVR 路徑＝Windows 單卡）：收集器在迴圈裡每 10 秒餵一次，收場由 guard 存。
+      // 張數點是 bridge capture_health 的 pushed_fps（最近 1 秒視窗的概數，跟 outcome 的 mean_fps 同一個點；
+      // 跟 runtime 路徑的累計推幀差值不是同一個精度，比較時要記得這一點，見回報文件的說明）。
+      ::vr::dualgpu::collector_t dual_collect_svr;
+      const auto dual_collect_t0 = steady::now();
+      steady::time_point dual_collect_last {};
+      if (compat_appid != 0) {
+        dual_collect_svr.begin(::vr::dualgpu::way_e::one, dual_auto_fingerprint(compat_buildid, job.neg.params),
+                               job.neg.params.dual_gpu == dual_gpu_req_e::on, 0.0);
+      }
+      struct dual_collect_svr_guard_t {
+        uint32_t appid;
+        std::string buildid;
+        const ::vr::dualgpu::collector_t &collector;
+        ~dual_collect_svr_guard_t() {
+          if (collector.begun()) {
+            dual_auto_finish_collect(appid, buildid, collector);
+          }
+        }
+      } dual_collect_guard {compat_appid, compat_buildid, dual_collect_svr};
       while (!stop_requested()) {
         {
           std::unique_lock lk(g_mtx);
@@ -5501,6 +5655,23 @@ namespace vr::orchestrator {
                 ++steamvr_fps_n;
                 outcome.data.mean_fps = steamvr_fps_sum / static_cast<double>(steamvr_fps_n);
               }
+            }
+            // §VR-DUAL-AUTO：每 10 秒餵一次收集器（這一格頭盔正在呈現、又有場景程式，worn 以 hmd_presenting 算）。
+            // 每眼實際算圖像素照這一場 driver 實際套用的算圖比例（rscale 快照的 applied_pct）
+            if (dual_collect_svr.begun() && (dual_collect_last.time_since_epoch().count() == 0 || now - dual_collect_last >= 10s)) {
+              dual_collect_last = now;
+              const auto snap = ::vr::rscale::snapshot();
+              const auto esz = ::vr::rscale::eye_size(job.neg.params.eye_width, job.neg.params.eye_height, snap.applied_pct,
+                                                      config::vr.render_target_max);
+              ::vr::dualgpu::sample_t s;
+              s.now_sec = std::chrono::duration<double>(now - dual_collect_t0).count();
+              s.fps = static_cast<double>(ch_now.pushed_fps);
+              s.eye_pixels = esz.w > 0 && esz.h > 0 ? static_cast<uint64_t>(esz.w) * static_cast<uint64_t>(esz.h) : 0;
+              s.panel_hz = job.neg.params.hz;
+              s.latency_p95_ms = -1.0;  // 同 runtime 路徑：主機端 p95 讀不到，標未知
+              s.has_new_frames = ch_now.pushed_fps > 0;
+              s.worn = true;
+              dual_collect_svr.feed(s);
             }
             if (!compat_ok) {
               if (!steamvr_ok_since) {

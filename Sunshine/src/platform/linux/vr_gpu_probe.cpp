@@ -64,6 +64,7 @@ namespace platf::linux_vr {
       nvmlReturn_t (*max_pcie_gen)(nvmlDevice_t, unsigned int *) = nullptr;
       nvmlReturn_t (*cur_pcie_width)(nvmlDevice_t, unsigned int *) = nullptr;
       nvmlReturn_t (*max_pcie_width)(nvmlDevice_t, unsigned int *) = nullptr;
+      nvmlReturn_t (*system_driver_version)(char *, unsigned int) = nullptr;  ///< §VR-DUAL-AUTO 指紋的驅動版本
 
       bool load() {
         lib = dlopen("libnvidia-ml.so.1", RTLD_NOW | RTLD_LOCAL);
@@ -87,6 +88,7 @@ namespace platf::linux_vr {
         max_pcie_gen = (decltype(max_pcie_gen)) dlsym(lib, "nvmlDeviceGetMaxPcieLinkGeneration");
         cur_pcie_width = (decltype(cur_pcie_width)) dlsym(lib, "nvmlDeviceGetCurrPcieLinkWidth");
         max_pcie_width = (decltype(max_pcie_width)) dlsym(lib, "nvmlDeviceGetMaxPcieLinkWidth");
+        system_driver_version = (decltype(system_driver_version)) dlsym(lib, "nvmlSystemGetDriverVersion");
         return init && shutdown && count && handle && name && memory;
       }
 
@@ -111,6 +113,14 @@ namespace platf::linux_vr {
         return r;
       }
       r.nvml = true;
+      // §VR-DUAL-AUTO：系統驅動版本是整台主機共用的，讀一次填進每張卡（讀不到就留空）
+      std::string driver_version;
+      if (n.system_driver_version) {
+        char drv[64] = {};
+        if (n.system_driver_version(drv, sizeof(drv)) == NVML_SUCCESS) {
+          driver_version = drv;
+        }
+      }
       unsigned int count = 0;
       if (n.count(&count) == NVML_SUCCESS) {
         for (unsigned int i = 0; i < count && i < 8; ++i) {
@@ -119,6 +129,7 @@ namespace platf::linux_vr {
             continue;
           }
           ::vr::dualgpu::gpu_info_t g;
+          g.driver_version = driver_version;
           char name[96] = {};
           if (n.name(d, name, sizeof(name)) == NVML_SUCCESS) {
             g.name = name;

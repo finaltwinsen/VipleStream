@@ -97,6 +97,7 @@
 #include "vr/vr_av1_policy.h"
 #include "vr/vr_codec_offer.h"  // §VR-DUAL-OFFER
 #include "vr/vr_compat_host.h"  // §VR-COMPAT：相容性階梯（取代 vr_dualgpu_state.h 的失敗紀錄）
+#include "vr/vr_compat_store.h"  // §VR-DUAL-AUTO：量測紀錄的原子寫入（update_record）
 #include "tools/linux_vr/common/viple_vr_ipc_proto.h"  // §AUTO-ALL：kAutoDualAllGames（「自動」對不對所有遊戲開放）
 #include "vr/vr_dualgpu_negotiate.h"  // §VR-DUALGPU、§DUAL-RULES
 #include "vr/vr_dualgpu_profiles.h"  // §VR-DUALGPU：已知的 layer 設定
@@ -2515,6 +2516,14 @@ namespace nvhttp {
     dual_env.base.auto_all_games = viple_vr_ipc::kAutoDualAllGames;
     dual_env.base.known_game = ::vr::dualgpu::find(steam_appid) != nullptr;
     dual_env.records = compat_l.ctx(client_dual_on);
+    // §VR-DUAL-AUTO：現在環境的指紋（協商就知道的部分；兩張卡名稱／驅動版本由 evaluate() 補）。
+    // buildid 只用記憶體快取（協商執行緒不讀使用者可寫的檔案）：還沒快取到時指紋對不上任何紀錄，
+    // 「自動」照舊的行為，下一次開始才用得上量測。
+    dual_env.fp_context.buildid = compat_l.buildid;
+    dual_env.fp_context.panel_hz = params.hz;
+    dual_env.fp_context.eye_w = params.eye_width;
+    dual_env.fp_context.eye_h = params.eye_height;
+    dual_env.has_fp_context = neg->pcvr && steam_appid != 0;
     // §VR-DUAL-AV1：一卡一眼 AV1 的決策輸入（不看顯卡型號或名單；只有條件全成立時才查兩張卡的 av1_support）
     ::vr::dualgpu::dual_av1_inputs_t dual_av1_in;
     dual_av1_in.client_chose_av1 = neg->codec == ::vr::codec_e::av1;
@@ -2750,6 +2759,7 @@ namespace nvhttp {
     std::optional<::vr::compat::choice_t> compat_choice;
     ::vr::compat::avail_list_t compat_avail;
     ::vr::dualgpu::decision_t dual_dec;
+    std::optional<::vr::dualgpu::negotiate_result_t> dual_eval;  ///< §VR-DUAL-AUTO：最後一次正式 evaluate 的指紋與兩筆紀錄（log／遲滯持久化用）
     [[maybe_unused]] ::vr::win_runtime::decision_t wd_dual;  ///< Windows：runtime 路徑收不收這一場的一卡一眼（沒問時 reason 說明為什麼沒問）
     [[maybe_unused]] ::vr::win_runtime::decision_t wd_single;
     if (running) {
@@ -2761,6 +2771,7 @@ namespace nvhttp {
     } else {
       ::vr::dualgpu::negotiate_result_t r = ::vr::dualgpu::evaluate(dual_env, neg->codec == ::vr::codec_e::hevc, use_dual_av1);
       dual_dec = r.decision;
+      dual_eval = r;
       wd_dual = r.runtime;
 #ifdef _WIN32
       if (av1_kept && neg->codec == ::vr::codec_e::av1 && !dual_dec.dual) {
@@ -2843,6 +2854,29 @@ namespace nvhttp {
     }
     // §VR-HUD：用一張卡的原因，三種模式都填（每秒的 STATS 帶給頭盔的狀態面板）；走成兩張時是 0
     neg->gpu_reason = neg->dual_eye ? 0 : dual_dec.code;
+    // §VR-DUAL-AUTO：每一場一行——選了什麼（最終值，含 Windows runtime 路徑改判之後）、為什麼、兩筆紀錄的數字。
+    // /resume 不印（進行中那一場在開場時印過了）。「啟用」「關閉」照樣印：選了什麼說得出就好，紀錄不影響它們。
+    if (!running && neg->pcvr && steam_appid != 0) {
+      const char *chosen = neg->encode_offload ? "offload" : neg->dual_eye ? "split" : "one";
+      const ::vr::dualgpu::record_t *rec_one = dual_eval && dual_eval->rec_one ? &*dual_eval->rec_one : nullptr;
+      const ::vr::dualgpu::record_t *rec_split = dual_eval && dual_eval->rec_split ? &*dual_eval->rec_split : nullptr;
+      BOOST_LOG(info) << ::vr::dualgpu::format_auto_choice_line(steam_appid, chosen, dual_dec.reason_text, rec_one, rec_split);
+      // §VR-DUAL-AUTO 遲滯：上次「自動」選了什麼要留下來（只有「自動」、而且選擇真的變了才寫檔；
+      // 寫檔走相容性紀錄的原子寫入，在協商執行緒上，不在擷取／編碼執行緒上）
+      if (dual_eval && dual_eval->has_fp && client_dual_mode == ::vr::dualgpu::client_mode_e::automatic) {
+        const bool now_dual = neg->dual_eye && !neg->encode_offload;
+        if (now_dual != dual_eval->prev_auto_dual) {
+          std::string persist_err;
+          const bool ok = ::vr::compat::update_record(::vr::compat::store_path(), steam_appid, [now_dual](::vr::compat::game_record_t &gr) {
+            gr.dual_records.has_last_auto = true;
+            gr.dual_records.last_auto = now_dual ? ::vr::dualgpu::way_e::split : ::vr::dualgpu::way_e::one;
+          }, &persist_err);
+          if (!ok) {
+            BOOST_LOG(warning) << "[VIPLE-VR-DUAL-AUTO] could not save the automatic choice for appid=" << steam_appid << ": " << persist_err;
+          }
+        }
+      }
+    }
     // §VR-DUALGPU（2026-12-10）：client 選 on 且有提兩路解碼卻沒走成一卡一眼 → VR 通道建好後另外送 NOTICE 7
     if (client_dual_mode == ::vr::dualgpu::client_mode_e::on && !neg->dual_eye && (client_dual_hevc || client_cap_dual_av1)) {
       neg->dual_gpu_unavailable_reason = dual_dec.code;

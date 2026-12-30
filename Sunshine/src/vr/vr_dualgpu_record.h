@@ -179,6 +179,10 @@ namespace vr::dualgpu {
       return begun_;
     }
 
+    way_e way() const {
+      return way_;
+    }
+
     bool discarded() const {
       return discarded_;
     }
