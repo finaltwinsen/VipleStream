@@ -11964,6 +11964,7 @@ namespace stream {
       session->config.quicDupInput = launch_session.quic_dup_input;  // §Q-DUP-INPUT：輸入去重的收端 filter 據此開關（IDX_ENCRYPTED handler 讀）
       session->config.quicPunch = launch_session.quic_punch;  // §Q-PUNCH：協商結果帶進場次設定，quic_f3_install_locked 據此設 QuicSession
       session->config.viewPhase = launch_session.view_phase;  // §VIEW-PHASE：協商結果帶進場次設定，0x5515 handler 據此收（沒協商到的場次直接丟棄）
+      session->config.clientCursor = launch_session.client_cursor;  // §CLIENT-CURSOR：協商結果帶進場次設定，取樣與 0x5516／0x5517 據此開關（沒協商到的場次直接丟棄）
 
       session->control.connect_data = launch_session.control_connect_data;
       session->control.feedback_queue = mail->queue<platf::gamepad_feedback_msg_t>(mail::gamepad_feedback);

@@ -64,6 +64,9 @@ namespace stream {
     // §VIEW-PHASE：這場協商了「觀看端回報 pacer 等待、主機微調擷取節拍」（由 launch_session 複製）；
     // true 時 0x5515 handler 才收並轉交擷取端，false 時行為與以前相同
     bool viewPhase = false;
+    // §CLIENT-CURSOR：這場協商了「游標由觀看端顯示」（由 launch_session 複製，只在 Windows 主機成立）；
+    // true 時才取樣游標與送 0x5516、才收 0x5517，false 時行為與以前相同
+    bool clientCursor = false;
   };
 
   /// §STREAM-MENU：請控制迴圈對所有已連線的 client 送一次「正常結束」通知（不收 session；約一個迴圈週期內送出）。

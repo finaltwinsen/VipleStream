@@ -4,6 +4,9 @@
  */
 #pragma once
 
+// standard includes
+#include <atomic>
+
 // local includes
 #include "entry_handler.h"
 #include "thread_pool.h"
@@ -17,6 +20,17 @@ extern thread_pool_util::ThreadPool task_pool;
  * @brief A boolean flag to indicate whether the cursor should be displayed.
  */
 extern bool display_cursor;
+
+/**
+ * @brief §CLIENT-CURSOR：觀看端已用自己的指標顯示游標、影像裡不要再畫（true 時擷取端把 cursor_visible 當成 false）。
+ *
+ * 與 display_cursor 分開：display_cursor 是使用者快捷鍵的全域開關，不可被場次改動；
+ * 這個旗標只由協商成功的場次在條件成立時設定（擁有者見 client_cursor_suppress_owner），條件不成立或場次結束立刻清掉。
+ * 擷取端在 snapshot 的地方一起判斷（Windows 的 display_base_t::capture 傳給 snapshot 前合併）。
+ */
+extern std::atomic<bool> client_cursor_suppressed;
+/** @brief 設定 client_cursor_suppressed 的場次（session_t* 轉 void*），nullptr＝沒有擁有者。 */
+extern std::atomic<void *> client_cursor_suppress_owner;
 
 #ifdef _WIN32
   // Declare global singleton used for NVIDIA control panel modifications

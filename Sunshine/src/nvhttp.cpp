@@ -726,6 +726,18 @@ namespace nvhttp {
     launch_session->view_phase = get_arg(args, "viewPhase", "0") == "1" &&
                                  get_arg(args, "vr", "0") != "1";
     launch_session->view_phase_locked = launch_session->view_phase && get_arg(args, "viewPhaseLocked", "0") == "1";
+    // §CLIENT-CURSOR：client 帶 clientCursor=1 代表它看得懂 <VipleStreamClientCursor>、且會用自己的指標顯示游標。
+    // 取樣只實作在 Windows：Linux／macOS 一律不回這個元素，整場行為跟以前相同；VR 場次不提（下面 VR 分支再清一次）。
+    {
+      const bool client_cursor_asked = get_arg(args, "clientCursor", "0") == "1" &&
+                                       get_arg(args, "vr", "0") != "1";
+#ifdef _WIN32
+      launch_session->client_cursor = client_cursor_asked;
+#else
+      (void) client_cursor_asked;
+      launch_session->client_cursor = false;
+#endif
+    }
     // §FLAT-FRUC-SRV（2026-12-01）：client 要求 server 協力補幀（支援 H.264=0 / HEVC=1 / AV1=2）。舊 client 不會送；VR 場次不理
     const bool flat_fruc_asked = get_arg(args, "flatFrucSrv", "0") == "1";
     const auto flat_fruc_codec = get_arg(args, "flatFrucSrvCodec", "");
@@ -3730,6 +3742,7 @@ namespace nvhttp {
       launch_session->quic_dup_input = false;  // §Q-DUP-INPUT：同上，VR 場次不複製輸入
       launch_session->quic_punch = false;  // §Q-PUNCH：同上，VR 場次不打洞
       launch_session->view_phase = false;  // §VIEW-PHASE：VR 場次不微調（和上面同一處清）
+      launch_session->client_cursor = false;  // §CLIENT-CURSOR：VR 場次不由觀看端顯示游標（和上面同一處清）
       if (launch_session->flat_fruc_srv) {
         launch_session->flat_fruc_srv = false;
         launch_session->flat_fruc_srv_reason = "vr";
@@ -3748,6 +3761,9 @@ namespace nvhttp {
     }
     if (launch_session->view_phase) {
       tree.put("root.VipleStreamViewPhase", "1");  // §VIEW-PHASE：client 看到這個元素才回報等待；沒有就整場不微調
+    }
+    if (launch_session->client_cursor) {
+      tree.put("root.VipleStreamClientCursor", "1");  // §CLIENT-CURSOR：client 看到這個元素才用自己的指標；沒有就照舊畫進影像
     }
     withdraw_flat_fruc_srv_if_unusable(*launch_session);
     if (launch_session->flat_fruc_srv) {
@@ -4121,6 +4137,7 @@ namespace nvhttp {
       launch_session->quic_dup_input = false;  // §Q-DUP-INPUT：同上，VR 場次不複製輸入
       launch_session->quic_punch = false;  // §Q-PUNCH：同上，VR 場次不打洞
       launch_session->view_phase = false;  // §VIEW-PHASE：VR 場次不微調（和上面同一處清）
+      launch_session->client_cursor = false;  // §CLIENT-CURSOR：VR 場次不由觀看端顯示游標（和上面同一處清）
       if (launch_session->flat_fruc_srv) {
         launch_session->flat_fruc_srv = false;
         launch_session->flat_fruc_srv_reason = "vr";
@@ -4139,6 +4156,9 @@ namespace nvhttp {
     }
     if (launch_session->view_phase) {
       tree.put("root.VipleStreamViewPhase", "1");  // §VIEW-PHASE：client 看到這個元素才回報等待；沒有就整場不微調
+    }
+    if (launch_session->client_cursor) {
+      tree.put("root.VipleStreamClientCursor", "1");  // §CLIENT-CURSOR：client 看到這個元素才用自己的指標；沒有就照舊畫進影像
     }
     withdraw_flat_fruc_srv_if_unusable(*launch_session);
     if (launch_session->flat_fruc_srv) {
