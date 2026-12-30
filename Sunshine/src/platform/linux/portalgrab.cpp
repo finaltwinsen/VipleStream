@@ -35,6 +35,7 @@
 #include "src/platform/linux/capture_delay.h"
 #include "src/platform/linux/compositor_gpu.h"
 #include "src/platform/linux/portal_buffer.h"
+#include "src/platform/linux/portal_output_watch.h"
 #include "src/platform/linux/portal_pace.h"
 #include "cuda.h"
 #include "drm_broker.h"
@@ -1929,6 +1930,17 @@ namespace portal {
       bool vgot_frame = false;
 #endif
 
+#ifdef SUNSHINE_BUILD_WAYLAND
+      // §PORTAL-RESIZE：KWin 換解析度不重新協商，長寬比不同時畫面會變形。虛擬螢幕的大小由我們自己定，不用看
+      portal_output_watch::watch_t output_watch;
+  #ifdef SUNSHINE_BUILD_KWIN_VDISPLAY
+      if (!vinfo)
+  #endif
+      {
+        output_watch.start({width, height});
+      }
+#endif
+
       std::int64_t vp_offset_us = 0;  // §VIEW-PHASE 第二輪：累計偏移（套用時對齊進一個更新週期，見迴圈內）
       while (true) {
         // Check if PipeWire signaled a state change or error
@@ -1953,6 +1965,19 @@ namespace portal {
             return platf::capture_e::reinit;
           }
         }
+
+#ifdef SUNSHINE_BUILD_WAYLAND
+        if (output_watch.changed(std::chrono::steady_clock::now())) {
+          const auto size = output_watch.size();
+          BOOST_LOG(info) << "[VIPLE-PORTAL-RESIZE] the screen changed to "sv << size.w << 'x' << size.h << " while capturing "sv << width << 'x' << height << "; reinitializing capture"sv;
+          capture_running.store(false);
+          stream_stopped.store(false);
+          previous_height.store(0);
+          previous_width.store(0);
+          pipewire.frame_cv().notify_all();
+          return platf::capture_e::reinit;
+        }
+#endif
 
         // §REVIEW-1224 P2-1（§PORTAL-PACE）：對準合成器送畫面的時刻取張；對不上整數倍時照原本的計時器。
         // delay 與更新週期每次重讀，串流中途改幀率（set_client_frame_rate）或螢幕換更新率都跟得上
