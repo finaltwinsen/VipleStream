@@ -3056,6 +3056,7 @@ namespace vr::orchestrator {
       // 沒有 layer（§VR-COMPAT 的單卡重試、只有開發開關成立）時 runtime 在 xrCreateSession 看到 layer 沒載入，自己擷取並排
       ipc.layer_mode = dual_stream ? viple_vr_ipc::LayerMode::Dual : viple_vr_ipc::LayerMode::Off;
       ipc.layer_capture = dual_stream;
+      ipc.wait_capture = config::vr.wait_capture_fence;  // §VR-CAP-WAIT：顯示卡吃滿時遊戲少排一兩張
       ipc.layer_profile = layer_profile;
       ipc.layer_profile += ::vr::dualgpu::eye_px_layer_line(ipc.layer_profile, ipc.eye_width, ipc.eye_height, viple_vr_ipc::kLayerProfileMax);  // §DUAL-RING-EARLY
       ipc.steam_appid = appid;

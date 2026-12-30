@@ -5,6 +5,7 @@
 // standard includes
 #include <algorithm>
 #include <chrono>
+#include <condition_variable>
 #include <cstring>
 #include <cwchar>
 #include <iterator>
@@ -16,6 +17,7 @@
 // platform includes
 #include <winsock2.h>  // 要在 windows.h 之前（後面的 Boost 標頭可能帶 Asio）
 #include <windows.h>
+#include <d3d11.h>
 #include <dxgi.h>
 #include <tlhelp32.h>
 
@@ -842,5 +844,80 @@ namespace platf::win_vr {
     }
     return device;
   }
+
+  gpu_clock_hold_t::gpu_clock_hold_t(int cuda_device) {
+    thread_ = std::jthread([cuda_device](std::stop_token stop) {
+      IDXGIFactory1 *factory = nullptr;
+      if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void **>(&factory))) || !factory) {
+        BOOST_LOG(warning) << "[VIPLE-VR-OFFLOAD] clock hold: CreateDXGIFactory1 failed";
+        return;
+      }
+      IDXGIAdapter1 *found = nullptr;
+      IDXGIAdapter1 *adapter = nullptr;
+      for (UINT i = 0; found == nullptr && factory->EnumAdapters1(i, &adapter) == S_OK; ++i) {
+        DXGI_ADAPTER_DESC1 d {};
+        std::string error;
+        if (SUCCEEDED(adapter->GetDesc1(&d)) && !(d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) &&
+            platf::linux_vr::NvencCuda::find_device_by_luid(static_cast<uint32_t>(d.AdapterLuid.LowPart), static_cast<int32_t>(d.AdapterLuid.HighPart), &error) == cuda_device) {
+          found = adapter;
+        } else {
+          adapter->Release();
+        }
+      }
+      factory->Release();
+      if (found == nullptr) {
+        BOOST_LOG(warning) << "[VIPLE-VR-OFFLOAD] clock hold: no adapter matches CUDA device " << cuda_device;
+        return;
+      }
+      ID3D11Device *device = nullptr;
+      ID3D11DeviceContext *context = nullptr;
+      HRESULT hr = D3D11CreateDevice(found, D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context);
+      found->Release();
+      ID3D11Texture2D *texture = nullptr;
+      ID3D11RenderTargetView *view = nullptr;
+      if (SUCCEEDED(hr)) {
+        D3D11_TEXTURE2D_DESC desc {};
+        desc.Width = desc.Height = 64;
+        desc.MipLevels = desc.ArraySize = 1;
+        desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        desc.SampleDesc.Count = 1;
+        desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+        hr = device->CreateTexture2D(&desc, nullptr, &texture);
+      }
+      if (SUCCEEDED(hr)) {
+        hr = device->CreateRenderTargetView(texture, nullptr, &view);
+      }
+      if (SUCCEEDED(hr)) {
+        BOOST_LOG(info) << "[VIPLE-VR-OFFLOAD] clock hold: on for CUDA device " << cuda_device;
+        std::mutex mu;
+        std::condition_variable_any cv;
+        std::unique_lock lock(mu);
+        const float color[4] = {};
+        while (!stop.stop_requested() && device->GetDeviceRemovedReason() == S_OK) {
+          context->ClearRenderTargetView(view, color);
+          context->Flush();
+          cv.wait_for(lock, stop, std::chrono::milliseconds(50), [] {
+            return false;
+          });
+        }
+      } else {
+        BOOST_LOG(warning) << "[VIPLE-VR-OFFLOAD] clock hold: D3D11 setup failed on CUDA device " << cuda_device << " hr=" << static_cast<long>(hr);
+      }
+      if (view) {
+        view->Release();
+      }
+      if (texture) {
+        texture->Release();
+      }
+      if (context) {
+        context->Release();
+      }
+      if (device) {
+        device->Release();
+      }
+    });
+  }
+
+  gpu_clock_hold_t::~gpu_clock_hold_t() = default;  // jthread：要求停止並等它收完
 
 }  // namespace platf::win_vr

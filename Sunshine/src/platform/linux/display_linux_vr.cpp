@@ -1403,6 +1403,9 @@ namespace platf::linux_vr {
       int offload_pending_failure = 0; ///< 上一張第二張卡向量失敗（failure_e），下一張當場退回強卡
       int offload_fallback_count = 0;  ///< 這一場退回強卡幾次（最多 1）
       int offload_other_hint = -1;     ///< 第二張卡先猜哪個 CUDA 編號（開場 want[1]）
+#if defined(_WIN32)
+      std::unique_ptr<platf::win_vr::gpu_clock_hold_t> weak_clock_hold;  ///< 弱卡編碼器開著時才有
+#endif
       void *offload_host = nullptr;    ///< 釘住、兩個 context 都讀得到的中繼（≥2 格）
       size_t offload_host_bytes = 0;
       size_t offload_slot_bytes = 0;
@@ -1459,11 +1462,19 @@ namespace platf::linux_vr {
           eye[1].enc.free_portable_host(offload_host);
           offload_host = nullptr;
         }
-        weak.close();
+        close_weak();
         eye[0].enc.close();
         eye[1].enc.close();
         std::lock_guard lock(shared_dual().mu);
         shared_dual().applied_ok = false;
+      }
+
+      /// §VR-ENC-OFFLOAD：關掉弱卡編碼器，連同維持時脈的小裝置
+      void close_weak() {
+#if defined(_WIN32)
+        weak_clock_hold.reset();
+#endif
+        weak.close();
       }
 
       /// §VR-DUAL-PIPE：等在途的那一張編完、送出（沒有在途時立刻回來）
@@ -1550,7 +1561,7 @@ namespace platf::linux_vr {
 
       // §VR-ENC-OFFLOAD：第二張卡的右眼編碼器（不匯入擷取環，NV12 由中繼搬進來）
       bool open_weak_eye(int cuda_device) {
-        weak.close();
+        close_weak();
         weak_device_index = -1;
         EncoderRequest request = base;
         request.cuda_device = cuda_device;
@@ -1560,6 +1571,9 @@ namespace platf::linux_vr {
           return false;
         }
         weak_device_index = weak.cuda_device();
+#if defined(_WIN32)
+        weak_clock_hold = std::make_unique<platf::win_vr::gpu_clock_hold_t>(weak_device_index);
+#endif
         weak_tune_guard.reset();
         if (test.pipeline && !weak.enable_double_nv12()) {
           BOOST_LOG(warning) << "[VIPLE-VR-OFFLOAD] second GPU second NV12 unavailable (" << weak.last_error()
@@ -1567,7 +1581,7 @@ namespace platf::linux_vr {
         }
         if (tile_w > 0 && !weak.set_tiles(static_cast<uint32_t>(tile_w), static_cast<uint32_t>(tile_h), static_cast<uint32_t>(tile_render_w), static_cast<uint32_t>(tile_render_h))) {
           BOOST_LOG(error) << "[VIPLE-VR-OFFLOAD] second GPU foveation tiles unavailable on device " << cuda_device << ": " << weak.last_error();
-          weak.close();
+          close_weak();
           weak_device_index = -1;
           return false;
         }
@@ -1620,7 +1634,7 @@ namespace platf::linux_vr {
         offload_pending_failure = 0;
         offload_ring.reset_encoder();
         free_offload_host();
-        weak.close();
+        close_weak();
         weak_device_index = -1;
         if (eye[1].enc.is_convert_open() || eye[1].enc.convert_only()) {
           eye[1].enc.close();
@@ -1768,7 +1782,7 @@ namespace platf::linux_vr {
           if (e.enc.is_convert_open() || e.enc.convert_only()) {
             e.enc.close();
           }
-          weak.close();
+          close_weak();
           weak_device_index = -1;
           e.device_index = -1;
           if (!open_convert_eye(1, strong)) {
@@ -2402,7 +2416,7 @@ namespace platf::linux_vr {
           req.bitrate_kbps = std::max<uint32_t>(dev.eye[1].kbps, 1);
           dev.offload_ring.reset_encoder();
           dev.free_offload_host();
-          dev.weak.close();
+          dev.close_weak();
           dev.weak_device_index = -1;
           dev.offload_dead = true;
           ++dev.offload_fallback_count;
@@ -3361,7 +3375,7 @@ namespace platf::linux_vr {
               device->offload_dead = true;
               device->offload_fallback_count = 1;
               device->free_offload_host();
-              device->weak.close();
+              device->close_weak();
               device->weak_device_index = -1;
               if (device->eye[1].enc.is_convert_open() || device->eye[1].enc.convert_only()) {
                 device->eye[1].enc.close();

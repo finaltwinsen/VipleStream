@@ -4178,7 +4178,7 @@ not matter). Any other value is reported in the log as an invalid value and the 
     <tr>
         <td>Description</td>
         <td colspan="2">
-            Linux hosts. The game's next VR frame waits (at most three refresh periods) until the capture copy of
+            Linux hosts, and Windows hosts that use two graphics cards. The game's next VR frame waits (at most three refresh periods) until the capture copy of
             the frame before the previous one has finished, so a fully loaded graphics card queues fewer frames and
             the picture arrives sooner. It never waits while the graphics card has time to spare. Turn it off only
             to compare.

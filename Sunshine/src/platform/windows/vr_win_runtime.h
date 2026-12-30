@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <thread>
 #include <vector>
 
 // local includes
@@ -85,6 +86,20 @@ namespace platf::win_vr {
 
   /// runtime 預設把第一張硬體 DXGI adapter 交給遊戲（viple_openxr.cpp）：那張卡的 CUDA 編號。對不到回 -1，*why 放原因
   int cuda_device_for_first_adapter(std::string *why);
+
+  /// §VR-ENC-OFFLOAD：只編碼的卡負載太輕，驅動會把時脈降到幾百 MHz，編一張要三倍時間。活著的期間在那張卡上開一個很小的
+  /// D3D11 裝置，每 50 ms 送一次極小的工作：驅動程式設定檔的「最高效能」（nvprefs，本來就設在主機程式上）只對繪圖裝置有效，
+  /// CUDA 吃不到。不改任何系統設定，解構就停。開不起來只記 log
+  class gpu_clock_hold_t {
+  public:
+    explicit gpu_clock_hold_t(int cuda_device);
+    ~gpu_clock_hold_t();
+    gpu_clock_hold_t(const gpu_clock_hold_t &) = delete;
+    gpu_clock_hold_t &operator=(const gpu_clock_hold_t &) = delete;
+
+  private:
+    std::jthread thread_;
+  };
 
   /// §VR-WIN-AV1：上面那張卡（M1 的編碼卡，跟 display_linux_vr 暖機開編碼器的是同一張）的 NVENC 有沒有 AV1。
   /// 1 有、0 沒有、-1 查不到（*why 放原因）。協商時呼叫；擷取環到了以後照它的 UUID 再驗一次（display_linux_vr.cpp 的 on_ring）
