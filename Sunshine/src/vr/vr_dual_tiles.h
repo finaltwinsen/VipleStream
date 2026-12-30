@@ -17,7 +17,7 @@
  *
  * 平台：由我們自己的 CUDA 編碼器擷取與編碼的場次（display_linux_vr.cpp）：Linux 與 Windows 的 runtime 路徑，單卡與一卡一眼都是。
  * 這條路只會分塊、不做變形曲線：分塊不成立（client 不懂、算圖不夠大）就整個不做注視點，編整張。
- * Windows 走 SteamVR 的場次照舊由 driver 做，一卡一眼（開發用的 vr_dual_eye）不做注視點。
+ * Windows 走 SteamVR 的場次照舊由 driver 做；若是兩眼各一段位元流，driver 仍合成整張，不做注視點分塊。
  */
 #pragma once
 
@@ -58,7 +58,7 @@ namespace vr::dual_tiles {
     plan_t p;
     if (!cuda_host) {
       if (dual) {
-        // Windows 的一卡一眼只在開發時用（vr_dual_eye），driver 照舊合成整張再切兩半，不做注視點
+        // Windows 走 SteamVR 的兩段位元流由 driver 合成整張再切兩半，不做注視點
         p.fovea_allowed = p.tiles_allowed = false;
         p.why = "two pictures per frame on Windows have no foveation";
       }

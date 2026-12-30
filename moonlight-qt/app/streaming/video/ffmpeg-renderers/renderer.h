@@ -324,24 +324,6 @@ public:
     // §FRUC-SRV-3X：目前有效補幀倍率（2 或 3，浮層與 log 用）；沒有補幀的渲染器預設 2x。
     virtual int  effectiveFrucRatio() const { return 2; }
 
-    // §J.3.e.2.i.8 — VipleStream native VK_KHR_video_decode hook.
-    // 當 renderer 自己跑 decode (跳過 FFmpeg avcodec_send_packet)，
-    // FFmpegVideoDecoder::submitDecodeUnit 會檢查 acceptsNativeDecode()，
-    // 若 true 就把 raw NAL bytes 交給 submitNativeDecodeUnit() 而非 ffmpeg.
-    // VkFrucRenderer (HW path + Phase 1.x ready) 才回 true; 其他 renderer
-    // 預設 false 走 FFmpeg.
-    virtual bool acceptsNativeDecode() const { return false; }
-    virtual void submitNativeDecodeUnit(const uint8_t* /*data*/, size_t /*len*/) {}
-
-    // §J.3.e.2.i.8 Phase 3d.3 — finer-grained per-codec native decode probe.
-    // acceptsNativeDecode() gates the parser-feed path (NAL bytes → parser
-    // callbacks); this method tells whether the current codec actually
-    // produces decoded frames via vkCmdDecodeVideoKHR (vs falling through to
-    // FFmpeg).  Used by the HW/SW indicator + isHardwareAccelerated() so the
-    // overlay accurately distinguishes "原生" (real native) from "SW" (FFmpeg
-    // libdav1d) when AV1 native submit is gated off pending Phase 3d.4 fix.
-    virtual bool isNativelyDecodingCurrentCodec() const { return false; }
-
     RendererType getRendererType() {
         return m_Type;
     }

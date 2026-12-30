@@ -2510,7 +2510,6 @@ namespace nvhttp {
     dual_env.base.client_dual = client_dual_hevc;
     dual_env.base.client_mode = client_dual_mode;
     dual_env.base.pcvr = neg->pcvr;
-    dual_env.base.dev_switch = config::vr.dual_eye;
     dual_env.base.host_disabled = config::vr.dual_gpu_auto ? std::string() : "vr_dual_gpu is disabled"s;
     dual_env.base.steam_appid = steam_appid;
     dual_env.base.auto_all_games = viple_vr_ipc::kAutoDualAllGames;
@@ -2573,7 +2572,7 @@ namespace nvhttp {
     int dual_av1_dev[2] = {-1, -1};
     if (dual_av1_in.client_chose_av1 && dual_av1_in.capture_supports_av1 && dual_av1_in.client_cap_dual_av1 &&
         neg->pcvr && client_dual_mode != ::vr::dualgpu::client_mode_e::off &&
-        dual_env.base.host_disabled.empty() && !config::vr.dual_eye && steam_appid != 0 &&
+        dual_env.base.host_disabled.empty() && steam_appid != 0 &&
         dual_env.query_gpus().usable) {
       std::string av1_err;
       if (platf::win_vr::av1_on_dual_gpus(&dual_av1_dev[0], &dual_av1_dev[1], &dual_av1_in.gpu0_av1, &dual_av1_in.gpu1_av1, &av1_err)) {
@@ -2638,7 +2637,7 @@ namespace nvhttp {
           probe_avail[(int) ::vr::compat::step_e::steamvr] = {true, ""};
           const auto probe_choice = ::vr::compat::choose(probe_avail, compat_l.ctx(client_dual_on));
           const bool probe_ladder_steamvr = probe_choice.any && probe_choice.step == ::vr::compat::step_e::steamvr;
-          stop_in.runtime_needed = ::vr::win_runtime::should_use_runtime(win_rt_mode, dual_rt_ok, dual_rt_ok, single_rt_ok, config::vr.dual_eye, probe_ladder_steamvr);
+          stop_in.runtime_needed = ::vr::win_runtime::should_use_runtime(win_rt_mode, dual_rt_ok, dual_rt_ok, single_rt_ok, probe_ladder_steamvr);
           stop_dec = ::vr::win_runtime::decide_stop_steamvr(stop_in);
         }
         if (stop_dec.stop) {
@@ -2744,7 +2743,7 @@ namespace nvhttp {
                       (params.fovea > 100);
     // §VR-DUAL-EYE／§VR-DUALGPU：左右眼各一段位元流（一卡一眼）。只用 HEVC。注視點只以分塊的形式並用
     // （client 要宣告 DUAL_TILES），協力向量要 client 宣告 DUAL_MV（§VR-DUAL-MV）。
-    // 規則在 vr/vr_dualgpu_decision.h（§DUAL-RULES）；開發用的 vr_dual_eye 照舊直接成立。
+    // 規則在 vr/vr_dualgpu_decision.h（§DUAL-RULES）。
     // §VR-COMPAT（docs/specs/vr_compat_ladder.md）：相容性階梯——dual／runtime／steamvr 三步各自「可不可用」，再由
     // vr::compat::choose() 照這款遊戲（appid＋Steam buildid）的紀錄挑第一個沒失敗過的（dual 的紀錄 evaluate() 已經看過）；
     // Windows vr_windows_runtime_path = auto 下，單卡 runtime 不單獨選為第一階（只當一卡一眼同一次啟動退回用）。
@@ -2787,7 +2786,6 @@ namespace nvhttp {
       }
     }
     neg->dual_eye = dual_dec.dual;
-    neg->dual_dev_only = dual_dec.dual && config::vr.dual_eye && !client_dual_on;
     if (client_dual_hevc || client_cap_dual_av1 || client_dual_mode != ::vr::dualgpu::client_mode_e::automatic) {
       BOOST_LOG(info) << "[VIPLE-VR-DUAL] decision "sv << (dual_dec.dual ? "dual"sv : "single"sv) << " appid="sv << steam_appid
                       << " code="sv << (int) dual_dec.code << " reason="sv << dual_dec.reason_text
@@ -2805,7 +2803,7 @@ namespace nvhttp {
       BOOST_LOG(info) << "[VIPLE-VR-WINRT] /resume keeps the running session's path: "sv << (running->win_runtime ? "runtime path"sv : "steamvr"sv);
     } else {
       const bool ladder_steamvr = compat_choice && compat_choice->any && compat_choice->step == ::vr::compat::step_e::steamvr;
-      neg->win_runtime = ::vr::win_runtime::should_use_runtime(win_rt_mode, neg->dual_eye, wd_dual.use, wd_single.use, config::vr.dual_eye, ladder_steamvr);
+      neg->win_runtime = ::vr::win_runtime::should_use_runtime(win_rt_mode, neg->dual_eye, wd_dual.use, wd_single.use, ladder_steamvr);
       if (win_rt_mode_enabled) {
         const std::string &rt_reason = neg->win_runtime ? std::string("ok") :
                                        (win_rt_mode == ::vr::win_runtime::mode_e::automatic) ?
@@ -2827,7 +2825,7 @@ namespace nvhttp {
       }
     }
     // §VR-WIN-DUAL：Windows 自動的一卡一眼只在 runtime 路徑上。若因為某些條件沒走 runtime 路徑，退回單路走 SteamVR
-    if (!neg->win_runtime && neg->dual_eye && !config::vr.dual_eye) {
+    if (!neg->win_runtime && neg->dual_eye) {
       neg->dual_eye = false;
       dual_dec = {false, VIPLE_VR_DUAL_UNAVAIL_HOST_CONDITION, "one GPU per eye needs the runtime path, which this session does not use"};
       BOOST_LOG(warning) << "[VIPLE-VR-DUAL] decision changed to single: one GPU per eye needs the runtime path, which this session does not use"sv;

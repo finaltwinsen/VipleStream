@@ -426,20 +426,19 @@ TEST(VrWinRuntime, AutoModeOnlyUsesRuntimeForDualGpu) {
   EXPECT_FALSE(wr::runtime_step_avail(wr::mode_e::enabled, single_no).use);
 
   // should_use_runtime：auto 只在這一場走一卡一眼時才成立（單卡照舊走 SteamVR）
-  EXPECT_TRUE(wr::should_use_runtime(wr::mode_e::automatic, true, true, true, false, false));
-  EXPECT_FALSE(wr::should_use_runtime(wr::mode_e::automatic, false, true, true, false, false));
-  EXPECT_FALSE(wr::should_use_runtime(wr::mode_e::automatic, true, false, true, false, false));
-  EXPECT_FALSE(wr::should_use_runtime(wr::mode_e::automatic, true, true, true, true, false));  // vr_dual_eye 開發開關不走 auto runtime
+  EXPECT_TRUE(wr::should_use_runtime(wr::mode_e::automatic, true, true, true, false));
+  EXPECT_FALSE(wr::should_use_runtime(wr::mode_e::automatic, false, true, true, false));
+  EXPECT_FALSE(wr::should_use_runtime(wr::mode_e::automatic, true, false, true, false));
 
   // enabled：單卡、雙卡都可用，但階梯退到 SteamVR 時不用
-  EXPECT_TRUE(wr::should_use_runtime(wr::mode_e::enabled, false, false, true, false, false));
-  EXPECT_TRUE(wr::should_use_runtime(wr::mode_e::enabled, true, true, true, false, false));
-  EXPECT_TRUE(wr::should_use_runtime(wr::mode_e::enabled, true, true, false, false, false));  // 一卡一眼不看單卡那一步（§AUTO-ALL：「自動」＋沒有已知設定的遊戲）
-  EXPECT_FALSE(wr::should_use_runtime(wr::mode_e::enabled, false, false, true, false, true));
+  EXPECT_TRUE(wr::should_use_runtime(wr::mode_e::enabled, false, false, true, false));
+  EXPECT_TRUE(wr::should_use_runtime(wr::mode_e::enabled, true, true, true, false));
+  EXPECT_TRUE(wr::should_use_runtime(wr::mode_e::enabled, true, true, false, false));  // 一卡一眼不看單卡那一步（§AUTO-ALL：「自動」＋沒有已知設定的遊戲）
+  EXPECT_FALSE(wr::should_use_runtime(wr::mode_e::enabled, false, false, true, true));
 
   // disabled：永不用
-  EXPECT_FALSE(wr::should_use_runtime(wr::mode_e::disabled, true, true, true, false, false));
-  EXPECT_FALSE(wr::should_use_runtime(wr::mode_e::disabled, false, true, true, false, false));
+  EXPECT_FALSE(wr::should_use_runtime(wr::mode_e::disabled, true, true, true, false));
+  EXPECT_FALSE(wr::should_use_runtime(wr::mode_e::disabled, false, true, true, false));
 }
 
 TEST(VrWinRuntime, ParsePkgVersion) {

@@ -1883,7 +1883,15 @@ namespace config {
     string_f(vars, "vr_multilink_fault", vr.multilink_fault);
     generic_f(vars, "vr_av1", vr.av1, vr_opt::av1_mode_from_view);  // §VR-AV1-DEFAULT：預設 auto（見 vr/vr_av1_policy.h）
     generic_f(vars, "vr_av1_recovery", vr.av1_recovery, vr_opt::av1_recovery_from_view);
-    vr_opt::bool_strict_f(vars, "vr_dual_eye", vr.dual_eye);  // §VR-DUAL-EYE：開發用，預設關
+    // vr_dual_eye（§VR-DUAL-EYE，2026-12-05 的開發開關）已經刪掉：正式的雙顯卡設定出來後不再需要它在 Windows 驗兩路解碼，
+    // 預設一直是關的。舊設定檔留著這個鍵照樣啟動；只在它被設成開的時候提醒一次已經沒有作用，不讓它落到最後
+    // 變成「不認得的選項」（比照 abr_cut_idr 的處理）
+    if (const auto it = vars.find("vr_dual_eye"); it != std::end(vars)) {
+      if (to_bool(it->second)) {
+        warn_config("config: 'vr_dual_eye' was removed and is ignored; one GPU per eye is decided by the headset's dual-GPU setting now");
+      }
+      vars.erase(it);
+    }
     generic_f(vars, "vr_dual_gpu", vr.dual_gpu_auto, vr_opt::dual_gpu_from_view);  // §VR-DUALGPU：預設 auto
     vr_opt::bool_strict_f(vars, "vr_wait_capture_fence", vr.wait_capture_fence);  // §VR-CAP-WAIT：預設開
     string_f(vars, "vr_dual_gpu_dev_fault", vr.dual_gpu_dev_fault);  // §VR-DUALGPU B5：開發用，預設空

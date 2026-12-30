@@ -885,10 +885,6 @@ namespace {
     bool mod_ok = false;
     bool has_wbuf = false;
     std::vector<CsBufSlot> wbuf_slots;
-    std::vector<uint32_t> prev;   // 上一次 dispatch 看到的常數
-    std::vector<uint32_t> cand;   // 還可能是「view rect 左緣」的位置
-    int sw = 0, fails = 0;
-    bool dead = false;
   };
 #include "viple_layer_dev.inc"
 
@@ -999,7 +995,6 @@ namespace {
     Disp A, B, Br;            // Br＝第二張卡真正的驅動函式（B 的命令函式可能換成編進佇列的版本，見 viple_layer_bq.inc）
     struct Bq *bq = nullptr;
     bool bq_on = false, bq_tried = false;
-    bool cseye = false;
     std::unordered_map<uint64_t, CsModInfo> cs_mod;  // shader module → local size／descriptor 資訊
     std::unordered_map<uint64_t, CsPipe> cs_pipes;
     uint64_t cs_n[3] {0, 0, 0};  // dispatch：只在第一張卡、只在第二張卡、兩張都做
@@ -1612,7 +1607,6 @@ namespace {
   void bpool_free(BPool *b);
   void spirv_cs_info(const uint32_t *w, size_t n, CsModInfo &out);
   void cs_note_pipe(VkPipeline p, const VkComputePipelineCreateInfo &ci);
-  int cs_eye(Cb *c, uint32_t gx);
   int cs_dispatch_route(Cb *c, uint8_t kind, uint32_t gx, uint32_t gy, uint32_t gz, bool *from_cs_split);
   void cs_split_end_frame();
   void cs_split_on_eye_rp();

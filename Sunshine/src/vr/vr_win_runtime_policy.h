@@ -827,18 +827,18 @@ namespace vr::win_runtime {
   }
 
   /// 協商後這一場最終要不要走 Windows runtime 路徑（neg->win_runtime）
-  inline bool should_use_runtime(mode_e mode, bool dual_eye, bool dual_rt_ok, bool single_rt_ok, bool dev_dual_eye, bool ladder_chose_steamvr = false) {
+  inline bool should_use_runtime(mode_e mode, bool dual_eye, bool dual_rt_ok, bool single_rt_ok, bool ladder_chose_steamvr = false) {
     switch (mode) {
       case mode_e::disabled:
         return false;
       case mode_e::automatic:
-        // auto：只有這一場會走一卡一眼（且非開發開關 vr_dual_eye 單卡模擬）時才用 runtime 路徑
-        return !dev_dual_eye && dual_eye && dual_rt_ok;
+        // auto：只有這一場會走一卡一眼時才用 runtime 路徑
+        return dual_eye && dual_rt_ok;
       case mode_e::enabled:
         if (ladder_chose_steamvr) {
           return false;
         }
-        if (dual_eye && !dev_dual_eye) {
+        if (dual_eye) {
           return dual_rt_ok;
         }
         return single_rt_ok;

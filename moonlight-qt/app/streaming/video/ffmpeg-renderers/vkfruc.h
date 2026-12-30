@@ -23,7 +23,6 @@
 #include <chrono>
 #include <condition_variable>
 #include <deque>
-#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -55,12 +54,6 @@ struct IDXGIAdapter1;
 #endif
 
 // §NO-RIFE（2026-12-21）：native RIFE Vulkan executor 已移除。
-
-// §J.3.e.2.i.8 Phase 1.1d — forward decl from nvvideoparser; full def lives in
-// 3rdparty/nvvideoparser/include/vkvideo_parser/StdVideoPictureParametersSet.h
-// and is only pulled in by vkfruc-decode.cpp (keeps vkfruc.cpp's #include set
-// from ballooning).
-class StdVideoPictureParametersSet;
 
 // X11's X.h defines `None` as a macro (`#define None 0L`), which Qt6's
 // Gui module transitively pulls in on Linux via xcb headers.  Our
@@ -141,10 +134,6 @@ public:
     // 這一張實際用的補幀倍率（2 或 3），給浮層與 log 用。
     int  effectiveFrucRatio() const override { return m_EffectiveRatio.load(std::memory_order_acquire); }
 
-    // §J.3.e.2.i.8 Phase 3a — VkFrucDecodeClient::DecodePicture needs to gate
-    // on codec before reading the CodecSpecific union (hevc / av1 share storage).
-    int  getVideoCodecMask() const { return m_VideoCodec; }
-
 private:
     // §J.3.e.2.i.2 sub-helpers — port from Android vk_backend.c
     bool createInstanceAndSurface(SDL_Window* window);
@@ -223,7 +212,6 @@ private:
     // already under frame budget).
     uint32_t m_QueueFamily       = UINT32_MAX;  // graphics + present (universal)
     uint32_t m_DecodeQueueFamily = UINT32_MAX;  // VK_QUEUE_VIDEO_DECODE_BIT_KHR (separate on NV)
-    uint32_t m_DecodeQueueCount  = 0;
     VkQueue  m_GraphicsQueue     = VK_NULL_HANDLE;
     // §K.linux K.3 build fix: hoisted kFrucFramesInFlight here so that the
     // m_VAAPISlotImport[kFrucFramesInFlight] declaration further down (gated
@@ -272,280 +260,8 @@ private:
     // 否則 hwcontext_vulkan PFN dispatch table mis-init → NV driver NULL deref.
     std::vector<const char*> m_EnabledDevExts;
 
-    // §J.3.e.2.i.8 — native VK_KHR_video_decode (skip FFmpeg).
-    //
-    // Phase 1.0 scaffold：createVideoSession() 建 VkVideoSessionKHR +
-    // memory bindings（per-codec H.265 / H.264 / AV1）.  確認 API 在 NV
-    // driver 走得通後，再進 Phase 1.1+ 接 NAL parsing + per-frame decode.
-    //
-    // 流程:
-    //   1. vkCreateVideoSessionKHR (codec profile + maxCodedExtent + format)
-    //   2. vkGetVideoSessionMemoryRequirementsKHR (多個 binding)
-    //   3. vkAllocateMemory + vkBindVideoSessionMemoryKHR
-    //   4. vkCreateVideoSessionParametersKHR (VPS/SPS/PPS, Phase 1.1 填)
-    // v1.4.140 §J.3.e.2.i.55b — streamWidth / streamHeight 從 caller 傳入,
-    // 用來 round-up 算 maxCodedExtent. 之前寫死 4096×4096 在 AMD APU 上跟
-    // FFmpeg vulkan hwaccel session 並存時 driver crash; 收成 stream 尺寸後
-    // 兩個 session 共存 fit AMD APU video decode IP context budget.
-    bool createVideoSession(int videoFormat, uint32_t streamWidth, uint32_t streamHeight);
-    bool createVideoSessionParameters(int videoFormat);  // Phase 1.1: empty
-    void destroyVideoSession();
-    VkVideoSessionKHR           m_VideoSession       = VK_NULL_HANDLE;
-    VkVideoSessionParametersKHR m_VideoSessionParams = VK_NULL_HANDLE;
-    std::vector<VkDeviceMemory> m_VideoSessionMem;  // per binding
-    int                         m_VideoCodec         = 0;  // VIDEO_FORMAT_MASK_H264/H265/AV1
-
-    // §J.3.e.2.i.8 Phase 1.1d — H.265 VPS/SPS/PPS upload to VkVideoSessionParametersKHR.
-    //
-    // Parser hands us the active StdVideoPictureParametersSet* for the current
-    // picture inside the DecodePicture callback (CodecSpecific.hevc.pStdVps/Sps/Pps).
-    // We track the last-seen GetUpdateSequenceCount() per ID and only call
-    // vkUpdateVideoSessionParametersKHR when we see a new ID, or a strictly
-    // higher seq count for an existing ID (Sunshine resends on every IDR but
-    // typically without changes, so this avoids spamming the driver).
-    //
-    // Defined in vkfruc-decode.cpp where StdVideoPictureParametersSet's full
-    // header is already pulled in.
-public:
-    bool onH265PictureParametersFromParser(const StdVideoPictureParametersSet* vps,
-                                           const StdVideoPictureParametersSet* sps,
-                                           const StdVideoPictureParametersSet* pps);
-
-    // §J.3.e.2.i.8 Phase 2 — H.264 SPS/PPS upload to VkVideoSessionParametersKHR.
-    // Same incremental add-info pattern as H.265 but two param-set types instead
-    // of three (no VPS).  Caches per-id GetUpdateSequenceCount() so repeat
-    // callbacks are no-ops.
-    bool onH264PictureParametersFromParser(const StdVideoPictureParametersSet* sps,
-                                           const StdVideoPictureParametersSet* pps);
-
-    // §J.3.e.2.i.8 Phase 3b.1 — AV1 sequence-header upload to VkVideoSessionParametersKHR.
-    //
-    // Vulkan AV1 session parameters are immutable (no VkVideoDecodeAV1SessionParametersAddInfoKHR
-    // exists, unlike H.265/H.264).  When we see a NEW sequence header (parser bumps
-    // GetUpdateSequenceCount), the strategy is destroy + recreate the
-    // m_VideoSessionParams object with the real StdVideoAV1SequenceHeader, replacing
-    // the zero-init placeholder that createVideoSessionParameters initially builds.
-    // Cache the seq count to no-op repeated calls with the same header (parser
-    // re-delivers the same pStdSps every picture).
-    bool onAv1SequenceHeaderFromParser(const StdVideoPictureParametersSet* sps);
-
-    // §J.3.e.2.i.8 Phase 1.3a — GPU bitstream buffer factory for the parser.
-    // Allocates a host-visible+coherent VkBuffer with VIDEO_DECODE_SRC_BIT_KHR
-    // usage and the codec profile chained in pNext.  Returned handles are
-    // owned by the caller — must call destroyGpuBitstreamBuffer to free.
-    // outMappedPtr points to the persistent mapping (no need to vkMap on
-    // every Resize/CopyDataFrom).
-    bool createGpuBitstreamBuffer(VkDeviceSize size,
-                                  VkBuffer& outBuffer,
-                                  VkDeviceMemory& outMemory,
-                                  void*& outMappedPtr,
-                                  VkDeviceSize& outActualSize);
-    void destroyGpuBitstreamBuffer(VkBuffer buffer, VkDeviceMemory memory);
-
-    // §J.3.e.2.i.8 Phase 1.3b — DPB image pool, lazy-allocated when the parser
-    // BeginSequence callback delivers stream dimensions.  17 NV12 images
-    // (DPB+DST+SAMPLED), profile chained for the active codec.  ensureDpbImagePool
-    // is idempotent; first call provisions, subsequent calls no-op (unless we
-    // teardown via destroyVideoSession which clears m_DpbReady).
-    bool ensureDpbImagePool(int width, int height);
-    void destroyDpbImagePool();
-private:
-    PFN_vkUpdateVideoSessionParametersKHR m_pfnUpdateVideoSessionParams = nullptr;
-    // Vulkan spec requires updateSequenceCount to be exactly the current value
-    // of the session params object's update count + 1 on each call — we track
-    // it ourselves and bump after every successful call.
-    uint32_t                m_H265SessionParamsSeq = 0;
-    std::map<int, uint32_t> m_H265VpsSeqSeen;
-    std::map<int, uint32_t> m_H265SpsSeqSeen;
-    std::map<int, uint32_t> m_H265PpsSeqSeen;
-    // §J.3.e.2.i.8 Phase 2 — H.264 SPS/PPS tracking, parallel structure.
-    uint32_t                m_H264SessionParamsSeq = 0;
-    std::map<int, uint32_t> m_H264SpsSeqSeen;
-    std::map<int, uint32_t> m_H264PpsSeqSeen;
-
-    // §J.3.e.2.i.8 Phase 3b.1 — AV1 sequence header tracking.  AV1 has no SPS ID
-    // (single sequence header per stream); cache by GetUpdateSequenceCount() so
-    // repeat callbacks are no-ops.  m_AV1SeqHdrApplied flips true once the
-    // zero-init placeholder has been replaced by the parser-supplied real header.
-    PFN_vkDestroyVideoSessionParametersKHR m_pfnDestroyVideoSessionParams = nullptr;
-    PFN_vkCreateVideoSessionParametersKHR  m_pfnCreateVideoSessionParams  = nullptr;
-    uint32_t m_AV1SeqHdrSeqSeen = 0;
-    bool     m_AV1SeqHdrApplied = false;
-    // §J.3.e.2.i.8 Phase 3d.4d — content-aware dedup snapshot.  Parser bumps
-    // GetUpdateSequenceCount() on every Sunshine OBU_SEQUENCE_HEADER resend
-    // (≈once per second) even when the std header content is identical, so
-    // count-based dedup thrashes session params.  Compare full struct bytes.
-    StdVideoAV1SequenceHeader m_AV1SeqHdrCached = {};
-
-    // §J.3.e.2.i.8 Phase 1.3 — codec profile structs kept alive at member scope
-    // so VkVideoProfileListInfoKHR (used by bitstream buffer + DPB image creation)
-    // can chain into them.  Populated by createVideoSession() based on m_VideoCodec.
-    // Only one of m_H264/H265/AV1 is actually used; the chosen one is wired into
-    // m_VideoProfile.pNext.
-    VkVideoProfileInfoKHR           m_VideoProfile      = {};
-    VkVideoDecodeH264ProfileInfoKHR m_H264ProfileInfo   = {};
-    VkVideoDecodeH265ProfileInfoKHR m_H265ProfileInfo   = {};
-    VkVideoDecodeAV1ProfileInfoKHR  m_AV1ProfileInfo    = {};
-    bool                            m_VideoProfileReady = false;
-
-    // §J.3.e.2.i.8 Phase 1.3b — DPB image pool state.  m_DpbReady gates per-frame
-    // decode submission until the pool is provisioned at the actual stream
-    // resolution (rounded up to a 64-pixel multiple for HEVC CTU alignment).
-    //
-    // §J.3.e.2.i.8 Phase 1.3d.2.b — refactored from N independent VkImage to
-    // ONE VkImage with arrayLayers=kPicPoolSize: NV HEVC profile doesn't
-    // expose VK_VIDEO_CAPABILITY_SEPARATE_REFERENCE_IMAGES_BIT_KHR, so all
-    // DPB slots must alias the same underlying VkImage.  Each slot still has
-    // a unique VkImageView with its own baseArrayLayer.
-    bool           m_DpbReady       = false;
-    int            m_DpbAlignedW    = 0;
-    int            m_DpbAlignedH    = 0;
-    VkImage        m_DpbSharedImage = VK_NULL_HANDLE;
-    VkDeviceMemory m_DpbSharedMem   = VK_NULL_HANDLE;
-    // §J.3.e.2.i.8 Phase 1.4 — newest decoded slot index, set by submitDecodeFrame
-    // and consumed by renderFrameSw (atomic for cross-thread).  -1 = no native
-    // decode result yet, fall back to ffmpeg staging upload.
-    std::atomic<int> m_NewestDecodedSlot{-1};
-    // §J.3.e.2.i.8 Phase 1.4 proper — fence of the most recent graphics-queue
-    // submit that sampled m_SwUploadImage.  Decode submit waits on this before
-    // recording its own m_SwUploadImage write so the sample (graphics) finishes
-    // before the next overwrite (decode).  Atomic because set on render thread,
-    // read on parser/decode thread.
-    //
-    // §J.3.e.2.i.8 Phase 1.5c — DEPRECATED.  Cross-thread fence access raced
-    // with render-thread fence reset (validation v1.3.284:
-    // VUID-vkResetFences-pFences-01123 + VUID-vkBeginCommandBuffer-cmdBuf-00049
-    // chains into VK_ERROR_DEVICE_LOST after ~12 seconds in ONLY mode).  Replaced
-    // by m_GfxTimelineSem below (timeline sems support concurrent multi-thread
-    // wait without reset).  Field kept VK_NULL_HANDLE for now until migration
-    // confirmed clean.
-    std::atomic<VkFence> m_LastGraphicsFence{VK_NULL_HANDLE};
-
-    // §J.3.e.2.i.8 Phase 1.5c — graphics→decode timeline semaphore.
-    // Replaces the racey m_LastGraphicsFence pattern: graphics submit signals
-    // m_GfxTimelineSem at monotonic value N, decode submit blocks via host
-    // vkWaitSemaphores(N) before recording its m_SwUploadImage write.  Timeline
-    // sems are designed for concurrent multi-thread waits without state races
-    // (unlike VkFence which can't be safely reset while another thread is in
-    // WaitForFences).  Mirrors m_TimelineSem (decode→graphics) but in the
-    // opposite direction.
-    VkSemaphore           m_GfxTimelineSem    = VK_NULL_HANDLE;
-    std::atomic<uint64_t> m_GfxTimelineNext   {1};   // next value to allocate
-    std::atomic<uint64_t> m_LastGraphicsValue {0};   // last value signaled by graphics
-
-    // §J.3.e.2.i.8 Phase 1.3d.2.d — single 2D_ARRAY view for video-decode
-    // (NV vk_video_samples pattern).  vkCmdDecodeVideoKHR uses this view
-    // with VkVideoPictureResourceInfoKHR.baseArrayLayer = slot index.
-    // Per-slot 2D views (in m_PicPool[].view) remain for Phase 1.4 graphics
-    // sampling (each will get its own VkSamplerYcbcrConversion).
-    VkImageView    m_DpbDecodeArrayView = VK_NULL_HANDLE;
-    // Per-slot active state — flipped to true after the slot has been used as
-    // pSetupReferenceSlot in a successful vkCmdDecodeVideoKHR submission.
-    // Drives setupSlot.slotIndex in BeginCoding (must be -1 until activated).
-    bool           m_DpbSlotActive[17] = {};
-
-    // §J.3.e.2.i.8 Phase 1.3c — decode queue + cmd pool + per-frame sync.
-    //
-    // Single-frame serial pattern for first cut: record → submit → wait fence →
-    // reset cmd buf → repeat.  m_DecodeDoneSem signals graphics queue when
-    // decode finishes (Phase 1.4 will wait on this in the render-pass submit).
-    // Phase 1.3+ may upgrade to N-deep ring for pipelining.
-    bool createDecodeCommandResources();
-    void destroyDecodeCommandResources();
-    VkQueue         m_DecodeQueue       = VK_NULL_HANDLE;
-    VkCommandPool   m_DecodeCmdPool     = VK_NULL_HANDLE;
-    VkCommandBuffer m_DecodeCmdBuf      = VK_NULL_HANDLE;
-    VkFence         m_DecodeFence       = VK_NULL_HANDLE;
-    VkSemaphore     m_DecodeDoneSem     = VK_NULL_HANDLE;
-    // §J.3.e.2.i.8 Phase 1.5b — cross-queue timeline semaphore.
-    // Decode submit signals monotonic value N; graphics submit waits for N
-    // before sampling m_SwUploadImage.  Replaces the racey CPU-side
-    // WaitForFences(m_DecodeFence) attempt that hit VUID-vkResetFences-pFences-01123
-    // (renderFrameSw and submitDecodeFrame both touched the same fence).
-    // §J.3.e.2.i.8 Phase 1.5c-final — device-lost flag.  ONLY mode runs
-    // 24-57 sec then GPU goes into DEVICE_LOST silently (NV TDR or driver
-    // bug — root cause needs RenderDoc / Nsight to identify).  Once any
-    // call returns rc=-4 we set this flag; subsequent renderFrameSw /
-    // submitDecodeFrame* early-return without trying any Vulkan call.
-    // Stops the cascade of validation errors and prevents log spam.  User
-    // sees frozen frame; restart the stream to recover (proper device
-    // recreate is future work).
+    // 任一 Vulkan 呼叫回 device lost 就記住，後續路徑直接跳過，避免錯誤一直洗版。
     std::atomic<bool>     m_DeviceLost {false};
-    VkSemaphore           m_TimelineSem      = VK_NULL_HANDLE;
-    std::atomic<uint64_t> m_TimelineNext     {1};   // next value to allocate
-    std::atomic<uint64_t> m_LastDecodeValue  {0};   // last value signaled by decode
-    bool            m_DecodeCmdReady    = false;
-    // True until the very first vkCmdControlVideoCodingKHR with RESET fires
-    // (driver requires session reset before first decode submit).
-    bool            m_DecodeNeedsReset  = true;
-    uint64_t        m_DecodeSubmitCount = 0;
-    uint64_t        m_DecodeSkipCount   = 0;
-
-    // §J.3.e.2.i.8 Phase 1.3d — record + submit one decode frame.  Called from
-    // VkFrucDecodeClient::DecodePicture callback.  Returns true if submitted,
-    // false if skipped (P/B references not yet supported, or pre-conditions
-    // unmet).  forward decl avoids dragging nvvideoparser headers into vkfruc.h.
-    //
-    // Phase 3b.2a — submitDecodeFrame is a thin codec dispatcher; the actual
-    // recording lives in submitDecodeFrameH265 / submitDecodeFrameAv1.  Both
-    // helpers assume the universal pre-checks (DPB ready, video session live,
-    // PFNs loaded) already ran in the dispatcher.
-    struct VkParserPictureData_;  // alias to avoid pulling header
-public:
-    bool submitDecodeFrame(struct VkParserPictureData* ppd);
-private:
-    bool submitDecodeFrameH265(struct VkParserPictureData* ppd);
-    bool submitDecodeFrameH264(struct VkParserPictureData* ppd);
-    bool submitDecodeFrameAv1 (struct VkParserPictureData* ppd);
-
-    // Decode-time PFN cache (looked up lazily on first submit).
-    // Uses sync2 barrier — VK_ACCESS_2_VIDEO_DECODE_WRITE_BIT_KHR is only
-    // defined on the sync2 path; legacy VkAccessFlagBits has no VIDEO_DECODE_*.
-    struct {
-        PFN_vkBeginCommandBuffer       BeginCommandBuffer;
-        PFN_vkEndCommandBuffer         EndCommandBuffer;
-        PFN_vkResetCommandBuffer       ResetCommandBuffer;
-        PFN_vkCmdPipelineBarrier2      CmdPipelineBarrier2;
-        PFN_vkCmdBeginVideoCodingKHR   CmdBeginVideoCodingKHR;
-        PFN_vkCmdEndVideoCodingKHR     CmdEndVideoCodingKHR;
-        PFN_vkCmdControlVideoCodingKHR CmdControlVideoCodingKHR;
-        PFN_vkCmdDecodeVideoKHR        CmdDecodeVideoKHR;
-        PFN_vkQueueSubmit              QueueSubmit;
-        PFN_vkWaitForFences            WaitForFences;
-        PFN_vkResetFences              ResetFences;
-        // §J.3.e.2.i.8 Phase 1.5c — host-side timeline-sem wait for gfx→decode sync.
-        PFN_vkWaitSemaphores           WaitSemaphores;
-    } m_DecodeRtPfn = {};
-    bool m_DecodeRtPfnReady = false;
-    bool loadDecodeRtPfns();
-
-    // Phase 1.2 — native NAL intercept hook (renderer.h interface).
-    bool acceptsNativeDecode() const override;
-    bool isNativelyDecodingCurrentCodec() const override;
-    void submitNativeDecodeUnit(const uint8_t* data, size_t len) override;
-
-    // Phase 1.1c — NvVideoParser instance + callback handler.
-    // Pimpl 完整型別在 vkfruc-decode.cpp，這裡只 forward decl + 指標.
-    struct NvParserPimpl;
-    NvParserPimpl* m_NvParser = nullptr;
-    bool createNvVideoParser();
-    void destroyNvVideoParser();
-    void feedNalToNvParser(const uint8_t* data, size_t len);
-    // Phase 1.1b scaffold — NAL type detection (parser comes next session).
-    // Counts per NAL type accumulated; logged periodically for diagnostics.
-    struct NalCounts {
-        uint64_t vps = 0;
-        uint64_t sps = 0;
-        uint64_t pps = 0;
-        uint64_t idr_slice = 0;
-        uint64_t trailing_slice = 0;
-        uint64_t aud = 0;     // access unit delimiter (NAL=35)
-        uint64_t prefix_sei = 0;  // (NAL=39)
-        uint64_t other = 0;
-        uint64_t total_packets = 0;
-        uint64_t total_bytes = 0;
-    } m_NalCounts;
-    uint64_t m_LastNalLogUs = 0;
 
     // §J.3.e.2.i.3.a — feature structs MUST persist for FFmpeg's lifetime
     // because vkCtx->device_features.pNext points into them.  Allocating
@@ -920,9 +636,7 @@ private:
     VkImage          m_SwUploadImage      = VK_NULL_HANDLE;
     VkDeviceMemory   m_SwUploadImageMem   = VK_NULL_HANDLE;
     VkImageView      m_SwUploadView       = VK_NULL_HANDLE;
-    // §REVIEW-1215 R065：不修——解碼執行緒與繪製執行緒都讀寫這個旗標而沒有同步。只改成 atomic 補不了
-    // 「先發佈 timeline 值、後設旗標」的順序問題；要改的是 vkfruc.cpp 與 vkfruc-decode.cpp 兩邊的 layout 交接，
-    // 得在有原生解碼的顯卡上跑驗證層確認。
+    // 只在 renderFrameSw 裡讀寫（同一條軟體上傳路徑），不需要 atomic 也不用 timeline 同步。
     bool             m_SwImageLayoutInited = false;  // true after first transition
     // §J.3.e.2.i.8 Phase 2.5 — per-slot gpu-only NV12 buffer that mirrors
     // m_SwUploadImage for FRUC compute consumption when native VK decode is

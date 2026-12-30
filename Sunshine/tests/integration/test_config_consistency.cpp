@@ -487,8 +487,6 @@ protected:
     "linux_virtual_display",
     // sc_hid_auto_install：Steam Controller 轉發驅動自動安裝，安裝程式有勾選項，設定頁不重複
     "sc_hid_auto_install",
-    // §VR-DUAL-EYE：一張顯示卡畫一隻眼的開發開關，預設關
-    "vr_dual_eye",
     // nvenc_split_encode：NVENC 分割編碼，實驗選項，預設 disabled
     "nvenc_split_encode",
     // §PALVR-DIRECT：說明在 docs/specs/palvr_direct_submit.md，不進設定頁。

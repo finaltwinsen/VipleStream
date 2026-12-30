@@ -2,7 +2,6 @@
 // compute 後處理分眼：
 //   1. §SBS-CS-SPLIT（預設開，VIPLE_MIRROR_CS_SPLIT=0 可關）：認出 SBS 並排眼圖遊戲「每眼各跑一串」的後處理 compute，
 //      左串只送 A、右串只送 B，共用單筆兩張卡都做，寫在左上角的暫存圖標為本卡自用、不同步。
-//   2. 第 2c 階段（VIPLE_MIRROR_CSEYE=1 才開，預設關）：單筆 compute 常數比對後備方案。
 // 看不出或有任何偏離的一律退回兩張卡都做（多花時間，結果一定對）。
 
 using CsSetBuf = DevState::CsSetBuf;
@@ -967,92 +966,4 @@ void cs_split_end_frame() {
     st->streak = 1;
     st->tmpl = std::move(cand);
   }
-}
-
-// ---- 第 2c 階段：單筆常數比對後備（VIPLE_MIRROR_CSEYE=1 才開）----
-
-// 回傳 0／1＝只屬於這一眼、2＝兩張卡都做。呼叫端拿著兩層鎖
-int cs_eye(Cb *c, uint32_t gx) {
-  if (!g.cseye || !g.out_local || g.verify || c->pv_a || g.split_off || !c->b_recording || !c->b_ok || c->q_active > 0) return 2;
-  auto pi = g.cs_pipes.find(K(c->cs_pipe));
-  if (pi == g.cs_pipes.end() || !pi->second.lx || pi->second.dead) return 2;
-  CsPipe &p = pi->second;
-  uint32_t ew = 0;
-  bool bad = !c->push_stor.empty();
-  thread_local std::vector<uint32_t> cur;
-  cur.clear();
-  for (VkDescriptorSet s : c->csets) {
-    if (!s || bad) continue;
-    SetRec &r = *set_rec(s);
-    if (!r.px || !r.dsl || !r.full) {
-      bad = true;
-      break;
-    }
-    std::vector<uint32_t> seen;
-    const uint64_t *A = r.px->arena.p;
-    for (uint32_t sg = r.head; sg && sg <= r.px->arena.n && !bad; sg = (uint32_t) (A[sg - 1] >> 32))
-      seg_each(A, sg, [&](const DescRaw &x, const uint64_t *q) {
-        for (uint32_t i = 0; i < x.count && !bad; i++) {
-          const uint32_t key = x.binding * 4096u + x.elem + i;
-          if (std::find(seen.begin(), seen.end(), key) != seen.end()) continue;
-          seen.push_back(key);
-          switch (x.type) {
-            case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE: {
-              const View *v = g.views.get(q[i * 3 + 1]);
-              auto im = v ? g.images.find(K(v->image)) : g.images.end();
-              if (im == g.images.end() || !s1_is_eye_rt(im->second) || im->second.depth > 1 || v->mip) bad = true;
-              else if (!ew) ew = im->second.w / 2;
-              else if (ew != im->second.w / 2) bad = true;
-              break;
-            }
-            case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
-            case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC:
-            case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER:
-              if (x.type == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER ? q[i] : q[i * 3]) bad = true;
-              break;
-            case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC: bad = true; break;
-            case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER: {
-              auto b = g.s1b_bind.find(q[i * 3]);
-              auto m = b == g.s1b_bind.end() ? g.mems.end() : g.mems.find(b->second.mem);
-              const uint64_t off = q[i * 3 + 1], rng = q[i * 3 + 2];
-              if (m == g.mems.end() || !m->second.shadow || rng == VK_WHOLE_SIZE) break;  // 看不到內容（GPU 上傳的常數）
-              const uint64_t at = b->second.off + off;
-              const size_t n = std::min<size_t>(rng / 4, kCsWords - std::min(kCsWords, cur.size()));
-              if (at + n * 4 > m->second.size_a) break;
-              auto *w = (const uint32_t *) ((const uint8_t *) m->second.shadow + at);
-              cur.insert(cur.end(), w, w + n);
-              break;
-            }
-            default: break;
-          }
-        }
-      });
-  }
-  if (bad || !ew || cur.empty() || gx * p.lx > ew + p.lx - 1) return 2;
-  const float fe = (float) ew;
-  uint32_t fb;
-  std::memcpy(&fb, &fe, 4);
-  auto side = [&](uint32_t v) { return v == 0 ? 0 : v == ew || v == fb ? 1 : 2; };
-  if (p.prev.size() != cur.size()) {
-    p.prev = cur, p.sw = 0, p.cand.clear();
-    for (uint32_t i = 0; i < cur.size(); i++)
-      if (side(cur[i]) != 2) p.cand.push_back(i);
-    return 2;
-  }
-  bool sw = false;
-  for (uint32_t i : p.cand) sw = sw || (side(cur[i]) != 2 && side(cur[i]) != side(p.prev[i]));
-  std::erase_if(p.cand, [&](uint32_t i) { return side(cur[i]) == 2 || (sw && side(cur[i]) == side(p.prev[i])); });
-  p.prev = cur;
-  if (p.cand.empty()) {  // 沒有候選了：重來，重來太多次就放棄這條 pipeline
-    if (++p.fails > 16) p.dead = true;
-    p.prev.clear(), p.sw = 0;
-    return 2;
-  }
-  if (sw) p.sw++;
-  if (p.sw < kCsNeed) return 2;
-  int e = side(cur[p.cand[0]]);
-  for (uint32_t i : p.cand)
-    if (side(cur[i]) != e) return 2;
-  if (e == 1) c->pv_old = true;  // §DUAL-VERIFY
-  return e;
 }
