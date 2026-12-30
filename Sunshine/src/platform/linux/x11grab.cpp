@@ -922,8 +922,17 @@ namespace platf {
         }
 
         have_grabbed = true;
-        update_sample_baselines(*img_out, *cursor);
-        update_cursor_baseline(*cursor);
+        if (pace.active()) {
+          update_sample_baselines(*img_out, *cursor);
+          update_cursor_baseline(*cursor);
+          if (!sample_valid_[0] && !sample_valid_[1]) {
+            // 取不到樣本就沒辦法驗漏事件：這一場不賭，改回每格都抓。
+            if (pace.force_fallback()) {
+              damage_active_.store(false, std::memory_order_relaxed);
+              BOOST_LOG(info) << "[VIPLE-X11-DAMAGE] frame sampling unavailable; falling back to grabbing every frame for this session"sv;
+            }
+          }
+        }
         pace.note_delivered(grabbed_at(img_out));
         if (!push_captured_image_cb(std::move(img_out), true)) {
           return {grab_result_t::kind_e::exit_ok, capture_e::ok};
