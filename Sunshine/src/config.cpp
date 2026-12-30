@@ -194,20 +194,6 @@ namespace config {
       return vr_t::pcvr_e::disabled;
     }
 
-    vr_t::latch_e latch_from_view(const std::string_view value, const std::string_view key) {
-      if (value == "legacy"sv) {
-        return vr_t::latch_e::legacy;
-      }
-      if (value == "v2"sv) {
-        return vr_t::latch_e::v2;
-      }
-      if (value == "v3"sv) {
-        return vr_t::latch_e::v3;
-      }
-      warn_config(std::format("config: invalid value for '{}': '{}' -- accepted values: legacy, v2, v3. Falling back to 'legacy'", key, value));
-      return vr_t::latch_e::legacy;
-    }
-
     // §VR-DUALGPU：auto｜disabled（enabled 當 auto）
     bool dual_gpu_from_view(const std::string_view value, const std::string_view key) {
       if (value == "auto"sv || value == "enabled"sv) {
@@ -1802,8 +1788,7 @@ namespace config {
     // 十個布林選項（vr_abr_fast、vr_latch_acquire、vr_buffer_refill、vr_direct_kick、vr_ctrl_pose_offset、vr_angvel_local、vr_multilink_ctrl、
     // vr_multilink_repair、vr_multilink_repair_rtt、vr_capture_late）走 vr_opt::bool_strict_f（2026-10-08）：只接受明確的
     // 開／關字樣，其他警告並維持預設。
-    // vr_multilink_fault 是原樣字串，格式錯誤要到多連線的 VR session 建立時才警告（stream.cpp）；
-    // vr_latch_ab 也是原樣字串，VR session 建立時才驗。
+    // vr_multilink_fault 是原樣字串，格式錯誤要到多連線的 VR session 建立時才警告（stream.cpp）。
     generic_f(vars, "vr_pcvr", vr.pcvr, vr_opt::pcvr_from_view);
     // 實驗性 Linux PCVR。所有平台都解析；只有 Linux 會讀。預設 disabled。寫錯就維持預設（關）。
     vr_opt::bool_strict_f(vars, "vr_linux_capture", vr.linux_capture);
@@ -1829,12 +1814,29 @@ namespace config {
     vr_opt::int_strict_f(vars, "vr_intra_refresh_frames", vr.intra_refresh_frames, 2, 60, false);
     vr_opt::int_strict_f(vars, "vr_intra_refresh_safety_ms", vr.intra_refresh_safety_ms, 500, 10000, true);
     vr_opt::int_strict_f(vars, "vr_vsync_to_photons_us", vr.vsync_to_photons_us, 1000, 200000, true);
-    generic_f(vars, "vr_latch_mode", vr.latch_mode, vr_opt::latch_from_view);
-    // 2026-12-20：v2 改用環狀中位數、沒有折返點，範圍 25–50 → 25–65（預設 40 → 55，見 config.h）
+    // vr_latch_mode／vr_latch_target_v3_pct／vr_latch_ab 已經刪掉：相位鎖定只剩 v2 一條路徑。
+    // 舊設定檔留著這些鍵照樣啟動；只在它們被設成非預設值（mode 不是 v2、v3 目標不是 0、ab 不是空）時
+    // 提醒一次已經沒有作用，不讓它們落到最後變成「不認得的選項」（比照 abr_cut_idr 的處理）
+    if (const auto it = vars.find("vr_latch_mode"); it != std::end(vars)) {
+      if (it->second != "v2") {
+        warn_config("config: 'vr_latch_mode' was removed and is ignored; the VR latch controller only has the v2 behaviour now");
+      }
+      vars.erase(it);
+    }
+    if (const auto it = vars.find("vr_latch_target_v3_pct"); it != std::end(vars)) {
+      if (it->second != "0") {
+        warn_config("config: 'vr_latch_target_v3_pct' was removed and is ignored; the VR latch controller only has the v2 behaviour now (use 'vr_latch_target_pct' for the target)");
+      }
+      vars.erase(it);
+    }
+    if (const auto it = vars.find("vr_latch_ab"); it != std::end(vars)) {
+      if (!it->second.empty()) {
+        warn_config("config: 'vr_latch_ab' was removed and is ignored; the VR latch controller only has the v2 behaviour now");
+      }
+      vars.erase(it);
+    }
+    // 2026-12-20：改用環狀中位數、沒有折返點，範圍 25–50 → 25–65（預設 40 → 55，見 config.h）
     vr_opt::int_strict_f(vars, "vr_latch_target_pct", vr.latch_target_pct, 25, 65, false);
-    // §VR-LATCH-V3：0＝沿用 vr_latch_target_pct。兩個鍵的範圍現在一樣，語意不動
-    vr_opt::int_strict_f(vars, "vr_latch_target_v3_pct", vr.latch_target_v3_pct, 25, 65, true);
-    string_f(vars, "vr_latch_ab", vr.latch_ab);
     vr_opt::bool_strict_f(vars, "vr_latch_acquire", vr.latch_acquire);
     vr_opt::int_strict_f(vars, "vr_latch_acquire_ppm", vr.latch_acquire_ppm, 1000, 5000, false);
     vr_opt::bool_strict_f(vars, "vr_buffer_refill", vr.buffer_refill);  // §VR-BUFFER-REFILL

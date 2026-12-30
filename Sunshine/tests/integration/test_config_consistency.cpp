@@ -405,12 +405,9 @@ protected:
 
     // vr_latch_*、vr_pace_*、vr_buffer_refill、vr_vsync_to_photons_us：幀節拍控制器與顯示時間預測
     "vr_buffer_refill",
-    "vr_latch_ab",
     "vr_latch_acquire",
     "vr_latch_acquire_ppm",
-    "vr_latch_mode",
     "vr_latch_target_pct",
-    "vr_latch_target_v3_pct",
     "vr_pace_ab_s",
     "vr_pace_spread_pct",
     "vr_vsync_to_photons_us",

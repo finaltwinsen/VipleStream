@@ -289,30 +289,14 @@ namespace config {
     /// 姿態落後調整；1000–200000＝固定、不調。
     int vsync_to_photons_us = 0;
 
-    /// §VR-LATCH-V2：vr_latch_mode。legacy＝M4a R3 原版；v2（2.0.30 起預設）＝相位取模、環狀中位數、anti-windup、目標 vr_latch_target_pct；
-    /// v3（§VR-LATCH-V3）＝環狀中位數＋最短路徑、節拍閘門、積分保留並跨場沿用（src/vr/vr_latch.h）
-    enum class latch_e {
-
-      legacy,
-      v2,
-      v3,
-    };
-
-    latch_e latch_mode = latch_e::v2;
-    /// vr_latch_target_pct：v2 的目標 slack，佔週期的百分比（25–65）。2026-12-20 起 v2 的相位估計改成最近 7 筆的環狀中位數，
+    /// vr_latch_target_pct：目標 slack，佔週期的百分比（25–65）。2026-12-20 起相位估計改成最近 7 筆的環狀中位數，
     /// 沒有折返點的限制，預設 40 → 55、上限 50 → 65（目標 slack 越大，影像越早到、越不容易錯過 latch，代價是多等一點）
     int latch_target_pct = 55;
-    /// §VR-LATCH-V3：vr_latch_target_v3_pct。v3 的目標（25–65）；0（預設）＝沿用 vr_latch_target_pct。
-    /// 50 以上會把影像往「早到」那一側推，要先看過 client 的早到分佈再用。
-    int latch_target_v3_pct = 0;
-    /// §VR-LATCH-V3：vr_latch_ab（預設空＝關）。開發用的同場 A/B：`<秒>:<模式>:<target%>`（例 `60:v2:50`），每隔這麼多秒
-    /// 在設定的模式與這裡指定的模式之間切換一次。原樣字串，格式錯誤要到 VR session 建立時才警告（stream.cpp）。
-    std::string latch_ab;
-    /// §VR-LATCH-V3／§VR-LATCH-V2-ACQ：vr_latch_acquire（2.0.30 起 enabled 預設；v3 與 v2 有作用，v2 只在開場）。enabled＝相位誤差大時把虛擬 vsync
+    /// §VR-LATCH-V2-ACQ：vr_latch_acquire（2.0.30 起 enabled 預設，只在開場作用）。enabled＝相位誤差大時把虛擬 vsync
     /// 的週期暫時改 ±vr_latch_acquire_ppm 一段算好的時間（burst），一次把相位移到位
     bool latch_acquire = true;
     int latch_acquire_ppm = 4000;  ///< vr_latch_acquire_ppm：burst 相對基準的週期修正量（1000–5000 ppm）
-    /// §VR-BUFFER-REFILL（2026-10-29）：vr_buffer_refill（enabled 預設；vr_latch_mode = v2 才有作用）。client 開了緩衝
+    /// §VR-BUFFER-REFILL（2026-10-29）：vr_buffer_refill（enabled 預設）。client 開了緩衝
     /// （§VR-BUFFER）而它連續 2 秒幾乎都空著時，用一次 burst 把虛擬 vsync 的相位提前一整格——host 多送一張，緩衝補回來
     /// （不重複也不跳張）。disabled＝舊行為：緩衝空了只有延遲碰巧往下跳時才會補回來
     bool buffer_refill = true;
