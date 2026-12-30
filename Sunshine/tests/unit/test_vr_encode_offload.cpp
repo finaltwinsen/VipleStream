@@ -23,11 +23,11 @@ namespace {
 
 TEST(EncodeOffload, ConfigDefaultsAndKeys) {
   config_t c;
-  EXPECT_FALSE(c.enabled);
+  EXPECT_FALSE(c.force.value_or(false));
   EXPECT_TRUE(c.mv_weak);  // encode_offload_mv 預設 1
   EXPECT_EQ(c.fail_after, 0);
   EXPECT_TRUE(c.parse("encode_offload", "1"));
-  EXPECT_TRUE(c.enabled);
+  EXPECT_TRUE(c.force.value_or(false));
   EXPECT_TRUE(c.parse("encode_offload_mv", "0"));
   EXPECT_FALSE(c.mv_weak);
   EXPECT_TRUE(c.parse("encode_offload_mv", "1"));
@@ -40,7 +40,7 @@ TEST(EncodeOffload, ConfigDefaultsAndKeys) {
   // 鍵不存在或值不是 1 時維持關閉
   config_t off;
   EXPECT_TRUE(off.parse("encode_offload", "0"));
-  EXPECT_FALSE(off.enabled);
+  EXPECT_FALSE(off.force.value_or(false));
 }
 
 TEST(EncodeOffload, FailAfterCountsFromOne) {

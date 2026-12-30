@@ -160,6 +160,7 @@ namespace vr::orchestrator {
     bool win_runtime = false;  ///< negotiated_t::win_runtime（Linux 永遠是 false）
     bool dual_eye = false;
     uint8_t gpu_reason = 0;  ///< negotiated_t::gpu_reason
+    bool encode_offload = false;  ///< negotiated_t::encode_offload（/resume 照開場時的方式）
     uint8_t fovea_state = 0;  ///< §VR-HUD：negotiated_t::fovea_state（/resume 沿用進行中的值：driver 的注視點在編排開始時就定了）
   };
 

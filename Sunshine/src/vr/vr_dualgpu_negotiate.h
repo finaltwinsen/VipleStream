@@ -47,7 +47,8 @@ namespace vr::dualgpu {
     bool has_fp = false;
     fingerprint_t fp;
     std::optional<record_t> rec_one;
-    std::optional<record_t> rec_split;
+    std::optional<record_t> rec_two;  ///< two_way 那一種的紀錄
+    way_e two_way = way_e::split;      ///< 用兩張卡時走哪一種（decision.dual 成立才有意義）
     bool prev_auto_dual = false;
   };
 
@@ -95,6 +96,7 @@ namespace vr::dualgpu {
       in.gpus_suitable = pair.suitable;
       in.gpus_why = pair.why;
     }
+    r.two_way = pick_two_gpu_way(!have_pair || in.gpus_suitable, false, std::nullopt, std::nullopt);
     if (env.has_fp_context) {
       // §VR-DUAL-AUTO：指紋＝呼叫端給的協商部分＋查到的前兩張卡；比對這款遊戲的量測紀錄
       //（指紋不同在 game_records_t::effective 裡就被略掉，等於沒有）。查不到顯示卡時名稱是空的：
@@ -110,10 +112,13 @@ namespace vr::dualgpu {
       if (env.records.record) {
         const auto &gr = env.records.record->dual_records;
         in.auto_one = gr.effective(way_e::one, fp);
-        in.auto_split = gr.effective(way_e::split, fp);
-        in.auto_prev_dual = gr.has_last_auto && gr.last_auto == way_e::split;
+        const auto split = gr.effective(way_e::split, fp);
+        const auto offload = gr.effective(way_e::offload, fp);
+        r.two_way = pick_two_gpu_way(in.gpus_suitable, in.client_mode == client_mode_e::automatic, split, offload);
+        in.auto_split = r.two_way == way_e::offload ? offload : split;
+        in.auto_prev_dual = gr.has_last_auto && gr.last_auto != way_e::one;
         r.rec_one = in.auto_one;
-        r.rec_split = in.auto_split;
+        r.rec_two = in.auto_split;
         r.prev_auto_dual = in.auto_prev_dual;
       }
     }

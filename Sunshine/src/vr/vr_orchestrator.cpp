@@ -227,6 +227,7 @@ namespace vr::orchestrator {
     std::optional<launch_params_t> g_cur_params;
     bool g_cur_win_runtime = false;  ///< §VR-WIN-RUNTIME：最近一次 start() 的 negotiated_t::win_runtime（g_mtx 下）
     bool g_cur_dual_eye = false;  ///< §VR-WIN-DUAL：最近一次 start() 的 negotiated_t::dual_eye（g_mtx 下）
+    bool g_cur_encode_offload = false;  ///< §VR-ENC-OFFLOAD：最近一次 start() 的 negotiated_t::encode_offload（g_mtx 下）
     uint8_t g_cur_gpu_reason = 0;  ///< §DUAL-RULES：最近一次 start() 的 negotiated_t::gpu_reason（g_mtx 下）
     uint8_t g_cur_fovea_state = 0;  ///< §VR-HUD：最近一次 start() 的 negotiated_t::fovea_state（g_mtx 下；/resume 沿用）
     // §PREWARM（三個都在 g_mtx 下讀寫）：prewarm() 設要求、把序號加一並回傳給呼叫端；編排執行緒探測完存進
@@ -6758,6 +6759,7 @@ namespace vr::orchestrator {
       g_cur_params = neg.params;
       g_cur_win_runtime = neg.win_runtime;
       g_cur_dual_eye = neg.dual_eye;
+      g_cur_encode_offload = neg.encode_offload;
       g_cur_gpu_reason = neg.gpu_reason;
       g_cur_fovea_state = neg.fovea_state;
       // §VR-HUD：狀態面板的現況值（擷取的每眼大小、driver 量到的渲染大小、分工比例、右眼提示）屬於一場。
@@ -6917,7 +6919,7 @@ namespace vr::orchestrator {
     if (!g_in_session && !g_pending) {
       return std::nullopt;
     }
-    return session_path_t {g_cur_win_runtime, g_cur_dual_eye, g_cur_gpu_reason, g_cur_fovea_state};
+    return session_path_t {g_cur_win_runtime, g_cur_dual_eye, g_cur_gpu_reason, g_cur_encode_offload, g_cur_fovea_state};
   }
 
   void kick() {

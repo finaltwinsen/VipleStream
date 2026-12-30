@@ -34,6 +34,20 @@ On the host, the VR page of the web settings has:
 - **Linux:** what PC VR from a Linux host needs anyway, an NVIDIA card and a signed-in desktop session (see [Install](install.md)). Games run through Steam, Proton included.
 - **Windows:** the game has to run on VipleStream's runtime. That covers OpenVR games, Direct3D 11 games that use OpenXR directly, and games that draw with Vulkan themselves, such as Little Nightmares VR (from 2.1.28 this includes OpenXR games). Games with anti-cheat, games that only use Direct3D 12, and games that ship their own `d3d11.dll` or `dxgi.dll` always run through SteamVR on one card. So does every session if you started SteamVR yourself before it.
 
+## Two cards of very different speed
+
+When the slower card is less than half as fast, it would need longer for one eye than the faster card needs for both. With "On" the host then shares the work in another way (2.1.284+): the faster card draws both eyes and the slower one only encodes the right eye.
+
+- It helps most at a high resolution per eye, where one encoder cannot keep up. On our Windows host (GeForce RTX 5060 Ti with a GeForce GTX 1660 Ti, Premium Bowling, three runs each):
+
+  | Per eye | One card | Slower card encodes | Added delay |
+  |---|---|---|---|
+  | 2880×2880 | 98 fps | 125 fps | 3 ms |
+  | 3400×3400 | 76 fps | 108 fps | 2 ms |
+
+- In a game that already keeps the faster card busy with drawing, it brings little and adds about 10 ms.
+- If the slower card fails, the faster one takes over its eye at once and the session carries on.
+
 ## How it differs from a one-card session
 
 What a one-card session can do, a two-card session can do as well (2.1.63+): half rate with frame interpolation (the host computes the motion vectors), automatic render scale and foveated streaming; flat layers such as a game's menus and logos are drawn for both eyes too. What is different:
@@ -130,6 +144,6 @@ Everything is put back when the session ends, or at the next start if the server
 "Automatic" decides per game, on your own host:
 
 - It measures how much picture the host draws per second and how long a head movement takes to reach the finished picture. A session counts after a minute of steady play.
-- Two cards are used when they draw over 5% more without adding more than 1 ms. A game that already runs at the full refresh rate on one card stays on one.
+- Two cards are used when they draw over 5% more and the delay grows by no more than 1 ms plus the time saved per frame. A game that already runs at the full refresh rate on one card stays on one.
 - When the two cards suit each other, the host tries one session each way by itself. When they differ too much, it never tries two cards on its own; choose "On" once or twice and "Automatic" uses two cards from then on if they were faster.
 - It measures again after a change of graphics card, driver, game version, refresh rate or picture size.

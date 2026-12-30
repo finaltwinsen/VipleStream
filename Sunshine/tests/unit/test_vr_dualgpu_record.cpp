@@ -271,8 +271,11 @@ TEST(VrDualAutoCompare, GainThresholdsAndHysteresis) {
 
 TEST(VrDualAutoCompare, LatencyGateBothKnownOnly) {
   const auto one = rec(dg::way_e::one, 100.0, k_full_px, 10.0);
-  EXPECT_EQ(dg::compare_records(one, rec(dg::way_e::split, 110.0, k_full_px, 11.5), false).way, dg::way_e::one);  // 多 1.5 ms 不用
+  EXPECT_EQ(dg::compare_records(one, rec(dg::way_e::split, 110.0, k_full_px, 12.0), false).way, dg::way_e::one);  // 多 2 ms、只省 0.9 ms：不用
   EXPECT_EQ(dg::compare_records(one, rec(dg::way_e::split, 110.0, k_full_px, 11.0), false).way, dg::way_e::split);
+  // 張數多很多時容許多一點：100 → 140 張每張省 2.9 ms
+  EXPECT_EQ(dg::compare_records(one, rec(dg::way_e::offload, 140.0, k_full_px, 13.5), false).way, dg::way_e::split);
+  EXPECT_EQ(dg::compare_records(one, rec(dg::way_e::offload, 140.0, k_full_px, 14.5), false).way, dg::way_e::one);
   // 任一邊未知就不看延遲
   EXPECT_EQ(dg::compare_records(rec(dg::way_e::one, 100.0, k_full_px, -1.0), rec(dg::way_e::split, 110.0, k_full_px, 30.0), false).way,
             dg::way_e::split);
@@ -280,6 +283,20 @@ TEST(VrDualAutoCompare, LatencyGateBothKnownOnly) {
 }
 
 // ── 「自動」的選擇 ──────────────────────────────────────────────────────────
+
+TEST(VrDualAutoChoose, WhichTwoGpuWay) {
+  using dg::way_e;
+  const auto split = rec(way_e::split, 70.0, k_full_px);
+  const auto offload = rec(way_e::offload, 107.0, k_full_px);
+  EXPECT_EQ(dg::pick_two_gpu_way(true, false, std::nullopt, std::nullopt), way_e::split);
+  EXPECT_EQ(dg::pick_two_gpu_way(false, false, std::nullopt, std::nullopt), way_e::offload);
+  EXPECT_EQ(dg::pick_two_gpu_way(false, false, split, std::nullopt), way_e::offload);  // 只量過一種：照預設
+  EXPECT_EQ(dg::pick_two_gpu_way(false, true, split, std::nullopt), way_e::split);  // 自動：用量過的那種
+  EXPECT_EQ(dg::pick_two_gpu_way(true, false, split, offload), way_e::offload);
+  EXPECT_EQ(dg::pick_two_gpu_way(false, false, split, offload), way_e::offload);
+  EXPECT_EQ(dg::pick_two_gpu_way(false, false, rec(way_e::split, 120.0, k_full_px), offload), way_e::split);
+  EXPECT_EQ(dg::pick_two_gpu_way(false, false, rec(way_e::split, 110.0, k_full_px), offload), way_e::offload);  // 不到 5%
+}
 
 TEST(VrDualAutoChoose, SuitablePairProbesOnceEachWay) {
   using dg::way_e;

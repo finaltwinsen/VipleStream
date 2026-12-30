@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -33,14 +34,14 @@ namespace vr::encode_offload {
 
   /// dual-test.conf 的三個開發鍵。沒有這個檔或沒有這些鍵時全部保持關閉／預設值。
   struct config_t {
-    bool enabled = false;       ///< encode_offload = 1：弱卡接手右眼編碼（預設關）
+    std::optional<bool> force;  ///< encode_offload = 1／0：指定弱卡編右眼／一卡一眼；沒寫照 pick_two_gpu_way()
     bool mv_weak = true;        ///< encode_offload_mv = 0|1：向量由哪張卡算（1＝第二張卡，預設 1）
     int fail_after = 0;         ///< encode_offload_fail_after = N：第 N 幀假裝失敗（0＝不注入）
 
     /// read_dual_test 逐行解析時呼叫；認得這個鍵回 true（value 已經去掉前後空白）
     bool parse(const std::string &key, const std::string &value) {
       if (key == "encode_offload") {
-        enabled = value == "1";
+        force = value == "1";
         return true;
       }
       if (key == "encode_offload_mv") {

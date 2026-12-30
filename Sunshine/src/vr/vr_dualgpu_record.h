@@ -11,7 +11,8 @@
  * 沒有就 -1 標未知），以及環境指紋（兩張卡名稱、驅動版本、遊戲 build id、面板 Hz、協商的每眼尺寸）。
  * 指紋不同就當沒有這筆紀錄（effective() 只回指紋相同者）。
  *
- * offload（弱卡接手編碼）只留值：收集器收得到這種場次並留紀錄，但「自動」永遠不會選它。
+ * 用兩張卡有兩種方式：split（一卡一眼）與 offload（強卡畫兩眼、弱卡編右眼）。先用 pick_two_gpu_way() 定這一對卡用哪一種，
+ * 「自動」再拿那一種跟單卡比。
  */
 #pragma once
 
@@ -31,7 +32,7 @@ namespace vr::dualgpu {
   enum class way_e : uint8_t {
     one = 0,      ///< 一張卡畫兩眼（單卡）
     split = 1,    ///< 一卡一眼（兩張卡分眼）
-    offload = 2,  ///< 強卡畫兩眼、弱卡接手編碼（「自動」不選，只留紀錄）
+    offload = 2,  ///< 強卡畫兩眼、弱卡接手編右眼
   };
 
   inline const char *way_name(way_e w) {
@@ -388,7 +389,8 @@ namespace vr::dualgpu {
   /**
    * 比較單卡與兩張卡（兩筆都要是有效、且指紋已比對過的彙總紀錄）：
    *   - 單卡已到面板 Hz 的 97% 且算圖比例沒有被降 → 單卡（畫面已滿格，再加一張卡沒有好處）；
-   *   - 否則用「每秒像素」（張數 × 每眼實際像素）：兩張卡快 5% 以上、且延遲 p95 沒有多超過 1 ms → 兩張卡；
+   *   - 否則用「每秒像素」（張數 × 每眼實際像素）：兩張卡快 5% 以上、且延遲 p95 沒有多超過「1 ms＋每張省下的時間」→ 兩張卡
+   *     （100 → 140 張時每張早 2.9 ms 換新，這麼多的延遲看不出來）；
    *   - 遲滯：已經選了兩張卡的（prev_auto_dual），要掉到快不到 2% 才換回單卡，避免來回跳。
    */
   inline compare_result_t compare_records(const record_t &one, const record_t &split, bool prev_auto_dual) {
@@ -402,8 +404,9 @@ namespace vr::dualgpu {
       return {way_e::one, gain, "one GPU already reaches the panel rate at full render size"};
     }
     const bool latency_known = one.latency_p95_ms >= 0.0 && split.latency_p95_ms >= 0.0;
-    if (latency_known && split.latency_p95_ms > one.latency_p95_ms + k_auto_latency_slack_ms) {
-      return {way_e::one, gain, "two GPUs are faster in pixels but host latency p95 is more than 1 ms worse"};
+    const double saved_ms = std::max(0.0, 1000.0 / one.fps - 1000.0 / split.fps);  // valid() 保證張數大於 0
+    if (latency_known && split.latency_p95_ms > one.latency_p95_ms + k_auto_latency_slack_ms + saved_ms) {
+      return {way_e::one, gain, "two GPUs add more host latency (p95) than 1 ms plus the frame time they save"};
     }
     if (prev_auto_dual) {
       if (gain >= k_auto_gain_keep) {
@@ -417,6 +420,24 @@ namespace vr::dualgpu {
     return {way_e::one, gain, "two GPUs do not draw more than 5% more pixels per second"};
   }
 
+  /**
+   * 用兩張卡時走哪一種。相近的一對預設一卡一眼；差太多的一對預設弱卡編右眼：弱卡不到強卡一半速度時，它畫一眼比強卡
+   * 畫兩眼還久，一卡一眼一定輸。兩種在這台主機都量過時，另一種快 5% 以上就換過去。
+   * 只量過另一種時：「自動」用量過的那種（它不拿使用者的場次去試），「啟用」照預設（順便量到）。
+   */
+  inline way_e pick_two_gpu_way(bool pair_suitable, bool automatic, const std::optional<record_t> &split, const std::optional<record_t> &offload) {
+    const way_e usual = pair_suitable ? way_e::split : way_e::offload;
+    const std::optional<record_t> &a = pair_suitable ? split : offload;
+    const std::optional<record_t> &b = pair_suitable ? offload : split;
+    if (!b || !b->valid()) {
+      return usual;
+    }
+    if (!a || !a->valid()) {
+      return automatic ? b->way : usual;
+    }
+    return b->pixels_per_sec() > a->pixels_per_sec() * (1.0 + k_auto_gain_dual) ? b->way : usual;
+  }
+
   struct auto_verdict_t {
     bool dual = false;
     const char *why = "";
@@ -428,7 +449,8 @@ namespace vr::dualgpu {
    *     只有單卡那筆 → 下一場用兩張卡量一次；兩筆都有 → 照比較結果（含遲滯）。
    *   - pair_ok() 不成立（強弱配）：不可以自己拿使用者的場次去試兩張卡。只有使用者選「啟用」留下的兩張卡紀錄
    *     （from_on）、加上單卡紀錄都有、而且比較判兩張卡贏，才用兩張卡；其他照舊用一張卡。
-   * 「啟用」與「關閉」不走這裡（由 decide() 直接處理）；offload 永遠不被選。
+   * 「啟用」與「關閉」不走這裡（由 decide() 直接處理）。
+   * split 這個參數是 pick_two_gpu_way() 選出的那一種（一卡一眼或弱卡編碼）的紀錄。
    */
   inline auto_verdict_t auto_choose(bool pair_suitable, const std::optional<record_t> &one, const std::optional<record_t> &split,
                                     bool prev_auto_dual) {

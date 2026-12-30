@@ -2842,15 +2842,18 @@ namespace nvhttp {
       BOOST_LOG(warning) << "[VIPLE-VR-DUAL] decision changed to single: one GPU per eye needs the runtime path, which this session does not use"sv;
     }
 #endif
-    // §VR-ENC-OFFLOAD：用戶端要求兩張卡（vrDualGpu=on）而且 dual-test.conf 的 encode_offload 開著時，
+    // §VR-ENC-OFFLOAD：兩張卡差太多（或這台主機量過比較快）時，弱卡只編右眼（pick_two_gpu_way）。
     // 協商照樣是「一幀兩張影像」，但編排時不放分眼 layer（遊戲只在強卡畫兩眼，右眼搬到第二張卡編碼）。
     bool encode_offload = false;
 #if defined(__linux__) || defined(_WIN32)
-    encode_offload = neg->dual_eye && client_dual_on && platf::linux_vr::dual_test_encode_offload();
+    if (neg->dual_eye) {
+      encode_offload = running ? running->encode_offload :
+                                 platf::linux_vr::dual_test_encode_offload().value_or(dual_eval && dual_eval->two_way == ::vr::dualgpu::way_e::offload);
+    }
 #endif
     neg->encode_offload = encode_offload;
     if (neg->encode_offload) {
-      BOOST_LOG(info) << "[VIPLE-VR-OFFLOAD] encode_offload=1 with vrDualGpu=on: two pictures per frame, no split-eye layer; right eye will encode on the second GPU";
+      BOOST_LOG(info) << "[VIPLE-VR-OFFLOAD] two pictures per frame, no split-eye layer; right eye will encode on the second GPU";
     }
     // §VR-HUD：用一張卡的原因，三種模式都填（每秒的 STATS 帶給頭盔的狀態面板）；走成兩張時是 0
     neg->gpu_reason = neg->dual_eye ? 0 : dual_dec.code;
@@ -2859,17 +2862,18 @@ namespace nvhttp {
     if (!running && neg->pcvr && steam_appid != 0) {
       const char *chosen = neg->encode_offload ? "offload" : neg->dual_eye ? "split" : "one";
       const ::vr::dualgpu::record_t *rec_one = dual_eval && dual_eval->rec_one ? &*dual_eval->rec_one : nullptr;
-      const ::vr::dualgpu::record_t *rec_split = dual_eval && dual_eval->rec_split ? &*dual_eval->rec_split : nullptr;
+      const ::vr::dualgpu::record_t *rec_split = dual_eval && dual_eval->rec_two ? &*dual_eval->rec_two : nullptr;
       BOOST_LOG(info) << ::vr::dualgpu::format_auto_choice_line(steam_appid, chosen, dual_dec.reason_text, rec_one, rec_split);
       // §VR-DUAL-AUTO 遲滯：上次「自動」選了什麼要留下來（只有「自動」、而且選擇真的變了才寫檔；
       // 寫檔走相容性紀錄的原子寫入，在協商執行緒上，不在擷取／編碼執行緒上）
       if (dual_eval && dual_eval->has_fp && client_dual_mode == ::vr::dualgpu::client_mode_e::automatic) {
-        const bool now_dual = neg->dual_eye && !neg->encode_offload;
+        const bool now_dual = neg->dual_eye;
+        const auto now_way = !now_dual ? ::vr::dualgpu::way_e::one : neg->encode_offload ? ::vr::dualgpu::way_e::offload : ::vr::dualgpu::way_e::split;
         if (now_dual != dual_eval->prev_auto_dual) {
           std::string persist_err;
-          const bool ok = ::vr::compat::update_record(::vr::compat::store_path(), steam_appid, [now_dual](::vr::compat::game_record_t &gr) {
+          const bool ok = ::vr::compat::update_record(::vr::compat::store_path(), steam_appid, [now_way](::vr::compat::game_record_t &gr) {
             gr.dual_records.has_last_auto = true;
-            gr.dual_records.last_auto = now_dual ? ::vr::dualgpu::way_e::split : ::vr::dualgpu::way_e::one;
+            gr.dual_records.last_auto = now_way;
           }, &persist_err);
           if (!ok) {
             BOOST_LOG(warning) << "[VIPLE-VR-DUAL-AUTO] could not save the automatic choice for appid=" << steam_appid << ": " << persist_err;

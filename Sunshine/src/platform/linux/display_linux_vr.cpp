@@ -3364,7 +3364,7 @@ namespace platf::linux_vr {
         for (int i = 0; i < 2; ++i) {
           device->eye[i].kbps = static_cast<uint32_t>(nvenc::dual_eye_kbps(total_kbps, i == 0));
         }
-        const bool offload_want = !both_on_first && dual_test_.offload.enabled && config.vrEncodeOffload &&
+        const bool offload_want = !both_on_first && config.vrEncodeOffload &&
                                   config.dynamicRange == 0 && config.chromaSamplingType == 0;
         device->offload_mv_weak = dual_test_.offload.mv_weak;
         device->offload_fail_after = dual_test_.offload.fail_after;
@@ -3431,7 +3431,7 @@ namespace platf::linux_vr {
             }
           }
         } else {
-          if (!both_on_first && dual_test_.offload.enabled && config.vrEncodeOffload) {
+          if (!both_on_first && config.vrEncodeOffload) {
             const char *why = config.dynamicRange != 0 ? "10-bit (P010) is not supported by the NV12 offload path" :
                               config.chromaSamplingType != 0 ? "4:4:4 chroma is not supported by the NV12 offload path" :
                                                                "offload conditions are not met";
@@ -4570,8 +4570,8 @@ namespace platf::linux_vr {
     return read_dual_test().assume_dual_tiles;
   }
 
-  bool dual_test_encode_offload() {
-    return read_dual_test().offload.enabled;
+  std::optional<bool> dual_test_encode_offload() {
+    return read_dual_test().offload.force;
   }
 
   std::string dual_test_layer_extra() {
