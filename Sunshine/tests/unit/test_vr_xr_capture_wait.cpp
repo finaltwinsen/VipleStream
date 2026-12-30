@@ -62,6 +62,25 @@ TEST(VrXrCaptureWait, SingleWaitsForFrameTwoBackWithACap) {
   EXPECT_EQ(d2.frame, 2u);
 }
 
+TEST(VrXrCaptureWait, StrictModeWaitsForThePreviousFrame) {
+  CaptureWaitPolicy p;
+  p.set_lookback(1);
+  p.reset();  // 新場次不會改掉
+  p.note_submitted(1, 1);
+  CaptureWaitDecision d = p.decide(2, CaptureWaitMode::Single, 1000, kPeriod);
+  ASSERT_TRUE(d.wait);
+  EXPECT_EQ(d.frame, 1u);
+  p.note_fence_done(1, 1);
+  EXPECT_FALSE(p.decide(2, CaptureWaitMode::Single, 1000, kPeriod).wait);  // 前一幀好了就不等
+  p.note_dropped(2);
+  EXPECT_FALSE(p.decide(3, CaptureWaitMode::Single, 1000, kPeriod).wait);  // 丟掉的不等
+
+  p.set_lookback(7);  // 只認 1，其他一律回預設的兩幀
+  p.reset();
+  p.note_submitted(1, 1);
+  EXPECT_FALSE(p.decide(2, CaptureWaitMode::Single, 1000, kPeriod).wait);
+}
+
 TEST(VrXrCaptureWait, SingleDroppedFramesAreNeverWaited) {
   // 目標被丟掉（沒有 fence）：不等
   CaptureWaitPolicy p;

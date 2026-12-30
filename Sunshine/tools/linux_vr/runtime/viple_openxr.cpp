@@ -165,6 +165,7 @@ namespace {
     bool input_log = false;
     bool layer_capture = false;
     bool stall_log = false;
+    bool wait_capture_strict = false;  // 開發用：runtime.conf 的 wait_capture_fence=2
     bool wait_capture_fence = false;  // §VR-CAP-WAIT：xrWaitFrame 等第 k−2 幀的擷取 fence（預設關）
     // §VR-IPC：server 下發的（ipc=false 時都沒有意義）
     bool ipc = false;
@@ -199,7 +200,10 @@ namespace {
       else if (k == "input_log") c.input_log = v != 0;
       else if (k == "layer_capture") c.layer_capture = v != 0;
       else if (k == "stall_log") c.stall_log = v != 0;
-      else if (k == "wait_capture_fence") c.wait_capture_fence = v != 0;
+      else if (k == "wait_capture_fence") {
+        c.wait_capture_fence = v != 0;
+        c.wait_capture_strict = v == 2;  // 開發用：等前一幀（單卡擷取），server 送的開關不影響它
+      }
     }
     fclose(f);
     return c;
@@ -1790,10 +1794,11 @@ namespace {
       }
     }
     const bool layer_wait_ready = inst->cfg.layer_capture && s->layer_status != nullptr;
+    s->capture.set_wait_lookback(inst->cfg.wait_capture_strict && !inst->cfg.layer_capture ? 1 : viple_xr::kCaptureWaitLookback);
     s->capture.set_wait_enabled(inst->cfg.wait_capture_fence && (!inst->cfg.layer_capture || layer_wait_ready));
     if (inst->cfg.wait_capture_fence) {
       if (!inst->cfg.layer_capture) {
-        logf("wait_capture_fence=1 (xrWaitFrame waits for capture fence of frame k-2)");
+        logf("wait_capture_fence=%d (xrWaitFrame waits for capture fence of frame k-%d)", inst->cfg.wait_capture_strict ? 2 : 1, inst->cfg.wait_capture_strict ? 1 : 2);
       } else if (layer_wait_ready) {
         logf("wait_capture_fence=1 (xrWaitFrame waits for both eyes' capture fences of frame k-2 through the dual-GPU layer status)");
       } else {

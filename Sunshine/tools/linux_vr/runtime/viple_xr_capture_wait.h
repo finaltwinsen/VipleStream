@@ -91,6 +91,11 @@ namespace viple_xr {
 
   class CaptureWaitPolicy {
   public:
+    /// 等前幾幀：2（預設，路上最多兩張）或 1（開發用，路上只留一張，延遲再少一格、張數可能掉）。重設場次不會改它
+    void set_lookback(int frames) {
+      lookback_ = frames == 1 ? 1 : kCaptureWaitLookback;
+    }
+
     void reset() {
       recs_.fill(Rec {});
       durations_.clear();
@@ -160,10 +165,10 @@ namespace viple_xr {
     /// frame_k＝這一次 xrWaitFrame 的幀序號（1 起）；period_ns＝這一格的週期。
     CaptureWaitDecision decide(uint64_t frame_k, CaptureWaitMode mode, int64_t now_ns, int64_t period_ns) const {
       CaptureWaitDecision d;
-      if (mode == CaptureWaitMode::Off || (disabled_ && frame_k < resume_frame_) || period_ns <= 0 || frame_k <= static_cast<uint64_t>(kCaptureWaitLookback)) {
+      if (mode == CaptureWaitMode::Off || (disabled_ && frame_k < resume_frame_) || period_ns <= 0 || frame_k <= static_cast<uint64_t>(lookback_)) {
         return d;
       }
-      const uint64_t target = frame_k - static_cast<uint64_t>(kCaptureWaitLookback);
+      const uint64_t target = frame_k - static_cast<uint64_t>(lookback_);
       const Rec *r = find(target);
       if (!r || r->dropped || r->fences == 0 || complete(*r)) {
         return d;
@@ -179,7 +184,7 @@ namespace viple_xr {
             pending++;
           }
         }
-        if (pending <= 1) {
+        if (pending < lookback_) {
           return d;
         }
       } else {
@@ -217,7 +222,7 @@ namespace viple_xr {
       timeouts_++;
       if (++consecutive_timeouts_ >= kCaptureWaitMaxTimeouts) {
         disabled_ = true;
-        resume_frame_ = frame + static_cast<uint64_t>(kCaptureWaitLookback) + pause_frames_;
+        resume_frame_ = frame + static_cast<uint64_t>(lookback_) + pause_frames_;
         pause_frames_ = std::min(pause_frames_ * 2, kCaptureWaitPauseMaxFrames);
       }
     }
@@ -288,6 +293,7 @@ namespace viple_xr {
     uint64_t waited_ = 0;
     uint64_t timeouts_ = 0;
     int consecutive_timeouts_ = 0;
+    int lookback_ = kCaptureWaitLookback;
     bool disabled_ = false;
     uint64_t resume_frame_ = 0;  // 停用中：到這一幀再試一次
     uint64_t pause_frames_ = kCaptureWaitPauseFrames;

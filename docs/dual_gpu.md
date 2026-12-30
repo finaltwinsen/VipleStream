@@ -15,7 +15,7 @@ On the Steam Frame: **Settings → VR Streaming (Steam Frame) → Dual-GPU VR ac
 
 | Mode | What it does |
 |---|---|
-| **Automatic** (default) | Uses two cards when the host has two cards that suit each other, with any VR game that can run on two cards. Skips games that failed on two cards before. On Linux, games with anti-cheat also stay on one card. |
+| **Automatic** (default) | Uses two cards when the host has two cards that suit each other, with any VR game that can run on two cards. Skips games that failed on two cards before. It also measures each game on one and on two cards, and uses two only when they are faster (see [Is two cards faster?](#is-two-cards-faster)). On Linux, games with anti-cheat also stay on one card. |
 | **On** | Always uses two cards, with any game and with any two NVIDIA cards. Uses one card only if the host cannot do it (see [What it needs](#what-it-needs)), the game cannot run on two cards, or a real problem is detected during the session; the headset says why. |
 | **Off** | Always one card. |
 
@@ -82,7 +82,7 @@ In these runs each eye stayed on its own card from start to finish, both eyes ma
 
 ### Other games we tested
 
-These results are only for reference: the host does not look at them. With "Automatic" or "On" each of these games uses two cards when it can run on them, unless the host detects a problem in that session.
+These results are only for reference: the host does not look at them. It uses what it has measured itself.
 
 | Game | Steam app | Linux | Windows ("On") |
 |---|---|---|---|
@@ -97,7 +97,7 @@ These results are only for reference: the host does not look at them. With "Auto
 | CarX Drift Racing Online | 635260 | No VR picture in the test | Has to be switched to VR inside the game; the test did not get into VR |
 | PixARK | 593600 | Not tested | Has to be switched to VR inside the game; the test did not get into VR |
 
-Two cards do not always mean more frames: the slower card sets the pace, so with two cards of very different speed a game can run slower on two cards than on the faster card alone, as Arizona Sunshine Remake did on our Windows host. The host does not switch cards because of speed, so with a pair like that keep "Automatic" (which does not use such a pair), or choose "Off" while you play a game that gets slower.
+Two cards do not always mean more frames: the slower card sets the pace, so with two cards of very different speed a game can run slower on two cards than on the faster card alone, as Arizona Sunshine Remake did on our Windows host. "Automatic" takes care of this for you; with "On" the host keeps two cards even when that is slower.
 
 ## Measured frame rates
 
@@ -124,3 +124,12 @@ Test hosts, for reference. Linux: Intel Xeon E3-1230 v3 (4 cores / 8 threads, 20
 - **Linux** (every PC VR session): `active_runtime.json` and `openvrpaths.vrpath` in your home folder, a Vulkan implicit layer for sessions on two cards, and a Vulkan loader settings file that turns Steam's overlay off for the game (a loader settings file of your own is left alone, and the overlay then stays on).
 
 Everything is put back when the session ends, or at the next start if the server stopped in between. Anything that another program changed in the meantime is left as it is.
+
+## Is two cards faster?
+
+"Automatic" decides per game, on your own host:
+
+- It measures how much picture the host draws per second and how long a head movement takes to reach the finished picture. A session counts after a minute of steady play.
+- Two cards are used when they draw over 5% more without adding more than 1 ms. A game that already runs at the full refresh rate on one card stays on one.
+- When the two cards suit each other, the host tries one session each way by itself. When they differ too much, it never tries two cards on its own; choose "On" once or twice and "Automatic" uses two cards from then on if they were faster.
+- It measures again after a change of graphics card, driver, game version, refresh rate or picture size.
