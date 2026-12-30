@@ -301,7 +301,7 @@ int XrRenderer::getRendererAttributes()
 }
 
 #ifdef Q_OS_ANDROID
-struct XrAhbBackend::WaitState {
+struct AhbSurface::WaitState {
     std::mutex mu;
     std::condition_variable cv;
     AImageReader_ImageListener listener{};
@@ -309,15 +309,25 @@ struct XrAhbBackend::WaitState {
     bool stopping = false;
 };
 
-XrAhbBackend::XrAhbBackend() : IFFmpegRenderer(RendererType::Unknown) {}
+AhbSurface::AhbSurface() = default;
 
-XrAhbBackend::~XrAhbBackend()
+AhbSurface::~AhbSurface()
+{
+    teardown();
+}
+
+void AhbSurface::stopAndWake()
 {
     if (m_Wait != nullptr) {
         std::lock_guard<std::mutex> lk(m_Wait->mu);
         m_Wait->stopping = true;
         m_Wait->cv.notify_all();
     }
+}
+
+void AhbSurface::teardown()
+{
+    stopAndWake();
     if (m_Reader != nullptr) {
         // §REVIEW-1215 R068：不修——下面 delete m_Wait 之前，進行中的 onImageAvailable 是否保證已經跑完，要看 NDK 的實作
         // （AOSP NdkImageReader.cpp 的 close() 會停掉回呼用的 looper）。手邊沒有 Quest 可以反覆開關場次確認，不改釋放順序。
@@ -335,7 +345,7 @@ XrAhbBackend::~XrAhbBackend()
                 attached = true;
             }
             if (env != nullptr) {
-                env->DeleteGlobalRef(m_Surface);
+                env->DeleteGlobalRef(reinterpret_cast<jobject>(m_Surface));
             }
             if (attached) {
                 vm->DetachCurrentThread();
@@ -347,22 +357,17 @@ XrAhbBackend::~XrAhbBackend()
     m_Wait = nullptr;
 }
 
-bool XrAhbBackend::initialize(PDECODER_PARAMETERS params)
+bool AhbSurface::create(int32_t w, int32_t h, int32_t maxImages)
 {
-    m_Xr = params->xr;
-    m_TestFrameOnly = params->testFrameOnly;
-    if (!m_TestFrameOnly && !XrRenderer::available(m_Xr)) {
-        return false;
+    if (ready()) {
+        teardown();
     }
-
-    const int32_t w = std::max(16, params->width);
-    const int32_t h = std::max(16, params->height);
-    constexpr int32_t kMaxImages = 4;
-    const media_status_t st = AImageReader_newWithUsage(
-        w, h, AIMAGE_FORMAT_PRIVATE, AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE, kMaxImages, &m_Reader);
+    const media_status_t st = AImageReader_newWithUsage(w, h, AIMAGE_FORMAT_PRIVATE,
+                                                        AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE, maxImages, &m_Reader);
     if (st != AMEDIA_OK || m_Reader == nullptr) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                      "[VIPLE-QUEST-XR] AImageReader_newWithUsage(%dx%d) failed: %d", w, h, static_cast<int>(st));
+        teardown();
         return false;
     }
 
@@ -381,16 +386,19 @@ bool XrAhbBackend::initialize(PDECODER_PARAMETERS params)
     };
     if (AImageReader_setImageListener(m_Reader, &m_Wait->listener) != AMEDIA_OK) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-XR] AImageReader_setImageListener failed");
+        teardown();
         return false;
     }
     if (AImageReader_getWindow(m_Reader, &m_Window) != AMEDIA_OK || m_Window == nullptr) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-XR] AImageReader_getWindow failed");
+        teardown();
         return false;
     }
 
     JavaVM* vm = QJniEnvironment::javaVM();
     if (vm == nullptr) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-XR] JavaVM unavailable for ANativeWindow_toSurface");
+        teardown();
         return false;
     }
     JNIEnv* env = nullptr;
@@ -406,7 +414,7 @@ bool XrAhbBackend::initialize(PDECODER_PARAMETERS params)
             localSurf = nullptr;
         }
         if (localSurf != nullptr) {
-            m_Surface = env->NewGlobalRef(localSurf);
+            m_Surface = reinterpret_cast<void*>(env->NewGlobalRef(localSurf));
             env->DeleteLocalRef(localSurf);
         }
     }
@@ -415,6 +423,58 @@ bool XrAhbBackend::initialize(PDECODER_PARAMETERS params)
     }
     if (m_Surface == nullptr) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-XR] ANativeWindow_toSurface failed");
+        teardown();
+        return false;
+    }
+    return true;
+}
+
+uint64_t AhbSurface::availableSeq() const
+{
+    if (m_Wait == nullptr) {
+        return 0;
+    }
+    std::lock_guard<std::mutex> lk(m_Wait->mu);
+    return m_Wait->availSeq;
+}
+
+bool AhbSurface::waitForAvailable(uint64_t sinceSeq, int timeoutMs)
+{
+    if (m_Wait == nullptr) {
+        return false;
+    }
+    std::unique_lock<std::mutex> lk(m_Wait->mu);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    return m_Wait->cv.wait_until(lk, deadline, [&] {
+        return m_Wait->availSeq != sinceSeq || m_Wait->stopping;
+    });
+}
+
+AImage* AhbSurface::acquireNext()
+{
+    AImage* img = nullptr;
+    if (m_Reader != nullptr && AImageReader_acquireNextImage(m_Reader, &img) == AMEDIA_OK) {
+        return img;
+    }
+    return nullptr;
+}
+
+XrAhbBackend::XrAhbBackend() : IFFmpegRenderer(RendererType::Unknown) {}
+
+XrAhbBackend::~XrAhbBackend() = default;
+
+bool XrAhbBackend::initialize(PDECODER_PARAMETERS params)
+{
+    m_Xr = params->xr;
+    m_TestFrameOnly = params->testFrameOnly;
+    if (!m_TestFrameOnly && !XrRenderer::available(m_Xr)) {
+        return false;
+    }
+
+    const int32_t w = std::max(16, params->width);
+    const int32_t h = std::max(16, params->height);
+    constexpr int32_t kMaxImages = 4;
+    if (!m_Ahb.create(w, h, kMaxImages)) {
         return false;
     }
 
@@ -430,7 +490,7 @@ bool XrAhbBackend::prepareDecoderContext(AVCodecContext* context, AVDictionary**
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-XR] av_mediacodec_alloc_context failed");
         return false;
     }
-    const int rc = av_mediacodec_default_init(context, mc, m_Surface);
+    const int rc = av_mediacodec_default_init(context, mc, m_Ahb.surface());
     if (rc < 0) {
         // §REVIEW-1215 R068：不修——FFmpeg 的 av_mediacodec_default_init（libavcodec/mediacodec.c）只有成功時才把 mc 掛到
         // context->hwaccel_context，失敗時用 av_free 就對；repo 裡沒有 FFmpeg 原始碼，換 FFmpeg 版本時對一次那個函式。
@@ -451,9 +511,8 @@ AImage* XrAhbBackend::pullNewestLocked()
 {
     AImage* newest = nullptr;
     for (;;) {
-        AImage* img = nullptr;
-        const media_status_t st = AImageReader_acquireNextImage(m_Reader, &img);
-        if (st == AMEDIA_OK && img != nullptr) {
+        AImage* img = m_Ahb.acquireNext();
+        if (img != nullptr) {
             if (newest != nullptr) {
                 AImage_delete(newest);
             }
@@ -465,29 +524,14 @@ AImage* XrAhbBackend::pullNewestLocked()
     return newest;
 }
 
-bool XrAhbBackend::waitForImage(int timeoutMs)
-{
-    if (m_Wait == nullptr) return false;
-    std::unique_lock<std::mutex> lk(m_Wait->mu);
-    const uint64_t seq = m_Wait->availSeq;
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
-    return m_Wait->cv.wait_until(lk, deadline, [&] {
-        return m_Wait->availSeq != seq || m_Wait->stopping;
-    });
-}
-
 AVFrame* XrAhbBackend::acquireImageFrame(AVFrame* srcFrame)
 {
     if (srcFrame == nullptr || srcFrame->format != AV_PIX_FMT_MEDIACODEC || srcFrame->data[3] == nullptr ||
-        m_Reader == nullptr || m_Wait == nullptr) {
+        !m_Ahb.ready()) {
         return nullptr;
     }
 
-    uint64_t seqBefore = 0;
-    {
-        std::lock_guard<std::mutex> lk(m_Wait->mu);
-        seqBefore = m_Wait->availSeq;
-    }
+    const uint64_t seqBefore = m_Ahb.availableSeq();
 
     auto* mcBuf = reinterpret_cast<AVMediaCodecBuffer*>(srcFrame->data[3]);
     if (av_mediacodec_release_buffer(mcBuf, 1) < 0) {
@@ -496,12 +540,7 @@ AVFrame* XrAhbBackend::acquireImageFrame(AVFrame* srcFrame)
 
     AImage* img = pullNewestLocked();
     if (img == nullptr) {
-        std::unique_lock<std::mutex> lk(m_Wait->mu);
-        const int waitMs = m_GotFirstImage ? 50 : 250;
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(waitMs);
-        m_Wait->cv.wait_until(lk, deadline, [&] {
-            return m_Wait->availSeq != seqBefore || m_Wait->stopping;
-        });
+        m_Ahb.waitForAvailable(seqBefore, m_GotFirstImage ? 50 : 250);
         img = pullNewestLocked();
     }
     if (img == nullptr) {

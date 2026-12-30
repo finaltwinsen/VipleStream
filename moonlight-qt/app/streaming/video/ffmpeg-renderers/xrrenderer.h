@@ -17,6 +17,7 @@
 #pragma once
 
 #include "renderer.h"
+#include "streaming/xr/ahbsurface.h"
 
 #include <atomic>
 #include <condition_variable>
@@ -111,17 +112,11 @@ public:
     AVFrame* acquireImageFrame(AVFrame* srcFrame);
 
 private:
-    struct WaitState;
-
-    bool waitForImage(int timeoutMs);
     AImage* pullNewestLocked();
 
     XrContext* m_Xr = nullptr;
     bool m_TestFrameOnly = false;
-    AImageReader* m_Reader = nullptr;
-    ANativeWindow* m_Window = nullptr;
-    jobject m_Surface = nullptr;
-    WaitState* m_Wait = nullptr;
+    AhbSurface m_Ahb;
     bool m_GotFirstImage = false;
 };
 #endif

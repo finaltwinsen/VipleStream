@@ -806,7 +806,7 @@ openxr:libplacebo:!macx {
 
     DEFINES += HAVE_XR_VIDEO
     SOURCES += streaming/xr/xrvideo.cpp streaming/video/ffmpeg-renderers/xrrenderer.cpp
-    HEADERS += streaming/xr/xrvideo.h streaming/video/ffmpeg-renderers/xrrenderer.h
+    HEADERS += streaming/xr/xrvideo.h streaming/video/ffmpeg-renderers/xrrenderer.h streaming/xr/ahbsurface.h
 }
 # §VR-PLAYER（Quest，2026-12-12）：Android 版也要影片模式（本機／區網影片庫＋VR 播放器）。FFmpeg 已在
 # android 區塊連結；Android 沒有 pkg-config。內建瀏覽器與 YouTube 解析不編（使用者 12-11 定案）。
@@ -815,7 +815,7 @@ android:openxr:libplacebo {
 
     DEFINES += HAVE_VR_PLAYER
     SOURCES += streaming/player/mediapipeline.cpp streaming/player/playerpanel.cpp streaming/player/playersession.cpp streaming/player/formatprobe.cpp
-    HEADERS += streaming/player/certscope.h streaming/player/formatdetect.h streaming/player/formatprobe.h streaming/player/mediapipeline.h streaming/player/playerbuffer.h streaming/player/playerdrain.h streaming/player/playerformat.h streaming/player/playerpanel.h streaming/player/playerquality.h streaming/player/playersession.h streaming/player/playersync.h
+    HEADERS += streaming/player/certscope.h streaming/player/formatdetect.h streaming/player/formatprobe.h streaming/player/mediapipeline.h streaming/player/playerahb.h streaming/player/playerbuffer.h streaming/player/playerdrain.h streaming/player/playerformat.h streaming/player/playerpanel.h streaming/player/playerquality.h streaming/player/playersession.h streaming/player/playersync.h
 }
 # §VR-PLAYER（2026-10-19）：頭盔影片模式（viplestream play）。Linux＋XR 影像路徑，另外要 libavformat 與
 # libswresample（Flatpak 的 FFmpeg 有開容器格式、網路協定與音訊解碼）。Windows client 不做這個模式。
@@ -832,7 +832,7 @@ unix:!macx:!android:openxr:libplacebo {
             DEFINES += HAVE_WEBENGINE
         }
         SOURCES += streaming/player/mediapipeline.cpp streaming/player/playerpanel.cpp streaming/player/playersession.cpp streaming/player/formatprobe.cpp
-        HEADERS += streaming/player/certscope.h streaming/player/formatdetect.h streaming/player/formatprobe.h streaming/player/mediapipeline.h streaming/player/playerbuffer.h streaming/player/playerdrain.h streaming/player/playerformat.h streaming/player/playerpanel.h streaming/player/playerquality.h streaming/player/playersession.h streaming/player/playersync.h
+        HEADERS += streaming/player/certscope.h streaming/player/formatdetect.h streaming/player/formatprobe.h streaming/player/mediapipeline.h streaming/player/playerahb.h streaming/player/playerbuffer.h streaming/player/playerdrain.h streaming/player/playerformat.h streaming/player/playerpanel.h streaming/player/playerquality.h streaming/player/playersession.h streaming/player/playersync.h
     }
 }
 
