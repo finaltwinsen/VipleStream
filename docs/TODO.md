@@ -29,7 +29,6 @@
 
 - **異色瞳下一階段** — 計畫在 `docs/plans/odd_eye_next.md`。第 2、4 期、少排隊、省工時的核對都完成（12-30）。第 3 期的自動升降級、左右對調、清晰範圍跟著視線都在主機上量過。差：戴頭盔確認弱卡那隻眼的畫質可不可以接受，再決定要不要放進「自動」。
 - **下次發佈時上傳 OpenComposite 原始碼包** — 新的一包（含 patch 0011）已產生在 `release/`，`vr_pkg_pins.json` 的檔名也改了。差：發佈時把它加到永久 tag `assets-opencomposite-cff07db75c48`。之後 patch 又改就要重出。
-- **跟著觀看端的螢幕調主機節拍（§VIEW-PHASE）** — 12-30 看公司電腦的紀錄（2.1.288、1080p60）：等待從 2 ms 漂到 17 ms，功能沒有啟動，因為沒開補幀時主機螢幕跟串流一樣快，達不到 1.8 倍。2.1.296 起用戶端會請主機把螢幕開兩倍（單一遊戲要上一場顯示卡有餘裕，桌面先開；Windows 主機 120 Hz、Linux 虛擬螢幕 119.9 Hz 都實測過）。差：60 Hz 的 Windows 電腦用 2.1.296 以上串一次，看主機 `[VIPLE-VIEW-PHASE] state=track`、client `PACER10 pace p50` 有沒有停在 2.5 ms 附近。
 - **第二張卡偶爾停 5～17 ms（§VR-GPU-PRIO）** — 懷疑跟開機後出過顯示驅動錯誤有關，log 已會記（`[VIPLE-VR-GPU-STATE]`）。差：遇到一次後重開機再跑同一款；有效就把「建議重開機」放到常駐圖示通知。
 - **主機升到 FFmpeg 9** — 已換 9.1，NVENC 的 H.264／HEVC 在兩個平台都串過。差：NVIDIA 570～609 舊驅動、AMF、QuickSync、VAAPI（要別的機器）。
 - **Linux 桌面 client 每幾秒慢一張（40～60 ms）** — 等合成器還緩衝；在 KWin 虛擬桌面加 NVIDIA 量到，`vkcube` 也會。先在真的螢幕上看 `[VIPLE-VKFRUC-Stats]` 的 `p99.9`，會才處理。
