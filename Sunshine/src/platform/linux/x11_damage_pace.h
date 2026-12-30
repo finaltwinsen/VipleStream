@@ -99,6 +99,19 @@ namespace x11_damage_pace {
       return stats_;
     }
 
+    /// 上一張交付在張數格線上的時刻；還沒交付過回 nullopt。
+    /// wlr_damage_pace 共用同一份「晚醒不到一格照原格線」算式（note_delivered 的 slot），
+    /// 讀這裡就好，不需要再複製一份格線邏輯。
+    std::optional<clock::time_point> slot() const {
+      return slot_;
+    }
+
+    /// 上一次實際抓圖（交付或保險）的開始時刻；還沒抓過回 nullopt。
+    /// wlr_damage_pace 的保險到期判斷共用這個時刻，同樣不複製一份。
+    std::optional<clock::time_point> last_any_grab() const {
+      return last_any_grab_;
+    }
+
     decision_t decide(clock::time_point now, std::chrono::nanoseconds interval, clock::time_point tick_at, bool damage_seen, bool cursor_changed) {
       if (damage_seen || cursor_changed) {
         pending_ = true;
