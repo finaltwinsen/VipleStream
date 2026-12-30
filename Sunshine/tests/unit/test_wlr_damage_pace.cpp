@@ -184,6 +184,26 @@ TEST(WlrDamagePace, NoDeliveryYetMeansNoCap) {
   EXPECT_EQ(pace.cap_due(at_ms(1), {}), t0);
 }
 
+// 反例（等很久才到的一張）：請求發出後 450 ms 才等到 damage，
+// 保險要從畫面到達那一刻起算 500 ms，不可從發出時刻起算馬上再補一張重複保險；
+// 格線照舊從開始抓算，不受到達時刻影響
+TEST(WlrDamagePace, InsuranceRunsFromArrivalNotFromIssue) {
+  pace_t pace;
+  pace.reset(true, t0);
+  pace.note_cursor(false);
+  pace.note_delivered(t0, k_60fps, at_ms(450));
+
+  EXPECT_EQ(pace.cap_due(at_ms(451), k_60fps), t0 + k_60fps);
+  EXPECT_FALSE(pace.insurance_due(at_ms(500), false));
+  EXPECT_FALSE(pace.insurance_due(at_ms(949), false));
+  EXPECT_TRUE(pace.insurance_due(at_ms(950), false));
+
+  pace.mark_plain_copy_next();
+  pace.note_insurance_delivered(at_ms(950), k_60fps, at_ms(955));
+  EXPECT_FALSE(pace.insurance_due(at_ms(1450), false));
+  EXPECT_TRUE(pace.insurance_due(at_ms(1455), false));
+}
+
 // 統計視窗 10 秒：每一窗結算一次並歸零；idle 只跟這一窗的等待輪次走
 TEST(WlrDamagePaceStats, WindowIsTenSeconds) {
   pace_t pace;

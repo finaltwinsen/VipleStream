@@ -66,6 +66,7 @@ namespace wlr_damage_pace {
       cursor_known_ = false;
       cursor_ = false;
       idle_ = 0;
+      last_delivered_at_.reset();
     }
 
     /// 有在用 copy_with_damage 把關（合成器版本 >= 2）
@@ -131,30 +132,35 @@ namespace wlr_damage_pace {
 
     /**
      * @brief 等待中的 copy_with_damage 是不是該取消改抓保險了。
-     * 從上一次實際抓圖（交付或上一張保險）的開始時刻起算；
-     * 低版本合成器（沒有 damage 把關）永遠不觸發。
+     * 從上一張畫面到達（ready）的時刻起算「多久沒有任何畫面」：
+     * 等 damage 的請求可能等了好幾百 ms 才回，若從發出時刻起算，
+     * 剛到的一張會馬上又觸發一張重複的保險。格線仍從開始抓算（cap_due），
+     * 兩件事分開。低版本合成器（沒有 damage 把關）永遠不觸發。
      */
     bool insurance_due(clock::time_point now, bool cursor) const {
       if (!damage_capable_) {
         return false;
       }
-      const auto last = pace_.last_any_grab();
+      const auto last = last_delivered_at_ ? last_delivered_at_ : pace_.last_any_grab();
       return last && now >= *last + insurance_interval(cursor);
     }
 
     /**
      * @brief 真的交付一張新畫面（普通 copy 或等到 damage 的那張）。
-     * @param at 開始抓這一張的時刻，不是完成時刻
+     * @param at 開始抓這一張的時刻（格線用），不是完成時刻
+     * @param delivered_at 畫面到達的時刻（保險起算用）；省略時用 at
      */
-    void note_delivered(clock::time_point at, std::chrono::nanoseconds interval = {}) {
+    void note_delivered(clock::time_point at, std::chrono::nanoseconds interval = {}, std::optional<clock::time_point> delivered_at = std::nullopt) {
       pace_.note_delivered(at, interval);
+      last_delivered_at_ = delivered_at.value_or(at);
       first_plain_copy_pending_ = false;
     }
 
     /// 保險那張已經用普通 copy 交付：保險張數＋交付張數一起記，下一張可再等 damage
-    void note_insurance_delivered(clock::time_point at, std::chrono::nanoseconds interval = {}) {
+    void note_insurance_delivered(clock::time_point at, std::chrono::nanoseconds interval = {}, std::optional<clock::time_point> delivered_at = std::nullopt) {
       pace_.note_insurance_grab(at);
       pace_.note_delivered(at, interval);
+      last_delivered_at_ = delivered_at.value_or(at);
       first_plain_copy_pending_ = false;
     }
 
@@ -190,5 +196,6 @@ namespace wlr_damage_pace {
     bool cursor_known_ = false;
     bool cursor_ = false;
     std::uint64_t idle_ = 0;
+    std::optional<clock::time_point> last_delivered_at_;  ///< 上一張畫面到達時刻（保險起算，與格線的開始時刻分開記）
   };
 }  // namespace wlr_damage_pace

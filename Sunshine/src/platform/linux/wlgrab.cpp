@@ -245,6 +245,7 @@ namespace wl {
             return platf::capture_e::reinit;
           }
           const auto at = pending_since;
+          const auto arrived_at = now;
           const bool was_insurance = frame_is_insurance;
           awaiting_delivery = false;
           frame_is_insurance = false;
@@ -270,9 +271,9 @@ namespace wl {
             return platf::capture_e::error;
           }
           if (was_insurance) {
-            pace.note_insurance_delivered(at, delay.get());
+            pace.note_insurance_delivered(at, delay.get(), arrived_at);
           } else {
-            pace.note_delivered(at, delay.get());
+            pace.note_delivered(at, delay.get(), arrived_at);
           }
           if (!push_captured_image_cb(std::move(img_out), true)) {
             return platf::capture_e::ok;
