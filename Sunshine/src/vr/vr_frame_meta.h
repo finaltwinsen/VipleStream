@@ -100,6 +100,12 @@ namespace video {
     // §VR-GPU-PRIO-AUTO：frame_timestamp（Present）到這一張可以用（driver 的 GPU 做完）多久。SteamVR 路徑才有；
     // runtime 路徑的 frame_timestamp 本來就是可以用的時刻，維持 0。只給廣播端扣掉遊戲自己的繪圖時間，不進封包
     int64_t present_to_ready_ns = 0;
+
+    // §VR-DUAL-AUTO：這一張回聲姿態（echoSampleId）的樣本被主機收到／發布的時刻，vr_clock 的
+    // 奈秒時間軸（SteamVR 路徑＝qpc_ticks_to_ns(發布進 tracking ring 的 QPC)；runtime 路徑＝
+    // publish_tracking_sample 的時刻，runtime 的 ns 換成同一條時間軸，見 vr_dualgpu_latency.h）。
+    // 0＝沒有對到姿態或查不到發布時刻：這一張不列入延遲統計。只給本機量測用，不進 0x81。
+    int64_t echo_published_ns = 0;
   };
 
 }  // namespace video
