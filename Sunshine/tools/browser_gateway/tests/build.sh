@@ -65,6 +65,7 @@ add test_burst_sim rate_control
 add test_host_client host_client codec_info util log
 add test_keep_direct host_client util log
 add test_motion codec_info
+add test_local_cursor util
 add test_ws ws_transport rate_control util
 add test_pairing http_server http_rules admission auth host_client ws_transport input rate_control codec_info util log audio_convert
 add test_audio_convert audio_convert
@@ -111,6 +112,7 @@ done
 # 前端的規則（鎖住滑鼠、WebRTC 的畫面交給 worker、從背景回來、輸入的開關、解碼失敗、補幀停用、文字分段、聲音格式與緩衝）。有 node 才跑
 if command -v node > /dev/null; then
   node "$HERE/test_pointer_policy.mjs" || failed=1
+  node "$HERE/test_local_cursor.mjs" || failed=1
   node "$HERE/test_rtc_worker.mjs" || failed=1
   node "$HERE/test_browser_logic.mjs" "$OUTDIR" || failed=1
   node "$HERE/test_mse.mjs" || failed=1

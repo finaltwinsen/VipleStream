@@ -94,6 +94,10 @@ namespace {
       need_key = true;
     }
 
+    void client_cursor_draw(bool draws) override {
+      log::print(log::info, "[fake] client cursor draw {}", draws);
+    }
+
     void set_bitrate(int kbps, int f) override {
       log::print(log::info, "[fake] bitrate {} fps {}", kbps, f);
       target_kbps = kbps;

@@ -133,6 +133,7 @@ namespace gw {
     r.message = root->get("<xmlattr>.status_message", "");
     r.owner = root->get("BusyByDevice", "");
     r.session_url = root->get("sessionUrl0", "");
+    r.client_cursor = root->get("VipleStreamClientCursor", 0) == 1;  // §CLIENT-CURSOR：沒這個元素（舊主機）就是沒協商成
     r.busy = r.status == 503 && (root->get_child_optional("BusyByDevice") || root->get_child_optional("OwnerUuid"));
     r.ok = r.status == 200 && (root->get("gamesession", 0) != 0 || root->get("resume", 0) != 0);
     return r;
@@ -142,10 +143,11 @@ namespace gw {
     // 參數照 moonlight-qt/app/backend/nvhttp.cpp 的 startApp()
     return std::format(
       "/{}?uniqueid=0123456789ABCDEF&uuid={}&appid={}&mode={}x{}x{}&additionalStates=1&sops=1&rikey={}&rikeyid={}"
-      "&localAudioPlayMode=0&surroundAudioInfo={}&remoteControllersBitmap=0&gcmap=0&gcpersist=0{}{}{}",
+      "&localAudioPlayMode=0&surroundAudioInfo={}&remoteControllersBitmap=0&gcmap=0&gcpersist=0{}{}{}{}",
       verb, random_hex(16), p.app, p.width, p.height, p.fps, to_hex(p.ri_key), p.ri_key_id,
       p.surround_audio_info, p.takeover ? "&takeover=1" : "",
-      p.motion_codec >= 0 ? std::format("&flatFrucSrv=1&flatFrucSrvCodec={}", p.motion_codec) : "", p.extra_query
+      p.motion_codec >= 0 ? std::format("&flatFrucSrv=1&flatFrucSrvCodec={}", p.motion_codec) : "",
+      p.client_cursor ? "&clientCursor=1" : "", p.extra_query
     );
   }
 

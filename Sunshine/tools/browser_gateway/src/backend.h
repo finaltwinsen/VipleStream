@@ -37,6 +37,7 @@ namespace gw {
     bool motion {};  ///< 瀏覽器要自己補幀：請 server 把動態向量附在每張影像後面
     std::vector<codec_e> codecs;  ///< 照瀏覽器的偏好排
     bool takeover {};
+    bool client_cursor {};  ///< §CLIENT-CURSOR：頁面帶 clientCursor:true 才協商（只有精準指標的裝置）
   };
 
   struct stream_end_t {
@@ -52,6 +53,58 @@ namespace gw {
     hidden
   };
 
+  /// §CLIENT-CURSOR：0x5516 的狀態（common-c 已解析好，值同 ClientCursor.h 的 VIPLE_CC_STATE_*）。
+  /// 跟上面的 cursor_e 不同：free 才是「觀看端可以用自己的指標」；hidden 與 captured 時影像照畫。
+  enum class client_cursor_e {
+    unknown,
+    free,
+    hidden,
+    captured
+  };
+
+  inline const char *client_cursor_name(client_cursor_e s) {
+    switch (s) {
+      case client_cursor_e::free:
+        return "free";
+      case client_cursor_e::hidden:
+        return "hidden";
+      case client_cursor_e::captured:
+        return "captured";
+      default:
+        return "unknown";
+    }
+  }
+
+  struct client_cursor_state_t {
+    client_cursor_e state {client_cursor_e::unknown};
+    uint16_t id {};          ///< 目前形狀的編號，0＝還沒有
+    uint16_t display_w {};   ///< 主機螢幕寬（像素，算游標縮放用），0＝不知道
+    uint16_t display_h {};   ///< 主機螢幕高（像素），0＝不知道
+
+    bool operator==(const client_cursor_state_t &) const = default;
+  };
+
+  /// 0x5516 形狀的一段；data 已複製（回呼期間的指標留不得）
+  struct client_cursor_chunk_t {
+    uint16_t id {};
+    uint16_t w {};
+    uint16_t h {};
+    uint16_t hx {};
+    uint16_t hy {};
+    uint32_t offset {};
+    bytes_t data {};
+  };
+
+  /// 組齊的一張形狀（BGRA、不預乘、由上往下、沒有補齊）
+  struct client_cursor_shape_t {
+    uint16_t id {};
+    uint16_t w {};
+    uint16_t h {};
+    uint16_t hx {};
+    uint16_t hy {};
+    bytes_t bgra {};
+  };
+
   /// 都可能從任何執行緒呼叫，收的那一方自己轉到主執行緒
   struct stream_events_t {
     std::function<void(const char *)> stage;
@@ -60,6 +113,8 @@ namespace gw {
     std::function<void(shared_bytes_t)> audio;  ///< 已含 §5.2 的聲音標頭
     std::function<void(uint8_t slot, uint16_t low, uint16_t high)> rumble;
     std::function<void(cursor_e)> cursor;  ///< 改變時才有；舊的主機一直沒有
+    std::function<void(client_cursor_state_t)> client_cursor_state;  ///< §CLIENT-CURSOR 0x5516 狀態；在 common-c 的執行緒上呼叫，收的那一方自己轉到主執行緒
+    std::function<void(client_cursor_chunk_t)> client_cursor_chunk;  ///< §CLIENT-CURSOR 0x5516 形狀的一段；同上
     std::function<void(int applied_kbps, int max_kbps, int fps)> bitrate;  ///< set_bitrate 之後 host 實際怎麼做；0＝沒說，applied 是負數＝這次沒有成功
     std::function<void(stream_end_t)> ended;  ///< 一場剛好一次，而且一定是最後一個；之後才可以再 start
   };
@@ -72,5 +127,8 @@ namespace gw {
     virtual void request_idr() = 0;
     /// fps＝每秒送幾張（開場的張數，或它的一半、四分之一），舊的主機不認得、照舊
     virtual void set_bitrate(int kbps, int fps) = 0;
+    /// §CLIENT-CURSOR：client_draws＝true 是「觀看端用自己的指標顯示游標、影像裡不要畫」（送 0x5517）。
+    /// 沒協商到或場次還沒連上時實作端直接略過；值有沒有變由呼叫端（controller）先擋下來，不重複送。
+    virtual void client_cursor_draw(bool client_draws) = 0;
   };
 }  // namespace gw

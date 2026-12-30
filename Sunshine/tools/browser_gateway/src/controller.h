@@ -8,6 +8,7 @@
 #include "auth.h"
 #include "backend.h"
 #include "early_frames.h"
+#include "local_cursor.h"
 #include "rate_control.h"
 #include "rtc_audio.h"
 #include "rtc_peer.h"
@@ -183,6 +184,12 @@ namespace gw {
     void on_rumble(uint8_t slot, uint16_t low, uint16_t high);
     void on_cursor(cursor_e now);
     void send_cursor();
+    void on_client_cursor_state(client_cursor_state_t now);
+    void on_client_cursor_chunk(client_cursor_chunk_t chunk);
+    void send_cursor_shape(const client_cursor_shape_t &shape);
+    void send_client_cursor_state(const client_cursor_state_t &now);
+    /// 送 0x5517 給主機；跟上次送的相同就略過（頁面來的 cdraw 與閘道自己送的「要畫」都走這裡）。
+    void send_cursor_draw(bool client_draws);
     void on_ended(const stream_end_t &end);
 
     void ask_key(uint64_t now);
@@ -252,6 +259,8 @@ namespace gw {
     bool info_sent {};
     const char *stage {"launching"};
     cursor_e cursor {cursor_e::unknown};
+    local_cursor_t local_cursor;  ///< §CLIENT-CURSOR：0x5516 形狀組裝、快取與轉發決定（規則見 local_cursor.h）
+    std::optional<bool> cursor_draw_off;  ///< 上次送給主機的「影像裡不要畫」值（true＝觀看端自己畫）；還沒送過是空白
 
     bool key_wanted {};
     std::optional<uint64_t> key_asked;

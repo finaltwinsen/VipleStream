@@ -16,6 +16,7 @@ import { lockReason } from './pointer-policy.js';
 import { Session, dropPrewarm, prewarm, wakeAudio } from './session.js';
 import { suspendAudio } from './audio.js';
 import { openSettings } from './settings-panel.js';
+import { LocalCursor, finePointer } from './local-cursor.js';
 import { measureHz, save, setHost, settings } from './settings.js';
 import { MAX_CHARS, MAX_LINES } from './typing.js';
 import { alertBox, clearToast, dialog, dialogOpen, h, icon, toast } from './ui.js';
@@ -670,11 +671,15 @@ class StreamView {
       size: (w, hh) => {
         this.vw = w;
         this.vh = hh;
+        this.localCursor?.refresh(); // §CLIENT-CURSOR：游標大小跟著畫面顯示大小走
       },
       video: () => this.pads.resync(),
       stats: (i) => this.paintStats(i),
       rumble: (p, lo, hi) => this.pads.rumble(p, lo, hi),
       cursor: (s) => this.input.setCursor(s),
+      cshape: (m) => this.localCursor?.shape(m), // §CLIENT-CURSOR（localCursor 在下面建好，訊息是之後才到）
+      cstate: (m) => this.localCursor?.setState(m),
+      creset: () => this.localCursor?.reset(),
       fatal: (name) => {
         this.setLive(false);
         toast(t('codecFail', { codec: CODEC_LABEL[name] || name }));
@@ -721,6 +726,15 @@ class StreamView {
         return true;
       },
       blocked: () => dialogOpen() || document.activeElement instanceof HTMLInputElement,
+    });
+    // §CLIENT-CURSOR：用瀏覽器自己的指標顯示主機游標。不鎖滑鼠且主機狀態 FREE 時才開，
+    // 鎖住時照舊由主機畫（input 的 cursor 狀態與自動鎖邏輯不動）。
+    this.localCursor = new LocalCursor(this.surface, {
+      send: (m) => this.session.json(m),
+      note: (s) => this.session.note(s),
+      locked: () => this.input.locked,
+      video: () => ({ w: this.vw, h: this.vh, fill: settings.fill }),
+      fine: finePointer(),
     });
     this.pads = new Gamepads({ send: (b) => this.gate.send(b), swap: () => settings.padSwap });
     this.input.onReset = () => {
@@ -1015,6 +1029,8 @@ class StreamView {
     if (this.ended) return;
     this.pads.stop();
     this.input.dispose();
+    this.localCursor?.dispose();
+    this.localCursor = null;
     this.openInput(false);
     this.ended = true;
     this.abort.abort();

@@ -23,6 +23,7 @@ namespace gw {
     void stop(bool quit_app) override;
     void request_idr() override;
     void set_bitrate(int kbps, int fps) override;
+    void client_cursor_draw(bool client_draws) override;
 
     void mouse_move(int16_t dx, int16_t dy) override;
     void mouse_position(uint16_t x, uint16_t y) override;
