@@ -31,6 +31,7 @@
 #include <vector>
 
 #include "playerbuffer.h"  // §VR-PLAYER-BUF
+#include "playerahb.h"  // §VR-PLAYER-AHB
 #include "playerformat.h"
 
 struct AVFormatContext;
@@ -39,6 +40,10 @@ struct AVPacket;
 struct AVFrame;
 struct SwrContext;
 struct AVBSFContext;
+
+#if defined(__ANDROID__)
+class AhbSurface;
+#endif
 
 namespace playerprobe {
 struct Params;
@@ -379,7 +384,7 @@ private:
     };
 
     bool openInput(Input& in, const std::string& url, std::string* error);
-    bool openVideoDecoder(bool allowHw, std::string* error);
+    bool openVideoDecoder(bool allowHw, std::string* error, bool allowAhb = true);
     bool openAudioDecoder(std::string* error);
     bool openAudioDevice(std::string* error);
     void demuxThread();
@@ -408,6 +413,16 @@ private:
     // §REVIEW-1215 R056：解碼執行緒退回軟解時會改這兩個欄位，播放執行緒也會讀（log／換畫質），改用 atomic
     std::atomic<bool> m_VideoHw{false};
     std::atomic<bool> m_VideoV4l2m2m{false};
+#if defined(__ANDROID__)
+    // §VR-PLAYER-AHB：MediaCodec 輸出走 AImageReader surface 時的狀態。只有影像解碼執行緒碰它，
+    // close() 在執行緒 join 之後才收尾，所以不需要鎖。退回系統記憶體路徑時，舊的 surface 不能馬上刪：
+    // 佇列裡可能還有指著它 AImage 的幀（要交給 XrVideo 或放掉），先移到 m_AhbRetired 留到 close()。
+    AhbSurface* m_Ahb = nullptr;
+    std::vector<AhbSurface*> m_AhbRetired;
+    bool m_AhbActive = false;
+    bool m_AhbGotFirst = false;  // 這一次 open() 之後成功取得過影像（決定逾時要不要直接退回）
+    playerahb::Pairing m_AhbPairing;
+#endif
     double m_VideoTb = 0.0;   // 影像串流的 time_base（秒）
     double m_AudioTb = 0.0;
 

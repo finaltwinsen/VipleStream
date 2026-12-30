@@ -2886,6 +2886,23 @@ action 的數字：1 結束串流、2 重新置中、3 放大、4 縮小、5 開
 - 結束碼：0 正常（播完、離開、XR session 由使用者結束）、2 XR 起不來、3 影片開不了或讀取失敗、4 XR session 中途失效。
   錯誤原因同時印在 stderr（`Play error: …`），GUI 的對話框顯示它。
 
+### `[VIPLE-PLAYER-AHB]` —— Quest 播放器影像走 AImageReader surface（§VR-PLAYER-AHB，2.1.295 起，只在 Android）
+
+```
+[VIPLE-PLAYER-AHB] using AImageReader surface (<codec> <W>x<H>, maxImages=<n>)   ← 開片時，MediaCodec 輸出到 AImageReader、畫面以 AHardwareBuffer 進 XrVideo
+[VIPLE-PLAYER-AHB] AImageReader surface unavailable (<W>x<H>); using system-memory decode   ← surface 建立失敗，退回不給 surface 的 MediaCodec（系統記憶體）
+[VIPLE-PLAYER-AHB] not using the AImageReader surface (size=<W>x<H> colorSpace=<n>); using system-memory decode   ← 尺寸未定、或色彩中繼資料不在 BT.709／BT.601／未標示這一圈
+[VIPLE-PLAYER-AHB] surface decode (<codec>) failed to open[ (<FFmpeg 錯誤>)]; using system-memory decode   ← 給了 surface 但解碼器開不起來
+[VIPLE-PLAYER-AHB] falling back to system-memory decode: <原因>   ← 播放途中退回：第一張影像等不到、連續逾時 10 次、解碼器拒絕緩衝、或幀的格式／色彩中繼資料不對；之後從下一個關鍵幀接著播
+```
+
+- 每支片開片時至少有一行說明選了哪條路；退回時行尾都有 `using system-memory decode`（開片時）或
+  `falling back to system-memory decode: <原因>`（播放途中）。
+- `maxImages` 是 AImageReader 的緩衝數（幀佇列張數＋4）：要比「佇列＋解碼執行緒手上＋mailbox＋
+  render thread 正在畫的那張」多至少一個，MediaCodec 釋放緩衝時才有空緩衝可寫（規則在
+  `streaming/player/playerahb.h`）。
+- PCVR 串流的 `[VIPLE-QUEST-XR]` 行（同一顆 `AhbSurface`）不在這裡，那條路徑行為沒變。
+
 ### `[VIPLE-SHELL]` —— 頭盔全 VR 介面（§VR-SHELL，2026-10-20）
 
 ```
