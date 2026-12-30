@@ -471,6 +471,34 @@ TEST(VrDualAutoDecide, AsymmetricNeedsOnRecord) {
   EXPECT_TRUE(h.run().dual);
 }
 
+TEST(VrDualAutoDecide, AsymmetricOnWindowsAsksTheRuntime) {
+  auto_host_t h;
+  h.suitable = false;
+  int asked = 0;
+  auto evaluate = [&](dg::client_mode_e mode) {
+    auto e = h.env(mode);
+    e.linux_host = false;
+    e.query_linux_game = nullptr;
+    e.query_runtime = [&](bool) {
+      ++asked;
+      return vr::win_runtime::decision_t {true, "ok", 0};
+    };
+    return dg::evaluate(e, true);
+  };
+  h.fold(auto_rec(dg::way_e::one, 75.0, k_full_px, false, false));
+  EXPECT_FALSE(evaluate(dg::client_mode_e::automatic).decision.dual);  // 沒有紀錄會贏：不必讀遊戲資料夾
+  EXPECT_EQ(asked, 0);
+  auto r = evaluate(dg::client_mode_e::on);
+  EXPECT_TRUE(r.decision.dual);
+  EXPECT_EQ(r.two_way, dg::way_e::offload);  // 差太多的一對：弱卡只編右眼
+  h.fold(auto_rec(dg::way_e::offload, 107.0, k_full_px, true, false));
+  asked = 0;
+  r = evaluate(dg::client_mode_e::automatic);
+  EXPECT_EQ(asked, 1);
+  EXPECT_TRUE(r.decision.dual);
+  EXPECT_EQ(r.two_way, dg::way_e::offload);
+}
+
 TEST(VrDualAutoDecide, OnAndOffIgnoreRecords) {
   auto_host_t h;
   h.suitable = false;

@@ -65,7 +65,8 @@ namespace vr::dualgpu {
     /// 平台要不要問：其他條件都成立才問（要讀遊戲資料夾）
     inline bool should_query_runtime(decision_inputs_t in) {
       in.platform_ok = true;
-      in.auto_records_apply = false;  // §VR-DUAL-AUTO：同上
+      // §VR-DUAL-AUTO：同上。強弱配例外：「自動」只有紀錄贏才用兩張卡，不看紀錄就永遠不會問、也就永遠選不到
+      in.auto_records_apply = !in.gpus_suitable;
       return decide(in).dual;
     }
   }  // namespace detail
