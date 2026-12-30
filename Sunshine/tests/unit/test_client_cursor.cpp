@@ -820,6 +820,38 @@ TEST(ClientCursor, TrackerLatencyJitterNotMispredicted) {
   EXPECT_EQ(t.pull_count_in_window(), 1u);
 }
 
+// 手一直在動（座標每次取樣都有更新）、程式每 16 ms 把游標拉回中央：要在 200 ms 內認出來
+TEST(ClientCursor, TrackerPulledBackWhileMovingCaptures) {
+  tracker_t t;
+  std::uint64_t now = 1000;
+  t.step(shown_at(960, 540), now);
+  int captured_after = -1;
+  for (int i = 0; i < 100; ++i) {
+    now += 8;
+    const int target = 960 + (i % 40) * 6;
+    t.note_absolute(target, 540, now);
+    const bool recentred = i % 2 == 0;
+    if (t.step(shown_at(recentred ? 960 : target, 540), now) == state_e::captured) {
+      captured_after = (i + 1) * 8;
+      break;
+    }
+  }
+  ASSERT_GT(captured_after, 0);
+  EXPECT_LE(captured_after, 200);
+}
+
+// 座標停著、主機旁的人把滑鼠移走：只算一次，不進 CAPTURED
+TEST(ClientCursor, TrackerSingleFarMoveWhileIdleStaysFree) {
+  tracker_t t;
+  std::uint64_t now = 1000;
+  t.step(shown_at(500, 500), now);
+  t.note_absolute(500, 500, now);
+  for (int i = 0; i < 200; ++i) {
+    now += 8;
+    EXPECT_EQ(t.step(shown_at(900, 700), now), state_e::free);
+  }
+}
+
 TEST(ClientCursor, TrackerThreePullsWithinWindowCaptures) {
   tracker_t t;
   std::uint64_t now = 1000;

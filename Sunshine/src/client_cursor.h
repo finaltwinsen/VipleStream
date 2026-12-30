@@ -797,6 +797,10 @@ namespace client_cursor {
   constexpr std::uint64_t kPullStaleMs = 10;         ///< 觀看端絕對座標超過這麼久沒更新才判
   constexpr double kPullDistancePx = 4.0;            ///< 主機游標離（夾進剪裁範圍後的）目標超過這麼多像素算一次
   constexpr int kPullConfirmSamples = 2;             ///< 連續這麼多次取樣都符合才算一次（快速移動時還在追目標，不誤判）
+  // 手一直在動時絕對座標不會停下來，上面那條（要等座標停 kPullStaleMs）認不出來。座標是在注入的同一刻登記的，
+  // 平常取樣時游標就在那裡，差不到幾個像素；差這麼多只可能是別人把它搬走了，不必等座標停。
+  constexpr double kPullFarPx = 32.0;
+  constexpr std::size_t kPullFarCount = 5;           ///< kPullWindowMs 內有這麼多次取樣差超過 kPullFarPx 就進 CAPTURED
   constexpr std::uint64_t kPullWindowMs = 1000;      ///< 這段時間內算次數
   constexpr std::size_t kPullTriggerCount = 3;       ///< 這麼多次就進 CAPTURED
   constexpr std::uint64_t kCapturedMinHoldMs = 2000; ///< CAPTURED 最少維持這麼久
@@ -868,17 +872,28 @@ namespace client_cursor {
         if (dist <= kPullDistancePx) {
           pull_disarmed_ = false;  // 回到目標附近：同一個目標可以再算一次
         }
+        // 正在朝目標移動（快速甩動時落後一截）不算：跟上一次取樣的位置比，離目標沒有更近才算
+        const bool approaching = std::hypot(static_cast<double>(prev_x_ - ex), static_cast<double>(prev_y_ - ey)) > dist;
+        if (dist >= kPullFarPx && abs_moving_ && !approaching) {
+          far_times_.push_back(now_ms);
+          while (!far_times_.empty() && now_ms >= far_times_.front() && now_ms - far_times_.front() > kPullWindowMs) {
+            far_times_.pop_front();
+          }
+        }
+        // 同一個座標停著不動只算一次（下面那條）：這裡只看座標還在更新的時候，否則主機旁的人動一下滑鼠就會誤判
+        const bool far_hit = abs_moving_ && far_times_.size() >= kPullFarCount;
         const bool qualifies = stale && dist > kPullDistancePx && !moved_toward && !pull_disarmed_;
-        if (qualifies) {
-          if (++pull_streak_ >= kPullConfirmSamples) {
+        if (far_hit || qualifies) {
+          if (++pull_streak_ >= kPullConfirmSamples || far_hit) {
             pull_streak_ = 0;
             pull_disarmed_ = true;
             pull_times_.push_back(now_ms);
             while (!pull_times_.empty() && now_ms >= pull_times_.front() && now_ms - pull_times_.front() > kPullWindowMs) {
               pull_times_.pop_front();
             }
-            if (pull_times_.size() >= kPullTriggerCount) {
+            if (far_hit || pull_times_.size() >= kPullTriggerCount) {
               pull_times_.clear();
+              far_times_.clear();
               hold_since_ = now_ms;
               hold_until_ = now_ms + next_pull_hold_ms_;
               next_pull_hold_ms_ = std::min<std::uint64_t>(next_pull_hold_ms_ * 2, kCapturedMaxHoldMs);
@@ -894,7 +909,9 @@ namespace client_cursor {
       }
       if (candidate != state_e::free) {
         abs_valid_ = false;
+        far_times_.clear();
       }
+      abs_moving_ = false;  // 下一次取樣前有新的絕對座標才再設回來
 
       // CAPTURED 最少維持：剪裁範圍變大或維持時間還沒走完都先留著（被拉回去觸發的靠 hold_until_，這裡補剪裁觸發的那段）。
       if (candidate == state_e::captured && !clip_small && !(hold_until_ > now_ms && now_ms >= hold_since_)) {
@@ -945,6 +962,7 @@ namespace client_cursor {
       abs_x_ = x;
       abs_y_ = y;
       abs_at_ = now_ms;
+      abs_moving_ = true;
       pull_disarmed_ = false;
       pull_streak_ = 0;
     }
@@ -977,6 +995,8 @@ namespace client_cursor {
     bool pull_disarmed_ = false;
     int pull_streak_ = 0;
     std::deque<std::uint64_t> pull_times_;
+    std::deque<std::uint64_t> far_times_;
+    bool abs_moving_ = false;
 
     bool have_prev_dist_ = false;
     int prev_x_ = 0;
