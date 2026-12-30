@@ -242,6 +242,18 @@ namespace platf::dxgi {
       cursor.visible = frame_info.PointerPosition.Visible;
     }
 
+    // §CLIENT-CURSOR：不畫游標時，只有滑鼠動的更新不產生新畫面（上一面的游標位置與形狀已在上面更新完，
+    // 恢復畫的那一刻才用得到；靜止桌面也不會被滑鼠帶著一直編碼）。切換的那一格要送：由畫變不畫送一張乾淨的、
+    // 由不畫變畫送一張畫好新游標位置的（這份 staging texture 是最後一張桌面，畫上去就是正確內容）。
+    {
+      const bool client_cursor_transition = client_cursor_have_prev && cursor_visible != client_cursor_prev_visible;
+      if (!cursor_visible && mouse_update_flag && !frame_update_flag && client_cursor_clean_shown && !client_cursor_transition) {
+        client_cursor_prev_visible = cursor_visible;
+        client_cursor_have_prev = true;
+        return capture_e::timeout;
+      }
+    }
+
     if (frame_update_flag) {
       {
         texture2d_t src {};
@@ -353,6 +365,11 @@ namespace platf::dxgi {
     if (img) {
       img->frame_timestamp = frame_timestamp;
     }
+
+    // §CLIENT-CURSOR：這一格真的送出去了才記（不畫時記成乾淨畫面已送過，畫時清掉）。
+    client_cursor_prev_visible = cursor_visible;
+    client_cursor_have_prev = true;
+    client_cursor_clean_shown = !cursor_visible;
 
     return capture_e::ok;
   }

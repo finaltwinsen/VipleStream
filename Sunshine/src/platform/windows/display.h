@@ -386,6 +386,12 @@ namespace platf::dxgi {
 
     duplication_t dup;
     cursor_t cursor;
+
+    // §CLIENT-CURSOR：上一次 snapshot 套用的 cursor_visible、與「不畫游標的乾淨畫面已送過」。
+    // 不畫時只有滑鼠動的更新不產生新畫面（游標內部狀態照常更新），切換的那一刻要各送一張正確的畫面。
+    bool client_cursor_prev_visible = true;
+    bool client_cursor_have_prev = false;
+    bool client_cursor_clean_shown = false;
   };
 
   /**
@@ -428,6 +434,11 @@ namespace platf::dxgi {
     int cursor_bg_h = 0;
     bool cursor_bg_valid = false;
 
+    // §CLIENT-CURSOR：上一次 snapshot 套用的 cursor_visible、與「不畫游標的乾淨畫面已送過」（同 RAM 路徑的說明）。
+    bool client_cursor_prev_visible = true;
+    bool client_cursor_have_prev = false;
+    bool client_cursor_clean_shown = false;
+
     // §PERF-R3-B23：成功擷取的張數，以及其中走小塊／整張中介面的張數。第一次與每 600 張印一行。
     std::uint32_t cursor_copy_frames = 0;
     std::uint32_t cursor_copy_small = 0;
@@ -449,6 +460,11 @@ namespace platf::dxgi {
     CONDITION_VARIABLE frame_present_cv;
     // §REVIEW-1127 video #13：最後一次成功套用的游標擷取狀態（-1＝未知），避免每幀跨 ABI 讀 IsCursorCaptureEnabled
     int cursor_capture_applied = -1;
+    // §CLIENT-CURSOR：切換中（已套用新值、還沒真的拍到新設定的畫面）與「乾淨畫面已送過」。
+    // WGC 沒有滑鼠更新的通道：游標擷取開關本身是畫面變化（游標出現／消失），DWM 會因此送一張新畫面；
+    // 這裡只記切換還沒兌現這件事，不要在切換兌現前就以為已經送過乾淨畫面（比照 DDUP 的處理）。
+    bool client_cursor_transition_pending = false;
+    bool client_cursor_clean_shown = false;
 
     void on_frame_arrived(winrt::Windows::Graphics::Capture::Direct3D11CaptureFramePool const &sender, winrt::Windows::Foundation::IInspectable const &);
 
@@ -460,6 +476,8 @@ namespace platf::dxgi {
     capture_e next_frame(std::chrono::milliseconds timeout, ID3D11Texture2D **out, uint64_t &out_time);
     capture_e release_frame();
     int set_cursor_visible(bool);
+    /// §CLIENT-CURSOR：這一格真的拍到 cursor_visible 參數的那個畫面狀態了（切換兌現、乾淨畫面已送過）。
+    void note_cursor_frame(bool visible);
   };
 
   /**

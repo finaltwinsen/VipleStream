@@ -1394,6 +1394,18 @@ namespace platf::dxgi {
 
     const bool blend_mouse_cursor_flag = (cursor_alpha.visible || cursor_xor.visible) && cursor_visible;
 
+    // §CLIENT-CURSOR：不畫游標時，只有滑鼠動的更新不產生新畫面（游標位置與形狀已在上面更新完，恢復畫時才正確）。
+    // 切換的那一刻不跳過：由畫變不畫時下面既有的底圖還原路徑會送一張去掉舊游標的畫面（cursor_bg 那套）；
+    // 由不畫變畫時 cursor_visible 為真、本來就走畫游標的那條路。桌面真的有新畫面（frame_update）時也不跳過。
+    {
+      const bool client_cursor_transition = client_cursor_have_prev && cursor_visible != client_cursor_prev_visible;
+      if (!cursor_visible && mouse_update_flag && !frame_update_flag && client_cursor_clean_shown && !client_cursor_transition) {
+        client_cursor_prev_visible = cursor_visible;
+        client_cursor_have_prev = true;
+        return capture_e::timeout;
+      }
+    }
+
     texture2d_t src {};
     if (frame_update_flag) {
       // Get the texture object from this frame
@@ -2114,6 +2126,11 @@ namespace platf::dxgi {
       }
     }
 
+    // §CLIENT-CURSOR：這一格真的送出去了才記（不畫時記成乾淨畫面已送過，畫時清掉）。
+    client_cursor_prev_visible = cursor_visible;
+    client_cursor_have_prev = true;
+    client_cursor_clean_shown = !cursor_visible;
+
     return capture_e::ok;
   }
 
@@ -2210,7 +2227,11 @@ namespace platf::dxgi {
   capture_e display_wgc_vram_t::snapshot(const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, std::chrono::milliseconds timeout, bool cursor_visible) {
     texture2d_t src;
     uint64_t frame_qpc;
-    dup.set_cursor_visible(cursor_visible);
+    // §CLIENT-CURSOR：游標擷取切換失敗這一格就不拍（下一格再試），不要先拿還畫著游標的舊設定送一張、
+    // 又以為已經送過乾淨畫面（同 WGC RAM 路徑）。
+    if (dup.set_cursor_visible(cursor_visible) != 0) {
+      return capture_e::timeout;
+    }
     auto capture_status = dup.next_frame(timeout, &src, frame_qpc);
     if (capture_status != capture_e::ok) {
       return capture_status;
@@ -2261,6 +2282,7 @@ namespace platf::dxgi {
       img_out->frame_timestamp = frame_timestamp;
     }
 
+    dup.note_cursor_frame(cursor_visible);  // §CLIENT-CURSOR：切換已兌現（這一格拍到的就是新設定的畫面）
     return capture_e::ok;
   }
 
