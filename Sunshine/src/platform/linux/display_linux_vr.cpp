@@ -463,6 +463,8 @@ namespace platf::linux_vr {
       };
 
       double last_gpu_ms[2] = {-1.0, -1.0};  ///< 上一次 finish() 每隻眼的估計時間（沒有 event 時用 wait_ms）
+      bool last_ok[2] = {false, false};       ///< 上一次 finish() 每隻眼的估計有沒有成功
+      bool last_timeout[2] = {false, false};  ///< 上一次 finish() 哪隻眼逾時
 
       void rebind_eye(int index, MotionEye eye) {
         eye_[index] = eye;
@@ -558,6 +560,8 @@ namespace platf::linux_vr {
       /// 封包已經送出
       void finish(Picture &pic, const MotionInput &j) {
         last_gpu_ms[0] = last_gpu_ms[1] = -1.0;
+        last_ok[0] = last_ok[1] = false;
+        last_timeout[0] = last_timeout[1] = false;
         if (!pic.run) {
           return;
         }
@@ -586,6 +590,8 @@ namespace platf::linux_vr {
         for (int i = 0; i < 2; ++i) {
           if (pic.launched[i]) {
             last_gpu_ms[i] = r[i].ok ? (r[i].gpu_ms >= 0.0 ? r[i].gpu_ms : r[i].wait_ms) : -1.0;
+            last_ok[i] = r[i].ok;
+            last_timeout[i] = r[i].timeout;
           }
         }
         const auto t_pack = std::chrono::steady_clock::now();
@@ -1390,6 +1396,7 @@ namespace platf::linux_vr {
       bool offload_mv_weak = true;     ///< encode_offload_mv：向量由哪張卡算（1＝第二張卡）
       int offload_fail_after = 0;      ///< encode_offload_fail_after：第 N 幀假裝失敗
       uint64_t offload_frames = 0;     ///< 已經讓弱卡處理幾張（fail_after 計數用，只在右眼工作執行緒寫）
+      int offload_pending_failure = 0; ///< 上一張第二張卡向量失敗（failure_e），下一張當場退回強卡
       int offload_fallback_count = 0;  ///< 這一場退回強卡幾次（最多 1）
       int offload_other_hint = -1;     ///< 第二張卡先猜哪個 CUDA 編號（開場 want[1]）
       void *offload_host = nullptr;    ///< 釘住、兩個 context 都讀得到的中繼（≥2 格）
@@ -1606,6 +1613,7 @@ namespace platf::linux_vr {
       }
 
       void drop_offload_resources() {
+        offload_pending_failure = 0;
         offload_ring.reset_encoder();
         free_offload_host();
         weak.close();
@@ -2268,6 +2276,12 @@ namespace platf::linux_vr {
             j.offload_fail_kind = static_cast<int>(kind);
             j.offload_error = why;
           };
+          if (dev.offload_pending_failure != 0) {
+            const auto kind = static_cast<vr::encode_offload::failure_e>(dev.offload_pending_failure);
+            dev.offload_pending_failure = 0;
+            fail(kind, std::string("previous frame: ") + vr::encode_offload::failure_name(kind));
+            return;
+          }
           if (pattern) {
             const auto t0 = std::chrono::steady_clock::now();
             if (!dev.weak.fill_nv12(static_cast<uint64_t>(frame_nr))) {
@@ -2546,6 +2560,13 @@ namespace platf::linux_vr {
         if (!mv_abandoned) {
           motion_->finish(mv, j);  // 影像已經送出，這裡才等 GPU、合併、壓縮
           j.offload_mv_ms = motion_->last_gpu_ms[1];
+          if (dev.offload_active && dev.offload_mv_weak && mv.run && mv.launched[1] &&
+              (!motion_->last_ok[1] || motion_->last_timeout[1])) {
+            const auto kind = motion_->last_timeout[1] ? vr::encode_offload::failure_e::timeout : vr::encode_offload::failure_e::weak_motion;
+            dev.offload_pending_failure = static_cast<int>(kind);
+            BOOST_LOG(warning) << "[VIPLE-VR-OFFLOAD] f=" << frame_nr << " second GPU motion estimate failed (" << vr::encode_offload::failure_name(kind)
+                               << "); the right eye switches back to the strong GPU on the next frame";
+          }
         }
 #endif
         note_offload(j, t);

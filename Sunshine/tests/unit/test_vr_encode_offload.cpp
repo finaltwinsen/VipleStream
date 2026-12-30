@@ -247,6 +247,7 @@ TEST(EncodeOffload, FallbackDecisionOncePerSession) {
   EXPECT_STREQ(failure_name(failure_e::copy_to_staging), "copy to staging failed");
   EXPECT_STREQ(failure_name(failure_e::copy_to_weak), "copy to second GPU failed");
   EXPECT_STREQ(failure_name(failure_e::timeout), "second GPU timed out");
+  EXPECT_STREQ(failure_name(failure_e::weak_motion), "second GPU motion estimate failed");
 }
 
 TEST(EncodeOffload, Percentiles) {
