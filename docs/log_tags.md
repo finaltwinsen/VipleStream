@@ -330,7 +330,7 @@ FFmpeg: [hevc_v4l2m2m …] capture buffer N outside draining: last=1 bytesused=0
 ```
 
 - **Windows 的重建印在 `[VIPLE-RESCUE]`（2.1.292 起）**：同一次解碼或繪製呼叫卡 4 秒以上就重建，最多 2 次；最小化不算。
-  `<decoder|renderer> stuck (dec=… render=… in= out=) - … (attempt N of 2)`＝開始重建；`drawing to a new output window WxH`＝舊視窗的輸出
+  `<decoding|drawing> stuck (dec=… render=… in= out=) - … (attempt N of 2)`＝開始重建；`drawing to a new output window WxH`＝舊視窗的輸出
   還被卡住的呼叫占著，改畫在蓋上去的新視窗；`rebuilding the video output did not finish in N s - closing`＝重建本身也卡住，結束程式。
   `(dev) injected:` 是 `--inject-dec-stuck N`／`--inject-render-stuck N`。
 - **Windows（§FREEZE-WIN）只印「no decoded frame／no first frame yet／recovered」**：不印 `beat`，`liveFrames` 固定 -1；
