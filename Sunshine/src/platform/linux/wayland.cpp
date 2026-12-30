@@ -4,11 +4,16 @@
  */
 // standard includes
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ios>
 #include <mutex>
+#include <optional>
+#include <string>
 
 // platform includes
 #include <drm_fourcc.h>
@@ -70,6 +75,47 @@ namespace wl {
   }
 
   static std::once_flag wl_log_handler_installed;
+
+  // §WLR-GBM：成功過的候選要跨擷取階段沿用（重新建 display 也不重試前面失敗過的組合），
+  // 所以記在 process 層級，跟 dmabuf 物件的壽命無關。
+  static std::mutex remembered_gbm_mutex;
+  static std::optional<wlr_gbm_pick::candidate_t> remembered_gbm_candidate;
+  // 全部候選失敗的錯誤只印一次（直到有候選成功為止），避免每 2 ms 重試洗 log。
+  static std::atomic<bool> gbm_failure_reported {false};
+
+  static std::optional<wlr_gbm_pick::candidate_t> process_remembered_gbm() {
+    std::scoped_lock lock(remembered_gbm_mutex);
+    return remembered_gbm_candidate;
+  }
+
+  static void forget_process_remembered_gbm() {
+    std::scoped_lock lock(remembered_gbm_mutex);
+    remembered_gbm_candidate.reset();
+  }
+
+  /// 記住成功的候選；換成新的才印一行選定行（同一個候選每場重印只是噪音）
+  static void remember_gbm_candidate(const wlr_gbm_pick::candidate_t &candidate, std::uint64_t modifier, int planes) {
+    bool changed = false;
+    {
+      std::scoped_lock lock(remembered_gbm_mutex);
+      changed = !remembered_gbm_candidate || *remembered_gbm_candidate != candidate;
+      if (changed) {
+        remembered_gbm_candidate = candidate;
+      }
+    }
+    if (changed) {
+      BOOST_LOG(info) << "[VIPLE-WLR-DMABUF] node="sv << candidate.node_path << " linear="sv << (candidate.linear ? 1 : 0)
+                      << " modifier=0x"sv << std::hex << modifier << std::dec << " planes="sv << planes;
+    }
+    gbm_failure_reported.store(false, std::memory_order_relaxed);
+  }
+
+  /// 全部候選失敗：只印第一次，之後等成功了才再有資格印
+  static void report_gbm_failure_once() {
+    if (!gbm_failure_reported.exchange(true, std::memory_order_relaxed)) {
+      BOOST_LOG(error) << "[VIPLE-WLR-GBM] all GBM buffer candidates failed; retrying in 1 s"sv;
+    }
+  }
 
   int display_t::init(const char *display_name) {
     std::call_once(wl_log_handler_installed, []() {
@@ -288,46 +334,80 @@ namespace wl {
     BOOST_LOG(info) << "[wayland] Delete: "sv << id;
   }
 
-  // Initialize GBM
-  bool dmabuf_t::init_gbm() {
-    if (gbm_device) {
-      return true;
-    }
-
-    // Find render node
+  // §WLR-GBM：列出所有 render node（舊版只取第一個能開的，NVIDIA 在那個 node 上建不出 LINEAR 緩衝就永遠失敗）
+  std::vector<std::string> dmabuf_t::render_node_paths() {
+    std::vector<std::string> nodes;
     drmDevice *devices[16];
-    int n = drmGetDevices2(0, devices, 16);
+    const int n = drmGetDevices2(0, devices, 16);
     if (n <= 0) {
-      BOOST_LOG(error) << "[wayland] No DRM devices found"sv;
-      return false;
+      return nodes;
     }
-
-    int drm_fd = -1;
     for (int i = 0; i < n; i++) {
-      if (devices[i]->available_nodes & (1 << DRM_NODE_RENDER)) {
-        drm_fd = open(devices[i]->nodes[DRM_NODE_RENDER], O_RDWR | O_CLOEXEC);
-        if (drm_fd >= 0) {
-          break;
+      if (devices[i] && (devices[i]->available_nodes & (1 << DRM_NODE_RENDER))) {
+        if (const auto *path = devices[i]->nodes[DRM_NODE_RENDER]; path && *path) {
+          nodes.emplace_back(path);
         }
       }
     }
     drmFreeDevices(devices, n);
+    return nodes;
+  }
 
-    if (drm_fd < 0) {
-      BOOST_LOG(error) << "[wayland] Failed to open DRM render node"sv;
-      return false;
+  void dmabuf_t::cleanup_gbm_device() {
+    if (gbm_device) {
+      gbm_device_destroy(gbm_device);
+      gbm_device = nullptr;
     }
-
-    gbm_device = gbm_create_device(drm_fd);
-    this->drm_fd = drm_fd;
-    if (!gbm_device) {
+    if (drm_fd >= 0) {
       close(drm_fd);
-      this->drm_fd = -1;
-      BOOST_LOG(error) << "[wayland] Failed to create GBM device"sv;
+      drm_fd = -1;
+    }
+    current_gbm_node_.clear();
+  }
+
+  bool dmabuf_t::ensure_gbm_device(const std::string &node_path) {
+    if (gbm_device && current_gbm_node_ == node_path) {
+      return true;
+    }
+    // 換 node：呼叫時保證沒有活著的 current_bo（失敗的候選已收掉），舊 device 直接關。
+    cleanup_gbm_device();
+    const int fd = open(node_path.c_str(), O_RDWR | O_CLOEXEC);
+    if (fd < 0) {
       return false;
     }
-
+    auto *device = gbm_create_device(fd);
+    if (!device) {
+      close(fd);
+      return false;
+    }
+    gbm_device = device;
+    drm_fd = fd;
+    current_gbm_node_ = node_path;
     return true;
+  }
+
+  void dmabuf_t::init_gbm_picker() {
+    gbm_picker_.reset(render_node_paths(), process_remembered_gbm());
+    gbm_picker_ready_ = true;
+  }
+
+  void dmabuf_t::reset_gbm_picker() {
+    init_gbm_picker();
+    if (status == GBM_RETRY || status == GBM_NEXT) {
+      status = READY;
+    }
+  }
+
+  void dmabuf_t::exhaust_gbm_candidates() {
+    ++generation_;
+    destroy_pending_frame();
+    cleanup_abandoned_buffer();
+    pending_with_damage_ = false;
+    // 記住的那個剛才也失敗了：清掉，1 秒後從頭試全部候選，而不是又從它開始。
+    forget_process_remembered_gbm();
+    gbm_retry_at_ = std::chrono::steady_clock::now() + 1s;
+    status = GBM_RETRY;
+    report_gbm_failure_once();
   }
 
   // Cleanup GBM
@@ -396,9 +476,10 @@ namespace wl {
     destroy_pending_frame();
     cleanup_abandoned_buffer();
     pending_with_damage_ = false;
-    if (status == WAITING) {
+    if (status == WAITING || status == GBM_NEXT) {
       status = READY;
     }
+    // GBM_RETRY 不清：重試時刻還沒到就結束這一場，下一場仍要等到那時才重來。
   }
 
   // Start capture
@@ -464,15 +545,7 @@ namespace wl {
       frame.destroy();
     }
 
-    if (gbm_device) {
-      // Close DRM FD after destroying GBM device
-      gbm_device_destroy(gbm_device);
-      gbm_device = nullptr;
-    }
-    if (drm_fd >= 0) {
-      close(drm_fd);
-      drm_fd = -1;
-    }
+    cleanup_gbm_device();
   }
 
   // Buffer format callback
@@ -519,54 +592,101 @@ namespace wl {
   }
 
   // DMA-BUF creation helper
+  // §WLR-GBM：候選清單逐個在這裡同步試（開 node 失敗、建不出緩衝、plane 不合規格就換下一個，
+  // 同一個 node 先試完 LINEAR 與非 LINEAR 才換 node）；這裡成功只代表本機建得出，
+  // 合成器若以 buffer_params_failed 拒絕再換下一個並重新請求這一張。全部試完才進 GBM_RETRY，
+  // 等至少 1 秒後由迴圈從頭重來，而且錯誤只印一次，不可像以前每張失敗就 REINIT 重來洗版。
   void dmabuf_t::create_and_copy_dmabuf(zwlr_screencopy_frame_v1 *frame) {
-    if (!init_gbm()) {
-      BOOST_LOG(error) << "Failed to initialize GBM"sv;
-      fail_current_frame();
+    if (!is_current_frame(frame)) {
+      return;
+    }
+    if (!gbm_picker_ready_) {
+      init_gbm_picker();
+    }
+
+    struct plane_info_t {
+      int fd = -1;
+      std::uint32_t stride = 0;
+      std::uint32_t offset = 0;
+    };
+
+    while (const auto candidate = gbm_picker_.current()) {
+      if (!ensure_gbm_device(candidate->node_path)) {
+        gbm_picker_.advance_on_failure();
+        continue;
+      }
+
+      const auto use_flags = candidate->linear ? (GBM_BO_USE_RENDERING | GBM_BO_USE_LINEAR) : GBM_BO_USE_RENDERING;
+      auto *bo = gbm_bo_create(gbm_device, dmabuf_info.width, dmabuf_info.height, dmabuf_info.format, use_flags);
+      if (!bo) {
+        gbm_picker_.advance_on_failure();
+        continue;
+      }
+
+      // NVIDIA 壓縮格式可能不只一個 plane；sd 只放得下 4 個，不合規格就當這個候選不可用，換下一個試
+      const auto planes = gbm_bo_get_plane_count(bo);
+      if (planes < 1 || planes > 4) {
+        gbm_bo_destroy(bo);
+        gbm_picker_.advance_on_failure();
+        continue;
+      }
+
+      std::array<plane_info_t, 4> plane_infos {};
+      bool planes_ok = true;
+      for (int i = 0; i < planes; ++i) {
+        plane_infos[i].fd = gbm_bo_get_fd_for_plane(bo, i);
+        plane_infos[i].stride = gbm_bo_get_stride_for_plane(bo, i);
+        plane_infos[i].offset = gbm_bo_get_offset_for_plane(bo, i);
+        if (plane_infos[i].fd < 0) {
+          planes_ok = false;
+          break;
+        }
+      }
+      if (!planes_ok) {
+        for (const auto &plane : plane_infos) {
+          if (plane.fd >= 0) {
+            close(plane.fd);
+          }
+        }
+        gbm_bo_destroy(bo);
+        gbm_picker_.advance_on_failure();
+        continue;
+      }
+
+      const auto modifier = gbm_bo_get_modifier(bo);
+      current_bo = bo;
+      attempt_candidate_ = *candidate;
+      attempt_modifier_ = modifier;
+      attempt_planes_ = planes;
+
+      // Store every plane in the surface descriptor for later use
+      auto *next_frame = get_next_frame();
+      next_frame->destroy();
+      for (int i = 0; i < planes; ++i) {
+        next_frame->sd.fds[i] = plane_infos[i].fd;
+        next_frame->sd.pitches[i] = plane_infos[i].stride;
+        next_frame->sd.offsets[i] = plane_infos[i].offset;
+      }
+      next_frame->sd.modifier = modifier;
+      buffer_in_flight_ = true;
+
+      // Create linux-dmabuf buffer：每個 plane 都要 add（plane 欄位是索引，modifier 每個 plane 共用同一顆）
+      auto *params = zwp_linux_dmabuf_v1_create_params(dmabuf_interface);
+      for (int i = 0; i < planes; ++i) {
+        zwp_linux_buffer_params_v1_add(params, plane_infos[i].fd, i, plane_infos[i].offset, plane_infos[i].stride, modifier >> 32, modifier & 0xffffffff);
+      }
+
+      // Add listener for buffer creation：資料帶上下文與世代，不直接帶 frame（取消後 frame 已 destroy）
+      auto *ctx = new params_ctx_t {this, frame, generation_};
+      params_ctxs_.push_back(ctx);
+      zwp_linux_buffer_params_v1_add_listener(params, &params_listener, ctx);
+
+      // Create Wayland buffer (async - callback will handle copy)
+      zwp_linux_buffer_params_v1_create(params, dmabuf_info.width, dmabuf_info.height, dmabuf_info.format, 0);
       return;
     }
 
-    // Create GBM buffer
-    current_bo = gbm_bo_create(gbm_device, dmabuf_info.width, dmabuf_info.height, dmabuf_info.format, GBM_BO_USE_RENDERING | GBM_BO_USE_LINEAR);
-    if (!current_bo) {
-      BOOST_LOG(error) << "Failed to create GBM buffer"sv;
-      fail_current_frame();
-      return;
-    }
-
-    // Get buffer info
-    int fd = gbm_bo_get_fd(current_bo);
-    if (fd < 0) {
-      BOOST_LOG(error) << "Failed to get buffer FD"sv;
-      gbm_bo_destroy(current_bo);
-      current_bo = nullptr;
-      fail_current_frame();
-      return;
-    }
-
-    uint32_t stride = gbm_bo_get_stride(current_bo);
-    uint64_t modifier = gbm_bo_get_modifier(current_bo);
-
-    // Store in surface descriptor for later use
-    auto *next_frame = get_next_frame();
-    next_frame->destroy();
-    next_frame->sd.fds[0] = fd;
-    next_frame->sd.pitches[0] = stride;
-    next_frame->sd.offsets[0] = 0;
-    next_frame->sd.modifier = modifier;
-    buffer_in_flight_ = true;
-
-    // Create linux-dmabuf buffer
-    auto params = zwp_linux_dmabuf_v1_create_params(dmabuf_interface);
-    zwp_linux_buffer_params_v1_add(params, fd, 0, 0, stride, modifier >> 32, modifier & 0xffffffff);
-
-    // Add listener for buffer creation：資料帶上下文與世代，不直接帶 frame（取消後 frame 已 destroy）
-    auto *ctx = new params_ctx_t {this, frame, generation_};
-    params_ctxs_.push_back(ctx);
-    zwp_linux_buffer_params_v1_add_listener(params, &params_listener, ctx);
-
-    // Create Wayland buffer (async - callback will handle copy)
-    zwp_linux_buffer_params_v1_create(params, dmabuf_info.width, dmabuf_info.height, dmabuf_info.format, 0);
+    exhaust_gbm_candidates();
   }
 
   // Buffer done callback - time to create buffer
@@ -620,6 +740,11 @@ namespace wl {
     // Store for cleanup
     self->current_wl_buffer = buffer;
 
+    // 合成器接受這顆緩衝了：這個候選記住下來（換擷取階段也沿用），不等到 ready 才記，
+    // 因為選定與否的判定點就是合成器肯收；寫進 process 記住值，換成新的才印一行選定行。
+    self->gbm_picker_.note_success();
+    remember_gbm_candidate(self->attempt_candidate_, self->attempt_modifier_, self->attempt_planes_);
+
     // Start the actual copy（這一張是用 copy_with_damage 發的就等 damage，合成器才會送 damage＋ready）
     if (self->pending_with_damage_) {
       zwlr_screencopy_frame_v1_copy_with_damage(self->pending_frame_, buffer);
@@ -645,8 +770,19 @@ namespace wl {
       return;  // 過期的失敗：現在這張的緩衝不可被收掉
     }
 
-    BOOST_LOG(error) << "[wayland] Failed to create buffer from params"sv;
-    self->fail_current_frame();
+    // 這個候選被合成器拒絕：收掉它，換下一個候選並由迴圈重新請求這一張（GBM_NEXT）；
+    // 換完就沒了才進 GBM_RETRY。單一候選被拒只記 debug——錯誤要等全部失敗、只印一次，不可每張洗版。
+    BOOST_LOG(debug) << "[wayland] buffer params rejected for node="sv << self->attempt_candidate_.node_path
+                     << " linear="sv << (self->attempt_candidate_.linear ? 1 : 0) << "; trying the next GBM candidate"sv;
+    self->cleanup_abandoned_buffer();
+    self->destroy_pending_frame();
+    self->pending_with_damage_ = false;
+    ++self->generation_;
+    if (self->gbm_picker_.advance_on_failure()) {
+      self->status = GBM_NEXT;
+    } else {
+      self->exhaust_gbm_candidates();
+    }
   }
 
   // Ready callback

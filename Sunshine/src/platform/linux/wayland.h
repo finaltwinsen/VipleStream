@@ -17,6 +17,7 @@
 
 // local includes
 #include "graphics.h"
+#include "wlr_gbm_pick.h"
 
 /**
  * The classes defined in this macro block should only be used by
@@ -42,6 +43,8 @@ namespace wl {
       WAITING,  ///< Waiting for a frame
       READY,  ///< Frame is ready
       REINIT,  ///< Reinitialize the frame
+      GBM_NEXT,  ///< 這個候選被拒絕了，下一輪直接以同一個請求重發（不交付、不等格線）
+      GBM_RETRY,  ///< 全部 GBM 候選都失敗：等到 gbm_retry_at()（至少 1 秒後）才從頭重來這一張
     };
 
     dmabuf_t();
@@ -72,6 +75,14 @@ namespace wl {
     bool pending_with_damage() const {
       return pending_with_damage_;
     }
+
+    /// GBM 全部候選失敗後、下一輪從頭重試的最早時刻（失敗後至少間隔 1 秒，不可連續重試洗 log）
+    std::chrono::steady_clock::time_point gbm_retry_at() const {
+      return gbm_retry_at_;
+    }
+
+    /// 到期重來時呼叫：重新列舉 render node 並從頭建候選清單（記住的候選已在失敗時清掉）
+    void reset_gbm_picker();
     static void buffer_params_created(void *data, struct zwp_linux_buffer_params_v1 *params, struct wl_buffer *wl_buffer);
     static void buffer_params_failed(void *data, struct zwp_linux_buffer_params_v1 *params);
     void buffer(zwlr_screencopy_frame_v1 *frame, std::uint32_t format, std::uint32_t width, std::uint32_t height, std::uint32_t stride);
@@ -102,7 +113,19 @@ namespace wl {
       std::uint64_t generation;
     };
 
-    bool init_gbm();
+    /// 列出所有 render node 的路徑（順序照 drmGetDevices2）
+    std::vector<std::string> render_node_paths();
+
+    /// 確保 gbm_device 是這個 node 的（需要換 node 時先收舊的；呼叫時不可有活著的 current_bo）
+    bool ensure_gbm_device(const std::string &node_path);
+    void cleanup_gbm_device();
+
+    /// 依 process 記住的成功候選建 picker（第一次建緩衝時呼叫）
+    void init_gbm_picker();
+
+    /// 全部候選都失敗收尾：清掉 process 記住的候選、status = GBM_RETRY 並設定重試時刻，只印一次錯誤
+    void exhaust_gbm_candidates();
+
     void cleanup_gbm();
     void create_and_copy_dmabuf(zwlr_screencopy_frame_v1 *frame);
 
@@ -148,8 +171,17 @@ namespace wl {
 
     struct gbm_device *gbm_device {nullptr};
     int drm_fd {-1};
+    std::string current_gbm_node_;  ///< gbm_device 現在開著的 node 路徑（空＝還沒開）
     struct gbm_bo *current_bo {nullptr};
     struct wl_buffer *current_wl_buffer {nullptr};
+
+    wlr_gbm_pick::picker_t gbm_picker_;
+    bool gbm_picker_ready_ {false};
+    std::chrono::steady_clock::time_point gbm_retry_at_ {};
+    /// 正在等 params 回呼的那個候選（成功時拿來記住並印選定行）
+    wlr_gbm_pick::candidate_t attempt_candidate_;
+    std::uint64_t attempt_modifier_ {0};
+    int attempt_planes_ {0};
   };
 
   class monitor_t {

@@ -284,10 +284,13 @@ namespace wl {
         }
 
         const bool cursor_now = *cursor;
-        if (pace.note_cursor(cursor_now) && dmabuf.has_pending()) {
-          // 等待中的請求是用舊的游標設定發的：取消，下一張以普通 copy 重發（pace 已記下）
-          dmabuf.cancel_pending();
-          awaiting_delivery = false;
+        if (pace.note_cursor(cursor_now)) {
+          if (dmabuf.has_pending()) {
+            // 等待中的請求是用舊的游標設定發的：取消，下一張以普通 copy 重發（pace 已記下）
+            dmabuf.cancel_pending();
+            awaiting_delivery = false;
+          }
+          // GBM 重發中（還沒有 pending）換游標也一樣：這一張改用普通 copy 重新結帳，不算保險
           frame_is_insurance = false;
           next_issue_is_insurance = false;
           cycle_issue_at_set = false;
@@ -311,6 +314,13 @@ namespace wl {
           if (!cycle_issue_at_set) {
             cycle_issue_at = pace.cap_due(now, delay.get()) + std::chrono::microseconds(vp_offset_us);
             cycle_issue_at_set = true;
+          }
+          // §WLR-GBM：被拒的候選重發這一張不等格線（還沒交付過任何東西）；
+          // 全部候選失敗則等到重試時刻（至少 1 秒後）才從頭來，期間用下面的 dispatch 等待兼心跳。
+          if (dmabuf.status == dmabuf_t::GBM_NEXT) {
+            cycle_issue_at = now;
+          } else if (dmabuf.status == dmabuf_t::GBM_RETRY) {
+            cycle_issue_at = std::max(cycle_issue_at, dmabuf.gbm_retry_at());
           }
           if (now < cycle_issue_at) {
             // 還沒到格線：用 dispatch 等這一段（單次最多 100 ms）順便派送其他事件；
@@ -351,6 +361,9 @@ namespace wl {
 
           const bool with_damage = pace.next_request_kind() == request_e::copy_with_damage;
           const auto at = steady::now();
+          if (dmabuf.status == dmabuf_t::GBM_RETRY) {
+            dmabuf.reset_gbm_picker();  // 已等滿至少 1 秒：重新列舉並從頭試候選
+          }
           dmabuf.listen(interface.screencopy_manager, interface.dmabuf_interface, output, cursor_now, with_damage);
           if (dmabuf.status == dmabuf_t::REINIT) {
             return platf::capture_e::reinit;
