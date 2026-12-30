@@ -719,6 +719,13 @@ static void BridgeClVrMessage(const uint8_t* tlv, int length) {
     VipleVrBridgeOnMessage(tlv, length);
 }
 
+// §CLIENT-CURSOR：Android 端不顯示本機指標，這個回呼故意不接（common-c 的 fixup 也會
+// 換成空函式；這裡明掛是讓少了欄位的舊橋接程式碼在編譯時看得出來，而不是默默略過）。
+static void BridgeClClientCursor(const VipleCcState* state, const VipleCcShapeChunk* chunk) {
+    (void)state;
+    (void)chunk;
+}
+
 static DECODER_RENDERER_CALLBACKS BridgeVideoRendererCallbacks = {
         .setup = BridgeDrSetup,
         .start = BridgeDrStart,
@@ -752,6 +759,7 @@ static CONNECTION_LISTENER_CALLBACKS BridgeConnListenerCallbacks = {
         .scHidFeatureRequest = BridgeClScHidFeatureRequest,  // §SC-HID feature tunnel
         .vrMessage = BridgeClVrMessage,  // §QUEST-VR
         .displayTransientMessage = BridgeClDisplayTransientMessage,  // §CELL-CAP
+        .clientCursor = BridgeClClientCursor,  // §CLIENT-CURSOR
 };
 
 static bool

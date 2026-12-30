@@ -9,6 +9,7 @@
 
 // VipleStream 2.0：VR 協定定義（ptype、0x81 header、tracking 結構、TLV）
 #include "VipleVr.h"
+#include "ClientCursor.h"  // §CLIENT-CURSOR
 
 #ifdef __cplusplus
 extern "C" {
@@ -130,6 +131,11 @@ typedef struct _STREAM_CONFIGURATION {
     // pacer 等待時才設為 1（LiSendViewPhaseReport 據此送 0x5515）。0（預設，舊 host 或沒協商成）
     // ＝不送任何回報，行為與以前相同。
     int viewPhase;
+
+    // §CLIENT-CURSOR：host 在 /launch、/resume 回應帶 <VipleStreamClientCursor>1 而且這一場會用
+    // 本機指標顯示游標時才設為 1（LiSendClientCursorDraw 據此送 0x5517、0x5516 才會轉給下面的
+    // clientCursor 回呼）。0（預設，舊 host 或沒協商成）＝不送不收，行為與以前相同。
+    int clientCursor;
 
     int vrRepairNoAhead;  // 開發用：非 0＝後面整幀沒到的幀不一起回報（只給對照用）
 
@@ -604,6 +610,12 @@ typedef void(*ConnListenerVrMessage)(const uint8_t* tlv, int length);
 // Qt 端沒接的話由 FakeCallbacks 的空函式吃掉）。只能加在 struct 尾端（Qt 以位置初始化）。
 typedef void(*ConnListenerDisplayTransientMessage)(const char* message);
 
+// §CLIENT-CURSOR：host 送來的游標狀態（0x5516 種類 1）或形狀的一段（種類 2），已解析好。
+// state 與 chunk 只會有一個非 NULL；chunk->data 只在回呼期間有效（指向接收封包），
+// 要留就自己複製。在控制接收執行緒上呼叫，回呼必須很快（只複製、推事件即可），
+// 不可直接碰 SDL／Qt。沒協商到（StreamConfig.clientCursor＝0）或回呼沒設時不呼叫。
+typedef void(*ConnListenerClientCursor)(const VipleCcState* state, const VipleCcShapeChunk* chunk);
+
 typedef struct _CONNECTION_LISTENER_CALLBACKS {
     ConnListenerStageStarting stageStarting;
     ConnListenerStageComplete stageComplete;
@@ -621,6 +633,7 @@ typedef struct _CONNECTION_LISTENER_CALLBACKS {
     ConnListenerScHidFeatureRequest scHidFeatureRequest;  // §SC-HID feature tunnel
     ConnListenerVrMessage vrMessage;  // §VR：只能加在尾端（Qt 以位置初始化這個 struct）
     ConnListenerDisplayTransientMessage displayTransientMessage;  // §CELL-CAP：尾端新欄位（同上）
+    ConnListenerClientCursor clientCursor;  // §CLIENT-CURSOR：尾端新欄位（同上，只能加在尾端）
 } CONNECTION_LISTENER_CALLBACKS, *PCONNECTION_LISTENER_CALLBACKS;
 
 // Use this function to zero the connection callbacks when allocated on the stack or heap
@@ -1224,6 +1237,12 @@ void LiRequestFpsChange(int newFps);
 // 可從任何執行緒呼叫。
 int LiSendViewPhaseReport(bool enabled, uint32_t seq, uint32_t waitP05Us, uint32_t waitP50Us,
                           uint32_t screenPeriodUs, uint32_t streamFpsX100, uint16_t samples);
+
+// §CLIENT-CURSOR：告訴主機影像裡要不要畫游標（0x5517）。clientDraws=true＝本機指標已經在顯示，
+// 影像裡不要畫；true 的送出時機由呼叫端負責（先換好指標、先送一次絕對座標，再送 true）。
+// false＝照畫。回 0＝已送出；負值＝這一場沒協商到或控制通道送不出去（呼叫端自己決定，
+// 不要因此收場）。可從任何執行緒呼叫。
+int LiSendClientCursorDraw(bool clientDraws);
 
 // ── VipleStream 2.0 §VR（docs/vr_protocol.md §4）──────────────────
 // 以下 API 只在 VR session（StreamConfig.vrFlags 含 VIPLE_VR_SF_ENABLED）有效，

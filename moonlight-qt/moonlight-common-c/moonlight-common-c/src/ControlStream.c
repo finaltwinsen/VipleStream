@@ -11,6 +11,7 @@ void LiSetVrFeedbackClockOffsetUs(int64_t offsetUs) {
 #include "ControlReplayWindow.h"  // §REVIEW-1214 U007#3'
 #include "AudioHeartbeat.h"       // §LOGFIX-1215 LD-038／LD-007
 #include "ViewPhase.h"            // §VIEW-PHASE
+#include "ClientCursor.h"         // §CLIENT-CURSOR
 
 // §CTRL-ALIVE-VIDEO：最近一次收到影像封包的時刻（VideoStream.c；0＝這一場還沒收過）
 uint32_t videoStreamLastRxMs(void);
@@ -971,6 +972,22 @@ int LiSendViewPhaseReport(bool enabled, uint32_t seq, uint32_t waitP05Us, uint32
     }
     viewPhaseEncode(enabled, seq, waitP05Us, waitP50Us, screenPeriodUs, streamFpsX100, samples, payload);
     if (!sendMessageAndForget((short)VIPLE_VIEW_PHASE_PTYPE, (short)sizeof(payload), payload,
+                              CTRL_CHANNEL_GENERIC, ENET_PACKET_FLAG_RELIABLE, false)) {
+        return -1;
+    }
+    return 0;
+}
+
+// §CLIENT-CURSOR：告訴主機影像裡要不要畫游標（0x5517）。沒協商到（StreamConfig.clientCursor＝0）
+// 直接回 -1 不送任何東西；串流結束中／還沒開始也回 -1。
+int LiSendClientCursorDraw(bool clientDraws) {
+    uint8_t payload[VIPLE_CC_C2S_SIZE];
+
+    if (!vrApiReady || stopping || StreamConfig.clientCursor == 0) {
+        return -1;
+    }
+    vipleCcEncodeDraw(clientDraws, payload);
+    if (!sendMessageAndForget((short)VIPLE_CC_C2S_PTYPE, (short)sizeof(payload), payload,
                               CTRL_CHANNEL_GENERIC, ENET_PACKET_FLAG_RELIABLE, false)) {
         return -1;
     }
@@ -3892,6 +3909,46 @@ enet_main_loop:
                 int flatLen = packetLength - (int)sizeof(*ctlHdr);
                 if (flatLen > 0 && flatLen <= VIPLE_VR_MAX_CTRL_PAYLOAD) {
                     vrmlOnS2C((const unsigned char*)(ctlHdr + 1), flatLen);
+                }
+            }
+
+            // §CLIENT-CURSOR：游標狀態與形狀（0x5516）解析好直接交給回呼（在這條接收執行緒上，
+            // 回呼約定只能很快複製與轉送，不可碰慢的東西，所以不經 async 佇列：形狀一段
+            // 1024 B、一張最多 64 段，佇列上限 30 裝不下，丟了形狀就永遠湊不齊）。
+            // 沒協商到或長度不對直接丟棄，影像裡的游標照畫，行為跟以前一樣。
+            if (StreamConfig.clientCursor != 0 && ListenerCallbacks.clientCursor != NULL &&
+                    ctlHdr->type == (unsigned short)VIPLE_CC_S2C_PTYPE) {
+                const uint8_t* ccPayload = (const uint8_t*)(ctlHdr + 1);
+                const int ccLen = packetLength - (int)sizeof(*ctlHdr);
+                bool ccBad = ccLen < 2;
+                if (!ccBad && ccPayload[1] == VIPLE_CC_KIND_STATE) {
+                    VipleCcState ccState;
+                    if (vipleCcParseState(ccPayload, ccLen, &ccState)) {
+                        ListenerCallbacks.clientCursor(&ccState, NULL);
+                    }
+                    else {
+                        ccBad = true;
+                    }
+                }
+                else if (!ccBad && ccPayload[1] == VIPLE_CC_KIND_SHAPE) {
+                    VipleCcShapeChunk ccChunk;
+                    if (vipleCcParseShape(ccPayload, ccLen, &ccChunk)) {
+                        ListenerCallbacks.clientCursor(NULL, &ccChunk);
+                    }
+                    else {
+                        ccBad = true;
+                    }
+                }
+                else {
+                    ccBad = true;
+                }
+                if (ccBad) {
+                    static uint64_t ccBadLogMs;
+                    const uint64_t ccBadNowMs = PltGetMillis();
+                    if (ccBadLogMs == 0 || ccBadNowMs - ccBadLogMs >= 1000) {
+                        ccBadLogMs = ccBadNowMs;
+                        Limelog("[VIPLE-CLIENT-CURSOR] dropping a cursor message with bad length %d\n", ccLen);
+                    }
                 }
             }
 
