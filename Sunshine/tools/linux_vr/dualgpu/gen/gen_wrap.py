@@ -267,7 +267,7 @@ for name, c in cmds.items():
             b += ['  std::unique_lock lk(g.mu);', '  hit("%s");' % name, '  Cb *c = cb_of(%s);' % h0, '  split_prepare_read(lk, c, %s, VK_NULL_HANDLE);' % h0,
                   '  bool from_cs_split = false;',
                   '  int eye = c ? cs_dispatch_route(c, %d, %s, %s, %s, &from_cs_split) : 2;' % (d_kind, gx_e, gy_e, gz_e),
-                  '  eye = img_note_dispatch(c, eye, %d, %s, %s, %s);' % (d_kind, gx_e, gy_e, gz_e),
+                  '  img_note_dispatch(c, eye);',
                   '  const bool to_a = eye != 1;',
                   '  bind_flush(c, to_a, eye != 0);',
                   '  bool did_b = false;',

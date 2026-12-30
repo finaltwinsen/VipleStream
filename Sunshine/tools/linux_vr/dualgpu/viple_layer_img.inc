@@ -285,10 +285,8 @@ void img_draw_mark_halves(Cb *c) {
 }
 // compute 寫入：看不出寫到哪裡。沒有標記的地方左右各半（兩張卡都有，從哪張讀都對），原來的標記一律留著並計數；
 // 分眼 compute 寫到非並排眼圖的暫存圖時標成「本卡自用、不同步」，不能依中線切。
-// eye 是 §SBS-CS-SPLIT 的分法；§EYE-INTER 的 compute 節點（eye＝2 時）在 ei_dispatch 裡判斷，
-// 回傳值是兩者合併之後這一筆真正該給哪張卡（SBS 的不被覆寫）。暫存圖標記只看 SBS 的 eye，不看合併值。
-int img_note_dispatch(Cb *c, int eye, int kind, uint32_t gx, uint32_t gy, uint32_t gz) {
-  if (!g.out_local || !c) return eye;
+void img_note_dispatch(Cb *c, int eye) {
+  if (!g.out_local || !c) return;
   uint32_t set_mask = 0;
   bool has_mask = false;
   if (c->cs_pipe) {
@@ -297,7 +295,7 @@ int img_note_dispatch(Cb *c, int eye, int kind, uint32_t gx, uint32_t gy, uint32
       has_mask = true;
     }
   }
-  const int ei_eye = ei_dispatch(c, has_mask ? set_mask : 0xffu, kind, gx, gy, gz, eye);  // §EYE-INTER
+  ei_dispatch(c, has_mask ? set_mask : 0xffu);  // §EYE-INTER
   auto one = [&](const ImgSub &s) {
     auto im = g.images.find(s.img);
     if (im == g.images.end()) return;
@@ -320,7 +318,6 @@ int img_note_dispatch(Cb *c, int eye, int kind, uint32_t gx, uint32_t gy, uint32
     });
   }
   for (auto &s : c->push_stor) one(s);
-  return eye != 2 ? eye : ei_eye;
 }
 
 // copy／blit／resolve 的一個 region。座標是各自 mip 的 texel；blit 可以縮放、翻轉。
