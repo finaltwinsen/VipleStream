@@ -3,6 +3,7 @@
  * @brief Definitions for Wayland capture.
  */
 // standard includes
+#include <algorithm>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -102,9 +103,12 @@ namespace wl {
   /**
    * @brief Waits up to the specified timeout to dispatch new events on the wl_display.
    * @param timeout The timeout in milliseconds.
-   * @return `true` if new events were dispatched or `false` if the timeout expired.
+   * @return `events` if events were dispatched, `timeout` if the wait simply
+   *         expired, `error` if the connection is dead. The three are kept
+   *         separate so callers can reinit on a dead display instead of
+   *         spinning on timeouts forever (§REVIEW-1215 SV-R010)。
    */
-  bool display_t::dispatch(std::chrono::milliseconds timeout) {
+  display_t::dispatch_e display_t::dispatch(std::chrono::milliseconds timeout) {
     // VipleStream §K.1: detect fatal display error early.  When the
     // compositor closes the socket (e.g. portal session ended after
     // streaming client disconnect), wl_display_get_error returns
@@ -114,7 +118,7 @@ namespace wl {
     // instead of looping on a dead display.
     if (auto err = wl_display_get_error(display_internal.get()); err != 0) {
       BOOST_LOG(warning) << "[wayland] display fatal error ("sv << err << "): connection lost"sv;
-      return false;
+      return dispatch_e::error;
     }
 
     // Check if any events are queued already. If not, flush
@@ -123,32 +127,43 @@ namespace wl {
       if (wl_display_flush(display_internal.get()) < 0 && errno != EAGAIN) {
         wl_display_cancel_read(display_internal.get());
         BOOST_LOG(warning) << "[wayland] display flush failed errno="sv << errno;
-        return false;
+        return dispatch_e::error;
       }
 
       // Wait for an event to come in
       struct pollfd pfd = {};
       pfd.fd = wl_display_get_fd(display_internal.get());
       pfd.events = POLLIN;
-      if (poll(&pfd, 1, timeout.count()) == 1 && (pfd.revents & POLLIN)) {
+      const auto polled = poll(&pfd, 1, static_cast<int>(timeout.count()));
+      if (polled == 1 && (pfd.revents & POLLIN)) {
         // Read the new event(s)
         if (wl_display_read_events(display_internal.get()) < 0) {
           BOOST_LOG(warning) << "[wayland] read_events failed errno="sv << errno;
-          return false;
+          return dispatch_e::error;
         }
-      } else {
-        // We timed out, so unlock the queue now
+      } else if (polled == 0) {
+        // 真的等滿逾時：合成器還在，只是這一輪沒事件。
         wl_display_cancel_read(display_internal.get());
-        return false;
+        return dispatch_e::timeout;
+      } else if (polled < 0 && errno == EINTR) {
+        // 被訊號打斷不是錯誤也不是合成器死了，當成這一輪逾時讓呼叫端重問。
+        wl_display_cancel_read(display_internal.get());
+        return dispatch_e::timeout;
+      } else {
+        // poll 其他錯誤，或 socket 已掛（POLLHUP／POLLERR 沒 POLLIN）：連線已死，
+        // 不可裝成逾時，否則呼叫端會在死連線上無限空轉。
+        wl_display_cancel_read(display_internal.get());
+        BOOST_LOG(warning) << "[wayland] poll failed polled="sv << polled << " revents="sv << pfd.revents << " errno="sv << errno;
+        return dispatch_e::error;
       }
     }
 
     // Dispatch any existing or new pending events
     if (wl_display_dispatch_pending(display_internal.get()) < 0) {
       BOOST_LOG(warning) << "[wayland] dispatch_pending failed errno="sv << errno;
-      return false;
+      return dispatch_e::error;
     }
-    return true;
+    return dispatch_e::events;
   }
 
   wl_registry *display_t::registry() {
@@ -343,19 +358,72 @@ namespace wl {
       } {
   }
 
+  void dmabuf_t::destroy_pending_frame() {
+    if (pending_frame_) {
+      zwlr_screencopy_frame_v1_destroy(pending_frame_);
+      pending_frame_ = nullptr;
+    }
+  }
+
+  void dmabuf_t::cleanup_abandoned_buffer() {
+    if (buffer_in_flight_) {
+      // fd 已存進 next frame 又沒被交付：取消或失敗時由這裡關掉，不可跟著 wl_buffer 一起漏（或跟交付的那張搶同一個 fd）。
+      get_next_frame()->destroy();
+      buffer_in_flight_ = false;
+    }
+    cleanup_gbm();
+  }
+
+  void dmabuf_t::fail_current_frame() {
+    ++generation_;
+    destroy_pending_frame();
+    cleanup_abandoned_buffer();
+    pending_with_damage_ = false;
+    status = REINIT;
+  }
+
+  void dmabuf_t::take_params_ctx(params_ctx_t *ctx) {
+    const auto it = std::find(params_ctxs_.begin(), params_ctxs_.end(), ctx);
+    if (it != params_ctxs_.end()) {
+      params_ctxs_.erase(it);
+    }
+    delete ctx;
+  }
+
+  void dmabuf_t::cancel_pending() {
+    // 世代先換：取消之後才到的 buffer_params_created 會被判為過期，只 destroy buffer 不碰這一張。
+    ++generation_;
+    destroy_pending_frame();
+    cleanup_abandoned_buffer();
+    pending_with_damage_ = false;
+    if (status == WAITING) {
+      status = READY;
+    }
+  }
+
   // Start capture
   void dmabuf_t::listen(
     zwlr_screencopy_manager_v1 *screencopy_manager,
     zwp_linux_dmabuf_v1 *dmabuf_interface,
     wl_output *output,
-    bool blend_cursor
+    bool blend_cursor,
+    bool with_damage
   ) {
-    // §REVIEW-1215 R010：已知逾時未取消舊 screencopy 請求、舊回呼可能與新請求共用 current_wl_buffer／current_bo；
-    // 不修的原因是這要改寫 frame／params proxy 與每個請求的 buffer 生命週期，需要 Wayland 合成器實機驗證，代價與風險高。
+    // §REVIEW-1215 R010 已修：逾時就把這張留著等（pending_frame_），下一輪不再發一張新的，
+    // 所以不會有兩個請求共用 current_wl_buffer／current_bo。真的要換才 cancel_pending()，
+    // 而且每個 frame／params 回呼都先對 pending 與世代，舊回呼一律忽略。
+    if (pending_frame_) {
+      cancel_pending();
+    }
+    ++generation_;
     this->dmabuf_interface = dmabuf_interface;
     // Reset state
     shm_info.supported = false;
     dmabuf_info.supported = false;
+
+    // 綁定的版本低於 2 沒有 copy_with_damage，即使呼叫端想用也退回普通 copy
+    const bool wants_damage = with_damage && screencopy_manager &&
+                              wl_proxy_get_version(reinterpret_cast<wl_proxy *>(screencopy_manager)) >= 2;
 
     // Create new frame
     auto frame = zwlr_screencopy_manager_v1_capture_output(
@@ -363,6 +431,12 @@ namespace wl {
       blend_cursor ? 1 : 0,
       output
     );
+    if (!frame) {
+      BOOST_LOG(error) << "[wayland] capture_output returned no frame"sv;
+      pending_with_damage_ = false;
+      status = REINIT;
+      return;
+    }
 
     // Store frame data pointer for callbacks
     zwlr_screencopy_frame_v1_set_user_data(frame, this);
@@ -370,10 +444,20 @@ namespace wl {
     // Add listener
     zwlr_screencopy_frame_v1_add_listener(frame, &listener, this);
 
+    pending_frame_ = frame;
+    pending_with_damage_ = wants_damage;
+    buffer_in_flight_ = false;
     status = WAITING;
   }
 
   dmabuf_t::~dmabuf_t() {
+    // 還在等回呼的 params 上下文由這裡收：合成器已斷線時它們不會再回來，
+    // 留著只有漏記憶體；cancel_pending() 已把世代換掉，晚到的回呼（若還有機會被派送）也只會被判過期。
+    cancel_pending();
+    for (auto *ctx : params_ctxs_) {
+      delete ctx;
+    }
+    params_ctxs_.clear();
     cleanup_gbm();
 
     for (auto &frame : frames) {
@@ -399,6 +483,9 @@ namespace wl {
     uint32_t height,
     uint32_t stride
   ) {
+    if (!is_current_frame(frame)) {
+      return;  // 已取消的舊請求：格式資訊不可蓋掉現在這張的
+    }
     shm_info.supported = true;
     shm_info.format = format;
     shm_info.width = width;
@@ -413,6 +500,9 @@ namespace wl {
     std::uint32_t width,
     std::uint32_t height
   ) {
+    if (!is_current_frame(frame)) {
+      return;
+    }
     dmabuf_info.supported = true;
     dmabuf_info.format = format;
     dmabuf_info.width = width;
@@ -421,6 +511,9 @@ namespace wl {
 
   // Flags callback
   void dmabuf_t::flags(zwlr_screencopy_frame_v1 *frame, std::uint32_t flags) {
+    if (!is_current_frame(frame)) {
+      return;
+    }
     y_invert = flags & ZWLR_SCREENCOPY_FRAME_V1_FLAGS_Y_INVERT;
     BOOST_LOG(verbose) << "Frame flags: "sv << flags << (y_invert ? " (y_invert)" : "");
   }
@@ -429,8 +522,7 @@ namespace wl {
   void dmabuf_t::create_and_copy_dmabuf(zwlr_screencopy_frame_v1 *frame) {
     if (!init_gbm()) {
       BOOST_LOG(error) << "Failed to initialize GBM"sv;
-      zwlr_screencopy_frame_v1_destroy(frame);
-      status = REINIT;
+      fail_current_frame();
       return;
     }
 
@@ -438,8 +530,7 @@ namespace wl {
     current_bo = gbm_bo_create(gbm_device, dmabuf_info.width, dmabuf_info.height, dmabuf_info.format, GBM_BO_USE_RENDERING | GBM_BO_USE_LINEAR);
     if (!current_bo) {
       BOOST_LOG(error) << "Failed to create GBM buffer"sv;
-      zwlr_screencopy_frame_v1_destroy(frame);
-      status = REINIT;
+      fail_current_frame();
       return;
     }
 
@@ -449,8 +540,7 @@ namespace wl {
       BOOST_LOG(error) << "Failed to get buffer FD"sv;
       gbm_bo_destroy(current_bo);
       current_bo = nullptr;
-      zwlr_screencopy_frame_v1_destroy(frame);
-      status = REINIT;
+      fail_current_frame();
       return;
     }
 
@@ -458,19 +548,22 @@ namespace wl {
     uint64_t modifier = gbm_bo_get_modifier(current_bo);
 
     // Store in surface descriptor for later use
-    get_next_frame()->destroy();
-    auto next_frame = get_next_frame();
+    auto *next_frame = get_next_frame();
+    next_frame->destroy();
     next_frame->sd.fds[0] = fd;
     next_frame->sd.pitches[0] = stride;
     next_frame->sd.offsets[0] = 0;
     next_frame->sd.modifier = modifier;
+    buffer_in_flight_ = true;
 
     // Create linux-dmabuf buffer
     auto params = zwp_linux_dmabuf_v1_create_params(dmabuf_interface);
     zwp_linux_buffer_params_v1_add(params, fd, 0, 0, stride, modifier >> 32, modifier & 0xffffffff);
 
-    // Add listener for buffer creation
-    zwp_linux_buffer_params_v1_add_listener(params, &params_listener, frame);
+    // Add listener for buffer creation：資料帶上下文與世代，不直接帶 frame（取消後 frame 已 destroy）
+    auto *ctx = new params_ctx_t {this, frame, generation_};
+    params_ctxs_.push_back(ctx);
+    zwp_linux_buffer_params_v1_add_listener(params, &params_listener, ctx);
 
     // Create Wayland buffer (async - callback will handle copy)
     zwp_linux_buffer_params_v1_create(params, dmabuf_info.width, dmabuf_info.height, dmabuf_info.format, 0);
@@ -478,6 +571,9 @@ namespace wl {
 
   // Buffer done callback - time to create buffer
   void dmabuf_t::buffer_done(zwlr_screencopy_frame_v1 *frame) {
+    if (!is_current_frame(frame)) {
+      return;  // 已取消的舊請求：不可再替它建緩衝（會跟現在這張共用 current_bo）
+    }
     auto next_frame = get_next_frame();
 
     // Prefer DMA-BUF if supported
@@ -492,12 +588,10 @@ namespace wl {
     } else if (shm_info.supported) {
       // SHM fallback would go here
       BOOST_LOG(warning) << "[wayland] SHM capture not implemented"sv;
-      zwlr_screencopy_frame_v1_destroy(frame);
-      status = REINIT;
+      fail_current_frame();
     } else {
       BOOST_LOG(error) << "[wayland] No supported buffer types"sv;
-      zwlr_screencopy_frame_v1_destroy(frame);
-      status = REINIT;
+      fail_current_frame();
     }
   }
 
@@ -507,15 +601,31 @@ namespace wl {
     struct zwp_linux_buffer_params_v1 *params,
     struct wl_buffer *buffer
   ) {
-    auto frame = static_cast<zwlr_screencopy_frame_v1 *>(data);
-    auto self = static_cast<dmabuf_t *>(zwlr_screencopy_frame_v1_get_user_data(frame));
+    auto *ctx = static_cast<params_ctx_t *>(data);
+    auto *self = ctx->self;
+    const auto frame = ctx->frame;
+    const auto generation = ctx->generation;
+    self->take_params_ctx(ctx);
+
+    zwp_linux_buffer_params_v1_destroy(params);
+
+    if (!self->is_current_frame(frame) || generation != self->generation_) {
+      // 取消後才到：這一張已經不用了，新建的 buffer 直接收掉，不可拿去 copy，更不可蓋掉現在這張的 wl_buffer。
+      if (buffer) {
+        wl_buffer_destroy(buffer);
+      }
+      return;
+    }
 
     // Store for cleanup
     self->current_wl_buffer = buffer;
 
-    // Start the actual copy
-    zwp_linux_buffer_params_v1_destroy(params);
-    zwlr_screencopy_frame_v1_copy(frame, buffer);
+    // Start the actual copy（這一張是用 copy_with_damage 發的就等 damage，合成器才會送 damage＋ready）
+    if (self->pending_with_damage_) {
+      zwlr_screencopy_frame_v1_copy_with_damage(self->pending_frame_, buffer);
+    } else {
+      zwlr_screencopy_frame_v1_copy(self->pending_frame_, buffer);
+    }
   }
 
   // Buffer params failed callback
@@ -523,15 +633,20 @@ namespace wl {
     void *data,
     struct zwp_linux_buffer_params_v1 *params
   ) {
-    auto frame = static_cast<zwlr_screencopy_frame_v1 *>(data);
-    auto self = static_cast<dmabuf_t *>(zwlr_screencopy_frame_v1_get_user_data(frame));
-
-    BOOST_LOG(error) << "[wayland] Failed to create buffer from params"sv;
-    self->cleanup_gbm();
+    auto *ctx = static_cast<params_ctx_t *>(data);
+    auto *self = ctx->self;
+    const auto frame = ctx->frame;
+    const auto generation = ctx->generation;
+    self->take_params_ctx(ctx);
 
     zwp_linux_buffer_params_v1_destroy(params);
-    zwlr_screencopy_frame_v1_destroy(frame);
-    self->status = REINIT;
+
+    if (!self->is_current_frame(frame) || generation != self->generation_) {
+      return;  // 過期的失敗：現在這張的緩衝不可被收掉
+    }
+
+    BOOST_LOG(error) << "[wayland] Failed to create buffer from params"sv;
+    self->fail_current_frame();
   }
 
   // Ready callback
@@ -541,6 +656,9 @@ namespace wl {
     std::uint32_t tv_sec_lo,
     std::uint32_t tv_nsec
   ) {
+    if (!is_current_frame(frame)) {
+      return;  // 已取消的舊請求：frame 已 destroy，不可再 destroy 一次，也不可把現在這張標成 ready
+    }
     // Frame is ready for use, GBM buffer now contains screen content
     current_frame->destroy();
     current_frame = get_next_frame();
@@ -559,21 +677,21 @@ namespace wl {
 
     cleanup_gbm();
 
-    zwlr_screencopy_frame_v1_destroy(frame);
+    buffer_in_flight_ = false;
+    ++generation_;
+    destroy_pending_frame();
+    pending_with_damage_ = false;
     status = READY;
   }
 
   // Failed callback
   void dmabuf_t::failed(zwlr_screencopy_frame_v1 *frame) {
+    if (!is_current_frame(frame)) {
+      return;
+    }
     BOOST_LOG(error) << "[wayland] Frame capture failed"sv;
 
-    // Clean up resources
-    cleanup_gbm();
-    auto next_frame = get_next_frame();
-    next_frame->destroy();
-
-    zwlr_screencopy_frame_v1_destroy(frame);
-    status = REINIT;
+    fail_current_frame();
   }
 
   // Only called if using zwlr_screencopy_frame_v1_copy_with_damage()
@@ -583,7 +701,12 @@ namespace wl {
     std::uint32_t y,
     std::uint32_t width,
     std::uint32_t height
-  ) {};
+  ) {
+    if (!is_current_frame(frame)) {
+      return;
+    }
+    // damage 的內容由合成器在複製時用掉，ready 會跟著到；這支只做在場確認，不存區域。
+  };
 
   void frame_t::destroy() {
     for (auto x = 0; x < 4; ++x) {

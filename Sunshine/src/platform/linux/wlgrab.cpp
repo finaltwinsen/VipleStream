@@ -3,10 +3,13 @@
  * @brief Definitions for wlgrab capture.
  */
 // standard includes
+#include <atomic>
+#include <optional>
 #include <thread>
 
 // local includes
 #include "src/platform/linux/capture_delay.h"
+#include "src/platform/linux/wlr_damage_pace.h"
 #include "cuda.h"
 #include "misc.h"
 #include "probe_identity.h"
@@ -43,6 +46,26 @@ namespace wl {
       return host_refresh_mhz_ / 10;
     }
 
+    // §WLR-DAMAGE：有在用 copy_with_damage 把關就回 true。
+    // 讓編碼端的最低幀率與統計判定知道「沒畫面是內容沒動」，不是擷取卡住（portal 同款）。
+    bool is_event_driven() override {
+      return damage_active_.load(std::memory_order_relaxed);
+    }
+
+    /// 綁定的 wlr-screencopy 版本 >= 2 才有 copy_with_damage
+    bool damage_capable() const {
+      return screencopy_version_ >= 2;
+    }
+
+    /// §WLR-DAMAGE：damage 有在把關時畫面靜止就不送新張，與 portal 同樣告訴
+    /// 協力補幀的自動停用：節拍由內容決定，不要看出幀間隔來停用。
+    std::unique_ptr<platf::avcodec_encode_device_t> apply_content_paced(std::unique_ptr<platf::avcodec_encode_device_t> device) {
+      if (device && damage_capable()) {
+        device->flat_mv_content_paced = true;
+      }
+      return device;
+    }
+
     int init(platf::mem_type_e hwdevice_type, const std::string &display_name, const ::video::config_t &config) {
       // calculate frame interval we should capture at
       if (config.framerateX100 > 0) {
@@ -65,6 +88,9 @@ namespace wl {
       interface.listen(display.registry());
 
       display.roundtrip();
+
+      // §WLR-DAMAGE：綁定的版本決定能不能用 copy_with_damage（version 2 起），先留存
+      screencopy_version_ = interface.screencopy_manager ? zwlr_screencopy_manager_v1_get_version(interface.screencopy_manager) : 0;
 
       if (!interface[wl::interface_t::XDG_OUTPUT]) {
         BOOST_LOG(error) << "[wlgrab] Missing Wayland wire for xdg_output"sv;
@@ -144,37 +170,236 @@ namespace wl {
       return 0;
     }
 
-    inline platf::capture_e snapshot(const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, std::chrono::milliseconds timeout, bool cursor) {
-      auto to = std::chrono::steady_clock::now() + timeout;
+    /**
+     * @brief §WLR-DAMAGE：ram／vram 共用的擷取迴圈（轉換由 snapshot_fn 傳入）。
+     *
+     * 第一張（與重新開始、游標開關改變後）用普通 copy，之後用 copy_with_damage
+     * 等合成器送畫面；等不到的請求跨輪保留不重發，逾時只 push(false) 回報，
+     * 最久 500 ms（要畫游標時 100 ms）就取消改用普通 copy 抓一張保險並照樣交付。
+     * 下一個請求要等到上一張所在的格線＋interval 才發，結帳時刻是「開始抓」那一刻，
+     * 所以抓圖慢或晚醒都不會累積誤差。連線斷掉由 dispatch 的 error 分開回報，不空轉。
+     */
+    template<typename SnapshotFn>
+    platf::capture_e run_capture_loop(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor, SnapshotFn &&snapshot_fn) {
+      using namespace wlr_damage_pace;
+      using steady = std::chrono::steady_clock;
 
-      // Dispatch events until we get a new frame or the timeout expires
-      dmabuf.listen(interface.screencopy_manager, interface.dmabuf_interface, output, cursor);
-      do {
-        auto remaining_time_ms = std::chrono::duration_cast<std::chrono::milliseconds>(to - std::chrono::steady_clock::now());
-        // §REVIEW-1215 SV-R010：不修——dispatch() 對「逾時」與「Wayland 連線已死」都回 false，這裡一律當逾時、不會 reinit。
-        // 要分開得改 wl::display_t::dispatch 的回傳語意（另一個檔）與這裡的擷取狀態轉移，而且只有 wlroots 類合成器（sway 等）走這條，手邊的 KWin 驗不到。
-        if (remaining_time_ms.count() < 0 || !display.dispatch(remaining_time_ms)) {
-          return platf::capture_e::timeout;
-        }
-      } while (dmabuf.status == dmabuf_t::WAITING);
+      view_phase_reset();  // §VIEW-PHASE 第二輪：擷取（重新）開始，控制器乾淨重來
+      sleep_overshoot_logger.reset();
 
-      auto current_frame = dmabuf.current_frame;
+      pace_t pace;
+      pace.reset(damage_capable(), steady::now());
+      damage_active_.store(pace.active(), std::memory_order_relaxed);
+      dmabuf.cancel_pending();
 
-      if (
-        dmabuf.status == dmabuf_t::REINIT ||
-        current_frame->sd.width != width ||
-        current_frame->sd.height != height
-      ) {
-        return platf::capture_e::reinit;
+      // 結束一行：所有離開路徑都走這裡，並把還等著的請求收掉（離開不可留 pending 到下一場）
+      auto finish_guard = util::fail_guard([&] {
+        dmabuf.cancel_pending();
+        damage_active_.store(false, std::memory_order_relaxed);
+        BOOST_LOG(info) << "[VIPLE-WLR-DAMAGE] capture stopped version="sv << screencopy_version_;
+      });
+
+      if (pace.active()) {
+        BOOST_LOG(info) << "[VIPLE-WLR-DAMAGE] damage-gated capture started version="sv << screencopy_version_;
+      } else {
+        BOOST_LOG(info) << "[VIPLE-WLR-DAMAGE] grabbing every frame (screencopy version "sv << screencopy_version_ << ')';
       }
 
-      return platf::capture_e::ok;
+      const auto maybe_log_stats = [&](steady::time_point now) {
+        stats_t st;
+        if (pace.take_stats_if_due(now, st)) {
+          BOOST_LOG(info) << "[VIPLE-WLR-DAMAGE] stats grabbed="sv << st.grabbed << " idle="sv << st.idle << " insurance="sv << st.insurance;
+        }
+      };
+
+      // 沒有新畫面的一輪：照 portal 的 timeout 慣例拿一張緩衝、push(false) 回報讓上層能結束；
+      // 回 nullopt = 繼續，有值 = 要離開的 capture_e。
+      const auto push_idle = [&]() -> std::optional<platf::capture_e> {
+        pace.note_idle();
+        std::shared_ptr<platf::img_t> img_out;
+        if (!pull_free_image_cb(img_out)) {
+          return platf::capture_e::interrupted;
+        }
+        if (!push_captured_image_cb(std::move(img_out), false)) {
+          return platf::capture_e::ok;
+        }
+        return std::nullopt;
+      };
+
+      bool awaiting_delivery = false;
+      bool frame_is_insurance = false;
+      bool next_issue_is_insurance = false;
+      steady::time_point pending_since {};
+      steady::time_point cycle_issue_at {};
+      bool cycle_issue_at_set = false;
+      std::int64_t vp_offset_us = 0;
+      bool vp_applied = false;
+
+      while (true) {
+        auto now = steady::now();
+        maybe_log_stats(now);
+
+        if (awaiting_delivery && dmabuf.status == dmabuf_t::READY) {
+          const auto *current_frame = dmabuf.current_frame;
+          if (!current_frame || current_frame->sd.width != width || current_frame->sd.height != height) {
+            return platf::capture_e::reinit;
+          }
+          const auto at = pending_since;
+          const bool was_insurance = frame_is_insurance;
+          awaiting_delivery = false;
+          frame_is_insurance = false;
+          next_issue_is_insurance = false;
+          vp_applied = false;
+          cycle_issue_at_set = false;
+
+          std::shared_ptr<platf::img_t> img_out;
+          const auto status = snapshot_fn(pull_free_image_cb, img_out);
+          switch (status) {
+            case platf::capture_e::ok:
+              break;
+            case platf::capture_e::reinit:
+            case platf::capture_e::error:
+            case platf::capture_e::interrupted:
+              return status;
+            default:
+              BOOST_LOG(error) << "[wlgrab] Unrecognized capture status ["sv << std::to_underlying(status) << ']';
+              return status;
+          }
+          if (!img_out) {
+            BOOST_LOG(error) << "[wlgrab] WLR snapshot reported ok without an image"sv;
+            return platf::capture_e::error;
+          }
+          if (was_insurance) {
+            pace.note_insurance_delivered(at, delay.get());
+          } else {
+            pace.note_delivered(at, delay.get());
+          }
+          if (!push_captured_image_cb(std::move(img_out), true)) {
+            return platf::capture_e::ok;
+          }
+          continue;
+        }
+        if (dmabuf.status == dmabuf_t::REINIT) {
+          return platf::capture_e::reinit;
+        }
+
+        const bool cursor_now = *cursor;
+        if (pace.note_cursor(cursor_now) && dmabuf.has_pending()) {
+          // 等待中的請求是用舊的游標設定發的：取消，下一張以普通 copy 重發（pace 已記下）
+          dmabuf.cancel_pending();
+          awaiting_delivery = false;
+          frame_is_insurance = false;
+          next_issue_is_insurance = false;
+          cycle_issue_at_set = false;
+        }
+
+        if (!dmabuf.has_pending()) {
+          if (!vp_applied) {
+            // §VIEW-PHASE：每交付一張只調一次節拍原點，偏移纏回一個更新週期內
+            // （方法同 portal）：觀看端沒協商到時 step 恆為 0，行為與以前相同。
+            vp_offset_us += view_phase_step();
+            const auto period_ns = host_refresh_mhz_ > 0 ? static_cast<std::int64_t>(1'000'000'000'000LL / host_refresh_mhz_) : delay.get().count();
+            if (period_ns > 0) {
+              vp_offset_us %= period_ns;
+              if (vp_offset_us < 0) {
+                vp_offset_us += period_ns;
+              }
+            }
+            vp_applied = true;
+            cycle_issue_at_set = false;
+          }
+          if (!cycle_issue_at_set) {
+            cycle_issue_at = pace.cap_due(now, delay.get()) + std::chrono::microseconds(vp_offset_us);
+            cycle_issue_at_set = true;
+          }
+          if (now < cycle_issue_at) {
+            // 還沒到格線：用 dispatch 等這一段（單次最多 100 ms）順便派送其他事件；
+            // 等滿一整段（100 ms）還沒到格線時才回報一輪 idle，接近格線的短等不插假畫面。
+            auto remaining = cycle_issue_at - now;
+            auto wait_for = remaining;
+            constexpr auto max_slice = std::chrono::duration_cast<steady::duration>(k_wait_slice);
+            if (wait_for > max_slice) {
+              wait_for = max_slice;
+            }
+            auto wait_ms = std::chrono::duration_cast<std::chrono::milliseconds>(wait_for);
+            if (wait_ms < wait_for) {
+              wait_ms += 1ms;
+            }
+            if (wait_ms.count() <= 0) {
+              wait_ms = 1ms;
+            }
+            const bool ends_at_issue = wait_for == remaining;
+            if (ends_at_issue) {
+              sleep_overshoot_logger.first_point(cycle_issue_at);
+            }
+            const auto slice_from = now;
+            const auto res = display.dispatch(wait_ms);
+            if (res == ::wl::display_t::dispatch_e::error) {
+              return platf::capture_e::reinit;
+            }
+            now = steady::now();
+            if (ends_at_issue && now >= cycle_issue_at) {
+              sleep_overshoot_logger.second_point_now_and_log();
+            }
+            if (now < cycle_issue_at && now - slice_from >= wait_for) {
+              if (auto exit_status = push_idle()) {
+                return *exit_status;
+              }
+            }
+            continue;
+          }
+
+          const bool with_damage = pace.next_request_kind() == request_e::copy_with_damage;
+          const auto at = steady::now();
+          dmabuf.listen(interface.screencopy_manager, interface.dmabuf_interface, output, cursor_now, with_damage);
+          if (dmabuf.status == dmabuf_t::REINIT) {
+            return platf::capture_e::reinit;
+          }
+          pending_since = at;
+          awaiting_delivery = true;
+          frame_is_insurance = next_issue_is_insurance;
+          next_issue_is_insurance = false;
+          continue;
+        }
+
+        // 等待中的請求跨呼叫保留：逾時只回報一輪，不重發同一個請求。
+        now = steady::now();
+        if (!frame_is_insurance && dmabuf.pending_with_damage() && pace.insurance_due(now, cursor_now)) {
+          // 太久沒有任何畫面：取消這張等待，改用一次普通 copy 抓一張交付（不比對畫素）
+          dmabuf.cancel_pending();
+          awaiting_delivery = false;
+          pace.mark_plain_copy_next();
+          next_issue_is_insurance = true;
+          cycle_issue_at_set = false;
+          continue;
+        }
+        {
+          const auto res = display.dispatch(k_wait_slice);
+          if (res == ::wl::display_t::dispatch_e::error) {
+            return platf::capture_e::reinit;
+          }
+          now = steady::now();
+          if (awaiting_delivery && dmabuf.status == dmabuf_t::READY) {
+            continue;  // 回到頂端交付，這一張優先於游標開關與保險判斷
+          }
+          if (res == ::wl::display_t::dispatch_e::timeout) {
+            if (!frame_is_insurance && dmabuf.pending_with_damage() && pace.insurance_due(now, cursor_now)) {
+              continue;  // 直接由下一輪取消改抓保險，不先多回報一輪 idle
+            }
+            if (auto exit_status = push_idle()) {
+              return *exit_status;
+            }
+          }
+        }
+      }
     }
 
     platf::mem_type_e mem_type;
 
     platf::capture_delay_t delay;
     std::uint32_t host_refresh_mhz_ = 0;  // §VIEW-PHASE 第二輪：選定螢幕的 wl_mode 更新率
+    std::uint32_t screencopy_version_ = 0;  // §WLR-DAMAGE：綁定的 wlr-screencopy 版本（init 留存，0＝還沒綁）
+    std::atomic<bool> damage_active_ {false};  // §WLR-DAMAGE：擷取迴圈進行中且有在用 damage 把關（編碼執行緒讀）
 
     wl::display_t display;
     interface_t interface;
@@ -186,60 +411,14 @@ namespace wl {
   class wlr_ram_t: public wlr_t {
   public:
     platf::capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) override {
-      view_phase_reset();  // §VIEW-PHASE 第二輪：擷取（重新）開始，控制器乾淨重來
-      auto next_frame = std::chrono::steady_clock::now();
-
-      sleep_overshoot_logger.reset();
-
-      while (true) {
-        auto now = std::chrono::steady_clock::now();
-
-        // §VIEW-PHASE：這一張先把節拍原點移 delta 再睡，之後照常累加，
-        // 觀看端沒協商到時 view_phase_step() 恆為 0，行為與以前逐項相同。
-        next_frame += std::chrono::microseconds(view_phase_step());
-        if (next_frame > now) {
-          std::this_thread::sleep_for(next_frame - now);
-          sleep_overshoot_logger.first_point(next_frame);
-          sleep_overshoot_logger.second_point_now_and_log();
-        }
-
-        next_frame += delay.get();
-        if (next_frame < now) {  // some major slowdown happened; we couldn't keep up
-          next_frame = now + delay.get();
-        }
-
-        std::shared_ptr<platf::img_t> img_out;
-        auto status = snapshot(pull_free_image_cb, img_out, 1000ms, *cursor);
-        switch (status) {
-          case platf::capture_e::reinit:
-          case platf::capture_e::error:
-          case platf::capture_e::interrupted:
-            return status;
-          case platf::capture_e::timeout:
-            if (!push_captured_image_cb(std::move(img_out), false)) {
-              return platf::capture_e::ok;
-            }
-            break;
-          case platf::capture_e::ok:
-            if (!push_captured_image_cb(std::move(img_out), true)) {
-              return platf::capture_e::ok;
-            }
-            break;
-          default:
-            BOOST_LOG(error) << "[wlgrab] Unrecognized capture status ["sv << std::to_underlying(status) << ']';
-            return status;
-        }
-      }
-
-      return platf::capture_e::ok;
+      return run_capture_loop(push_captured_image_cb, pull_free_image_cb, cursor,
+                              [this](const pull_free_image_cb_t &pull, std::shared_ptr<platf::img_t> &img_out) {
+                                return snapshot(pull, img_out);
+                              });
     }
 
-    platf::capture_e snapshot(const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, std::chrono::milliseconds timeout, bool cursor) {
-      auto status = wlr_t::snapshot(pull_free_image_cb, img_out, timeout, cursor);
-      if (status != platf::capture_e::ok) {
-        return status;
-      }
-
+    // dmabuf 已 READY（共用迴圈保證尺寸也對過）才呼叫：只把這一張從 GPU 讀回記憶體交付
+    platf::capture_e snapshot(const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out) {
       auto current_frame = dmabuf.current_frame;
 
       auto rgb_opt = egl::import_source(egl_display.get(), current_frame->sd);
@@ -292,17 +471,17 @@ namespace wl {
     std::unique_ptr<platf::avcodec_encode_device_t> make_avcodec_encode_device(platf::pix_fmt_e pix_fmt) override {
 #ifdef SUNSHINE_BUILD_VAAPI
       if (mem_type == platf::mem_type_e::vaapi) {
-        return va::make_avcodec_encode_device(width, height, false);
+        return apply_content_paced(va::make_avcodec_encode_device(width, height, false));
       }
 #endif
 
 #ifdef SUNSHINE_BUILD_CUDA
       if (mem_type == platf::mem_type_e::cuda) {
-        return cuda::make_avcodec_encode_device(width, height, false);
+        return apply_content_paced(cuda::make_avcodec_encode_device(width, height, false));
       }
 #endif
 
-      return std::make_unique<platf::avcodec_encode_device_t>();
+      return apply_content_paced(std::make_unique<platf::avcodec_encode_device_t>());
     }
 
     std::shared_ptr<platf::img_t> alloc_img() override {
@@ -328,60 +507,14 @@ namespace wl {
   class wlr_vram_t: public wlr_t {
   public:
     platf::capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) override {
-      view_phase_reset();  // §VIEW-PHASE 第二輪：擷取（重新）開始，控制器乾淨重來
-      auto next_frame = std::chrono::steady_clock::now();
-
-      sleep_overshoot_logger.reset();
-
-      while (true) {
-        auto now = std::chrono::steady_clock::now();
-
-        // §VIEW-PHASE：這一張先把節拍原點移 delta 再睡，之後照常累加，
-        // 觀看端沒協商到時 view_phase_step() 恆為 0，行為與以前逐項相同。
-        next_frame += std::chrono::microseconds(view_phase_step());
-        if (next_frame > now) {
-          std::this_thread::sleep_for(next_frame - now);
-          sleep_overshoot_logger.first_point(next_frame);
-          sleep_overshoot_logger.second_point_now_and_log();
-        }
-
-        next_frame += delay.get();
-        if (next_frame < now) {  // some major slowdown happened; we couldn't keep up
-          next_frame = now + delay.get();
-        }
-
-        std::shared_ptr<platf::img_t> img_out;
-        auto status = snapshot(pull_free_image_cb, img_out, 1000ms, *cursor);
-        switch (status) {
-          case platf::capture_e::reinit:
-          case platf::capture_e::error:
-          case platf::capture_e::interrupted:
-            return status;
-          case platf::capture_e::timeout:
-            if (!push_captured_image_cb(std::move(img_out), false)) {
-              return platf::capture_e::ok;
-            }
-            break;
-          case platf::capture_e::ok:
-            if (!push_captured_image_cb(std::move(img_out), true)) {
-              return platf::capture_e::ok;
-            }
-            break;
-          default:
-            BOOST_LOG(error) << "[wlgrab] Unrecognized capture status ["sv << std::to_underlying(status) << ']';
-            return status;
-        }
-      }
-
-      return platf::capture_e::ok;
+      return run_capture_loop(push_captured_image_cb, pull_free_image_cb, cursor,
+                              [this](const pull_free_image_cb_t &pull, std::shared_ptr<platf::img_t> &img_out) {
+                                return snapshot(pull, img_out);
+                              });
     }
 
-    platf::capture_e snapshot(const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, std::chrono::milliseconds timeout, bool cursor) {
-      auto status = wlr_t::snapshot(pull_free_image_cb, img_out, timeout, cursor);
-      if (status != platf::capture_e::ok) {
-        return status;
-      }
-
+    // dmabuf 已 READY（共用迴圈保證尺寸也對過）才呼叫：只把這一張的 dmabuf 描述交付（不讀回記憶體）
+    platf::capture_e snapshot(const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out) {
       if (!pull_free_image_cb(img_out)) {
         return platf::capture_e::interrupted;
       }
@@ -421,23 +554,23 @@ namespace wl {
     std::unique_ptr<platf::avcodec_encode_device_t> make_avcodec_encode_device(platf::pix_fmt_e pix_fmt) override {
 #ifdef SUNSHINE_BUILD_VAAPI
       if (mem_type == platf::mem_type_e::vaapi) {
-        return va::make_avcodec_encode_device(width, height, 0, 0, true);
+        return apply_content_paced(va::make_avcodec_encode_device(width, height, 0, 0, true));
       }
 #endif
 
 #ifdef SUNSHINE_BUILD_VULKAN
       if (mem_type == platf::mem_type_e::vulkan) {
-        return vk::make_avcodec_encode_device_vram(width, height, 0, 0);
+        return apply_content_paced(vk::make_avcodec_encode_device_vram(width, height, 0, 0));
       }
 #endif
 
 #ifdef SUNSHINE_BUILD_CUDA
       if (mem_type == platf::mem_type_e::cuda) {
-        return cuda::make_avcodec_gl_encode_device(width, height, 0, 0);
+        return apply_content_paced(cuda::make_avcodec_gl_encode_device(width, height, 0, 0));
       }
 #endif
 
-      return std::make_unique<platf::avcodec_encode_device_t>();
+      return apply_content_paced(std::make_unique<platf::avcodec_encode_device_t>());
     }
 
     int dummy_img(platf::img_t *img) override {
