@@ -27,10 +27,9 @@
 
 ## B. 要寫程式
 
-- **異色瞳下一階段** — 計畫在 `docs/plans/odd_eye_next.md`。第 2、4 期、少排隊、省工時的核對都完成（12-30）。差：第 3 期自動升降級與 compute 節點上機量、Linux 主機實測左右對調與視線。
-- **保齡球偶爾開場就中止** — Windows 主機弱卡編碼時，12-30 有 3 次在 OpenComposite 開場中止（同一天連開 10 次又都正常）。原因是場次換成遊戲的裝置重建時，還在建構的輸入物件沒有重新附加動作集；2.1.291 的 OpenComposite patch 0011 已改，還差連跑多次都不再中止。
+- **異色瞳下一階段** — 計畫在 `docs/plans/odd_eye_next.md`。第 2、4 期、少排隊、省工時的核對都完成（12-30）。第 3 期的自動升降級、左右對調、清晰範圍跟著視線都在主機上量過。差：戴頭盔確認弱卡那隻眼的畫質可不可以接受，再決定要不要放進「自動」。
 - **下次發佈前重出 OpenComposite 原始碼包** — patch 多了 0011，`Export-OpenCompositeSource.ps1` 要重跑，換上永久 tag 的附件，並更新 `vr_pkg_pins.json` 的 `source_archive`。
-- **跟著觀看端的螢幕調主機節拍（§VIEW-PHASE）** — 2.1.267 起已做好、自動啟用（Windows 觀看端、開畫面同步、螢幕與串流張數相同、主機螢幕至少快 1.8 倍）。差：60 Hz 的 Windows 電腦用新版串一次，看主機 `[VIPLE-VIEW-PHASE] state=track` 與 client `PACER10 pace p50` 有沒有從 10～15 ms 降下來。Linux 觀看端的顯示路徑沒有這段等待，不適用。
+- **跟著觀看端的螢幕調主機節拍（§VIEW-PHASE）** — 2.1.268 起自動啟用（Windows 觀看端、開畫面同步、螢幕與串流張數相同、主機螢幕至少快 1.8 倍）。差：60 Hz 的 Windows 電腦用新版串一次，看主機 `[VIPLE-VIEW-PHASE] state=track`，以及 client `PACER10 pace p50` 有沒有停在 2.5 ms 附近（沒有這個功能的 2.1.267 會每 10 秒漂 0.3 ms，在 1～18 ms 之間繞）。Linux 觀看端的顯示路徑沒有這段等待，不適用。
 - **第二張卡偶爾停 5～17 ms（§VR-GPU-PRIO）** — 懷疑跟開機後出過顯示驅動錯誤有關，log 已會記（`[VIPLE-VR-GPU-STATE]`）。差：遇到一次後重開機再跑同一款；有效就把「建議重開機」放到常駐圖示通知。
 - **主機升到 FFmpeg 9** — 已換 9.1，NVENC 的 H.264／HEVC 在兩個平台都串過。差：NVIDIA 570～609 舊驅動、AMF、QuickSync、VAAPI（要別的機器）。
 - **Linux 桌面 client 每幾秒慢一張（40～60 ms）** — 等合成器還緩衝；在 KWin 虛擬桌面加 NVIDIA 量到，`vkcube` 也會。先在真的螢幕上看 `[VIPLE-VKFRUC-Stats]` 的 `p99.9`，會才處理。
