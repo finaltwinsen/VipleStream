@@ -3,11 +3,14 @@
  * @brief Definitions for x11 capture.
  */
 // standard includes
+#include <atomic>
+#include <cerrno>
 #include <fstream>
 #include <mutex>
 #include <thread>
 
 // plaform includes
+#include <poll.h>
 #include <sys/ipc.h>
 #include <sys/shm.h>
 #include <X11/extensions/Xfixes.h>
@@ -20,6 +23,7 @@
 
 // local includes
 #include "src/platform/linux/capture_delay.h"
+#include "src/platform/linux/x11_damage_pace.h"
 #include "cuda.h"
 #include "graphics.h"
 #include "misc.h"
@@ -126,6 +130,50 @@ namespace platf {
         return 0;
       }
     }  // namespace fix
+
+    namespace dmg {
+      // §X11-DAMAGE：libXdamage 只在執行期動態載入（同 libXrandr／libXfixes 的做法），
+      // 載不到、查詢不到或建不起來都當成沒有這個擴充，照舊每格都抓，不新增必要的
+      // 連結或 .deb 相依。簽名照 libXdamage 公開 ABI 自行宣告（Damage 是 XID），
+      // 不 include <X11/extensions/Xdamage.h>，免得建置機要多裝該標頭的套件才能編。
+      _FN(QueryExtension, int, (Display * display, int *event_base_return, int *error_base_return));
+      _FN(Create, unsigned long, (Display * display, Drawable drawable, int level));
+      _FN(Destroy, void, (Display * display, unsigned long damage));
+      _FN(Subtract, void, (Display * display, unsigned long damage, unsigned long repair, unsigned long parts));
+
+      /// XDamageReportNonEmpty＝2（Raw＝0、Delta＝1、NonEmpty＝2、Both＝3、None＝4）
+      constexpr int k_report_non_empty = 2;
+
+      static int init() {
+        static void *handle {nullptr};
+        static bool funcs_loaded = false;
+
+        if (funcs_loaded) {
+          return 0;
+        }
+
+        if (!handle) {
+          handle = dyn::handle({"libXdamage.so.1", "libXdamage.so"});
+          if (!handle) {
+            return -1;
+          }
+        }
+
+        std::vector<std::tuple<dyn::apiproc *, const char *>> funcs {
+          {(dyn::apiproc *) &QueryExtension, "XDamageQueryExtension"},
+          {(dyn::apiproc *) &Create, "XDamageCreate"},
+          {(dyn::apiproc *) &Destroy, "XDamageDestroy"},
+          {(dyn::apiproc *) &Subtract, "XDamageSubtract"},
+        };
+
+        if (dyn::load(handle, funcs)) {
+          return -1;
+        }
+
+        funcs_loaded = true;
+        return 0;
+      }
+    }  // namespace dmg
 
     static int init() {
       static void *handle {nullptr};
@@ -384,9 +432,49 @@ namespace platf {
       return host_refresh_x100_;
     }
 
+    // §X11-DAMAGE：damage 有在把關（portal 同款事件驅動）時回 true。
+    // 讓編碼端的最低幀率與統計判定知道「沒畫面是內容沒動」，不是擷取卡住。
+    bool is_event_driven() override {
+      return damage_active_.load(std::memory_order_relaxed);
+    }
+
     x11::xdisplay_t xdisplay;
     Window xwindow;
     XWindowAttributes xattr;
+
+    // §X11-DAMAGE：damage 監看用自己的連線，事件只進這條連線的佇列，
+    // 不跟 xdisplay 的 refresh／GetImage 搶同一個佇列（shm 另有 shm_xdisplay 同理）。
+    x11::xdisplay_t damage_display;
+    unsigned long damage_id = 0;
+    int damage_event_base = -1;
+    bool damage_ready_ = false;
+    bool damage_broken_ = false;
+    int damage_unavailable_reason_ = 0;  // 0＝可用，1＝函式庫，2＝連線，3＝擴充，4＝建立
+    std::atomic<bool> damage_active_ {false};  // 編碼執行緒經 is_event_driven() 讀
+    x11_damage_pace::sample_t sample_baseline_[2];
+    bool sample_valid_[2] = {false, false};
+    bool sample_cursor_ = false;
+    bool sample_cursor_valid_ = false;
+
+    /// 游標指紋：位置、圖案大小、熱點、序號與像素雜湊。欄位全沿用 blend_cursor／
+    /// cursor_t::capture 已經在用的 XFixesCursorImage 欄位；移動不一定產生 damage，
+    /// 所以要畫游標時另外比這一組（見 cursor_fingerprint()）。
+    struct cursor_fp_t {
+      bool valid = false;
+      unsigned long serial = 0;
+      int x = 0;
+      int y = 0;
+      int w = 0;
+      int h = 0;
+      int xhot = 0;
+      int yhot = 0;
+      std::uint32_t hash = 0;
+
+      bool operator==(const cursor_fp_t &) const = default;
+    };
+
+    cursor_fp_t cursor_baseline_;
+    bool cursor_baseline_valid_ = false;
     // §REVIEW-1215 R010：shm 的 delayed_refresh 在 task_pool 執行緒寫 xattr，擷取執行緒同時讀；用 mutex 保護 xattr。
     std::mutex xattr_mutex;
 
@@ -404,6 +492,204 @@ namespace platf {
         xattr {},
         mem_type {mem_type} {
       x11::InitThreads();
+    }
+
+    ~x11_attr_t() override {
+      if (damage_id != 0 && damage_display && x11::dmg::Destroy) {
+        x11::dmg::Destroy(damage_display.get(), damage_id);
+      }
+      damage_id = 0;
+    }
+
+    /**
+     * @brief 開一條自己的連線訂閱根視窗的 damage（XDamageReportNonEmpty）。
+     * 任何一步失敗都只記原因後放棄：擷取照舊每格都抓（完全照改之前的做法），
+     * 不讓「沒有這個擴充」變成「沒有畫面」。
+     */
+    bool setup_damage() {
+      damage_unavailable_reason_ = 0;
+      if (x11::dmg::init()) {
+        damage_unavailable_reason_ = 1;
+        return false;
+      }
+
+      damage_display.reset(x11::OpenDisplay(nullptr));
+      if (!damage_display) {
+        damage_unavailable_reason_ = 2;
+        return false;
+      }
+
+      int event_base = -1;
+      int error_base = -1;
+      if (!x11::dmg::QueryExtension(damage_display.get(), &event_base, &error_base)) {
+        damage_unavailable_reason_ = 3;
+        damage_display.reset();
+        return false;
+      }
+
+      damage_id = x11::dmg::Create(damage_display.get(), DefaultRootWindow(damage_display.get()), x11::dmg::k_report_non_empty);
+      if (damage_id == 0) {
+        damage_unavailable_reason_ = 4;
+        damage_display.reset();
+        return false;
+      }
+
+      damage_event_base = event_base;
+      damage_ready_ = true;
+      damage_active_.store(true, std::memory_order_relaxed);
+      return true;
+    }
+
+    int damage_fd() const {
+      return damage_ready_ && damage_display ? ConnectionNumber(damage_display.get()) : -1;
+    }
+
+    /**
+     * @brief 非阻塞地把佇列裡的 damage 事件摘完。摘到就立刻 Subtract 清空並重新武裝，
+     * 之後的新變化才會再 firing 一次（NonEmpty 只在空→非空時通知）；
+     * 在抓圖之前就清空，抓圖途中到的變化不會被清掉，會留在下一輪。
+     * @return 有沒有看到這顆 damage 的通知事件
+     */
+    bool drain_damage_events(bool &connection_error) {
+      connection_error = false;
+      const int fd = damage_fd();
+      if (fd < 0 || damage_broken_ || damage_id == 0) {
+        return false;
+      }
+
+      pollfd pfd {};
+      pfd.fd = fd;
+      pfd.events = POLLIN;
+      const int pr = poll(&pfd, 1, 0);
+      if (pr < 0) {
+        if (errno != EINTR) {
+          connection_error = true;
+          damage_broken_ = true;
+        }
+        return false;
+      }
+      if (pr == 0) {
+        return false;
+      }
+      if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) {
+        connection_error = true;
+        damage_broken_ = true;
+        return false;
+      }
+      if (!(pfd.revents & POLLIN)) {
+        return false;
+      }
+
+      bool seen = false;
+      for (int i = 0; i < 1024; ++i) {
+        if (XPending(damage_display.get()) <= 0) {
+          break;
+        }
+        XEvent ev {};
+        XNextEvent(damage_display.get(), &ev);
+        if (ev.type == damage_event_base) {
+          seen = true;
+        }
+      }
+      if (seen) {
+        x11::dmg::Subtract(damage_display.get(), damage_id, None, None);
+      }
+      return seen;
+    }
+
+    /// 在 damage 連線上等 timeout_ms。回 1＝有資料可讀，0＝逾時或被訊號打斷，-1＝連線出錯。
+    int wait_damage(int timeout_ms) {
+      const int fd = damage_fd();
+      if (fd < 0 || damage_broken_) {
+        return -1;
+      }
+
+      pollfd pfd {};
+      pfd.fd = fd;
+      pfd.events = POLLIN;
+      const int pr = poll(&pfd, 1, timeout_ms);
+      if (pr > 0) {
+        if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) {
+          damage_broken_ = true;
+          return -1;
+        }
+        return (pfd.revents & POLLIN) ? 1 : 0;
+      }
+      if (pr == 0 || errno == EINTR) {
+        return 0;
+      }
+      damage_broken_ = true;
+      return -1;
+    }
+
+    /// 讀一次現在的游標指紋（XFixesGetCursorImage）。拿不到就回 valid＝false，
+    /// 呼叫端當作沒看到變化，不為了游標去誤判整場。
+    cursor_fp_t cursor_fingerprint() {
+      cursor_fp_t fp;
+      xcursor_t overlay {x11::fix::GetCursorImage(xdisplay.get())};
+      if (!overlay) {
+        return fp;
+      }
+
+      // 圖案像素雜湊：位置與序號之外，換圖案也要抓得到（serial 之外多一層保險）。
+      std::uint32_t hash = 2166136261u;
+      const auto count = static_cast<std::size_t>(overlay->width) * static_cast<std::size_t>(overlay->height);
+      for (std::size_t i = 0; i < count; ++i) {
+        hash ^= static_cast<std::uint32_t>(overlay->pixels[i]);
+        hash *= 16777619u;
+      }
+
+      fp.valid = true;
+      fp.serial = overlay->cursor_serial;
+      fp.x = overlay->x;
+      fp.y = overlay->y;
+      fp.w = overlay->width;
+      fp.h = overlay->height;
+      fp.xhot = overlay->xhot;
+      fp.yhot = overlay->yhot;
+      fp.hash = hash;
+      return fp;
+    }
+
+    void clear_damage_baselines() {
+      sample_valid_[0] = sample_valid_[1] = false;
+      sample_cursor_valid_ = false;
+      cursor_baseline_valid_ = false;
+    }
+
+    /// 從這一張畫面重算兩個 phase 的取樣基準（交付與保險抓到的那張都一樣要更新）。
+    void update_sample_baselines(const img_t &img, bool cursor_now) {
+      for (int phase = 0; phase < 2; ++phase) {
+        sample_baseline_[phase] = x11_damage_pace::make_sample(img.data, img.width, img.height, img.row_pitch, img.pixel_pitch, phase);
+        sample_valid_[phase] = sample_baseline_[phase].valid();
+      }
+      sample_cursor_ = cursor_now;
+      sample_cursor_valid_ = sample_valid_[0] || sample_valid_[1];
+    }
+
+    /// 這一張與同 phase 基準的取樣不同嗎。沒有基準或這張取不到樣本就回沒有不同
+    /// （第一張由交付路徑建立基準，保險路徑不拿它誤判漏事件）。
+    bool sample_differs(const img_t &img, int phase) {
+      if (phase < 0 || phase > 1 || !sample_valid_[phase]) {
+        return false;
+      }
+      const auto now = x11_damage_pace::make_sample(img.data, img.width, img.height, img.row_pitch, img.pixel_pitch, phase);
+      if (!now.valid()) {
+        return false;
+      }
+      return x11_damage_pace::samples_differ(sample_baseline_[phase], now);
+    }
+
+    /// 抓圖之後的游標基準：拿到的那張畫面裡混的就是這一刻的游標。
+    void update_cursor_baseline(bool cursor_now) {
+      if (!cursor_now) {
+        cursor_baseline_valid_ = false;
+        return;
+      }
+      if (const auto fp = cursor_fingerprint(); fp.valid) {
+        cursor_baseline_ = fp;
+        cursor_baseline_valid_ = true;
+      }
     }
 
     int init(const std::string &display_name, const ::video::config_t &config) {
@@ -490,6 +776,9 @@ namespace platf {
 
       env_width = attr_width;
       env_height = attr_height;
+
+      // §X11-DAMAGE：訂閱 damage 失敗只代表照舊每格抓，不讓 init 失敗。
+      setup_damage();
 
       return 0;
     }
@@ -605,19 +894,28 @@ namespace platf {
     }
 
     std::unique_ptr<avcodec_encode_device_t> make_avcodec_encode_device(pix_fmt_e pix_fmt) override {
+      // §X11-DAMAGE：damage 有在把關時畫面靜止就不送新張，與 portal 同樣告訴
+      // 協力補幀的自動停用：節拍由內容決定，不要看出幀間隔來停用。
+      const auto content_paced = [this](std::unique_ptr<avcodec_encode_device_t> dev) {
+        if (dev && damage_active_.load(std::memory_order_relaxed)) {
+          dev->flat_mv_content_paced = true;
+        }
+        return dev;
+      };
+
 #ifdef SUNSHINE_BUILD_VAAPI
       if (mem_type == mem_type_e::vaapi) {
-        return va::make_avcodec_encode_device(width, height, false);
+        return content_paced(va::make_avcodec_encode_device(width, height, false));
       }
 #endif
 
 #ifdef SUNSHINE_BUILD_CUDA
       if (mem_type == mem_type_e::cuda) {
-        return cuda::make_avcodec_encode_device(width, height, false);
+        return content_paced(cuda::make_avcodec_encode_device(width, height, false));
       }
 #endif
 
-      return std::make_unique<avcodec_encode_device_t>();
+      return content_paced(std::make_unique<avcodec_encode_device_t>());
     }
 
     // §PROBE-CACHE-2D：X11 擷取（含 shm）給編碼器的是 CPU 像素，畫面在哪張卡與探測結果無關，只用整組顯示卡當鍵
