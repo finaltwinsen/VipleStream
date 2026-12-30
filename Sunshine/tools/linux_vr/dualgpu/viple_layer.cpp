@@ -71,6 +71,7 @@
 #include "viple_layer_thread_wait.h"  // §THREAD-WAIT：每條執行緒各在等什麼（純邏輯）
 #include "viple_layer_spirv_ms.h"  // 弱卡降取樣數／密度時要看或改的 SPIR-V
 #include "viple_layer_vrs_map.h"  // 異色瞳不對稱：密度附件的格子離眼睛中心多遠
+#include "viple_layer_asym_level.h"  // 弱卡那隻眼的自動省工級數（純邏輯）
 #include "viple_layer_wcread.h"  // §WC-READ：讀顯示卡記憶體的映射
 #include "viple_layer_upload_par.h"  // §UPLOAD-PAR：第二張卡 CPU 上傳的輔助執行緒與範圍切割
 #include "viple_layer_rb_gpu.h"  // §DUAL-READBACK：GPU 抄回暫存環、順序與範圍合併（純邏輯）
@@ -617,6 +618,7 @@ namespace {
     int eye = -2;
     uint64_t tick = 0;
     uint32_t vrs_layer = 0;  // §ASYM-VRS-GAZE：這一幀選的密度附件層（BeginCB 在幀開頭寫一次）
+    uint8_t vrs_level = 0;   // VIPLE_MIRROR_ASYM_VRS=auto：這一幀的省工級數（0～3；BeginCB 在幀開頭寫一次）
     bool has_draw = false;
     VkImage color = VK_NULL_HANDLE;
     VkQueryPool qpool = VK_NULL_HANDLE;
@@ -1597,6 +1599,7 @@ namespace {
   void vrs_enable_b(VkDeviceCreateInfo &ci, VkPhysicalDeviceFragmentShadingRateFeaturesKHR &f);
   void vrs_pipe(VkGraphicsPipelineCreateInfo &bi, std::vector<std::vector<uint8_t>> &store);
   void vrs_frame_begin(Cb *c);
+  void vrs_asym_note_done(uint64_t tick, int eye, uint64_t t);  // 擷取背景執行緒回報某張卡某一幀完成（拿著 g.mu）
   void vrs_attach(Cb *c, const VkRenderingInfo *info, VkRenderingInfo &bi, VkRenderingFragmentShadingRateAttachmentInfoKHR &fsr);
   void vrs_flush(VkQueue queue, VkQueue qb);
   void vrs_stats(double df);
