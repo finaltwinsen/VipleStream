@@ -16,6 +16,8 @@ If the host's identity changes (its certificate was recreated, for example after
 
 Pick the host, then an app (**Desktop** streams the whole screen). If the host has gone to sleep, the desktop and Steam Frame clients say so and offer **Wake PC** (2.1.27+; Wake-on-LAN has to be enabled on the host). With **Auto Wake-on-LAN: ON** in the host's menu, opening the host list wakes it by itself. Resolution, frame rate, bitrate, codec and frame interpolation are in **Settings**; the defaults are a good start. 4:4:4 colour is behind **Show advanced and experimental options**. From 2.1.205, on a direct connection with both sides at that version or later, the stream setup is overlapped and the stream starts one round trip sooner.
 
+**Only use the desktop?** From 2.1.287, turn on **Default to desktop mode** in the settings of the desktop app, the Android app or the browser page. Picking a PC then starts streaming its desktop right away, without the app list, and you return to the list of PCs afterwards. **View All Apps** in the PC's menu still opens the app list. The browser page belongs to one PC, so it shows a single button, **Stream the desktop**. In the desktop app you can also turn it on for one PC only: right-click the PC and choose **Desktop mode**. The headset keeps its own list.
+
 | Input | End the stream |
 |---|---|
 | Keyboard | `Ctrl+Alt+Shift+Q` |

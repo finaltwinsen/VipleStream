@@ -266,6 +266,8 @@ public:
     Q_PROPERTY(QString relayPsk MEMBER relayPsk NOTIFY relayPskChanged)
     Q_PROPERTY(bool forceRelayStream MEMBER forceRelayStream NOTIFY forceRelayStreamChanged)
     Q_PROPERTY(bool quitAppAfter MEMBER quitAppAfter NOTIFY quitAppAfterChanged)
+    // §UI-DESKTOP-DEFAULT：所有主機都用桌面模式（點主機直接串流桌面，不顯示 App 清單）。單台的開關在主機選單
+    Q_PROPERTY(bool defaultDesktopMode MEMBER defaultDesktopMode NOTIFY defaultDesktopModeChanged)
     Q_PROPERTY(bool absoluteMouseMode MEMBER absoluteMouseMode NOTIFY absoluteMouseModeChanged)
     Q_PROPERTY(bool absoluteTouchMode MEMBER absoluteTouchMode NOTIFY absoluteTouchModeChanged)
     Q_PROPERTY(bool framePacing MEMBER framePacing NOTIFY framePacingChanged)
@@ -357,6 +359,7 @@ public:
     QString relayPsk;      // VipleStream: relay pre-shared key
     bool forceRelayStream; // VipleStream: always stream via relay (bypass direct /launch)
     bool quitAppAfter;
+    bool defaultDesktopMode;
     bool absoluteMouseMode;
     bool absoluteTouchMode;
     bool framePacing;
@@ -551,6 +554,7 @@ signals:
     void relayPskChanged();
     void forceRelayStreamChanged();
     void quitAppAfterChanged();
+    void defaultDesktopModeChanged();
     void absoluteMouseModeChanged();
     void absoluteTouchModeChanged();
     void audioConfigChanged();

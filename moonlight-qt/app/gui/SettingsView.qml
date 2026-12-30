@@ -2327,6 +2327,24 @@ Flickable {
                 anchors.fill: parent
                 spacing: 5
 
+                // §UI-DESKTOP-DEFAULT：頭盔版用融合清單，沒有「點主機」這一步，不顯示
+                CheckBox {
+                    id: defaultDesktopModeCheck
+                    visible: !VrLauncher.available
+                    width: parent.width
+                    text: qsTr("Default to desktop mode")
+                    font.pointSize: 12
+                    checked: StreamingPreferences.defaultDesktopMode
+                    onCheckedChanged: {
+                        StreamingPreferences.defaultDesktopMode = checked
+                    }
+
+                    ToolTip.delay: 1000
+                    ToolTip.timeout: 8000
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Clicking a PC starts streaming its desktop right away. The app list is not shown. To pick another app, right-click the PC and choose %1.").arg(qsTr("View All Apps"))
+                }
+
                 CheckBox {
                     id: optimizeGameSettingsCheck
                     width: parent.width

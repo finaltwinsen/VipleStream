@@ -244,7 +244,8 @@ CenteredGridView {
             return
         }
         console.warn("[VIPLE-UI-HOST] activate host=" + st.name + " via=" + via + " online=" + st.online +
-                     " unknown=" + st.statusUnknown + " paired=" + st.paired + " desktopMode=" + st.directLaunchDesktop)
+                     " unknown=" + st.statusUnknown + " paired=" + st.paired + " desktopMode=" + st.directLaunchDesktop +
+                     " default=" + StreamingPreferences.defaultDesktopMode)
 
         if (!st.online && st.certMismatch) {
             // §REVIEW-1223 U1：主機的身分和配對時不同（重裝過、或憑證重建過），光等不會好。說明原因，讓使用者選重新配對、刪除或喚醒
@@ -265,7 +266,7 @@ CenteredGridView {
             errorDialog.open()
         }
         else if (st.paired) {
-            if (st.directLaunchDesktop && desktopModeAllowed()) {
+            if ((st.directLaunchDesktop || StreamingPreferences.defaultDesktopMode) && desktopModeAllowed()) {
                 startDesktopMode(uuid, st, via)
             }
             else {
@@ -938,14 +939,17 @@ CenteredGridView {
                 NavigableMenuItem {
                     id: desktopModeItem
                     checkable: true
-                    checked: model.directLaunchDesktop
-                    text: qsTr("Desktop mode")
+                    // §UI-DESKTOP-DEFAULT：設定裡對所有主機開著時，這一項只顯示狀態、不能單台關掉
+                    readonly property bool byDefault: StreamingPreferences.defaultDesktopMode && desktopModeAllowed()
+                    enabled: !byDefault
+                    checked: byDefault || model.directLaunchDesktop
+                    text: byDefault ? qsTr("Desktop mode (on in Settings)") : qsTr("Desktop mode")
                     onTriggered: {
                         var on = !model.directLaunchDesktop
                         console.warn("[VIPLE-UI-DESKTOP] desktop mode " + (on ? "on" : "off") + " host=" + model.name)
                         computerModel.setDirectLaunchDesktop(index, on)
                         // checkable 的項目被點時會自己改 checked、把綁定弄斷；接回模型，之後別處改了也看得到
-                        desktopModeItem.checked = Qt.binding(function() { return model.directLaunchDesktop })
+                        desktopModeItem.checked = Qt.binding(function() { return desktopModeItem.byDefault || model.directLaunchDesktop })
                     }
                     visible: model.paired
 

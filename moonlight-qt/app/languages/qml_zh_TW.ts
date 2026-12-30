@@ -1499,6 +1499,10 @@ Streaming still works, but new features need the host to be updated. On the host
         <source>Auto Wake-on-LAN: OFF</source>
         <translation>自動網路喚醒：關閉</translation>
     </message>
+    <message>
+        <source>Desktop mode (on in Settings)</source>
+        <translation>桌面模式（已在設定開啟）</translation>
+    </message>
 </context>
 <context>
     <name>PendingPairingTask</name>
@@ -3668,6 +3672,18 @@ Bold: magazine-cover energy, oversized display titles.</source>
         <location filename="../gui/SettingsView.qml" line="3578"/>
         <source>Couldn&apos;t send logs (%1)</source>
         <translation>無法傳送 log（%1）</translation>
+    </message>
+    <message>
+        <source>Default to desktop mode</source>
+        <translation>預設桌面模式</translation>
+    </message>
+    <message>
+        <source>Clicking a PC starts streaming its desktop right away. The app list is not shown. To pick another app, right-click the PC and choose %1.</source>
+        <translation>點選電腦就直接開始串流它的桌面，不顯示應用程式清單。要開其他應用程式，請在電腦上按右鍵，選「%1」。</translation>
+    </message>
+    <message>
+        <source>View All Apps</source>
+        <translation>檢視所有應用程式</translation>
     </message>
 </context>
 <context>
