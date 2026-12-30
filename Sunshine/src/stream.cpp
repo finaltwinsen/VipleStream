@@ -65,6 +65,8 @@ extern "C" {
 #include "control_replay_window.h"
 #include "input_dup_classify.h"  // §Q-DUP-INPUT
 #include "input_dup_filter.h"  // §Q-DUP-INPUT
+#include "client_cursor.h"  // §CLIENT-CURSOR
+#include "client_cursor_watch.h"  // §CLIENT-CURSOR
 #include "cursor_watch.h"  // §BROWSER-CURSOR
 #include "ctrl_bad_tag.h"
 #include "ctrl_wake.h"  // §REVIEW-1224 P3-2
@@ -713,6 +715,18 @@ namespace stream {
   };
 #endif
 
+  // §CLIENT-CURSOR：「影像裡不畫游標」旗標的擁有者守衛。旗標本身在 globals（擷取端讀），
+  // 這裡只記得是哪一場設的；場次物件解構時若還是自己設的就清掉，任何結束路徑漏了都不留殘留旗標。
+  static void client_cursor_clear_suppress(void *owner);
+  struct client_cursor_suppress_guard_t {
+    std::atomic<void *> owner {nullptr};
+    ~client_cursor_suppress_guard_t() {
+      if (void *o = owner.load(std::memory_order_relaxed)) {
+        client_cursor_clear_suppress(o);
+      }
+    }
+  };
+
   struct session_t: std::enable_shared_from_this<session_t> {  // §BCAST-KEEPALIVE：join 逾時時把擁有權交給廣播閘門
     config_t config;
 
@@ -1090,7 +1104,18 @@ namespace stream {
       int capture_status_logged = -1;  // §SRV-LIMIT：上一次印 log 的判定（control 執行緒專用）
       // §BROWSER-CURSOR：只有瀏覽器閘道那一場有。start() 在 session 進控制迴圈之前建好，跟 session 一起結束
       std::unique_ptr<cursor_visibility::watch_t> cursor_watch;
-      // 下面三個控制執行緒專用
+      // §CLIENT-CURSOR：只有協商成功的場次有（start() 建好，跟 session 一起結束）
+      std::unique_ptr<client_cursor::watch_t> client_cursor_watch;
+      std::atomic<bool> client_cursor_started {false};       // 已印 started（結束時 exchange 掉，只印一次 ended）
+      std::atomic<bool> client_cursor_end_logged {false};    // ended 已印
+      std::atomic<bool> client_cursor_no_draw {false};       // 最近一次 0x5517 是否為 1（還沒收到是 false）
+      std::atomic<int> client_cursor_effective {static_cast<int>(client_cursor::state_e::unknown)};  // 最新有效狀態（handler 讀）
+      // 下面六個控制執行緒專用（sender 的讀寫也只在這條執行緒，0x5517 旗標每圈同步過去）
+      client_cursor::sender_t client_cursor_sender;
+      std::optional<client_cursor::state_e> client_cursor_last_effective;
+      unsigned client_cursor_switches = 0;
+      std::chrono::steady_clock::time_point client_cursor_switch_log_at {};
+      // §BROWSER-CURSOR：下面三個控制執行緒專用
       std::optional<cursor_visibility::state_e> cursor_sent;
       std::chrono::steady_clock::time_point cursor_log_at {};
       unsigned cursor_changes = 0;
@@ -1203,6 +1228,9 @@ namespace stream {
 
     safe::mail_raw_t::event_t<bool> shutdown_event;
     safe::signal_t controlEnd;
+
+    // §CLIENT-CURSOR：這一場有沒有設定「影像裡不畫游標」全域旗標（場次解構時兜底清掉，見 guard 定義）。
+    client_cursor_suppress_guard_t client_cursor_guard;
 
     std::atomic<session::state_e> state;
 
@@ -5267,6 +5295,156 @@ namespace stream {
     }
   }
 
+  static bool browser_session_exists() {
+    std::lock_guard lg(g_browserSessionMtx);
+    return g_browserSession != nullptr;
+  }
+
+  // §CLIENT-CURSOR：清掉「影像裡不畫游標」旗標（只有擁有者那一場清得掉；任何執行緒、解構兜底都可以呼叫）。
+  static void client_cursor_clear_suppress(void *owner) {
+    if (owner && client_cursor_suppress_owner.load(std::memory_order_relaxed) == owner) {
+      client_cursor_suppressed.store(false, std::memory_order_relaxed);
+      client_cursor_suppress_owner.store(nullptr, std::memory_order_relaxed);
+    }
+  }
+
+  /// 「影像裡不要畫」成立的全部條件（缺一不可）：協商成功、觀看端送了 0x5517 的 1、狀態 FREE、
+  /// 這台只有這一場在跑、而且不是瀏覽器閘道那一場（也沒有瀏覽器場次在跑）。
+  static bool client_cursor_suppress_wanted(session_t *session, client_cursor::state_e effective) {
+    return session->config.clientCursor &&
+           session->control.client_cursor_no_draw.load(std::memory_order_relaxed) &&
+           effective == client_cursor::state_e::free &&
+           abr_running_sessions() == 1 &&
+           !is_browser_session(*session) && !browser_session_exists();
+  }
+
+  /// 依現在的條件開關旗標。control 執行緒每圈呼叫（條件變化在一圈內生效），0x5517 handler 收到時也呼叫一次。
+  static void client_cursor_refresh_suppress(session_t *session, client_cursor::state_e effective) {
+    if (client_cursor_suppress_wanted(session, effective)) {
+      session->client_cursor_guard.owner.store(session, std::memory_order_relaxed);
+      client_cursor_suppress_owner.store(session, std::memory_order_relaxed);
+      client_cursor_suppressed.store(true, std::memory_order_relaxed);
+    } else if (client_cursor_suppress_owner.load(std::memory_order_relaxed) == session) {
+      client_cursor_clear_suppress(session);
+    }
+  }
+
+  /// 場次結束（stop／回滾／join 都會走到這裡，且只印一次 ended）：旗標一定清掉，不留殘留。
+  static void client_cursor_session_end(session_t &session) {
+    auto &ctl = session.control;
+    client_cursor_clear_suppress(&session);
+    if (ctl.client_cursor_started.exchange(false, std::memory_order_acq_rel) &&
+        !ctl.client_cursor_end_logged.exchange(true, std::memory_order_acq_rel)) {
+      BOOST_LOG(info) << "[VIPLE-CLIENT-CURSOR] ended"sv;
+    }
+  }
+
+  /// 控制連線斷掉（重新連上要從頭來）：送出計畫與快取清空、「影像裡不畫」的要求作廢（要觀看端重新送 0x5517）。
+  static void client_cursor_on_disconnect(session_t *session) {
+    auto &ctl = session->control;
+    ctl.client_cursor_sender.reset();
+    ctl.client_cursor_no_draw.store(false, std::memory_order_relaxed);
+    ctl.client_cursor_effective.store(static_cast<int>(client_cursor::state_e::unknown), std::memory_order_relaxed);
+    ctl.client_cursor_last_effective.reset();
+    client_cursor_clear_suppress(session);
+  }
+
+  /**
+   * @brief §CLIENT-CURSOR：這一圈該送的形狀段落與狀態（control 執行緒，RELIABLE，0x5516）。
+   * @details 形狀每圈最多 kMaxChunksPerTick 段，送完才送引用它的狀態；狀態只有在 state／shapeId 改變時送，
+   *          例外是位置重送：觀看端還沒自己畫、FREE、位置變了時最多每 100 ms 重送一次（不印 log、不算切換）。
+   *          送失敗就停在原地，下一圈再試同一段／同一個狀態，不可漏；encode_control 只在這條執行緒呼叫。
+   */
+  static void client_cursor_tick(session_t *session, std::chrono::steady_clock::time_point now) {
+    auto &ctl = session->control;
+    if (!session->config.clientCursor || !ctl.client_cursor_watch || !session->broadcast_ref || !ctl.peer) {
+      return;
+    }
+    const auto snap = ctl.client_cursor_watch->snapshot();
+    ctl.client_cursor_effective.store(static_cast<int>(snap.state), std::memory_order_relaxed);
+    client_cursor_refresh_suppress(session, snap.state);
+
+    // 切換 log：只以「有效狀態改變」為準（位置重送不算），每 10 秒最多一行並附累計次數，不記錄座標。
+    if (!ctl.client_cursor_last_effective) {
+      ctl.client_cursor_last_effective = snap.state;
+    } else if (snap.state != *ctl.client_cursor_last_effective) {
+      *ctl.client_cursor_last_effective = snap.state;
+      ++ctl.client_cursor_switches;
+      if (ctl.client_cursor_switches == 1 || now - ctl.client_cursor_switch_log_at >= 10s) {
+        ctl.client_cursor_switch_log_at = now;
+        BOOST_LOG(info) << "[VIPLE-CLIENT-CURSOR] state "sv << client_cursor::state_name(snap.state)
+                        << " (switch "sv << ctl.client_cursor_switches << ')';
+      }
+    }
+
+    if (snap.has_shape) {
+      ctl.client_cursor_sender.set_current_shape(snap.shape);
+    }
+    ctl.client_cursor_sender.set_client_no_draw(ctl.client_cursor_no_draw.load(std::memory_order_relaxed));
+
+    bool send_failed = false;
+    client_cursor::shape_chunk_t chunk;
+    int sent_chunks = 0;
+    while (sent_chunks < client_cursor::kMaxChunksPerTick && ctl.client_cursor_sender.next_chunk(chunk)) {
+      std::array<std::uint8_t, sizeof(control_header_v2) + client_cursor::kShapeHeaderSize + client_cursor::kShapeChunkMax> plaintext {};
+      auto *header = (control_header_v2 *) plaintext.data();
+      header->type = client_cursor::kS2cPtype;
+      header->payloadLength = static_cast<std::uint16_t>(client_cursor::kShapeHeaderSize + chunk.length);
+      std::array<std::uint8_t, sizeof(control_encrypted_t) + crypto::cipher::round_to_pkcs7_padded(sizeof(control_header_v2) + client_cursor::kShapeHeaderSize + client_cursor::kShapeChunkMax) + crypto::cipher::tag_size>
+        encrypted_payload;
+      const std::size_t plaintext_size = sizeof(control_header_v2) + client_cursor::kShapeHeaderSize + chunk.length;
+      if (!client_cursor::encode_shape_chunk(chunk.shape_id, chunk.width, chunk.height, chunk.hot_x, chunk.hot_y,
+                                             chunk.offset, chunk.data, chunk.length,
+                                             plaintext.data() + sizeof(control_header_v2))) {
+        send_failed = true;
+        break;
+      }
+      auto payload = encode_control(session, std::string_view {(const char *) plaintext.data(), plaintext_size}, encrypted_payload);
+      if (payload.empty() || session->broadcast_ref->control_server.send(payload, ctl.peer)) {
+        send_failed = true;  // 下一圈再送同一段
+        break;
+      }
+      ctl.client_cursor_sender.chunk_sent(chunk.length);
+      ++sent_chunks;
+    }
+    if (send_failed || ctl.client_cursor_sender.shape_chunk_due()) {
+      return;  // 形狀還沒送完之前不送引用它的狀態
+    }
+
+    const auto desired_id = ctl.client_cursor_sender.current_id();
+    client_cursor::state_msg_t msg;
+    msg.state = snap.state;
+    msg.shape_id = desired_id;
+    if (snap.pos_valid) {
+      if (const auto pos = input::host_point_to_stream_position(session->input, snap.x, snap.y)) {
+        msg.x = pos->first;
+        msg.y = pos->second;
+      }
+    }
+    msg.display_width = static_cast<std::uint16_t>(std::clamp(snap.screen_width, 0, 65535));
+    msg.display_height = static_cast<std::uint16_t>(std::clamp(snap.screen_height, 0, 65535));
+    const auto now_ms = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count());
+    if (!ctl.client_cursor_sender.state_due(msg.state, desired_id) &&
+        !ctl.client_cursor_sender.position_resend_due(msg.state, desired_id, msg.x, msg.y, now_ms)) {
+      return;
+    }
+
+    std::array<std::uint8_t, sizeof(control_header_v2) + client_cursor::kStateWireSize> plaintext {};
+    auto *header = (control_header_v2 *) plaintext.data();
+    header->type = client_cursor::kS2cPtype;
+    header->payloadLength = static_cast<std::uint16_t>(client_cursor::kStateWireSize);
+    if (!client_cursor::encode_state(msg, plaintext.data() + sizeof(control_header_v2))) {
+      return;
+    }
+    std::array<std::uint8_t, sizeof(control_encrypted_t) + crypto::cipher::round_to_pkcs7_padded(sizeof(plaintext)) + crypto::cipher::tag_size>
+      encrypted_payload;
+    auto payload = encode_control(session, util::view(plaintext), encrypted_payload);
+    if (payload.empty() || session->broadcast_ref->control_server.send(payload, ctl.peer)) {
+      return;  // 下一圈再送（位置重送的下一次機會也從送成功那一刻起算）
+    }
+    ctl.client_cursor_sender.state_sent(msg.state, desired_id, msg.x, msg.y, now_ms);
+  }
+
   std::optional<browser_bitrate_t> set_browser_bitrate(int kbps, int fps) {
     std::lock_guard<std::mutex> lg(g_browserSessionMtx);
     session_t *session = g_browserSession;
@@ -7279,6 +7457,27 @@ namespace stream {
       session->video.view_phase_events->raise(report);
     });
 
+    // §CLIENT-CURSOR：觀看端告訴主機影像裡要不要畫游標（0x5517，格式在 client_cursor.h）。
+    // 只有協商成功的場次才收；解析失敗丟掉。旗標本身是原子旗標，任何執行緒呼叫都安全（本 handler 可能在 QUIC IO 執行緒）；
+    // 是否真的不畫還要看當下狀態與場次數，由 client_cursor_refresh_suppress 每圈再確認一次。
+    server->map(client_cursor::kC2sPtype, [&](session_t *session, const std::string_view &payload) {
+      if (!session->config.clientCursor) {
+        return;
+      }
+      bool no_draw = false;
+      if (!client_cursor::parse_draw((const std::uint8_t *) payload.data(), payload.size(), no_draw)) {
+        static std::atomic<int64_t> last_bad_log_ms {0};
+        const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        auto last = last_bad_log_ms.load(std::memory_order_relaxed);
+        if (now_ms - last >= 10000 && last_bad_log_ms.compare_exchange_strong(last, now_ms)) {
+          BOOST_LOG(warning) << "[VIPLE-CLIENT-CURSOR] invalid draw request payload size=" << payload.size() << " (dropping; future bad reports suppressed for 10 s)";
+        }
+        return;
+      }
+      session->control.client_cursor_no_draw.store(no_draw, std::memory_order_relaxed);
+      client_cursor_refresh_suppress(session, static_cast<client_cursor::state_e>(session->control.client_cursor_effective.load(std::memory_order_relaxed)));
+    });
+
     // VipleStream §ABR: handle per-frame FEC status from Sunshine-protocol clients.
     // The client sends these instead of legacy 0x0201 loss stats when usePeriodicPing
     // is true (always true for Sunshine). Accumulate loss counts and run AIMD
@@ -8107,6 +8306,7 @@ namespace stream {
 
           if (!session->control.peer) {
             session->control.cursor_sent.reset();  // §BROWSER-CURSOR：重新連上後從頭告訴一次
+            client_cursor_on_disconnect(session);  // §CLIENT-CURSOR：重新連上後形狀從頭送、快取清空、「影像裡不畫」清掉
             // §VR-STATE-RESEND (ultrareview #5 of #7)：peer 斷開：重連後即使 ENet 重用同一個
             // peer 指標，也要重送 STATE。以前寫在下面 peer 非空的分支裡，永遠執行不到。
             if (session->vr) {
@@ -8145,6 +8345,7 @@ namespace stream {
             audio_heartbeat_tick(session, now);
 
             cursor_state_tick(session, now);  // §BROWSER-CURSOR
+            client_cursor_tick(session, now);  // §CLIENT-CURSOR
 
             quic_stall_fallback_tick(session, now);  // §Q-STALL-FALLBACK
 
@@ -11174,6 +11375,7 @@ namespace stream {
     }
 
     static void stop_session_effects(session_t &session) {
+      client_cursor_session_end(session);  // §CLIENT-CURSOR：場次結束不留「影像裡不畫」的殘留旗標
       session.shutdown_event->raise(true);
       tailscale_path::on_session_end(session.tsPathGen);  // §TS-PATH
       stop_pending_hotspot(session);
@@ -11195,6 +11397,10 @@ namespace stream {
     // 各段單獨吞例外：回滾本身不可再丟例外。
     static void stop_for_rollback(session_t &session) noexcept {
       try {
+        client_cursor_session_end(session);  // §CLIENT-CURSOR：啟動失敗回滾同樣清旗標
+      } catch (...) {
+      }
+      try {
         session.shutdown_event->raise(true);
       } catch (...) {
       }
@@ -11210,6 +11416,7 @@ namespace stream {
 
     void join(session_t &session) {
       browser_session_unregister(session);  // §BROWSER：之後就拿不到這一場，HTTP 執行緒不會碰到正在拆的物件
+      client_cursor_session_end(session);  // §CLIENT-CURSOR：join 時兜底（stop 的路徑通常已先清過，started 只會換一次）
       // Current Nvidia drivers have a bug where NVENC can deadlock the encoder thread with hardware-accelerated
       // GPU scheduling enabled. If this happens, we will terminate ourselves and the service can restart.
       // The alternative is that Sunshine can never start another session until it's manually restarted.
@@ -11799,6 +12006,26 @@ namespace stream {
           session.control.cursor_watch = std::make_unique<cursor_visibility::watch_t>();
         } catch (const std::system_error &) {
           BOOST_LOG(warning) << "[VIPLE-BROWSER] could not watch the cursor; the page will not know when a game hides it"sv;
+        }
+      }
+
+      // §CLIENT-CURSOR：協商成功的場次才開取樣執行緒；絕對座標觀察者接在輸入處理上（「被拉回去」偵測用）。
+      if (session.config.clientCursor) {
+        try {
+          session.control.client_cursor_watch = std::make_unique<client_cursor::watch_t>();
+          auto sink = session.control.client_cursor_watch->absolute_sink();
+          input::set_client_cursor_absolute_observer(session.input, [sink](int x, int y) {
+            sink->store(x, y, cursor_visibility::clock_ms());
+          });
+          session.control.client_cursor_started.store(true, std::memory_order_relaxed);
+          BOOST_LOG(info) << "[VIPLE-CLIENT-CURSOR] started"sv;
+          rollback.push([&session]() {
+            client_cursor_session_end(session);
+          });
+        } catch (const std::system_error &) {
+          BOOST_LOG(warning) << "[VIPLE-CLIENT-CURSOR] could not watch the cursor; drawing it in the picture as before"sv;
+          session.control.client_cursor_watch.reset();
+          session.control.client_cursor_started.store(false, std::memory_order_relaxed);
         }
       }
 

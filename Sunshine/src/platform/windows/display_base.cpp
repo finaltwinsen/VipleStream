@@ -41,6 +41,7 @@ typedef enum _D3DKMT_GPU_PREFERENCE_QUERY_STATE: DWORD {
 #include "src/config.h"
 #include "src/display_device.h"
 #include "src/flat_fruc_gpu_policy.h"
+#include "src/globals.h"  // §CLIENT-CURSOR
 #include "src/logging.h"
 #include "src/platform/common.h"
 #include "src/platform/linux/display_linux_vr.h"  // §VR-WIN-RUNTIME：跟 Linux 共用的 runtime 擷取＋CUDA 編碼 display
@@ -361,7 +362,7 @@ namespace platf::dxgi {
           sleep_overshoot_logger.second_point_now_and_log();
 
           snapshot_steady_now.reset();
-          status = snapshot(pull_free_image_cb, img_out, 0ms, *cursor);
+          status = snapshot(pull_free_image_cb, img_out, 0ms, *cursor && !client_cursor_suppressed.load(std::memory_order_relaxed));  // §CLIENT-CURSOR：觀看端自己顯示游標時影像不畫（display_cursor 本身不動）
 
           if (status == capture_e::ok && img_out) {
             frame_pacing_group_frames += 1;
@@ -420,7 +421,7 @@ namespace platf::dxgi {
       // Start new frame pacing group if necessary, snapshot() is called with non-zero timeout
       if (status == capture_e::timeout || (status == capture_e::ok && !frame_pacing_group_start)) {
         snapshot_steady_now.reset();
-        status = snapshot(pull_free_image_cb, img_out, 200ms, *cursor);
+        status = snapshot(pull_free_image_cb, img_out, 200ms, *cursor && !client_cursor_suppressed.load(std::memory_order_relaxed));  // §CLIENT-CURSOR：觀看端自己顯示游標時影像不畫（display_cursor 本身不動）
 
         if (status == capture_e::ok && img_out) {
           // M1b S1-01（K9）：節拍群組錨點刻意維持舊行為，不跟著 frame_timestamp 的修正移動。
