@@ -549,7 +549,7 @@ namespace gw {
     const bool live = state == state_e::starting || state == state_e::streaming;
     const auto &a = want.req;
     const auto &b = running.req;
-    const bool same = live && a.app == b.app && a.width == b.width && a.height == b.height && a.fps == b.fps && a.motion == b.motion && a.client_cursor == b.client_cursor && a.limit_kbps <= b.limit_kbps &&
+    const bool same = live && a.app == b.app && a.width == b.width && a.height == b.height && a.fps == b.fps && a.motion == b.motion && a.limit_kbps <= b.limit_kbps &&
                       (state == state_e::streaming ? std::find(a.codecs.begin(), a.codecs.end(), codec) != a.codecs.end() : a.codecs == b.codecs);
     if (same) {
       log::print(log::info, "[session] viewer reattached");
@@ -760,6 +760,10 @@ namespace gw {
     }
     send_cursor();  // 重新連上的頁面不知道斷線期間變成怎樣
     // §CLIENT-CURSOR：重新連上要重送形狀（同一場同一個 id 只送給這一頁一次），形狀送完才送引用它的最新狀態
+    // 頁面先從頭來：斷開時已請主機照畫，而且主機場次可能重開過、形狀編號從 1 重來
+    if (running.req.client_cursor) {
+      send(viewer, {{"t", "creset"}}, control_e::must);
+    }
     const auto shapes = local_cursor.attach();
     for (const auto &shape : shapes) {
       send_cursor_shape(shape);

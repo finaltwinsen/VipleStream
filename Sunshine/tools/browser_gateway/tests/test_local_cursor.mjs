@@ -124,6 +124,32 @@ const test = async (name, f) => {
   console.log('ok   ' + name);
 };
 
+await test('縮到下限時熱點跟圖案用同一個比例，長寬比不變', () => {
+  // 4K 主機放在 960 寬：比例 0.25，32×64 的游標長邊夾到 16
+  assert.deepEqual(
+    cursorCssSize({ shapeW: 32, shapeH: 64, hotX: 16, hotY: 32, contentW: 960, contentH: 540, hostW: 3840, hostH: 2160 }),
+    { w: 8, h: 16, hx: 4, hy: 8 },
+  );
+});
+
+await test('重新連上（creset）：要再送一次 off:true；同編號同大小的新圖案要重新套用', async () => {
+  const e = setup();
+  e.lc.shape(e.shapeMsg());
+  e.lc.setState(e.stateMsg());
+  await settle();
+  assert.deepEqual(e.sent, [{ t: 'cdraw', off: true }]);
+  const before = decodeCount;
+  e.lc.reset();
+  assert.equal(e.el.style.cursor, '');
+  assert.equal(e.lc.on, false);
+  e.lc.shape(e.shapeMsg());
+  e.lc.setState(e.stateMsg());
+  await settle();
+  assert.deepEqual(e.sent, [{ t: 'cdraw', off: true }, { t: 'cdraw', off: true }]);
+  assert.ok(decodeCount > before);
+  assert.notEqual(e.el.style.cursor, '');
+});
+
 await test('純函式：縮放夾在 16～128、熱點跟著縮、主機螢幕不知道時比例退回 1', () => {
   assert.deepEqual(
     cursorCssSize({ shapeW: 32, shapeH: 32, hotX: 4, hotY: 2, contentW: 960, contentH: 540, hostW: 1920, hostH: 1080 }),

@@ -10,8 +10,8 @@
  * 已經淘汰的形狀會整張重送，所以快取滿了就淘汰最久沒用過的那個。
  *
  * 轉發規則（controller 照這裡回的東西送 JSON）：
- * - 同一場同一個 id 只送一次：形狀組齊時送，送過的記在 sent 名單，名單也只留最近 kCacheMax 個
- *   （頁面那邊同樣留最近 16 個，規則要對齊，主機重送被淘汰的形狀時才送得過去）。
+ * - 同一場同一個 id 只送一次：快取裡沒有的組齊時才送。頁面同樣留最近 16 個，
+ *   主機重送被淘汰的形狀時快取裡也沒有，自然會再送。
  * - 狀態引用到的形狀算「用過」一次（更新名單順序），跟桌面端相同。
  * - 觀看者 attach 時把快取裡的形狀全部重送（頁面重新連上要重送）、把最新狀態也重送一次；
  *   detach（頁面斷線、被換下）後只記不清名單，形狀與狀態繼續留給下一個 attach 的頁面。
@@ -108,10 +108,9 @@ namespace gw {
       detach();
     }
 
-    /// 觀看者離開（斷線、被換下）：送過的名單與已送狀態清掉，下一個 attach 要重送；快取與最新狀態留著。
+    /// 觀看者離開（斷線、被換下）：已送狀態清掉，下一個 attach 要重送；快取與最新狀態留著。
     void detach() {
       attached_ = false;
-      sent_.clear();
       sent_state_.reset();
     }
 
@@ -122,10 +121,6 @@ namespace gw {
     /// 觀看者接上：回快取裡全部的形狀（舊的先送），並記成已送。最新狀態由 latest_state() + on_state() 重送。
     std::vector<client_cursor_shape_t> attach() {
       attached_ = true;
-      sent_.clear();
-      for (const auto &shape : cache_) {
-        sent_.push_back(shape.id);
-      }
       sent_state_.reset();
       return {cache_.begin(), cache_.end()};
     }
@@ -148,21 +143,15 @@ namespace gw {
       while (cache_.size() > cursor_cache_max) {
         cache_.pop_front();  // 最久沒組齊的那個先淘汰
       }
-      if (!attached_ || is_sent(done->id)) {
-        return std::nullopt;  // 這一頁已經有了（主機重送被淘汰的形狀時，名單前面的就是頁面已淘汰的）
-      }
-      touch_sent(done->id);
-      return done;
+      // 走到這裡就是快取裡沒有的：新的，或淘汰過而主機重送的，頁面那邊也沒有（同樣留 16 個）
+      return attached_ ? done : std::nullopt;
     }
 
     /// 餵進一則狀態；內容跟上次送給這頁的不同、且觀看者接著時回傳要送的狀態（位置重送不會到這步）。
     std::optional<client_cursor_state_t> on_state(const client_cursor_state_t &now) {
       latest_ = now;
       if (now.id != 0) {
-        touch_cache(now.id);  // 狀態引用到了＝用過一次：快取與送過名單都更新順序（跟桌面端相同）
-        if (is_sent(now.id)) {
-          touch_sent(now.id);
-        }
+        touch_cache(now.id);  // 狀態引用到了＝用過一次（跟桌面端相同）
       }
       if (!attached_) {
         return std::nullopt;
@@ -195,24 +184,8 @@ namespace gw {
       return nullptr;
     }
 
-    bool is_sent(uint16_t id) const {
-      return std::find(sent_.begin(), sent_.end(), id) != sent_.end();
-    }
-
-    void touch_sent(uint16_t id) {
-      const auto it = std::find(sent_.begin(), sent_.end(), id);
-      if (it != sent_.end()) {
-        sent_.erase(it);
-      }
-      sent_.push_back(id);
-      while (sent_.size() > cursor_cache_max) {
-        sent_.pop_front();
-      }
-    }
-
     cursor_assembler_t assembler_;
     std::deque<client_cursor_shape_t> cache_;  // 最前面最久、最下面最近組齊
-    std::deque<uint16_t> sent_;                // 已送給目前這一頁的編號，同樣前舊後新
     std::optional<client_cursor_state_t> latest_;
     std::optional<client_cursor_state_t> sent_state_;
     bool attached_ {};

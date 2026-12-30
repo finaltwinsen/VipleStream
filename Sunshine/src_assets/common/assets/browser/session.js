@@ -102,7 +102,7 @@ export function wakeAudio() {
 export class Session {
   /**
    * @param {HTMLCanvasElement} canvas
-   * @param {object} on 事件：stage、first、link、audio、end、video、size、stats、rumble、cursor、cshape、cstate、fatal、smaller、renew、blendOff、giveUp
+   * @param {object} on 事件：stage、first、link、audio、end、video、size、stats、rumble、cursor、cshape、cstate、creset、fatal、smaller、renew、blendOff、giveUp
    * @param {{video?: HTMLVideoElement}} [opts] video 有給才能把 WebRTC 影像軌直接交給 <video>（直接播）
    */
   constructor(canvas, on, opts = {}) {
@@ -1288,6 +1288,7 @@ export class Session {
       case 'cursor': this.on.cursor(m.s); break;
       case 'cshape': this.on.cshape?.(m); break; // §CLIENT-CURSOR：舊閘道沒有這兩則，頁面就一直用主機畫的游標
       case 'cstate': this.on.cstate?.(m); break;
+      case 'creset': this.on.creset?.(); break;
       case 'end':
         log('end ' + m.code);
         this.#gotPicture();

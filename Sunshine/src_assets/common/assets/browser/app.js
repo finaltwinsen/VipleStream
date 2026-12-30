@@ -679,6 +679,7 @@ class StreamView {
       cursor: (s) => this.input.setCursor(s),
       cshape: (m) => this.localCursor?.shape(m), // §CLIENT-CURSOR（localCursor 在下面建好，訊息是之後才到）
       cstate: (m) => this.localCursor?.setState(m),
+      creset: () => this.localCursor?.reset(),
       fatal: (name) => {
         this.setLive(false);
         toast(t('codecFail', { codec: CODEC_LABEL[name] || name }));

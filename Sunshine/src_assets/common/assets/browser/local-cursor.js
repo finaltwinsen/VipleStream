@@ -43,18 +43,20 @@ const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
 /**
  * CSS 游標大小：形狀像素 ×（畫面內容顯示大小 ÷ 主機螢幕大小，寬高取小的比例），與桌面端 scaledSize 同一條。
- * 每邊夾在 MIN_CSS～MAX_CSS，熱點跟著縮並夾進圖案範圍。主機螢幕不知道（0）時 scale 退回 1。
+ * 長邊夾在 MIN_CSS～MAX_CSS，熱點跟著縮並夾進圖案範圍。主機螢幕不知道（0）時 scale 退回 1。
  */
 export function cursorCssSize({ shapeW, shapeH, hotX, hotY, contentW, contentH, hostW, hostH }) {
   const scale = contentW > 0 && contentH > 0 && hostW > 0 && hostH > 0 ? Math.min(contentW / hostW, contentH / hostH) : 1;
-  const dim = (v) => clamp(Math.round(v * scale), MIN_CSS, MAX_CSS);
-  const w = shapeW > 0 ? dim(shapeW) : MIN_CSS;
-  const h = shapeH > 0 ? dim(shapeH) : MIN_CSS;
+  // 長邊夾在範圍內，兩邊與熱點用同一個比例：各夾各的會變形，熱點也會離開箭頭尖端
+  const long = Math.max(shapeW, shapeH, 1);
+  const k = clamp(long * scale, MIN_CSS, MAX_CSS) / long;
+  const w = Math.max(1, Math.round(shapeW * k));
+  const h = Math.max(1, Math.round(shapeH * k));
   return {
     w,
     h,
-    hx: clamp(Math.round((hotX || 0) * scale), 0, w - 1),
-    hy: clamp(Math.round((hotY || 0) * scale), 0, h - 1),
+    hx: clamp(Math.round((hotX || 0) * k), 0, w - 1),
+    hy: clamp(Math.round((hotY || 0) * k), 0, h - 1),
   };
 }
 
@@ -145,6 +147,20 @@ export class LocalCursor {
     this.shapes.set(m.id, { id: m.id, w: m.w, h: m.h, hx: m.hx, hy: m.hy, rgba: new Uint8ClampedArray(rgba) });
     while (this.shapes.size > CACHE_MAX) this.shapes.delete(this.shapes.keys().next().value);
     this.#evaluate();
+  }
+
+  /**
+   * 閘道把這一頁接上串流了（第一次、重新連上、主機場次重開）：從頭來。
+   * 閘道在斷開時已經請主機照畫，這裡還記著「不畫」就不會再送，畫面上會有兩個游標；
+   * 主機場次重開後形狀編號從 1 重來，舊的圖案也不能沿用。
+   */
+  reset() {
+    this.gen++;
+    this.shapes.clear();
+    this.state = null;
+    this.sentOff = null;
+    if (this.appliedKey && this.el.style) this.el.style.cursor = '';
+    this.appliedKey = null;
   }
 
   /** 收到閘道的 cstate；引用到的形狀算用過一次（跟協定的快取規則相同） */
