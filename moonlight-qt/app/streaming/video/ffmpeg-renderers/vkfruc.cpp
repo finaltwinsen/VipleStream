@@ -1361,8 +1361,38 @@ namespace {
 // §FRUC-GPU-SLOW：這個行程已經判定獨顯跨卡太慢，之後一律用螢幕接的那張
 std::atomic<bool> s_UseMonitorGpu {false};
 
-// 串流視窗所在螢幕接的那張顯示卡。查不到回 false
-bool monitorAdapterLuid(SDL_Window* window, LUID* out)
+// 串流視窗所在螢幕接的那張顯示卡。查不到回 false。
+// 要問顯示設定（QueryDisplayConfig），不能只問 DXGI：筆電雙顯卡時驅動會照「這個程式偏好哪張卡」改口，
+// 偏好獨顯的程式看到的螢幕就掛在獨顯底下，正好是要偵測的那種電腦。
+bool displayConfigLuid(HWND hwnd, LUID* out)
+{
+    MONITORINFOEXW mi = {};
+    mi.cbSize = sizeof(mi);
+    UINT32 paths = 0, modes = 0;
+    if (!GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi) ||
+            GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &paths, &modes) != ERROR_SUCCESS || paths == 0) {
+        return false;
+    }
+    std::vector<DISPLAYCONFIG_PATH_INFO> path(paths);
+    std::vector<DISPLAYCONFIG_MODE_INFO> mode(modes);
+    if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &paths, path.data(), &modes, mode.data(), nullptr) != ERROR_SUCCESS) {
+        return false;
+    }
+    for (UINT32 i = 0; i < paths; i++) {
+        DISPLAYCONFIG_SOURCE_DEVICE_NAME name = {};
+        name.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+        name.header.size = sizeof(name);
+        name.header.adapterId = path[i].sourceInfo.adapterId;
+        name.header.id = path[i].sourceInfo.id;
+        if (DisplayConfigGetDeviceInfo(&name.header) == ERROR_SUCCESS && wcscmp(name.viewGdiDeviceName, mi.szDevice) == 0) {
+            *out = path[i].sourceInfo.adapterId;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool dxgiMonitorLuid(SDL_Window* window, LUID* out)
 {
     SDL_SysWMinfo info;
     SDL_VERSION(&info.version);
@@ -1496,7 +1526,15 @@ bool VkFrucRenderer::pickPhysicalDeviceAndQueue([[maybe_unused]] SDL_Window* win
     uint32_t monitorQF = UINT32_MAX;
     LUID monitorLuid = {};
     auto pfnGetIdProps = (PFN_vkGetPhysicalDeviceProperties2)m_pfnGetInstanceProcAddr(m_Instance, "vkGetPhysicalDeviceProperties2");
-    if (pdCount > 1 && pfnGetIdProps && monitorAdapterLuid(window, &monitorLuid)) {
+    SDL_SysWMinfo wmInfo;
+    SDL_VERSION(&wmInfo.version);
+    // 第一輪用顯示設定的答案；對不到任何 Vulkan 裝置（虛擬螢幕）才用 DXGI 的
+    for (int source = 0; source < 2 && monitorIdx < 0 && pdCount > 1 && pfnGetIdProps; source++) {
+        if (source == 0 ? !SDL_GetWindowWMInfo(window, &wmInfo) || wmInfo.subsystem != SDL_SYSWM_WINDOWS ||
+                              !displayConfigLuid(wmInfo.info.win.window, &monitorLuid)
+                        : !dxgiMonitorLuid(window, &monitorLuid)) {
+            continue;
+        }
         for (uint32_t i = 0; i < pdCount && monitorIdx < 0; i++) {
             VkPhysicalDeviceIDProperties id = {};
             id.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES;
