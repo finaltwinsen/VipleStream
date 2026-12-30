@@ -14,10 +14,12 @@
 #include <vector>
 
 namespace quic_loss_resend {
-  /// 送出後超過這麼久才發現掉了就不補：client 的等待有上限，晚到的那份用不到
+  /// 第一次送出後超過這麼久才發現掉了就不補：client 的等待有上限，晚到的那份用不到
   constexpr std::uint64_t MAX_AGE_US = 80000;
-  /// 同一個序號這段時間內只補一次。要短於序號繞一圈（65536 個）的時間
-  constexpr std::uint32_t ONCE_MS = 2000;
+  /// 最多補幾次。干擾常持續幾十毫秒，第一次補的那份約三成又掉在同一段裡
+  constexpr std::uint8_t MAX_RESENDS = 2;
+  /// 這段時間內同一個序號算同一份。要短於序號繞一圈（65536 個）的時間
+  constexpr std::uint32_t SAME_MS = 2000;
   /// 補送量的上限：平均不超過影像的十分之一，短時間最多這麼多個。線路塞滿時補送只會更塞
   constexpr std::int64_t EARN_PER_TOKEN = 10;
   constexpr std::int64_t BURST = 128;
@@ -26,7 +28,7 @@ namespace quic_loss_resend {
     resend,  ///< 再送一次
     acked,  ///< 另一條路徑的那一份已經送到
     late,  ///< 來不及
-    repeated,  ///< 這個序號剛補過
+    repeated,  ///< 補滿次數了
     budget,  ///< 補送額度用完
   };
 
@@ -45,22 +47,27 @@ namespace quic_loss_resend {
     /// 這個序號有一份被判遺失；sent_us 是那一份送出的時刻
     [[nodiscard]] verdict_e on_lost(std::uint16_t seq, std::uint64_t sent_us, std::uint64_t now_us) {
       const std::uint32_t now_ms = stamp(now_us);
-      const std::uint32_t age_ms = now_us > sent_us ? static_cast<std::uint32_t>(std::min<std::uint64_t>((now_us - sent_us) / 1000, ONCE_MS)) : 0;
-      // 差值用無號減法，時間戳繞回也對；送出之後才有的 ACK 才算這一輪序號的
+      auto &e = _entries[seq];
+      // 時刻一律看第一次送出的那份。差值用無號減法，時間戳繞回也對
+      if (e.first_ms == 0 || now_ms - e.first_ms >= SAME_MS) {
+        e = {stamp(std::min(sent_us, now_us)), 0};
+      }
+      const std::uint32_t age_ms = now_ms - e.first_ms;
+      // 送出之後才有的 ACK 才算這一輪序號的
       if (_acked_ms[seq] != 0 && now_ms - _acked_ms[seq] <= age_ms) {
         return verdict_e::acked;
       }
-      if (now_us > sent_us && now_us - sent_us > MAX_AGE_US) {
+      if (age_ms > MAX_AGE_US / 1000) {
         return verdict_e::late;
       }
-      if (_resent_ms[seq] != 0 && now_ms - _resent_ms[seq] < ONCE_MS) {
+      if (e.resends >= MAX_RESENDS) {
         return verdict_e::repeated;
       }
       if (_credit < EARN_PER_TOKEN) {
         return verdict_e::budget;
       }
       _credit -= EARN_PER_TOKEN;
-      _resent_ms[seq] = now_ms;
+      e.resends++;
       return verdict_e::resend;
     }
 
@@ -72,7 +79,13 @@ namespace quic_loss_resend {
     }
 
     std::vector<std::uint32_t> _acked_ms = std::vector<std::uint32_t>(65536, 0);
-    std::vector<std::uint32_t> _resent_ms = std::vector<std::uint32_t>(65536, 0);
+
+    struct entry_t {
+      std::uint32_t first_ms = 0;
+      std::uint8_t resends = 0;
+    };
+
+    std::vector<entry_t> _entries = std::vector<entry_t>(65536);
     std::int64_t _credit = BURST * EARN_PER_TOKEN / 2;
   };
 

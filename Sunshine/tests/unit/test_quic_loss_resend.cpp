@@ -13,10 +13,11 @@ namespace {
   constexpr std::uint64_t t0 = 50'000'000;
 }
 
-TEST(QuicLossResend, ResendsOnceWhenStillUseful) {
+TEST(QuicLossResend, ResendsTwiceWhenStillUseful) {
   lr::policy_t p;
   EXPECT_EQ(p.on_lost(7, t0, t0 + 15000), v::resend);
-  EXPECT_EQ(p.on_lost(7, t0 + 15000, t0 + 30000), v::repeated) << "補的那份又掉就算了";
+  EXPECT_EQ(p.on_lost(7, t0 + 15000, t0 + 30000), v::resend) << "補的那份又掉，還來得及就再補一次";
+  EXPECT_EQ(p.on_lost(7, t0 + 30000, t0 + 45000), v::repeated);
   EXPECT_EQ(p.on_lost(8, t0, t0 + 15000), v::resend);
   EXPECT_EQ(p.on_lost(7, t0 + 5'000'000, t0 + 5'015'000), v::resend) << "序號繞回來是新的一份";
 }
@@ -31,8 +32,10 @@ TEST(QuicLossResend, SkipsWhatTheOtherPathDelivered) {
 
 TEST(QuicLossResend, TooLateIsNotSent) {
   lr::policy_t p;
-  EXPECT_EQ(p.on_lost(7, t0, t0 + lr::MAX_AGE_US + 1), v::late);
-  EXPECT_EQ(p.on_lost(7, t0, t0 + lr::MAX_AGE_US), v::resend);
+  EXPECT_EQ(p.on_lost(7, t0, t0 + lr::MAX_AGE_US + 1000), v::late);
+  EXPECT_EQ(p.on_lost(8, t0, t0 + lr::MAX_AGE_US), v::resend);
+  EXPECT_EQ(p.on_lost(9, t0, t0 + 50000), v::resend);
+  EXPECT_EQ(p.on_lost(9, t0 + 50000, t0 + 90000), v::late) << "第二次要從最早那份算起，不是從補的那份";
 }
 
 TEST(QuicLossResend, BudgetLimitsACongestedLink) {

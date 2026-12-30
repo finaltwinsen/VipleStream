@@ -680,7 +680,7 @@ namespace quic_server {
       _resendLoggedLost = _resendStats.lost;
       BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-RESEND: lost=" << _resendStats.lost << " resent=" << _resendStats.sent
                       << " otherPathDelivered=" << _resendStats.acked << " tooLate=" << _resendStats.late
-                      << " again=" << _resendStats.repeated << " overBudget=" << _resendStats.budget
+                      << " gaveUp=" << _resendStats.repeated << " overBudget=" << _resendStats.budget
                       << " noPath=" << _resendStats.noPath << " (whole session)";
     }
   }
