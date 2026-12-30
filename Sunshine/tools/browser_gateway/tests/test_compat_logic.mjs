@@ -956,11 +956,17 @@ test('相容版桌面模式手把：方向鍵換焦點、A 確認開始', () => 
   const move = mk();
   const btn = move.env.find('.desktop-stream')[0];
   assert.equal(move.env.document.activeElement, btn);
+  move.env.advance(150);
   move.padState.buttons[15].pressed = true; // 十字鍵右
   move.env.advance(150);
   assert.notEqual(move.env.document.activeElement, btn, '方向鍵把焦點移開');
   const confirm = mk();
-  confirm.padState.buttons[0].pressed = true; // A
+  confirm.padState.buttons[0].pressed = true; // 畫面打開時 A 就按著（剛結束串流）
+  confirm.env.advance(300);
+  assert.equal(confirm.env.sockets.length, 0, '開頁前就按著的不算');
+  confirm.padState.buttons[0].pressed = false;
+  confirm.env.advance(150);
+  confirm.padState.buttons[0].pressed = true; // 放開再按
   confirm.env.advance(150);
   assert.ok(confirm.env.sockets.length > 0, 'A 就開始串流桌面的那一場');
 });

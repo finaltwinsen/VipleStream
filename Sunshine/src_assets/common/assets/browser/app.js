@@ -4,7 +4,7 @@ import * as api from './api.js';
 import { FILTER_DEBOUNCE_MS, filterApps, filterBarVisible, isHidden, prepareApps, visibleTabs } from './app-filter.js';
 import { barVisible, fullPageUrl, linuxTouch, metrics } from './car.js';
 import { CODEC_LABEL, codecName } from './codecs.js';
-import { homeMode, padNeutral, padUiAction } from './desktop-mode.js';
+import { homeMode, padUiAction } from './desktop-mode.js';
 import { Gamepads } from './gamepad.js';
 import { InputGate } from './gate.js';
 import { errText, t } from './i18n.js';
@@ -263,7 +263,7 @@ function watchDesktopHome(btn) {
   };
   document.addEventListener('keydown', onKey);
   if (!navigator.getGamepads) return;
-  let prev = padNeutral();
+  let prev = null;
   const timer = setInterval(() => {
     if (!btn.isConnected || stream) {
       clearInterval(timer);

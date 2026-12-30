@@ -1258,7 +1258,9 @@
   /** 這一次輪詢對畫面操作有沒有新動作（邊緣觸發，按住不重複）：回動作與新的狀態 */
   function padUiAction(prev, pad) {
     var state = padSnapshot(pad);
-    var was = prev || padUiNeutral();
+    // 還沒讀過手把：第一次只記狀態。畫面打開時 A 正按著（剛結束串流）不算新的一下
+    if (!prev) return { action: null, state: state };
+    var was = prev;
     var action = state.confirm && !was.confirm ? 'activate'
       : state.next && !was.next ? 'next'
         : state.prev && !was.prev ? 'prev' : null;
@@ -2327,7 +2329,7 @@
   /** 桌面模式畫面上的手把：A 確認、方向鍵與搖桿換焦點；按鈕離開畫面就停 */
   function watchDesktopPad(btn) {
     if (typeof navigator === 'undefined' || !navigator.getGamepads) return;
-    var prev = padUiNeutral();
+    var prev = null;
     var timer = setInterval(function () {
       if (!insideNode(btn, root) || stream) { clearInterval(timer); return; }
       var pad = null;

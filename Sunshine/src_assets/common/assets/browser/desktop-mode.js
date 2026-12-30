@@ -33,15 +33,11 @@ export function pickDesktopApp(apps) {
   return fallback;
 }
 
-export const pickDesktop = pickDesktopApp;
-
 /** 這一頁該顯示「清單」還是「桌面按鈕」：設定沒開、或清單裡沒有 Desktop，就照原本顯示清單 */
 export function homeMode(enabled, apps) {
   const app = enabled ? pickDesktopApp(apps) : null;
   return app ? { kind: 'desktop', app } : { kind: 'list', app: null };
 }
-
-export const desktopHome = homeMode;
 
 /** 手把在這一格的狀態：確認（A／十字）、下一個、上一個（方向鍵或左搖桿） */
 export function padNeutral() {
@@ -72,7 +68,9 @@ export function padSnapshot(pad) {
  */
 export function padUiAction(prev, pad) {
   const state = padSnapshot(pad);
-  const was = prev || padNeutral();
+  // 還沒讀過手把：第一次只記狀態。畫面打開時 A 正按著（剛結束串流）不算新的一下
+  if (!prev) return { action: null, state };
+  const was = prev;
   const action = state.confirm && !was.confirm ? 'activate'
     : state.next && !was.next ? 'next'
       : state.prev && !was.prev ? 'prev' : null;

@@ -62,6 +62,7 @@ await test('手把：A 確認、方向鍵與搖桿換焦點，按住不重複觸
   const pad = (buttons, axes = []) => ({ buttons: buttons.map((p) => ({ pressed: p })), axes });
   assert.deepEqual(padSnapshot(null), padNeutral());
   assert.deepEqual(padSnapshot(pad([false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, true])), { confirm: false, next: true, prev: false });
+  assert.equal(padUiAction(null, pad([true])).action, null, '第一次只記狀態');
   let r = padUiAction(padNeutral(), pad([true]));
   assert.equal(r.action, 'activate');
   r = padUiAction(r.state, pad([true]));
