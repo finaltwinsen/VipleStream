@@ -1055,7 +1055,7 @@ namespace platf {
   struct client_cursor_sample_t {
     cursor_visibility::sample_e visibility = cursor_visibility::sample_e::unknown;
     bool ok = false;         ///< GetCursorInfo 成功（位置與剪裁範圍可信）
-    int x = 0;               ///< 游標熱點位置（螢幕座標）
+    int x = 0;               ///< 游標熱點位置（像素，從整個桌面的左上角算起）
     int y = 0;
     bool clip_valid = false;  ///< GetClipCursor 成功
     int clip_left = 0;

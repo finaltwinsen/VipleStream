@@ -5415,11 +5415,16 @@ namespace stream {
     client_cursor::state_msg_t msg;
     msg.state = snap.state;
     msg.shape_id = desired_id;
+    bool have_position = false;
     if (snap.pos_valid) {
       if (const auto pos = input::host_point_to_stream_position(session->input, snap.x, snap.y)) {
         msg.x = pos->first;
         msg.y = pos->second;
+        have_position = true;
       }
+    }
+    if (msg.state == client_cursor::state_e::free && (!have_position || desired_id == 0)) {
+      return;  // 還不知道位置或形狀：觀看端會拿 0,0 去擺自己的指標（跳到左上角），等下一圈
     }
     msg.display_width = static_cast<std::uint16_t>(std::clamp(snap.screen_width, 0, 65535));
     msg.display_height = static_cast<std::uint16_t>(std::clamp(snap.screen_height, 0, 65535));
@@ -12012,7 +12017,7 @@ namespace stream {
       // §CLIENT-CURSOR：協商成功的場次才開取樣執行緒；絕對座標觀察者接在輸入處理上（「被拉回去」偵測用）。
       if (session.config.clientCursor) {
         try {
-          session.control.client_cursor_watch = std::make_unique<client_cursor::watch_t>();
+          session.control.client_cursor_watch = std::make_unique<client_cursor::watch_t>(&wake_control_loop);
           auto sink = session.control.client_cursor_watch->absolute_sink();
           input::set_client_cursor_absolute_observer(session.input, [sink](int x, int y) {
             sink->store(x, y, cursor_visibility::clock_ms());

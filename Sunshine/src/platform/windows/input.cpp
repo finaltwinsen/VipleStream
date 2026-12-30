@@ -729,8 +729,10 @@ namespace platf {
       // MOUSEEVENTF_VIRTUALDESK maps to the entirety of the desktop rather than the primary desktop
       MOUSEEVENTF_VIRTUALDESK;
 
-    auto scaled_x = std::lround((x + touch_port.offset_x) * ((float) target_touch_port.width / (float) touch_port.width));
-    auto scaled_y = std::lround((y + touch_port.offset_y) * ((float) target_touch_port.height / (float) touch_port.height));
+    // x、y 已經含螢幕在整個桌面裡的位移（input.cpp 的 client_to_touchport 加過）：這裡再加一次的話，
+    // 串流的螢幕不在桌面左上角時游標會跑到別的地方。
+    auto scaled_x = std::lround(x * ((float) target_touch_port.width / (float) touch_port.width));
+    auto scaled_y = std::lround(y * ((float) target_touch_port.height / (float) touch_port.height));
 
     mi.dx = scaled_x;
     mi.dy = scaled_y;
@@ -938,16 +940,20 @@ namespace platf {
       return out;
     }
     out.ok = true;
-    out.x = info.ptScreenPos.x;
-    out.y = info.ptScreenPos.y;
+    // 輸入端的主機座標從整個桌面的左上角算起（display_base.cpp 的 offset_x 也扣掉同一個值），
+    // 系統回報的從主螢幕算起：左邊或上面還有螢幕時兩者不同，先換成同一個原點。
+    const int origin_x = GetSystemMetrics(SM_XVIRTUALSCREEN);
+    const int origin_y = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    out.x = info.ptScreenPos.x - origin_x;
+    out.y = info.ptScreenPos.y - origin_y;
 
     RECT clip {};
     if (GetClipCursor(&clip)) {
       out.clip_valid = true;
-      out.clip_left = clip.left;
-      out.clip_top = clip.top;
-      out.clip_right = clip.right;
-      out.clip_bottom = clip.bottom;
+      out.clip_left = clip.left - origin_x;
+      out.clip_top = clip.top - origin_y;
+      out.clip_right = clip.right - origin_x;
+      out.clip_bottom = clip.bottom - origin_y;
     }
     if (const HMONITOR mon = MonitorFromPoint(info.ptScreenPos, MONITOR_DEFAULTTONULL)) {
       MONITORINFO mi {};

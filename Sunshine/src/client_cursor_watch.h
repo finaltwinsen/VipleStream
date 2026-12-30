@@ -15,9 +15,11 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <utility>
 
 // local includes
 #include "client_cursor.h"
@@ -69,7 +71,9 @@ namespace client_cursor {
       int screen_height = 0;
     };
 
-    watch_t():
+    /// on_change：狀態或形狀變了時在取樣執行緒呼叫（叫醒控制迴圈馬上送，不必等它自己的 150 ms）。
+    explicit watch_t(std::function<void()> on_change = {}):
+        on_change_ {std::move(on_change)},
         sink_ {std::make_shared<absolute_sink_t>()},
         thread_ {[this] {
           run();
@@ -128,8 +132,11 @@ namespace client_cursor {
         pure.screen_height = sample.screen_height;
         const auto effective = tracker.step(pure, cursor_visibility::clock_ms());
 
+        bool changed = false;
         {
           std::lock_guard slk {snapshot_mtx_};
+          const bool had_shape = snapshot_.has_shape;
+          changed = snapshot_.state != effective || (sample.has_shape && sample.shape_fresh);
           snapshot_.state = effective;
           snapshot_.pos_valid = sample.ok;
           if (sample.ok) {
@@ -147,6 +154,10 @@ namespace client_cursor {
             snapshot_.shape = sample.shape;
             snapshot_.has_shape = true;
           }
+          changed = changed || snapshot_.has_shape != had_shape;
+        }
+        if (changed && on_change_) {
+          on_change_();
         }
         lk.lock();
         wake_.wait_for(lk, std::chrono::milliseconds {8}, [this] {
@@ -155,6 +166,7 @@ namespace client_cursor {
       }
     }
 
+    std::function<void()> on_change_;
     std::shared_ptr<absolute_sink_t> sink_;
     mutable std::mutex snapshot_mtx_;
     snapshot_t snapshot_;

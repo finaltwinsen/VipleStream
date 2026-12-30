@@ -2227,11 +2227,7 @@ namespace platf::dxgi {
   capture_e display_wgc_vram_t::snapshot(const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, std::chrono::milliseconds timeout, bool cursor_visible) {
     texture2d_t src;
     uint64_t frame_qpc;
-    // §CLIENT-CURSOR：游標擷取切換失敗這一格就不拍（下一格再試），不要先拿還畫著游標的舊設定送一張、
-    // 又以為已經送過乾淨畫面（同 WGC RAM 路徑）。
-    if (dup.set_cursor_visible(cursor_visible) != 0) {
-      return capture_e::timeout;
-    }
+    dup.set_cursor_visible(cursor_visible);
     auto capture_status = dup.next_frame(timeout, &src, frame_qpc);
     if (capture_status != capture_e::ok) {
       return capture_status;
@@ -2282,7 +2278,6 @@ namespace platf::dxgi {
       img_out->frame_timestamp = frame_timestamp;
     }
 
-    dup.note_cursor_frame(cursor_visible);  // §CLIENT-CURSOR：切換已兌現（這一格拍到的就是新設定的畫面）
     return capture_e::ok;
   }
 

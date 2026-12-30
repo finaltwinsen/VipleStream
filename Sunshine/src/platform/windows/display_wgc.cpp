@@ -130,8 +130,6 @@ namespace platf::dxgi {
     dxgi::dxgi_t dxgi;
     winrt::com_ptr<::IInspectable> d3d_comhandle;
     cursor_capture_applied = -1;  // §REVIEW-1127 video #13：新的 capture session，快取作廢
-    client_cursor_transition_pending = false;  // §CLIENT-CURSOR：新的 session，切換紀錄一併作廢
-    client_cursor_clean_shown = false;
     try {
       if (!winrt::GraphicsCaptureSession::IsSupported()) {
         BOOST_LOG(error) << "Screen capture is not supported on this device for this release of Windows!"sv;
@@ -348,21 +346,11 @@ namespace platf::dxgi {
       if (capture_session.IsCursorCaptureEnabled() != x) {
         capture_session.IsCursorCaptureEnabled(x);
       }
-      // §CLIENT-CURSOR：值真的改了（不是第一次套用）記成切換未兌現，等 note_cursor_frame 回報真的拍到
-      // 新設定的畫面才清掉；期間 next_frame 逾時也不會先假裝已經送過乾淨畫面。
-      if (cursor_capture_applied >= 0) {
-        client_cursor_transition_pending = true;
-      }
       cursor_capture_applied = (int) x;
       return 0;
     } catch (winrt::hresult_error &) {
       return -1;
     }
-  }
-
-  void wgc_capture_t::note_cursor_frame(bool visible) {
-    client_cursor_transition_pending = false;
-    client_cursor_clean_shown = !visible;
   }
 
   int display_wgc_ram_t::init(const ::video::config_t &config, const std::string &display_name) {
@@ -388,11 +376,7 @@ namespace platf::dxgi {
     HRESULT status;
     texture2d_t src;
     uint64_t frame_qpc;
-    // §CLIENT-CURSOR：游標擷取切換失敗這一格就不拍（下一格再試），不要先拿還畫著游標的舊設定送一張、
-    // 又以為已經送過乾淨畫面。切換本身是畫面變化，拍到的下一張就會兌現（見 wgc_capture_t 的成員說明）。
-    if (dup.set_cursor_visible(cursor_visible) != 0) {
-      return capture_e::timeout;
-    }
+    dup.set_cursor_visible(cursor_visible);
     auto capture_status = dup.next_frame(timeout, &src, frame_qpc);
     if (capture_status != capture_e::ok) {
       return capture_status;
@@ -481,7 +465,6 @@ namespace platf::dxgi {
       img->frame_timestamp = frame_timestamp;
     }
 
-    dup.note_cursor_frame(cursor_visible);  // §CLIENT-CURSOR：切換已兌現（這一格拍到的就是新設定的畫面）
     return capture_e::ok;
   }
 
