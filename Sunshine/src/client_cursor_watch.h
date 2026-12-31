@@ -130,6 +130,7 @@ namespace client_cursor {
         pure.clip_bottom = sample.clip_bottom;
         pure.screen_width = sample.screen_width;
         pure.screen_height = sample.screen_height;
+        pure.pos_lag_ms = sample.pos_lag_ms;
         const auto effective = tracker.step(pure, cursor_visibility::clock_ms());
 
         bool changed = false;

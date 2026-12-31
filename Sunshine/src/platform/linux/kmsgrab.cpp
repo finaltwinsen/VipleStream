@@ -38,6 +38,7 @@
 #include "probe_identity.h"
 #include "src/config.h"
 #include "src/cursor_visibility.h"
+#include "src/globals.h"  // §CLIENT-CURSOR：client_cursor_suppressed
 #include "src/logging.h"
 #include "src/platform/common.h"
 #include "src/round_robin.h"
@@ -742,7 +743,9 @@ namespace platf {
               logical_width = viewport.logical_width;
               logical_height = viewport.logical_height;
 
-              switch (card.get_panel_orientation(plane->plane_id)) {
+              const auto panel_orientation = card.get_panel_orientation(plane->plane_id);
+              panel_rotated = panel_orientation != DRM_MODE_ROTATE_0;  // §CLIENT-CURSOR：旋轉過的螢幕游標座標方向不同，取樣回 unknown
+              switch (panel_orientation) {
                 case DRM_MODE_ROTATE_270:
                   BOOST_LOG(debug) << "Detected panel orientation at 90, swapping width and height.";
                   width = viewport.height;
@@ -751,6 +754,8 @@ namespace platf {
                 case DRM_MODE_ROTATE_90:
                 case DRM_MODE_ROTATE_180:
                   BOOST_LOG(warning) << "Panel orientation is unsupported, screen capture may not work correctly.";
+                  break;
+                default:
                   break;
               }
 
@@ -762,6 +767,7 @@ namespace platf {
             // crtc_to_monitor is part of the guesswork after all.
             else {
               BOOST_LOG(warning) << "Couldn't find crtc_id, this shouldn't have happened :\\"sv;
+              panel_rotated = true;  // §CLIENT-CURSOR：方向問不到，當成旋轉（取樣回 unknown），不猜
               width = crtc->width;
               height = crtc->height;
               offset_x = crtc->x;
@@ -925,7 +931,54 @@ namespace platf {
         return true;
       }
 
+      /**
+       * @brief §CLIENT-CURSOR：每抓一張畫面就更新一次游標並發布最新快照給取樣執行緒。
+       * @details refresh() 在每張畫面都會呼叫這裡（畫面靜止也一樣，見 capture() 的節拍輪詢），
+       *          所以快照時間一直新；擷取停了就不再發布，取樣端超過 500 ms 視為 unknown。
+       *          「影像裡不要畫」只影響 snapshot 要不要把游標畫進影像（capture() 傳進來的 cursor 參數），
+       *          這裡照舊跑：取樣、量熱點和不畫的判斷都要最新位置與點陣，不可以因為不畫就跳過。
+       */
       void update_cursor() {
+        update_cursor_inner();
+        publish_cursor_snapshot();
+      }
+
+      /// §CLIENT-CURSOR：把最新游標狀態發布到行程層級快照（見 platform/linux/misc.h 的 kms_cursor_snapshot_t）。
+      void publish_cursor_snapshot() {
+        kms_cursor_snapshot_t snap;
+        snap.has = true;
+        snap.fb_present = cursor_plane_id >= 0 && captured_cursor.visible;
+        snap.plane_x = captured_cursor.x;
+        snap.plane_y = captured_cursor.y;
+        snap.screen_offset_x = offset_x;
+        snap.screen_offset_y = offset_y;
+        snap.img_offset_x = img_offset_x;
+        snap.img_offset_y = img_offset_y;
+        snap.display_width = width;
+        snap.display_height = height;
+        snap.env_width = env_width;
+        snap.env_height = env_height;
+        snap.env_logical_width = env_logical_width;
+        snap.env_logical_height = env_logical_height;
+        snap.logical_width = logical_width;
+        snap.logical_height = logical_height;
+        snap.rotated = panel_rotated;
+        snap.src_w = captured_cursor.src_w;
+        snap.src_h = captured_cursor.src_h;
+        snap.dst_w = captured_cursor.dst_w;
+        snap.dst_h = captured_cursor.dst_h;
+        snap.serial = captured_cursor.serial;
+        if (snap.fb_present && captured_cursor.serial != published_cursor_serial) {
+          // 點陣只在 serial 變時才複製一份（擷取執行緒的 captured_cursor.pixels 之後還會被覆寫，不可共用同一份容器）。
+          published_cursor_serial = captured_cursor.serial;
+          published_cursor_pixels = std::make_shared<const std::vector<std::uint8_t>>(captured_cursor.pixels);
+        }
+        snap.pixels = published_cursor_pixels;
+        snap.at_ms = cursor_visibility::clock_ms();
+        publish_kms_cursor_snapshot(std::move(snap));
+      }
+
+      void update_cursor_inner() {
         if (cursor_plane_id < 0) {
           return;
         }
@@ -1320,6 +1373,9 @@ namespace platf {
       kms_vblank::stats_t vblank_stats;  ///< 取樣離最近一次螢幕更新多遠（只有擷取執行緒碰）
 
       int cursor_plane_id;
+      bool panel_rotated = false;  ///< §CLIENT-CURSOR：init() 依 panel orientation 判定，發布快照時帶給取樣端
+      unsigned long published_cursor_serial = 0;  ///< §CLIENT-CURSOR：已發布快照的那一版 serial（點陣只在它變時才複製）
+      std::shared_ptr<const std::vector<std::uint8_t>> published_cursor_pixels;  ///< §CLIENT-CURSOR：已發布的那一份點陣
       std::unordered_map<std::string, std::uint32_t> cursor_prop_ids;
       std::vector<std::uint32_t> other_cursor_planes;  ///< 同一張卡上其他的游標平面
       std::chrono::steady_clock::time_point next_other_cursor_check {};
@@ -1415,7 +1471,9 @@ namespace platf {
           }
 
           std::shared_ptr<platf::img_t> img_out;
-          auto status = snapshot(pull_free_image_cb, img_out, 1000ms, *cursor);
+          // §CLIENT-CURSOR：觀看端自己顯示游標時影像不畫（update_cursor() 在 refresh() 裡照舊跑、快照照舊發布）。
+          // 本迴圈是節拍輪詢：旗標一變下一圈就送一張新影像，畫面靜止時也是，不會留下舊游標。
+          auto status = snapshot(pull_free_image_cb, img_out, 1000ms, *cursor && !client_cursor_suppressed.load(std::memory_order_relaxed));
           switch (status) {
             case platf::capture_e::reinit:
             case platf::capture_e::error:
@@ -1674,7 +1732,9 @@ namespace platf {
           }
 
           std::shared_ptr<platf::img_t> img_out;
-          auto status = snapshot(pull_free_image_cb, img_out, 1000ms, *cursor);
+          // §CLIENT-CURSOR：觀看端自己顯示游標時影像不畫（update_cursor() 在 refresh() 裡照舊跑、快照照舊發布）。
+          // 本迴圈是節拍輪詢：旗標一變下一圈就送一張新影像，畫面靜止時也是，不會留下舊游標。
+          auto status = snapshot(pull_free_image_cb, img_out, 1000ms, *cursor && !client_cursor_suppressed.load(std::memory_order_relaxed));
           switch (status) {
             case platf::capture_e::reinit:
             case platf::capture_e::error:
