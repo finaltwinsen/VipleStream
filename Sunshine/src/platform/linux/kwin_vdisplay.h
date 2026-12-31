@@ -36,6 +36,14 @@ namespace kwin_vdisplay {
     std::int64_t teardown_ms = 0;  ///< 收掉舊模式的虛擬螢幕
     std::int64_t setup_ms = 0;  ///< 建立與對模式
     bool inplace = false;  ///< node 是改模式後另外開的串流（stream_output），不是建立虛擬輸出的那一條
+    bool sole_output = false;  ///< 這台虛擬輸出是唯一啟用的輸出（別台全關）：B 的 id==0 才能當成「藏起來」
+  };
+
+  /// §CLIENT-CURSOR：另外開的 metadata 串流（B）的 node 與世代。世代給 close_metadata_stream 對照：
+  /// 舊擷取晚一點收尾時不可以把新擷取的那一條關掉。
+  struct meta_stream_t {
+    std::uint32_t node = 0;
+    std::uint64_t generation = 0;
   };
 
   /// 擷取端持有的租約；最後一份放開後 3 秒收掉虛擬螢幕。
@@ -88,6 +96,16 @@ namespace kwin_vdisplay {
 
   class pending_t;
   std::shared_ptr<pending_t> acquire_async(int width, int height, double hz, bool allow_create);
+
+  /**
+   * @brief §CLIENT-CURSOR：對同一個虛擬輸出另外開一條 metadata 串流（pointer=4，影像不帶游標、每張帶游標 meta）。
+   * @return 成功把 node 與世代寫進 out 回 true；虛擬螢幕不在、輸出還沒宣告、或 KWin 沒回 created 回 false
+   *         （呼叫端整場照舊只有 embedded 那一條，樣本 unknown）。同一世代重複呼叫會先關掉上一條再開新的。
+   */
+  bool open_metadata_stream(meta_stream_t &out);
+
+  /// §CLIENT-CURSOR：關掉世代相符的那一條 metadata 串流；世代不符（已經被新的接手）或沒有就什麼都不做。
+  void close_metadata_stream(std::uint64_t generation);
 
   /// 虛擬螢幕目前存在（串流中，或放開後 3 秒內）。這時實體螢幕通常關著。
   bool active();
