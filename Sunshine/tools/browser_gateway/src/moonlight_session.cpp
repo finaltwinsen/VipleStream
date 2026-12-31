@@ -446,6 +446,12 @@ namespace gw {
       mouse_finger.reset();
       queue.clear();
       queue_wake.notify_all();
+      // §CLIENT-CURSOR：頁面在連線途中就換好指標時，那一則送不出去、上層又以為送過了；不補的話畫面上會一直有兩個游標
+      if (on && cursor_client_draws) {
+        LiSendClientCursorDraw(true);
+      } else if (!on) {
+        cursor_client_draws = false;
+      }
     }
     if (feeder.joinable()) {
       feeder.join();
@@ -485,6 +491,7 @@ namespace gw {
 
   void moonlight_session_t::client_cursor_draw(bool client_draws) {
     std::lock_guard lock {input};
+    cursor_client_draws = client_draws;  // 還沒連上（主機的游標狀態會比「已連線」早到）就先記著，set_live 補送
     if (live) {
       LiSendClientCursorDraw(client_draws);  // 沒協商到時 common-c 自己回 -1、不送東西
     }

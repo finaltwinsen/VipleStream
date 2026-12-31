@@ -63,6 +63,7 @@ namespace gw {
 
     std::mutex input;  ///< LiSend* 與 LiStopConnection 不能同時跑
     bool live {};
+    bool cursor_client_draws {};  ///< §CLIENT-CURSOR：最後一次要求主機「影像裡不要畫」（true＝頁面自己畫）
     input_queue_t queue;
     std::condition_variable queue_wake;
     std::thread feeder;  ///< 佇列裡還有東西時每 10 毫秒試一次
