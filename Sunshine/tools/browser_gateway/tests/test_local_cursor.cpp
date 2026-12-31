@@ -194,5 +194,17 @@ int main() {
     CHECK(std::string(client_cursor_name(client_cursor_e::captured)) == "captured");
     CHECK(std::string(client_cursor_name(client_cursor_e::unknown)) == "unknown");
   }
+
+  // 游標誰畫：頁面說 off（影像裡不要畫）就是觀看端畫，不可反相；相同的不重送
+  {
+    cursor_draw_t draw;
+    CHECK(draw.page(true) == std::optional<bool> {true});
+    CHECK(!draw.page(true));
+    CHECK(draw.page(false) == std::optional<bool> {false});
+    CHECK(!draw.want(false));
+    draw.reset();
+    CHECK(draw.want(false) == std::optional<bool> {false});
+    CHECK(draw.page(true) == std::optional<bool> {true});
+  }
   return report("local_cursor");
 }

@@ -190,4 +190,30 @@ namespace gw {
     std::optional<client_cursor_state_t> sent_state_;
     bool attached_ {};
   };
+
+  /// 「影像裡的游標誰畫」的要求。一律用 client_draws 表示（true＝觀看端自己畫、影像裡不要畫），
+  /// 跟 backend 的 client_cursor_draw 與 0x5517 同一個意思，中間不反相；跟上次相同就不用再送。
+  class cursor_draw_t {
+  public:
+    void reset() {
+      last.reset();
+    }
+
+    /// 回傳要送給主機的值；空白＝跟上次一樣，不用送
+    std::optional<bool> want(bool client_draws) {
+      if (last == client_draws) {
+        return std::nullopt;
+      }
+      last = client_draws;
+      return client_draws;
+    }
+
+    /// 頁面的 cdraw 訊息：off＝影像裡不要畫，也就是頁面自己畫
+    std::optional<bool> page(bool off) {
+      return want(off);
+    }
+
+  private:
+    std::optional<bool> last;
+  };
 }  // namespace gw

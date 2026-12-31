@@ -260,7 +260,7 @@ namespace gw {
     const char *stage {"launching"};
     cursor_e cursor {cursor_e::unknown};
     local_cursor_t local_cursor;  ///< §CLIENT-CURSOR：0x5516 形狀組裝、快取與轉發決定（規則見 local_cursor.h）
-    std::optional<bool> cursor_draw_off;  ///< 上次送給主機的「影像裡不要畫」值（true＝觀看端自己畫）；還沒送過是空白
+    cursor_draw_t cursor_draw;  ///< 上次送給主機的「游標誰畫」
 
     bool key_wanted {};
     std::optional<uint64_t> key_asked;

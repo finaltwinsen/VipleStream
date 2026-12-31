@@ -310,13 +310,15 @@ namespace gw {
       }
       if (type == "cdraw") {
         // §CLIENT-CURSOR：頁面換好（或換掉）本機指標後才送。off 不是 bool 就是壞訊息，照 invalid 計數；
-        // 值跟上次送給主機的相同就略過（send_cursor_draw 裡擋），所以連續重複送不會變成控制封包洪水。
+        // 值跟上次送給主機的相同就略過（cursor_draw 裡擋），所以連續重複送不會變成控制封包洪水。
         const auto it = m.find("off");
         if (it == m.end() || !it->is_boolean()) {
           invalid(id);
           return;
         }
-        send_cursor_draw(!it->get<bool>());  // off:true＝影像裡不要畫＝觀看端自己畫
+        if (const auto value = cursor_draw.page(it->get<bool>())) {
+          backend.client_cursor_draw(*value);
+        }
         return;
       }
       if (type == "audio") {
@@ -573,7 +575,7 @@ namespace gw {
     restart = false;
     cursor = cursor_e::unknown;
     local_cursor.reset();  // §CLIENT-CURSOR：新的一場，形狀編號從 1 重新來，上一場的快取不帶進來
-    cursor_draw_off.reset();
+    cursor_draw.reset();
     state = state_e::starting;
     early_frames.clear();  // 上一場或上一輪留下的影像不可以帶進這一場
     hold_timer();
@@ -695,7 +697,7 @@ namespace gw {
     const bool wanted = state == state_e::stopping;
     state = state_e::idle;
     local_cursor.reset();  // §CLIENT-CURSOR：主機場次已結束（斷線時主機自己清旗標），閘道這邊的快取也清空
-    cursor_draw_off.reset();
+    cursor_draw.reset();
     idle_since = now_ms();
     ++session;
     release_timer();
@@ -790,8 +792,8 @@ namespace gw {
     viewer = 0;
     local_cursor.detach();
     if (had_viewer && state != state_e::idle) {
-      cursor_draw_off = false;
-      backend.client_cursor_draw(false);
+      cursor_draw.reset();
+      send_cursor_draw(false);
     }
     early_frames.clear();
     rtc_reset();
@@ -1072,12 +1074,9 @@ namespace gw {
   }
 
   void controller_t::send_cursor_draw(bool client_draws) {
-    const bool off = !client_draws;
-    if (cursor_draw_off && *cursor_draw_off == off) {
-      return;
+    if (const auto value = cursor_draw.want(client_draws)) {
+      backend.client_cursor_draw(*value);
     }
-    cursor_draw_off = off;
-    backend.client_cursor_draw(client_draws);
   }
 
   void controller_t::on_host_rate(int applied_kbps, int max_kbps, int f) {
