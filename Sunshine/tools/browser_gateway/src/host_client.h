@@ -79,6 +79,15 @@ namespace gw {
   bitrate_reply_t parse_bitrate(const http_reply_t &reply);
   /// 只有 200 且明確說可以才算；連不上、逾時、看不懂都是不可以
   bool parse_otp(const http_reply_t &reply);
+
+  /// 驗證器的狀態。off＝不用輸入；locked＝誰都登入不了；unknown＝問不到，不可以當成 off
+  enum class otp_state_e {
+    unknown,
+    off,
+    on,
+    locked
+  };
+  otp_state_e parse_otp_state(const http_reply_t &reply);
   std::optional<server_info_t> parse_server_info(std::string_view xml);
   std::optional<std::vector<app_t>> parse_app_list(std::string_view xml);
   launch_result_t parse_launch(const http_reply_t &reply);
@@ -98,7 +107,8 @@ namespace gw {
     launch_result_t launch(std::string_view verb, const launch_params_t &p) const;
     bool cancel() const;
     bitrate_reply_t set_bitrate(int kbps, int fps) const;  ///< fps 是 0 就不提
-    /// 驗證器的 6 位數可不可以配對。密鑰只有 server 有；可以的話這一組就用掉了，不能再問第二次
+    otp_state_e otp_state() const;
+    /// 驗證器的 6 位數對不對。密鑰只有 server 有；可以的話這一組就用掉了，不能再問第二次
     bool verify_otp(const std::string &code) const;
     /// §TS-ALWAYS：請主機對這個 Tailscale IPv4 位址走 keep_direct；回 HTTP 狀態碼，0＝連不上或逾時
     int keep_direct(const std::string &ip) const;

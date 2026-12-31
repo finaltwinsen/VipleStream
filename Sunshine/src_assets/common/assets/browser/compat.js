@@ -2236,23 +2236,44 @@
     return br + ' · ' + os;
   }
 
-  function pairView(message) {
+  // 新開的分頁也要輸入一次驗證碼：跟 api.js 同一個標記，兩種頁面切來切去不用重打
+  var TAB_LOGIN = 'viple.login';
+  function freshTab() {
+    try {
+      sessionStorage.setItem(TAB_LOGIN + '.t', '1');
+      return sessionStorage.getItem(TAB_LOGIN) !== '1';
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function pairView(message) { codeView(false, message); }
+
+  // login＝驗證器的 6 位數（每次使用）；否則是主機產生的 8 位配對碼（只有第一次）
+  function codeView(login, message) {
     appPage = null;
+    var size = login ? 6 : 8;
     var err = h('p.error', { role: 'alert' }, message || '');
-    var code = h('input.code', { type: 'tel', maxlength: '16', autocomplete: 'off', 'aria-label': t('pairSlots') });
-    var go = button(t('pairGo'), 'primary', function () {
+    var code = h('input.code', { type: 'tel', maxlength: '16', autocomplete: 'off', 'aria-label': t(login ? 'loginTitle' : 'pairSlots') });
+    var go = button(t(login ? 'loginGo' : 'pairGo'), 'primary', function () {
       var digits = code.value.replace(/\D/g, '');
-      if ((digits.length !== 6 && digits.length !== 8) || go.disabled) return;
+      if (digits.length !== size || go.disabled) return;
       go.disabled = true;
       err.textContent = '';
-      request('POST', 'api/pair', { code: digits, name: guessName() }, function (s) {
-        if (s === 204 || s === 200) { boot(); return; }
+      request('POST', login ? 'api/login' : 'api/pair', login ? { code: digits } : { code: digits, name: guessName() }, function (s) {
+        if (s === 204 || s === 200) {
+          if (login) { try { sessionStorage.setItem(TAB_LOGIN, '1'); } catch (e) { /* 不給存就只靠閘道 */ } }
+          boot();
+          return;
+        }
+        if (login && s === 401) { pairView(t('endRevoked')); return; }
+        if (login) code.value = '';
         go.disabled = false;
-        err.textContent = t(!s || s >= 500 ? 'netError' : s === 429 ? 'pairLimited' : digits.length === 6 ? 'pairBadOtp' : 'pairBad');
+        err.textContent = t(!s || s >= 500 ? 'netError' : s === 429 ? 'pairLimited' : s === 423 ? 'loginLocked' : login ? 'loginBad' : 'pairBad');
       });
     });
     code.onkeydown = function (e) { if (e.keyCode === 13) go.onclick(); };
-    show(h('main.center', null, [h('h1', null, t('pairTitle')), h('p', null, t('pairLead')), code, go, err]));
+    show(h('main.center', null, [h('h1', null, t(login ? 'loginTitle' : 'pairTitle')), h('p', null, t(login ? 'loginLead' : 'pairLead')), code, go, err]));
     code.focus();
   }
 
@@ -2555,8 +2576,10 @@
     loading();
     request('GET', 'api/me', null, function (s, body) {
       if (s === 401) { pairView(); return; }
+      if (s === 403) { codeView(true); return; }
       if (s !== 200) { errorView(t('netError')); return; }
       var me = JSON.parse(body);
+      if (me.login && freshTab()) { codeView(true); return; }
       request('GET', 'api/apps', null, function (st, list) {
         if (st !== 200) { errorView(t('netError')); return; }
         // 沒有 MediaSource 但有可用的 WebRTC 也能播；兩者都沒有才顯示不支援

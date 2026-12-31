@@ -459,6 +459,12 @@ namespace gw {
     stop_session(quit);
   }
 
+  bool controller_t::connected_with(std::string_view login) const {
+    return std::any_of(conns.begin(), conns.end(), [&](const auto &c) {
+      return c.second.device.login == login;
+    });
+  }
+
   void controller_t::drop_device(std::string_view device) {
     std::vector<int> ids;
     for (const auto &[id, c] : conns) {

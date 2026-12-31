@@ -2079,7 +2079,7 @@ namespace confighttp {
       output_tree["secret"] = setup->secret;
       output_tree["uri"] = setup->uri;
     } else {
-      BOOST_LOG(error) << "[VIPLE-BROWSER] could not set up authenticator pairing: "sv << reason;
+      BOOST_LOG(error) << "[VIPLE-BROWSER] could not set up the authenticator: "sv << reason;
       output_tree["error"] = "write_failed";
     }
     output_tree["otp"] = std::string {browser_stream::otp_state()};
@@ -2116,6 +2116,17 @@ namespace confighttp {
     }
     nlohmann::json output_tree;
     output_tree["status"] = browser_stream::otp_disable();
+    output_tree["otp"] = std::string {browser_stream::otp_state()};
+    send_response(response, output_tree);
+  }
+
+  void cancelBrowserOtp(const resp_https_t &response, const req_https_t &request) {
+    if (!browserStreamPost(response, request)) {
+      return;
+    }
+    browser_stream::otp_cancel();
+    nlohmann::json output_tree;
+    output_tree["status"] = true;
     output_tree["otp"] = std::string {browser_stream::otp_state()};
     send_response(response, output_tree);
   }
@@ -3148,6 +3159,7 @@ namespace confighttp {
     server.resource["^/api/browser/revoke$"]["POST"] = revokeBrowserDevice;
     server.resource["^/api/browser/otp/setup$"]["POST"] = setupBrowserOtp;
     server.resource["^/api/browser/otp/confirm$"]["POST"] = confirmBrowserOtp;
+    server.resource["^/api/browser/otp/cancel$"]["POST"] = cancelBrowserOtp;
     server.resource["^/api/browser/otp/disable$"]["POST"] = disableBrowserOtp;
     server.resource["^/api/browser/otp/reopen$"]["POST"] = reopenBrowserOtp;
     server.resource["^/api/reset-display-device-persistence$"]["POST"] = resetDisplayDevicePersistence;

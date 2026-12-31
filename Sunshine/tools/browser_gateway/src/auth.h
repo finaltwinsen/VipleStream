@@ -19,6 +19,7 @@ namespace gw {
   struct device_t {
     std::string id;  ///< 16 個十六進位字元，同時是檔名
     std::string name;
+    std::string login {};  ///< 這條連線是用哪一次驗證碼登入的（login_table.h）；沒有啟用驗證器時是空的
   };
 
   class auth_t {
@@ -58,7 +59,7 @@ namespace gw {
     /// name 已經由呼叫端清過。now＝系統時間秒。source＝要求從哪裡來（client_source）；空的＝認不出來，只算進全體的上限
     pair_t pair(std::string_view code, std::string_view name, int64_t now, const std::string &source = {});
 
-    /// 驗證器的 6 位數（要問 server，見 host_client）還是配對碼（這裡自己比）
+    /// 是不是驗證器的 6 位數的樣子（登入用，要問 server，見 host_client）。配對只收 8 位的配對碼
     static bool is_otp(std::string_view code);
 
     /**

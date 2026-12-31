@@ -272,6 +272,23 @@ namespace gw {
     return j.is_object() && it != j.end() && it->is_boolean() && it->get<bool>();
   }
 
+  otp_state_e parse_otp_state(const http_reply_t &reply) {
+    if (reply.status != 200) {
+      return otp_state_e::unknown;
+    }
+    const auto j = nlohmann::json::parse(reply.body, nullptr, false);
+    const auto it = j.is_object() ? j.find("state") : j.end();
+    if (!j.is_object() || it == j.end() || !it->is_string()) {
+      return otp_state_e::unknown;
+    }
+    const auto &s = it->get_ref<const std::string &>();
+    return s == "off" ? otp_state_e::off : s == "on" ? otp_state_e::on : s == "locked" ? otp_state_e::locked : otp_state_e::unknown;
+  }
+
+  otp_state_e host_client_t::otp_state() const {
+    return parse_otp_state(get("/viple/browser/otp/state", 3000, 65536));
+  }
+
   bool host_client_t::verify_otp(const std::string &code) const {
     return parse_otp(get("/viple/browser/otp", 3000, 65536, code));
   }

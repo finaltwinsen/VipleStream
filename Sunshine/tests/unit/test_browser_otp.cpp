@@ -44,6 +44,9 @@ namespace {
           file.reset();
           return true;
         },
+        [this]() {
+          return file.has_value();
+        },
         [](unsigned char *out, std::size_t n) {
           for (std::size_t i = 0; i < n; ++i) {
             out[i] = static_cast<unsigned char>(k_rfc_secret[i]);
@@ -223,9 +226,11 @@ TEST(BrowserOtp, UnwritableDiskNeverPairsAndStillCounts) {
   d.writable = true;
   EXPECT_EQ(a.verify(code(k_now), k_now), verify_e::denied);
 
-  // 刪不掉舊的就不可以說已經換了新的
+  // 存不下新的就不可以說已經換了
   d.writable = false;
-  EXPECT_FALSE(a.begin_setup(k_now));
+  EXPECT_TRUE(a.begin_setup(k_now));
+  EXPECT_EQ(a.confirm_setup(code(k_now), k_now), confirm_e::storage_failed);
+  EXPECT_EQ(a.state(), state_e::locked);
   EXPECT_FALSE(a.disable());
   EXPECT_FALSE(a.reopen());
 }
@@ -291,13 +296,20 @@ TEST(BrowserOtp, SetupExpiresAndCanBeCancelled) {
   EXPECT_EQ(a.state(), state_e::off);
 }
 
-TEST(BrowserOtp, ANewKeyStopsTheOldOneRightAway) {
+TEST(BrowserOtp, ANewKeyReplacesTheOldOneOnlyOnceConfirmed) {
   disk_t d;
   d.enable();
   authority_t a {d.io()};
   ASSERT_TRUE(a.begin_setup(k_now));
-  EXPECT_FALSE(d.file);
-  EXPECT_EQ(a.verify(code(k_now), k_now), verify_e::denied);
+  // 設定到一半就離開或取消：不可以變成不用輸入
+  EXPECT_EQ(a.state(), state_e::on);
+  EXPECT_EQ(a.verify(code(k_now), k_now), verify_e::ok);
+  a.cancel_setup();
+  EXPECT_EQ(a.state(), state_e::on);
+  EXPECT_EQ(a.confirm_setup(code(k_now + 30), k_now + 30), confirm_e::expired);
+  ASSERT_TRUE(a.begin_setup(k_now + 30));
+  EXPECT_EQ(a.confirm_setup(code(k_now + 30), k_now + 30), confirm_e::ok);
+  EXPECT_EQ(a.verify(code(k_now + 30), k_now + 30), verify_e::denied);
 }
 
 TEST(BrowserOtp, DamagedFilesAreNotGuessedAt) {
@@ -333,6 +345,6 @@ TEST(BrowserOtp, DamagedFilesAreNotGuessedAt) {
   disk_t d;
   d.file = "{";
   authority_t a {d.io()};
-  EXPECT_EQ(a.state(), state_e::off);
+  EXPECT_EQ(a.state(), state_e::locked);  // 讀不出來不等於沒有啟用
   EXPECT_EQ(a.verify(code(k_now), k_now), verify_e::denied);
 }

@@ -57,6 +57,8 @@ namespace gw {
     }
     /// 正在看的瀏覽器的名稱（別的裝置在看才回傳）
     std::optional<std::string> viewer_name(std::string_view except_device) const;
+    /// 用這一次登入（device_t::login）連上來的還有沒有人在
+    bool connected_with(std::string_view login) const;
     /// 撤銷：馬上斷掉這個裝置的所有連線
     void drop_device(std::string_view id);
 

@@ -1,6 +1,6 @@
 /**
  * @file src/browser_otp.h
- * @brief §BROWSER：用驗證器 App 的 6 位數（TOTP，RFC 6238）配對瀏覽器的規則（docs/specs/browser_streaming.md 第 3 節）。
+ * @brief §BROWSER：已配對的瀏覽器每次使用時要輸入的驗證器 App 6 位數（TOTP，RFC 6238）的規則（docs/specs/browser_streaming.md 第 3 節）。
  *
  * 密鑰只在 server：閘道對外、以低權限執行，只能把使用者打的 6 位數送過來問「可不可以」。
  * 檔案、亂數與 log 由呼叫端給（browser_stream.cpp），單元測試換成假的就能測寫檔失敗、重新啟動與並行。
@@ -182,9 +182,9 @@ namespace browser_otp {
   // ── 狀態 ──────────────────────────────────────────────────────────────────
 
   enum class state_e {
-    off,  ///< 沒有設定（或檔案讀不出來：一樣不能用，要重新設定）
+    off,  ///< 沒有設定：瀏覽器不用輸入
     on,
-    locked  ///< 錯太多次而停用
+    locked  ///< 錯太多次而鎖住，或檔案在但讀不出來：誰都登入不了，要在 Web UI 處理。不可以當成 off，那等於把這道關卡拿掉
   };
 
   enum class verify_e {
@@ -205,11 +205,12 @@ namespace browser_otp {
     std::function<std::optional<std::string>()> load;  ///< 沒有檔案或讀不到都是空的
     std::function<bool(const std::string &)> save;  ///< 回 true 時內容已經確實換好
     std::function<bool()> erase;  ///< 本來就沒有也算成功
+    std::function<bool()> exists;  ///< 檔案在不在；看不出來時要回 true
     std::function<bool(unsigned char *, std::size_t)> random;
   };
 
   /**
-   * @brief 驗證器配對的全部狀態。每個動作從讀檔、判斷到寫檔都在同一把鎖裡：兩個要求同時帶同一組碼來，
+   * @brief 驗證器登入的全部狀態。每個動作從讀檔、判斷到寫檔都在同一把鎖裡：兩個要求同時帶同一組碼來，
    * 後到的一定看得到前一個已經用掉那個時間格，錯誤次數也不會少算。
    */
   class authority_t {
@@ -221,29 +222,36 @@ namespace browser_otp {
     state_e state() {
       std::lock_guard lk {mtx_};
       const auto r = load();
-      return !r ? state_e::off : r->locked ? state_e::locked :
-                                             state_e::on;
+      if (!r) {
+        return io_.exists() ? state_e::locked : state_e::off;
+      }
+      return r->locked ? state_e::locked : state_e::on;
     }
 
     /**
-     * @brief 產生新的密鑰，等使用者用 App 的碼確認。原本啟用的那一組立刻失效。
-     * @return base32 的密鑰，只有這一次拿得到；拿不到亂數或舊的刪不掉時是空的
+     * @brief 產生新的密鑰，等使用者用 App 的碼確認。確認之前原本那一組照常有效：先刪掉的話，設定到一半離開就等於停用。
+     * @return base32 的密鑰，只有這一次拿得到；拿不到亂數時是空的
      */
     std::optional<std::string> begin_setup(std::int64_t now) {
       std::lock_guard lk {mtx_};
       clear_pending();
       std::array<unsigned char, k_secret_bytes> raw;
-      if (!io_.random(raw.data(), raw.size()) || !io_.erase()) {
+      if (!io_.random(raw.data(), raw.size())) {
         return std::nullopt;
       }
-      unsaved_failures_ = 0;
       pending_.assign(reinterpret_cast<const char *>(raw.data()), raw.size());
       OPENSSL_cleanse(raw.data(), raw.size());
       pending_until_ = now + k_setup_ttl_s;
       return base32(pending_);
     }
 
-    /// 使用者打的碼對了才存檔、啟用。這一格算用掉了，配對要用 App 的下一組
+    /// 放棄還沒確認的密鑰；已經啟用的不受影響
+    void cancel_setup() {
+      std::lock_guard lk {mtx_};
+      clear_pending();
+    }
+
+    /// 使用者打的碼對了才存檔、啟用。這一格算用掉了，登入要用 App 的下一組
     confirm_e confirm_setup(std::string_view code, std::int64_t now) {
       std::lock_guard lk {mtx_};
       if (pending_.empty() || now >= pending_until_ || now < pending_until_ - k_setup_ttl_s) {
@@ -264,7 +272,7 @@ namespace browser_otp {
       return confirm_e::ok;
     }
 
-    /// 停用並丟掉密鑰（也用來取消還沒確認的）
+    /// 停用並丟掉密鑰
     bool disable() {
       std::lock_guard lk {mtx_};
       clear_pending();

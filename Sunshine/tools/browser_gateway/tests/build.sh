@@ -59,6 +59,7 @@ add test_control_queue
 add test_audio_pack
 add test_http_rules http_rules config util
 add test_auth auth admission util log
+add test_login_table util
 add test_admission admission
 add test_rate_sim rate_control
 add test_burst_sim rate_control

@@ -1,4 +1,4 @@
-// 主頁：配對 → 應用程式清單 → 串流。
+// 主頁：配對 → 驗證碼（主機有啟用時）→ 應用程式清單 → 串流。
 
 import * as api from './api.js';
 import { FILTER_DEBOUNCE_MS, filterApps, filterBarVisible, isHidden, prepareApps, visibleTabs } from './app-filter.js';
@@ -49,21 +49,34 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
-// ---------------------------------------------------------------- 配對
+// ---------------------------------------------------------------- 配對與驗證碼
 
-function pairView(message) {
-  view = () => pairView(message);
+/** 閘道不讓用：401＝沒有配對，403＝這一次還沒輸入驗證碼。不是這兩種就回 false */
+function gateView(e) {
+  if (e.status === 401) codeView(false);
+  else if (e.status === 403) codeView(true);
+  else return false;
+  return true;
+}
+
+const pairView = (message) => codeView(false, message);
+
+/** login＝輸入驗證器的 6 位數（每次使用）；否則是主機產生的 8 位配對碼（只有第一次） */
+function codeView(login, message) {
+  view = () => codeView(login, message);
+  const size = login ? 6 : 8;
+  const goText = t(login ? 'loginGo' : 'pairGo');
   document.title = t('appTitle');
   let code = '';
-  const slots = Array.from({ length: 8 }, () => h('i'));
+  const slots = Array.from({ length: size }, () => h('i'));
   const err = h('p.error', { role: 'alert' }, message || '');
   const name = h('input', { type: 'text', maxLength: 40, value: api.guessName(), autocomplete: 'off', id: 'devname' });
-  const go = h('button.btn.primary.big', { type: 'button', disabled: true, onclick: () => submit() }, t('pairGo'));
+  const go = h('button.btn.primary.big', { type: 'button', disabled: true, onclick: () => submit() }, goText);
   // 蓋在格子上的真正輸入欄：點格子叫得出數字鍵盤，密碼管理員也填得進來。不自動取得焦點，車機的螢幕鍵盤會蓋住下面的按鍵
   const field = h('input', {
-    type: 'text', inputMode: 'numeric', autocomplete: 'one-time-code', maxLength: 16, id: 'code', 'aria-label': t('pairSlots'),
+    type: 'text', inputMode: 'numeric', autocomplete: 'one-time-code', maxLength: 16, id: 'code', 'aria-label': t(login ? 'loginTitle' : 'pairSlots'),
     oninput: () => {
-      code = field.value.replace(/\D/g, '').slice(0, 8);
+      code = field.value.replace(/\D/g, '').slice(0, size);
       err.textContent = '';
       paint();
     },
@@ -72,9 +85,8 @@ function pairView(message) {
     },
     onclick: () => field.setSelectionRange(field.value.length, field.value.length), // 看不到游標，固定接在後面打
   });
-  const box = h('div.slots', null, slots.slice(0, 4), h('span'), slots.slice(4), field);
-  // 6 位＝驗證器，8 位＝主機產生的配對碼。打滿 6 位不自動送出：可能正在打 8 位的
-  const complete = () => code.length === 6 || code.length === 8;
+  const box = h('div.slots', null, slots.slice(0, size / 2), h('span'), slots.slice(size / 2), field);
+  const complete = () => code.length === size;
 
   const paint = () => {
     slots.forEach((s, i) => {
@@ -85,7 +97,7 @@ function pairView(message) {
     go.disabled = !complete();
   };
   const put = (d) => {
-    if (code.length >= 8) return;
+    if (code.length >= size) return;
     err.textContent = '';
     code += d;
     paint();
@@ -96,20 +108,25 @@ function pairView(message) {
   };
   const submit = async () => {
     if (!complete() || go.classList.contains('busy')) return;
-    const wrong = code.length === 6 ? 'pairBadOtp' : 'pairBad';
     go.classList.add('busy');
-    go.textContent = t('pairWorking');
+    if (!login) go.textContent = t('pairWorking');
     try {
-      await api.pair(code, name.value.trim() || api.guessName());
+      if (login) await api.login(code);
+      else await api.pair(code, name.value.trim() || api.guessName());
       document.removeEventListener('keydown', onKey);
       await boot();
       return;
     } catch (e) {
-      err.textContent = t(e.status === 0 || e.status >= 500 ? 'netError' : e.status === 429 ? 'pairLimited' : wrong);
+      if (login && e.status === 401) { // 輸入到一半，主機那邊取消了配對
+        pairView(t('endRevoked'));
+        return;
+      }
+      err.textContent = t(e.status === 0 || e.status >= 500 ? 'netError' : e.status === 429 ? 'pairLimited'
+        : e.status === 423 ? 'loginLocked' : login ? 'loginBad' : 'pairBad');
       if (e.status && e.status < 500 && e.status !== 429) code = '';
     }
     go.classList.remove('busy');
-    go.textContent = t('pairGo');
+    go.textContent = goText;
     paint();
   };
   // 有實體鍵盤時也能直接打
@@ -127,7 +144,7 @@ function pairView(message) {
   document.addEventListener('paste', (e) => {
     if (!box.isConnected || e.target === name || e.target === field) return;
     const d = (e.clipboardData?.getData('text') || '').replace(/\D/g, '');
-    if (d.length !== 6 && d.length !== 8) return;
+    if (d.length !== size) return;
     code = d;
     paint();
   });
@@ -147,11 +164,10 @@ function pairView(message) {
   show(h('main.pair', null,
     h('section.left', null,
       h('div.top', null, brand(), langSwitch()),
-      h('h1', null, t('pairTitle')),
-      h('p.lead', null, t('pairLead')),
-      h('p.muted', null, t('pairOtp')),
-      h('p.muted', null, t('pairOnce')),
-      h('label.field', { htmlFor: 'devname' }, h('span', null, t('pairName')), name)),
+      h('h1', null, t(login ? 'loginTitle' : 'pairTitle')),
+      h('p.lead', null, t(login ? 'loginLead' : 'pairLead')),
+      login ? null : h('p.muted', null, t('pairOnce')),
+      login ? null : h('label.field', { htmlFor: 'devname' }, h('span', null, t('pairName')), name)),
     h('section.right', null, box, err, pad, go)));
 }
 
@@ -182,8 +198,7 @@ function offlineView(note) {
     trying = false;
     if (!page.isConnected) return;
     if (!e) appsView();
-    else if (e.status === 401) pairView();
-    else {
+    else if (!gateView(e)) {
       go.disabled = false;
       go.textContent = t('retry');
     }
@@ -214,15 +229,18 @@ function outdated(me, app) {
   const now = me.host?.version || '';
   loaded ||= now;
   if (!now || now === loaded || stream) return false;
-  try {
-    if (app) sessionStorage.setItem(NEXT, String(app.id));
-  } catch {
-    // 不給存就讓使用者自己再點一次
-  }
+  if (app) keepNext(app);
   location.reload();
   return true;
 }
 const NEXT = 'viple.next';
+function keepNext(app) {
+  try {
+    sessionStorage.setItem(NEXT, String(app.id));
+  } catch {
+    // 不給存就讓使用者自己再點一次
+  }
+}
 
 // 車機剛開頁時視窗大小還沒定，只在畫清單的當下判斷會漏掉全螢幕按鈕（2.1.232 實車回報：進桌面再退出才出現）
 addEventListener('resize', () => {
@@ -286,8 +304,7 @@ async function appsView() {
     [host, list] = await Promise.all([api.me(), api.apps()]);
     setHost(host.host);
   } catch (e) {
-    if (e.status === 401) pairView();
-    else errorView();
+    if (!gateView(e)) errorView();
     return;
   }
   if (outdated(host)) return;
@@ -606,12 +623,20 @@ async function launch(app) {
   // 只能在這個手勢裡要，鎖鍵盤在 fullscreenchange 裡做
   if (wasFull && !document.fullscreenElement) enterFullscreen(document.documentElement).catch(() => {});
   const seen = await notice();
-  const me = seen ? await api.me(2000).catch(() => ({})) : {};
-  const go = seen && !outdated(me, app);
+  let expired = false;
+  const me = seen ? await api.me(2000).catch((e) => {
+    expired = e.status === 403;
+    return {};
+  }) : {};
+  const go = seen && !expired && !outdated(me, app);
   launching = false;
   if (!go) {
     if (wasFull && document.fullscreenElement) document.exitFullscreen().catch(() => {});
     suspendAudio();
+    if (expired) { // 清單放太久沒動：輸入驗證碼之後接著開剛才點的那一個
+      keepNext(app);
+      codeView(true);
+    }
     return;
   }
   stream = new StreamView(app, me.host?.off);
@@ -964,10 +989,10 @@ class StreamView {
       h('div.actions', null,
         h('button.btn', { type: 'button', onclick: () => this.leave(false) }, t('leave')),
         this.retryButton()));
-    // 握手被拒和網路不通在 WebSocket 上看起來一樣，問一次才知道是不是配對被取消了
+    // 握手被拒和網路不通在 WebSocket 上看起來一樣，問一次才知道是不是配對被取消了、或斷線太久要重新輸入驗證碼
     if (attempt >= 2 && state === 'waiting') {
       api.me().catch((e) => {
-        if (e.status === 401 && !this.ended) this.onEnd({ code: 'revoked' });
+        if ((e.status === 401 || e.status === 403) && !this.ended) this.onEnd({ code: e.status === 401 ? 'revoked' : 'login' });
       });
     }
   }
@@ -985,6 +1010,11 @@ class StreamView {
         this.session.restart(true);
         this.setLive(false);
       } else this.finish();
+      return;
+    }
+    if (m.code === 'login') {
+      this.teardown(false);
+      codeView(true);
       return;
     }
     if (m.code === 'revoked') {
@@ -1276,8 +1306,7 @@ async function boot() {
     setHost(host.host);
     outdated(host); // 記下版本
   } catch (e) {
-    if (e.status === 401) pairView();
-    else errorView();
+    if (!gateView(e)) errorView();
     return;
   }
   // 只認這一個固定字串，不接受任意網址

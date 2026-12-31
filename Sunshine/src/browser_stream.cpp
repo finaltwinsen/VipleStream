@@ -1347,6 +1347,11 @@ namespace browser_stream {
           fs::remove(otp_file(), ec);
           return !ec;
         },
+        []() {
+          std::error_code ec;
+          const bool there = fs::exists(otp_file(), ec);
+          return there || ec;
+        },
         [](unsigned char *out, std::size_t n) {
           return RAND_bytes(out, static_cast<int>(n)) == 1;
         },
@@ -1444,14 +1449,10 @@ namespace browser_stream {
   }
 
   std::optional<otp_setup_t> otp_begin(std::string &reason) {
-    const bool replaced = otp().state() != browser_otp::state_e::off;
     auto secret = otp().begin_setup(unix_now());
     if (!secret) {
-      reason = "no random numbers available, or the previous key could not be deleted";
+      reason = "no random numbers available";
       return std::nullopt;
-    }
-    if (replaced) {
-      BOOST_LOG(info) << "[VIPLE-BROWSER] authenticator pairing disabled: a new key is being set up"sv;
     }
     otp_setup_t out;
     // 主機名稱和用戶端清單上顯示的相同
@@ -1463,7 +1464,7 @@ namespace browser_stream {
   otp_confirm_e otp_confirm(std::string_view code) {
     switch (otp().confirm_setup(code, unix_now())) {
       case browser_otp::confirm_e::ok:
-        BOOST_LOG(info) << "[VIPLE-BROWSER] authenticator pairing enabled"sv;
+        BOOST_LOG(info) << "[VIPLE-BROWSER] authenticator codes are now required each time a browser is used"sv;
         return otp_confirm_e::ok;
       case browser_otp::confirm_e::wrong:
         return otp_confirm_e::wrong;
@@ -1475,6 +1476,10 @@ namespace browser_stream {
     }
   }
 
+  void otp_cancel() {
+    otp().cancel_setup();
+  }
+
   bool otp_disable() {
     const bool active = otp().state() != browser_otp::state_e::off;
     if (!otp().disable()) {
@@ -1482,7 +1487,7 @@ namespace browser_stream {
       return false;
     }
     if (active) {
-      BOOST_LOG(info) << "[VIPLE-BROWSER] authenticator pairing disabled"sv;
+      BOOST_LOG(info) << "[VIPLE-BROWSER] authenticator codes are no longer required"sv;
     }
     return true;
   }
@@ -1492,17 +1497,17 @@ namespace browser_stream {
       BOOST_LOG(error) << "[VIPLE-BROWSER] could not save the authenticator state in the config folder"sv;
       return false;
     }
-    BOOST_LOG(info) << "[VIPLE-BROWSER] authenticator pairing enabled again"sv;
+    BOOST_LOG(info) << "[VIPLE-BROWSER] authenticator unlocked"sv;
     return true;
   }
 
   bool otp_verify(std::string_view code) {
     switch (otp().verify(code, unix_now())) {
       case browser_otp::verify_e::ok:
-        BOOST_LOG(info) << "[VIPLE-BROWSER] authenticator code accepted, pairing a browser"sv;
+        BOOST_LOG(info) << "[VIPLE-BROWSER] authenticator code accepted, a browser signed in"sv;
         return true;
       case browser_otp::verify_e::locked_now:
-        BOOST_LOG(warning) << "[VIPLE-BROWSER] authenticator pairing disabled after "sv << browser_otp::k_max_failures << " wrong codes in a row; turn it on again in the web UI"sv;
+        BOOST_LOG(warning) << "[VIPLE-BROWSER] authenticator locked after "sv << browser_otp::k_max_failures << " wrong codes in a row; browsers cannot sign in until it is unlocked in the web UI"sv;
         return false;
       case browser_otp::verify_e::storage_failed:
         BOOST_LOG(error) << "[VIPLE-BROWSER] could not save the authenticator state in the config folder"sv;

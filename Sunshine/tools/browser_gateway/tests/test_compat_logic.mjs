@@ -878,6 +878,50 @@ test('預設桌面模式純函式（相容版）：手寫 Desktop 優先、沒�
   assert.equal(rules.padUiAction(rules.padUiNeutral(), pad([], [-0.9, 0])).action, 'prev');
 });
 
+test('相容版：主機要驗證碼時每個新分頁都要輸入 6 位數，配對碼只收 8 位', () => {
+  let need = true;
+  let answer = 403;
+  const posted = [];
+  const session = new Map();
+  const env = makeCompatEnv({
+    mse: true,
+    xhr(method, url) {
+      if (method === 'POST') { posted.push(url); if (answer === 204) need = false; return { status: answer, body: '' }; }
+      if (url === 'api/me') return need ? { status: 403, body: '{"error":"otp"}' } : { status: 200, body: JSON.stringify({ host: { name: 'Fake Host' }, busy: null, login: true }) };
+      return undefined;
+    },
+  });
+  env.sandbox.sessionStorage = { getItem: (k) => (session.has(k) ? session.get(k) : null), setItem: (k, v) => session.set(k, String(v)) };
+  env.load();
+  const box = () => env.find('.code')[0];
+  const press = () => env.find('.primary')[0].onclick();
+  assert.ok(env.root.textContent.includes('Enter your code'));
+  box().value = '12345678'; press();
+  assert.equal(posted.length, 0, '8 位不是驗證碼');
+  box().value = '012 345'; press();
+  assert.deepEqual(posted, ['api/login']);
+  assert.ok(env.root.textContent.includes('wrong or was already used') && box().value === '');
+  answer = 423; box().value = '012345'; press();
+  assert.ok(env.root.textContent.includes('locked'));
+  answer = 204; box().value = '012345'; press();
+  assert.equal(env.find('.code').length, 0, '登入後看到清單');
+  assert.ok(env.root.textContent.includes('Fake Host'));
+  // 登入 cookie 還有效，但這是新開的分頁
+  session.clear();
+  const again = makeCompatEnv({ mse: true, xhr: (m, url) => (url === 'api/me' ? { status: 200, body: JSON.stringify({ host: { name: 'Fake Host' }, busy: null, login: true }) } : undefined) });
+  again.sandbox.sessionStorage = env.sandbox.sessionStorage;
+  again.load();
+  assert.equal(again.find('.code').length, 1);
+  // 沒有配對：8 位才送
+  const fresh = makeCompatEnv({ mse: true, xhr: (m, url) => { if (m === 'POST') { posted.push(url); return { status: 403, body: '' }; } return url === 'api/me' ? { status: 401, body: '' } : undefined; } });
+  fresh.load();
+  posted.length = 0;
+  fresh.find('.code')[0].value = '012345'; fresh.find('.primary')[0].onclick();
+  assert.equal(posted.length, 0, '6 位數不能配對');
+  fresh.find('.code')[0].value = '12345678'; fresh.find('.primary')[0].onclick();
+  assert.deepEqual(posted, ['api/pair']);
+});
+
 test('相容版預設桌面模式：只有大按鈕、忙線橫幅與設定還在、焦點在按鈕上、遙控器 OK 就開始', () => {
   const env = makeCompatEnv({
     mse: true, touch: true,

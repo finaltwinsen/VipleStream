@@ -68,6 +68,12 @@ async function confirmCode() {
   }
 }
 
+async function cancelSetup() {
+  if (await post('cancel')) {
+    setup.value = null
+  }
+}
+
 async function disable() {
   if (await post('disable')) {
     setup.value = null
@@ -98,7 +104,7 @@ async function disable() {
                  inputmode="numeric" autocomplete="one-time-code" maxlength="7" />
         </div>
         <button type="submit" class="btn btn-primary" :disabled="busy || digits.length !== 6">{{ $t('browser.otp_confirm') }}</button>
-        <button type="button" class="btn btn-outline-secondary" :disabled="busy" @click="disable">{{ $t('_common.cancel') }}</button>
+        <button type="button" class="btn btn-outline-secondary" :disabled="busy" @click="cancelSetup">{{ $t('_common.cancel') }}</button>
       </form>
     </template>
 

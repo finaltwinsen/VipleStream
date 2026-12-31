@@ -64,7 +64,7 @@ namespace browser_stream {
 
   // ── 驗證器 App（TOTP，規則見 browser_otp.h）────────────────────────────────
 
-  /// off｜on｜locked（錯太多次而停用）
+  /// off｜on｜locked（錯太多次而鎖住，或檔案讀不出來）。不是 off 時，已配對的瀏覽器每次使用都要輸入 6 位數
   std::string_view otp_state();
 
   struct otp_setup_t {
@@ -72,7 +72,7 @@ namespace browser_stream {
     std::string uri;  ///< otpauth://，給 App 掃
   };
 
-  /// 產生新的密鑰，等使用者確認；原本的立刻失效。失敗時回空，原因在 reason
+  /// 產生新的密鑰，等使用者確認；確認之前原本的照常有效。失敗時回空，原因在 reason
   std::optional<otp_setup_t> otp_begin(std::string &reason);
 
   enum class otp_confirm_e {
@@ -83,11 +83,13 @@ namespace browser_stream {
   };
 
   otp_confirm_e otp_confirm(std::string_view code);
-  /// 停用並刪掉密鑰；也用來取消還沒確認的
+  /// 放棄還沒確認的密鑰
+  void otp_cancel();
+  /// 停用並刪掉密鑰
   bool otp_disable();
-  /// 錯太多次而停用之後重新開啟，密鑰不變
+  /// 錯太多次而鎖住之後解鎖，密鑰不變
   bool otp_reopen();
-  /// 閘道送來的 6 位數可不可以配對。可以的話這一組就用掉了
+  /// 閘道送來的 6 位數對不對。對的話這一組就用掉了
   bool otp_verify(std::string_view code);
 
   struct device_t {

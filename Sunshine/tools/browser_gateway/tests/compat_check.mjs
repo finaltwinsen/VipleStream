@@ -387,6 +387,9 @@ async function startFakeHost(port) {
         send(200, 'application/json', JSON.stringify({ kbps, max: 50000, fps: fps || VIDEO_FPS }));
         break;
       }
+      case '/viple/browser/otp/state':
+        send(200, 'application/json', JSON.stringify({ state: 'off' }));
+        break;
       case '/viple/browser/otp':
         send(200, 'application/json', JSON.stringify({ ok: false }));
         break;

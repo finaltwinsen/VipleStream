@@ -1,4 +1,4 @@
-// POST /api/pair 走哪一條路：6 位數問 server、8 位數自己比。另外測收要求的上限、轉址、快取與登出。
+// POST /api/pair 只收 8 位的配對碼；主機啟用驗證器時，配對過的瀏覽器還要用 6 位數登入（/api/login）才能用。另外測收要求的上限、轉址、快取與登出。
 // 正式的 http_server 加一個假的主機，只用 127.0.0.1
 #include "check.h"
 #include "http_server.h"
@@ -9,6 +9,7 @@
 #include <boost/asio/ssl.hpp>
 #include <boost/beast/http.hpp>
 #include <fstream>
+#include <mutex>
 #include <nlohmann/json.hpp>
 #include <openssl/evp.h>
 #include <openssl/pem.h>
@@ -41,6 +42,10 @@ namespace gw {
   }
 
   void controller_t::drop_device(std::string_view) {
+  }
+
+  bool controller_t::connected_with(std::string_view) const {
+    return false;
   }
 
   struct rtc_peer_t::impl_t {};
@@ -90,7 +95,15 @@ namespace {
     asio::io_context io;
     tcp::acceptor acceptor {io, tcp::endpoint {asio::ip::address_v4::loopback(), 0}};
     std::string answer;
+    std::mutex mtx;
+    std::string otp_state = R"({"state":"off"})";  ///< 驗證器狀態；不算在 asked 裡
     std::atomic<int> asked {0};
+
+    void set_otp_state(const std::string &s) {
+      std::lock_guard lk {mtx};
+      otp_state = s;
+    }
+
     std::string last;
     std::thread thread {[this] {
       for (;;) {
@@ -102,10 +115,16 @@ namespace {
         if (ec || req.starts_with("QUIT")) {
           return;
         }
-        last = req;
-        ++asked;
-        if (!answer.empty()) {
-          asio::write(s, asio::buffer("HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(answer.size()) + "\r\n\r\n" + answer), ec);
+        auto body = answer;
+        if (req.starts_with("GET /viple/browser/otp/state ")) {
+          std::lock_guard lk {mtx};
+          body = otp_state;
+        } else {
+          last = req;
+          ++asked;
+        }
+        if (!body.empty()) {
+          asio::write(s, asio::buffer("HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body), ec);
         }
       }
     }};
@@ -243,21 +262,10 @@ int main(int, char **argv) {
     return std::distance(fs::directory_iterator {dir / "state" / "devices"}, fs::directory_iterator {});
   };
 
-  // 6 位：問 server。可以才配對
+  // 驗證器的 6 位數不能拿來配對：主機說對也一樣，根本不去問
   upstream.answer = R"({"ok":true})";
   auto r = post_pair(port, "012345");
-  CHECK(r.status == 204 && r.cookie.starts_with("__Host-viple="));
-  CHECK(upstream.asked == 1 && upstream.last.find("X-Viple-Browser-Otp: 012345\r\n") != std::string::npos);
-  CHECK(devices() == 1);
-
-  // 不可以、主機沒回應、回看不懂的：同樣的 403，而且都沒有變快
-  for (const char *answer : {R"({"ok":false})", "", "<html/>"}) {
-    upstream.answer = answer;
-    r = post_pair(port, "012345");
-    CHECK(r.status == 403 && r.body == R"({"error":"invalid"})" && r.cookie.empty());
-    CHECK(r.ms >= 490);
-  }
-  CHECK(devices() == 1 && upstream.asked == 4);
+  CHECK(r.status == 400 && r.cookie.empty() && upstream.asked == 0 && devices() == 0);
 
   // 8 位：不問 server，沒有配對碼時就是不對；對了就配
   r = post_pair(port, "12345678");
@@ -266,19 +274,18 @@ int main(int, char **argv) {
   std::ofstream {dir / "state" / "pair.json", std::ios::binary}
     << nlohmann::json {{"salt", to_hex(salt)}, {"hash", sha256_hex(std::string {salt.begin(), salt.end()} + "12345678")}, {"expires", unix_seconds() + 60}, {"tries", 0}}.dump();
   r = post_pair(port, "12345678");
-  CHECK(r.status == 204 && devices() == 2);
+  CHECK(r.status == 204 && r.cookie.starts_with("__Host-viple=") && devices() == 1);
   // 其他長度都是格式不對
   CHECK(post_pair(port, "1234567").status == 400);
   CHECK(post_pair(port, "12345x").status == 400);
-  CHECK(upstream.asked == 4);
+  CHECK(upstream.asked == 0);
 
   // 同一個來源一分鐘 10 次，擋下來的不去煩 server
-  upstream.answer = R"({"ok":true})";
   int limited = 0;
-  for (int i = 0; i < 8; ++i) {
-    limited += post_pair(port, "012345").status == 429 ? 1 : 0;
+  for (int i = 0; i < 12; ++i) {
+    limited += post_pair(port, "12345678").status == 429 ? 1 : 0;
   }
-  CHECK(limited == 4 && upstream.asked == 8);  // 前面已經用掉 6 次（4 次 6 位、2 次 8 位）
+  CHECK(limited == 4 && upstream.asked == 0);  // 前面已經用掉 2 次
 
   // ── 收要求的上限：超過就馬上斷，不等 10 秒的期限；正常大小不受影響 ──
   const auto host_name = "localhost:" + std::to_string(port);
@@ -377,6 +384,82 @@ int main(int, char **argv) {
     CHECK(j.is_array() && j.size() == 2 && j[1].find("aliases") == j[1].end());
   }
   CHECK(upstream.last.find("locnames=1") != std::string::npos);  // 閘道抓主機清單時有帶 locnames=1
+
+  // ── 驗證碼登入 ──
+  const auto user = auth.add_device("Otp", unix_seconds()).cookie;
+  const auto other = auth.add_device("Other", unix_seconds()).cookie;
+  const auto ask = [&](const std::string &cookie, const std::string &path = "/api/me") {
+    return get("Host: a.example\r\nCookie: " + cookie + "\r\n", path);
+  };
+  const auto enter = [&](const std::string &cookie, const std::string &code, const std::string &source, const std::string &origin = "https://a.example") {
+    const auto b = nlohmann::json {{"code", code}}.dump();
+    return raw(port, false, "POST /api/login HTTP/1.1\r\nConnection: close\r\nHost: a.example\r\nOrigin: " + origin + "\r\nX-Forwarded-Proto: https\r\nX-Forwarded-For: " + source + "\r\nCookie: " + cookie + "\r\nContent-Length: " + std::to_string(b.size()) + "\r\n\r\n" + b).reply;
+  };
+  const auto open_ws = [&](const std::string &cookie) {
+    return get("Host: a.example\r\nOrigin: https://a.example\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nCookie: " + cookie + "\r\n", "/api/ws");
+  };
+  const auto switch_state = [&](const std::string &s) {
+    upstream.set_otp_state(s);
+    std::this_thread::sleep_for(std::chrono::milliseconds {2100});  // 閘道把上次的答案留 2 秒
+  };
+  const auto paired = "__Host-viple=" + user;
+  const auto pc = upstream.answer;
+  CHECK(ask(paired).find("\"login\"") == std::string::npos);  // 沒啟用：跟以前一樣
+  CHECK(enter(paired, "012345", "203.0.113.20").starts_with("HTTP/1.1 204"));  // 沒啟用就不用輸入，也不發 cookie
+  switch_state(R"({"state":"on"})");
+  for (const char *path : {"/api/me", "/api/apps", "/api/apps/11/art"}) {
+    const auto refused = ask(paired, path);
+    CHECK(refused.starts_with("HTTP/1.1 403") && refused.ends_with(R"({"error":"otp"})") && refused.find("PC") == std::string::npos);
+  }
+  CHECK(open_ws(paired).starts_with("HTTP/1.1 403"));
+  CHECK(ask(paired + "; __Host-viple-login=" + std::string(64, 'a')).starts_with("HTTP/1.1 403"));
+  // 沒有配對的連輸入都不行，也不會去煩主機
+  auto before = upstream.asked.load();
+  CHECK(enter("a=b", "012345", "203.0.113.20").starts_with("HTTP/1.1 401") && ask("a=b").starts_with("HTTP/1.1 401"));
+  CHECK(enter(paired, "012345", "203.0.113.20", "https://evil.example").starts_with("HTTP/1.1 403"));
+  CHECK(enter(paired, "12345678", "203.0.113.20").starts_with("HTTP/1.1 400"));
+  CHECK(upstream.asked == before);
+  for (const char *answer : {R"({"ok":false})", "", "<html/>"}) {
+    upstream.answer = answer;
+    const auto wrong = enter(paired, "012345", "203.0.113.20");
+    CHECK(wrong.starts_with("HTTP/1.1 403") && wrong.ends_with(R"({"error":"invalid"})") && wrong.find("Set-Cookie") == std::string::npos);
+  }
+  upstream.answer = R"({"ok":true})";
+  const auto entered = enter(paired, "012345", "203.0.113.20");
+  CHECK(entered.starts_with("HTTP/1.1 204") && upstream.last.find("X-Viple-Browser-Otp: 012345\r\n") != std::string::npos);
+  const auto cookie_at = entered.find("Set-Cookie: __Host-viple-login=");
+  CHECK(cookie_at != std::string::npos);
+  const auto line = entered.substr(cookie_at + 12, entered.find("\r\n", cookie_at) - cookie_at - 12);
+  CHECK(line.ends_with("; Path=/; Secure; HttpOnly; SameSite=Strict"));  // 沒有 Max-Age
+  const auto signed_in = line.substr(0, line.find(';'));
+  upstream.answer = pc;
+  const auto mine = ask(paired + "; " + signed_in);
+  CHECK(mine.starts_with("HTTP/1.1 200") && mine.find(R"("login":true)") != std::string::npos);
+  CHECK(ask(paired + "; " + signed_in, "/api/apps").starts_with("HTTP/1.1 200"));
+  CHECK(ask("__Host-viple=" + other + "; " + signed_in).starts_with("HTTP/1.1 403"));  // 換一個裝置就不算
+  CHECK(ask(signed_in).starts_with("HTTP/1.1 401"));
+  // 同一個來源一分鐘 10 次；擋下來的不問主機
+  upstream.answer = R"({"ok":false})";
+  before = upstream.asked.load();
+  int stopped = 0;
+  for (int i = 0; i < 12; ++i) {
+    stopped += enter("__Host-viple=" + other, "012345", "198.51.100.9").starts_with("HTTP/1.1 429") ? 1 : 0;
+  }
+  CHECK(stopped == 2 && upstream.asked == before + 10);
+  upstream.answer = pc;
+  // 鎖住：不能再登入，已經登入的照用
+  switch_state(R"({"state":"locked"})");
+  CHECK(enter("__Host-viple=" + other, "012345", "192.0.2.77").starts_with("HTTP/1.1 423"));
+  CHECK(ask("__Host-viple=" + other).starts_with("HTTP/1.1 403") && ask(paired + "; " + signed_in).starts_with("HTTP/1.1 200"));
+  // 主機答不出來：沿用上次的，不可以變成不用輸入
+  switch_state("");
+  CHECK(ask("__Host-viple=" + other).starts_with("HTTP/1.1 403") && open_ws("__Host-viple=" + other).starts_with("HTTP/1.1 403"));
+  // 停用後不用輸入；再啟用時以前的登入不算
+  switch_state(R"({"state":"off"})");
+  CHECK(ask("__Host-viple=" + other).starts_with("HTTP/1.1 200"));
+  switch_state(R"({"state":"on"})");
+  CHECK(ask(paired + "; " + signed_in).starts_with("HTTP/1.1 403"));
+  switch_state(R"({"state":"off"})");
 
   // 登出：檔案刪不掉要回失敗，而且同一個 cookie 馬上不能用
   const auto logout = [&](const std::string &cookie) {

@@ -5425,11 +5425,11 @@ client（Qt `SDL_Log`／Android logcat）：
 [VIPLE-BROWSER] could not <步驟> (0x<HRESULT>); add an inbound rule for viplestream-browser.exe yourself   (info)
 [VIPLE-BROWSER] browser_stream=<enabled|disabled> (changed from the web UI)   (info)
 [VIPLE-BROWSER] new pairing code created, valid for 600 s   (info)
-[VIPLE-BROWSER] authenticator pairing enabled   /   enabled again   /   disabled   /   disabled: a new key is being set up   （info；2.1.192 起，都是在 Web UI 按的。enabled again＝錯太多次停用後重新啟用）
-[VIPLE-BROWSER] authenticator code accepted, pairing a browser   （info；2.1.192 起。閘道接著印 [pair] new browser paired）
-[VIPLE-BROWSER] authenticator pairing disabled after 30 wrong codes in a row; turn it on again in the web UI   （warning；2.1.192 起。一次性配對碼仍可用）
-[VIPLE-BROWSER] could not <save|delete> the authenticator state in the config folder   （error；2.1.192 起。存不了檔時碼就算對也不給配對）
-[VIPLE-BROWSER] could not set up authenticator pairing: <原因>   （error；2.1.192 起）
+[VIPLE-BROWSER] authenticator codes are now required each time a browser is used   /   authenticator codes are no longer required   /   authenticator unlocked   （info；2.1.307 起，都是在 Web UI 按的。之前的版本是配對用的，寫成 authenticator pairing …）
+[VIPLE-BROWSER] authenticator code accepted, a browser signed in   （info。閘道接著印 [login] browser <前 4 碼>... signed in；不對時是 entered a wrong code）
+[VIPLE-BROWSER] authenticator locked after 30 wrong codes in a row; browsers cannot sign in until it is unlocked in the web UI   （warning）
+[VIPLE-BROWSER] could not <save|delete> the authenticator state in the config folder   （error；2.1.192 起。存不了檔時碼就算對也不給登入）
+[VIPLE-BROWSER] could not set up the authenticator: <原因>   （error；2.1.192 起）
 [VIPLE-BROWSER] revoked a paired browser id=<前 4 碼>...   (info)
 [VIPLE-BROWSER] bitrate <舊> -> <新> kbps (max <上限>)   (debug)
 [VIPLE-BROWSER] cursor <shown|hidden|unknown> (change <第幾次>)   （2.1.188 起：告訴閘道游標有沒有被程式藏起來。第一次一定印，之後最多每 10 秒一行，次數是實際送出的）

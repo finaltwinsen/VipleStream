@@ -7362,6 +7362,18 @@ namespace nvhttp {
       resp->close_connection_after_response = true;
     };
 
+    // 要不要輸入 6 位數（off｜on｜locked）。閘道在每個已配對瀏覽器的要求之前問，自己快取幾秒；不算「有人在用」
+    http_server.resource["^/viple/browser/otp/state$"]["GET"] = [](auto resp, auto req) {
+      if (!is_browser_gateway_request(req)) {
+        not_found<SimpleWeb::HTTP>(resp, req);
+        return;
+      }
+      SimpleWeb::CaseInsensitiveMultimap headers;
+      headers.emplace("Content-Type", "application/json");
+      resp->write(SimpleWeb::StatusCode::success_ok, "{\"state\":\"" + std::string {browser_stream::otp_state()} + "\"}", headers);
+      resp->close_connection_after_response = true;
+    };
+
     // §TS-ALWAYS（§BROWSER）：閘道自己看得到瀏覽器的位址（主機看到的都是 127.0.0.1），請主機對它走 keep_direct。
     // 只收合法的 IPv4 且在 100.64.0.0/10；其他一律 400、什麼都不做。只嘗試打洞，不算「有人在用」：
     // 不呼叫 keep_awake／touch_activity，也不碰場次狀態或擁有者。

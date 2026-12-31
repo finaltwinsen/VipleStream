@@ -173,6 +173,15 @@ int main() {
     CHECK(!c.verify_otp("012345"));  // 連不上
   }
 
+  // 驗證器狀態：看不懂的一律 unknown，不可以變成 off
+  CHECK(parse_otp_state({200, R"({"state":"off"})"}) == otp_state_e::off);
+  CHECK(parse_otp_state({200, R"({"state":"on"})"}) == otp_state_e::on);
+  CHECK(parse_otp_state({200, R"({"state":"locked"})"}) == otp_state_e::locked);
+  for (const char *body : {R"({"state":"OFF"})", R"({"state":0})", "{}", "[]", ""}) {
+    CHECK(parse_otp_state({200, body}) == otp_state_e::unknown);
+  }
+  CHECK(parse_otp_state({404, R"({"state":"off"})"}) == otp_state_e::unknown && parse_otp_state({0, ""}) == otp_state_e::unknown);
+
   auto rate = parse_bitrate({200, R"({"kbps":2400,"max":4500})"});
   CHECK(rate.status == 200 && rate.kbps == 2400 && rate.max_kbps == 4500);
   rate = parse_bitrate({200, ""});  // 只回 200 的舊 host

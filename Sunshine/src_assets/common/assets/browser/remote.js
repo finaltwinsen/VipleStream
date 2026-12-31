@@ -34,7 +34,7 @@ class Remote {
         if (s.state === 'open') this.setOnline(true);
         else if (s.state === 'waiting') {
           this.setOnline(false);
-          if (s.attempt >= 2) api.me().catch((e) => e.status === 401 && location.replace('./?next=remote'));
+          if (s.attempt >= 2) api.me().catch((e) => (e.status === 401 || e.status === 403) && location.replace('./?next=remote'));
         }
       },
     });
@@ -383,7 +383,7 @@ class Remote {
 }
 
 api.me().then(() => new Remote(), (e) => {
-  if (e.status === 401) location.replace('./?next=remote');
+  if (e.status === 401 || e.status === 403) location.replace('./?next=remote');
   else {
     root.replaceChildren(h('main.center', null, h('p.lead', null, t('netError')),
       h('button.btn.primary.big', { type: 'button', onclick: () => location.reload() }, t('retry'))));

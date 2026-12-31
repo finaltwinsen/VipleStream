@@ -6,6 +6,7 @@
 #include "admission.h"
 #include "http_rules.h"
 #include "keep_direct.h"
+#include "login_table.h"
 #include "log.h"
 
 #include <boost/asio.hpp>
@@ -16,6 +17,8 @@
 #include <map>
 #include <nlohmann/json.hpp>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 namespace gw {
   namespace {
@@ -43,9 +46,9 @@ namespace gw {
     constexpr auto idle_timeout = std::chrono::seconds {15};
     constexpr auto work_timeout = std::chrono::seconds {30};
     constexpr auto revoke_retry = std::chrono::seconds {5};
-    /// 6 位數配對失敗一律滿這麼久才回：server 有沒有啟用驗證器，花的時間不一樣（要算、要寫檔），不能讓人從快慢看出來
-    constexpr auto otp_refusal_time = std::chrono::milliseconds {500};
+    constexpr uint64_t otp_state_ttl_ms = 2000;  ///< 驗證器狀態問一次用多久；開一次清單頁有好幾個要求，不必每個都問
     constexpr const char *cookie_name = "__Host-viple";
+    constexpr const char *login_cookie_name = "__Host-viple-login";  ///< 沒有 Max-Age：瀏覽器整個關掉就沒了
 
     using request_t = http::request<http::string_body>;
     using response_t = http::response<http::string_body>;
@@ -94,6 +97,10 @@ namespace gw {
     bool keep_direct_unsupported {};
     bool keep_direct_logged {};
     std::optional<uint64_t> keep_direct_armed_for;  ///< 已排的計時器是為了哪個時刻；避免重複 cancel／arm
+    login_table_t logins;
+    otp_state_e otp_state {otp_state_e::unknown};
+    uint64_t otp_state_at {};
+    std::vector<std::function<void(otp_state_e)>> otp_state_waiters;
     std::string host_name;
     std::map<int, std::string> art_cache;
     /// 啟動時就全部讀進來並算好 ETag：不用登入就能要這些檔，每次都讀檔算雜湊的話，灌要求就能拖住影音那條執行緒
@@ -365,6 +372,98 @@ namespace gw {
       return make(status, j.dump(-1, ' ', false, json::error_handler_t::replace), "application/json; charset=utf-8");
     }
 
+    // ── 驗證器登入 ─────────────────────────────────────────────────────────
+
+    /// 問 server 目前要不要輸入 6 位數。問不到時沿用上次的答案（server 不在時什麼也開不了）；從來沒問到過就是 unknown
+    void with_otp_state(std::function<void(otp_state_e)> then) {
+      if (otp_state != otp_state_e::unknown && now_ms() < otp_state_at + otp_state_ttl_ms) {
+        return then(otp_state);
+      }
+      otp_state_waiters.push_back(std::move(then));
+      if (otp_state_waiters.size() > 1) {
+        return;  // 已經有人去問了
+      }
+      offload(
+        [this] {
+          return host.otp_state();
+        },
+        [this](otp_state_e s) {
+          if (s != otp_state_e::unknown) {
+            otp_state = s;
+            otp_state_at = now_ms();
+          }
+          if (otp_state == otp_state_e::off) {
+            logins.clear();  // 停用之後再啟用，要重新輸入
+          }
+          for (auto &w : std::exchange(otp_state_waiters, {})) {
+            w(otp_state);
+          }
+        }
+      );
+    }
+
+    /**
+     * @brief 這個已配對的瀏覽器現在能不能用。
+     *
+     * refused 是空的才可以；可以的話 device.login 會填好。403 {"error":"otp"}＝要輸入 6 位數（401 是沒有配對，兩個不同）。
+     */
+    void admit(const request_t &req, device_t device, std::function<void(device_t, std::optional<response_t> refused)> then) {
+      const auto token = rules::cookie_value(sv(req[http::field::cookie]), login_cookie_name);
+      with_otp_state([this, device = std::move(device), token = std::string {token.value_or("")}, then = std::move(then)](otp_state_e s) mutable {
+        if (s == otp_state_e::off) {
+          return then(std::move(device), std::nullopt);
+        }
+        if (s == otp_state_e::unknown) {
+          return then(std::move(device), make_json(http::status::service_unavailable, {{"error", "host"}}));
+        }
+        device.login = logins.use(token, device.id, now_ms());
+        if (device.login.empty()) {
+          return then(std::move(device), make_json(http::status::forbidden, {{"error", "otp"}}));
+        }
+        then(std::move(device), std::nullopt);
+      });
+    }
+
+    void enter_code(const request_t &req, const device_t &device, const net::ip::address &peer, reply_fn_t reply) {
+      const auto body = json::parse(req.body(), nullptr, false);
+      const auto it = body.is_object() ? body.find("code") : body.end();
+      if (!body.is_object() || it == body.end() || !it->is_string() || !auth_t::is_otp(it->get_ref<const std::string &>())) {
+        return reply(make_json(http::status::bad_request, {{"error", "invalid"}}));
+      }
+      const auto code = it->get<std::string>();
+      const auto source = client_source(peer, last_header(req, "X-Forwarded-For"), last_header(req, "CF-Connecting-IP"));
+      with_otp_state([this, code, source, device, reply = std::move(reply)](otp_state_e s) {
+        if (s == otp_state_e::off) {
+          return reply(make(http::status::no_content));  // 剛剛停用了：不用輸入
+        }
+        if (s == otp_state_e::unknown) {
+          return reply(make_json(http::status::service_unavailable, {{"error", "host"}}));
+        }
+        if (s == otp_state_e::locked) {
+          return reply(make_json(http::status::locked, {{"error", "locked"}}));
+        }
+        if (auth.admit_otp(unix_seconds(), source) != auth_t::pair_result_e::ok) {
+          return reply(make_json(http::status::too_many_requests, {{"error", "rate"}}));
+        }
+        offload(
+          [this, code] {
+            return host.verify_otp(code);
+          },
+          [this, device, reply](bool ok) {
+            if (!ok || !auth.exists(device.id)) {
+              otp_state_at = 0;  // 這一次可能剛好錯滿次數而鎖住：下一次重新問
+              log::print(log::info, "[login] browser {}... entered a wrong code", device.id.substr(0, 4));
+              return reply(make_json(http::status::forbidden, {{"error", "invalid"}}));
+            }
+            log::print(log::info, "[login] browser {}... signed in", device.id.substr(0, 4));
+            auto r = make(http::status::no_content);
+            r.set(http::field::set_cookie, std::string {login_cookie_name} + "=" + logins.create(device.id, now_ms()) + "; Path=/; Secure; HttpOnly; SameSite=Strict");
+            reply(std::move(r));
+          }
+        );
+      });
+    }
+
     std::optional<device_t> login(const request_t &req) {
       const auto value = rules::cookie_value(sv(req[http::field::cookie]), cookie_name);
       return value ? auth.authenticate(*value, unix_seconds()) : std::nullopt;
@@ -416,11 +515,15 @@ namespace gw {
         if (path == "/api/pair") {
           return pair(req, peer, std::move(reply));
         }
+        if (path == "/api/login") {
+          return device ? enter_code(req, *device, peer, std::move(reply)) : reply(make(http::status::unauthorized));
+        }
         if (path == "/api/logout") {
           if (!device) {
             return reply(make(http::status::unauthorized));
           }
           const bool removed = auth.revoke(device->id);
+          logins.drop_device(device->id);
           controller.drop_device(device->id);
           if (removed) {
             log::print(log::info, "[auth] browser {}... logged out", device->id.substr(0, 4));
@@ -441,8 +544,15 @@ namespace gw {
       if (!device) {
         return reply(make(http::status::unauthorized));
       }
+      admit(req, *device, [this, path, reply = std::move(reply)](device_t allowed, std::optional<response_t> refused) mutable {
+        refused ? reply(std::move(*refused)) : read_api(path, allowed, std::move(reply));
+      });
+    }
+
+    /// 配對過、該輸入的 6 位數也輸入過了
+    void read_api(const std::string &path, const device_t &device, reply_fn_t reply) {
       if (path == "/api/me") {
-        return me(*device, std::move(reply));
+        return me(device, std::move(reply));
       }
       if (path == "/api/apps") {
         offload(
@@ -501,30 +611,10 @@ namespace gw {
         return it != body.end() && it->is_string() ? it->get<std::string>() : std::string {};
       };
       const auto code = field("code");
-      auto name = clean_name(field("name"), 64, "Browser");
+      const auto name = clean_name(field("name"), 64, "Browser");
       const auto source = client_source(peer, last_header(req, "X-Forwarded-For"), last_header(req, "CF-Connecting-IP"));
-      if (!auth_t::is_otp(code)) {
-        return reply(pair_response(auth.pair(code, name, unix_seconds(), source)));
-      }
-      if (const auto admitted = auth.admit_otp(unix_seconds(), source); admitted != auth_t::pair_result_e::ok) {
-        return reply(pair_response({admitted, {}}));
-      }
-      auto refusal = std::make_shared<net::steady_timer>(io, otp_refusal_time);
-      offload(
-        [this, code] {
-          return host.verify_otp(code);
-        },
-        [this, name = std::move(name), refusal, reply](bool ok) {
-          if (ok) {
-            return reply(pair_response(auth.add_device(name, unix_seconds())));
-          }
-          // 時間已經過了的話 async_wait 馬上就完成
-          refusal->async_wait([refusal, reply](boost::system::error_code) {
-            log::print(log::info, "[pair] wrong code");
-            reply(pair_response({auth_t::pair_result_e::invalid, {}}));
-          });
-        }
-      );
+      // 驗證器的 6 位數不能拿來配對，在這裡就是格式不對
+      reply(pair_response(auth.pair(code, name, unix_seconds(), source)));
     }
 
     static response_t pair_response(const auth_t::pair_t &r) {
@@ -581,11 +671,11 @@ namespace gw {
             }
           }
           // server 暫時不回應時照樣回 200：使用者已經登入，叫他重新配對是錯的
-          reply(make_json(http::status::ok, {
-                                              {"device", {{"name", device.name}}},
-                                              {"host", about},
-                                              {"busy", busy},
-                                            }));
+          json out = {{"device", {{"name", device.name}}}, {"host", about}, {"busy", busy}};
+          if (!device.login.empty()) {
+            out["login"] = true;  // 這台主機要驗證碼：新開的分頁自己先問一次（頁面的 login.js）
+          }
+          reply(make_json(http::status::ok, out));
         }
       );
     }
@@ -818,6 +908,12 @@ namespace gw {
       if (!http_server_t::impl_t::same_origin(req, peer)) {
         return write(http_server_t::impl_t::make(http::status::forbidden), false);
       }
+      srv->admit(req, *device, [self = this->shared_from_this()](device_t allowed, std::optional<response_t> refused) {
+        refused ? self->write(std::move(*refused), false) : self->open_websocket(std::move(allowed));
+      });
+    }
+
+    void open_websocket(device_t allowed) {
       auto lease = srv->admission.admit_websocket();
       if (!lease) {
         srv->log_refused();
@@ -827,7 +923,7 @@ namespace gw {
       const auto network = client_source(peer, http_server_t::impl_t::last_header(req, "X-Forwarded-For"), http_server_t::impl_t::last_header(req, "CF-Connecting-IP"));
       slot->cut = nullptr;
       slot.reset();  // 從這裡起不佔 HTTP 的名額
-      accept_websocket(std::move(stream), std::move(req), std::move(lease), [server = srv, device = *device, address, network](std::shared_ptr<ws_link_t> link) {
+      accept_websocket(std::move(stream), std::move(req), std::move(lease), [server = srv, device = std::move(allowed), address, network](std::shared_ptr<ws_link_t> link) {
         if (!server->stopped) {
           server->controller.add_connection(std::move(link), device, address, network);
         }
@@ -918,6 +1014,9 @@ namespace gw {
       impl {std::make_shared<impl_t>(io, config, auth, host, controller)} {
     impl->controller.set_connection_listener([weak = std::weak_ptr<impl_t> {impl}]() {
       if (const auto self = weak.lock()) {
+        self->logins.connections(now_ms(), [&](std::string_view login) {
+          return self->controller.connected_with(login);
+        });
         self->refresh_keep_direct();
       }
     });
