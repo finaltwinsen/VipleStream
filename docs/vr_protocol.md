@@ -42,7 +42,7 @@
    而且和這台裝置的某張網卡同網段（2026-11-20 起不再看位址是不是私有網段）、不是經 VPN、而且這台有第二條路
    （兩張以上的網卡和 host 同網段，或是有串流轉接器熱點的頭盔）或這一場不會走 MP-QUIC（§FLAT-REPAIR：單一連線也要求，
    補包掛在 hub 上）」時在 `/launch`／`/resume` 帶 `&flatMl=1`；server 接受
-   （`vr_multilink` 沒關、請求沒有 `vr=1`；同時帶 `&flatMlOne=1` 時影像一次只走一條，2.1.309 起，舊 server 忽略）就在回應加根元素 `<VipleStreamFlatMl>1</VipleStreamFlatMl>`。client 看到才設
+   （`vr_multilink` 沒關、請求沒有 `vr=1`；同時帶 `&flatMlOne=1` 時影像一次只走一條，2.1.310 起，舊 server 忽略）就在回應加根元素 `<VipleStreamFlatMl>1</VipleStreamFlatMl>`。client 看到才設
    `StreamConfig.flatMultilink`：這一場不走 QUIC，影像與音訊走 RTP/UDP，多連線 hub 與 VR 相同（`LINK_HELLO`／`LINK_READY`／
    `LINK_ADDRS`、PING/PONG、熱加入、`auto` 探測），但 VR 的補包（`F_REPAIR`）不協商（§FLAT-REPAIR 2026-11-20 起
    平面場次的補包另由 `VIPLE_VR_LINK_F_REPAIR_FLAT` 協商，連線上的控制訊息只載 NACK／REPAIR_GONE，定義見 `VipleVr.h`）。
@@ -612,7 +612,7 @@ FEC 補不回來的 block（掉的比 parity 多）原本只能整幀放棄、�
 - 相容：任何一邊沒有 REPAIR → 不存封包、不回報，行為與只有多連線時相同。
 
 **§VR-REPAIR-RTT：補包的時間預算跟著往返時間走**（2026-10-10，server `vr_multilink_repair_rtt`，要同時開
-`vr_multilink_repair`，2.1.309 起預設開）
+`vr_multilink_repair`，2.1.310 起預設開）
 
 上一段的三道上限都用幀週期訂：門檻（最近一筆往返＋2 ms ≤ 一個半幀週期）、等待（下一幀到了之後一個幀週期，有進展
 時兩個）、server 的年齡（三個幀週期）。往返 10 ms 上下、全速 120 Hz 時三道都剛好卡在邊上，補包多半在放棄之後才到：
