@@ -75,6 +75,46 @@ namespace platf {
 
   /// §CLIENT-CURSOR（Linux／KMS）：取樣執行緒讀最新快照；從沒發布過回空。
   std::optional<kms_cursor_snapshot_t> read_kms_cursor_snapshot();
+
+  /**
+   * @brief §CLIENT-CURSOR（Linux／KWin 虛擬螢幕）：metadata 串流（B）發布的最新游標快照，
+   *        platf::client_cursor_sample() 在取樣執行緒讀它（行程層級、mutex 保護，寫入在 PipeWire 回呼）。
+   * @details 比照 kms_cursor_snapshot_t，但 KWin 的 SPA_META_Cursor 本來就帶熱點，不用量測。
+   *          pos_x／pos_y 是熱點在這個輸出裡的像素位置（meta 的 position），hot_x／hot_y 是圖內熱點（meta 的 hotspot）；
+   *          screen_offset 是這台輸出在桌面裡的位移（display 的 offset_x／offset_y），
+   *          display_width／display_height 是輸出像素大小，env_width／env_height 是 display 的桌面外框，
+   *          1080p@1x 時兩者一致（見 misc.cpp 座標換算的說明）。
+   *          pixels 是預乘 RGBA 的原始圖（打包成行）；只在圖真的變了（bitmap_offset≠0）那一個 buffer 才換一份新的，
+   *          位置的 buffer 沿用同一份 shared_ptr，所以讀端比指標就知道圖變沒變。
+   *          alive＝B 還活著：游標不動就沒有新 buffer，不能拿 at_ms 判過期，讀端用 alive 判。
+   *          sole_output＝這台是接到自己以外的輸出全關時（id==0 才回 hidden，否則游標可能在別台輸出，讀端回 unknown）。
+   */
+  struct kwin_cursor_snapshot_t {
+    bool has = false;         ///< 至少看過一個帶游標 meta 的 buffer
+    bool alive = false;       ///< B 串流還活著（capture 結束或 B 斷掉就清掉、has 也清）
+    bool visible = false;     ///< 最後一個 meta 的 id≠0；id==0＝藏起來或不在這個輸出
+    bool sole_output = false;
+    int pos_x = 0;
+    int pos_y = 0;
+    int hot_x = 0;
+    int hot_y = 0;
+    std::uint32_t src_w = 0;  ///< 圖的原始尺寸（未裁的預乘 RGBA）
+    std::uint32_t src_h = 0;
+    std::shared_ptr<const std::vector<std::uint8_t>> pixels;  ///< 預乘 RGBA，src_w×src_h×4（行已打包）
+    int screen_offset_x = 0;
+    int screen_offset_y = 0;
+    int display_width = 0;
+    int display_height = 0;
+    int env_width = 0;
+    int env_height = 0;
+    std::uint64_t at_ms = 0;  ///< 發布時刻（steady_clock 毫秒，與 cursor_visibility::clock_ms 同一顆）；只供除錯，不判過期
+  };
+
+  /// §CLIENT-CURSOR（Linux／KWin）：B 的 PipeWire 回呼發布最新快照（見 kwin_cursor_snapshot_t）。
+  void publish_kwin_cursor_snapshot(kwin_cursor_snapshot_t snapshot);
+
+  /// §CLIENT-CURSOR（Linux／KWin）：取樣執行緒讀最新快照；從沒發布過回空（alive＝false 的空快照代表 B 已收或斷掉）。
+  std::optional<kwin_cursor_snapshot_t> read_kwin_cursor_snapshot();
 }  // namespace platf
 
 namespace platf::probe_identity {

@@ -61,6 +61,7 @@ namespace kwin_vdisplay {
     constexpr auto k_outputs_poll = 50ms;  ///< 等輸出清單變成要的樣子時，兩次 kscreen-doctor 之間的間隔（它自己也要幾十毫秒以上）
     constexpr auto k_create_poll = 200ms;  ///< 等 created 期間多久看一次「server 要停了嗎」
     constexpr std::uint32_t k_pointer_embedded = 2;  ///< zkde_screencast pointer：游標畫進畫面
+    constexpr std::uint32_t k_pointer_metadata = 4;  ///< zkde_screencast pointer：影像不畫、游標走 SPA_META_Cursor（§CLIENT-CURSOR 的 B）
 
     // ---------------------------------------------------------------- 子行程
 
@@ -610,6 +611,54 @@ echo "$(date '+%F %T') [VIPLE-VDISP] watchdog: kscreen-doctor rc=$?"
         return cap_.node;
       }
 
+      /**
+       * @brief §CLIENT-CURSOR：對同一個輸出另外開一條 metadata 串流（B），回傳它的 PipeWire node 與世代。
+       * @details 輸出的名稱事件由讀取執行緒收，可能比 kscreen-doctor 列出來還晚一點，所以找輸出照 capture_output 等一下。
+       *          B 的 zkde 串流活在這個連線裡，跟虛擬輸出一起生滅（teardown 時 conn_->close() 連它一起關）；
+       *          世代每次成功開都加一，close_metadata_if 只關世代相符的那一條。
+       */
+      std::optional<std::uint32_t> open_metadata(const std::string &name, std::chrono::milliseconds timeout, create_result_e &result, std::int64_t &waited_ms, const std::function<bool()> &should_abort, std::uint64_t &generation) {
+        std::unique_lock lk(mtx_);
+        destroy_stream_locked(meta_);
+        const auto t0 = clock_t_::now();
+        bool aborted = wait_locked(lk, t0 + std::chrono::milliseconds {policy::k_inplace_output_ms}, should_abort, [&]() {
+          return broken_ || find_output_locked(name);
+        });
+        auto *out = aborted || broken_ ? nullptr : find_output_locked(name);
+        if (out) {
+          meta_.h = zkde_screencast_unstable_v1_stream_output(screencast_, out, k_pointer_metadata);
+          zkde_screencast_stream_unstable_v1_add_listener(meta_.h, &stream_listener, &meta_);
+          wl_display_flush(display_);
+          aborted = wait_locked(lk, t0 + timeout, should_abort, [&]() {
+            return meta_.answered() || broken_;
+          });
+        }
+        waited_ms = std::chrono::duration_cast<std::chrono::milliseconds>(clock_t_::now() - t0).count();
+        if (!meta_.created) {
+          // 不在這裡印 log：呼叫端（portalgrab）只印一行 kwin metadata stream failed。
+          result = !out && !aborted && !broken_ ? create_result_e::other : failure_locked(meta_, aborted);
+          destroy_stream_locked(meta_);
+          return std::nullopt;
+        }
+        result = create_result_e::created;
+        generation = ++meta_generation_;
+        if (generation == 0) {
+          generation = ++meta_generation_;  // 0 留給「沒有世代」，跟 lease 世代同一作法
+        }
+        return meta_.node;
+      }
+
+      /// §CLIENT-CURSOR：世代相符才關 metadata 串流（舊擷取收尾不可以關掉新擷取的那一條）
+      void close_metadata_if(std::uint64_t generation) {
+        if (generation == 0) {
+          return;
+        }
+        std::scoped_lock lk(mtx_);
+        if (meta_generation_ == generation) {
+          destroy_stream_locked(meta_);
+        }
+      }
+
       std::uint32_t version() const {
         return version_;
       }
@@ -618,6 +667,7 @@ echo "$(date '+%F %T') [VIPLE-VDISP] watchdog: kscreen-doctor rc=$?"
       void close_stream() {
         std::scoped_lock lk(mtx_);
         destroy_stream_locked(cap_);
+        destroy_stream_locked(meta_);
         destroy_stream_locked(main_);
       }
 
@@ -635,6 +685,7 @@ echo "$(date '+%F %T') [VIPLE-VDISP] watchdog: kscreen-doctor rc=$?"
         {
           std::scoped_lock lk(mtx_);
           destroy_stream_locked(cap_);
+          destroy_stream_locked(meta_);
           destroy_stream_locked(main_);
           for (auto &o : outputs_) {
             wl_output_release(o->h);
@@ -906,6 +957,8 @@ echo "$(date '+%F %T') [VIPLE-VDISP] watchdog: kscreen-doctor rc=$?"
       bool broken_ = false;
       stream_t main_ {this};  ///< 建立虛擬輸出的那一條；關掉它 KWin 就收掉虛擬輸出
       stream_t cap_ {this};  ///< §KWIN-MODE-INPLACE：改模式後另外開的那一條（沒有就是空的）
+      stream_t meta_ {this};  ///< §CLIENT-CURSOR：metadata 串流（B），跟 main_／cap_ 同一個輸出（沒有就是空的）
+      std::uint64_t meta_generation_ = 0;  ///< B 成功開起來的次數（給 close_metadata_if 對照，mtx_ 保護）
       std::vector<std::unique_ptr<out_t>> outputs_;
     };
 
@@ -1106,6 +1159,34 @@ echo "$(date '+%F %T') [VIPLE-VDISP] watchdog: kscreen-doctor rc=$?"
 
       bool active() {
         return active_pub_.load();  // 不拿 mtx_：建立期間也立刻回答（那時實體螢幕可能已經被 KWin 關掉）
+      }
+
+      /// §CLIENT-CURSOR：對目前的虛擬輸出開 metadata 串流（B）。失敗回 false（呼叫端整場照舊只有 A）。
+      bool open_metadata_stream(meta_stream_t &out) {
+        std::unique_lock lk(mtx_);
+        if (stopping_ || !active_ || !conn_ || !conn_->stream_alive()) {
+          return false;
+        }
+        create_result_e result = create_result_e::other;
+        std::int64_t waited = 0;
+        std::uint64_t generation = 0;
+        auto node = conn_->open_metadata(logic::virtual_output_name(), std::chrono::milliseconds {policy::k_inplace_timeout_ms}, result, waited, [this]() {
+          return stop_req_.load();
+        },
+                                         generation);
+        if (!node) {
+          return false;
+        }
+        out = meta_stream_t {*node, generation};
+        return true;
+      }
+
+      /// §CLIENT-CURSOR：關掉世代相符的那一條 B（portalgrab 收尾時呼叫；虛擬螢幕收掉時 conn_->close() 也會關）。
+      void close_metadata_stream(std::uint64_t generation) {
+        std::unique_lock lk(mtx_);
+        if (conn_) {
+          conn_->close_metadata_if(generation);
+        }
       }
 
       /// 不等鎖：另一條執行緒正在建立／收尾時回 false（呼叫端改走背景建立）
@@ -1442,6 +1523,8 @@ echo "$(date '+%F %T') [VIPLE-VDISP] watchdog: kscreen-doctor rc=$?"
         info_.exclusive = exclusive;
         info_.path = ph.path;
         info_.inplace = inplace;
+        // §CLIENT-CURSOR：B 的 id==0 只有在這台是唯一啟用的輸出時才代表真的藏起來（見 misc.h）。
+        info_.sole_output = logic::exclusive_ok(*outs, vname);
         BOOST_LOG(info) << "[VIPLE-VDISP] ready in "sv << ms_since(ph.t0) << " ms: node="sv << info_.node << ' '
                         << info_.width << 'x' << info_.height << '@' << info_.hz << " exclusive="sv << exclusive << " input offset="sv << geo->offset_x << ',' << geo->offset_y
                         << " desktop="sv << geo->env_width << 'x' << geo->env_height << " zkde v"sv << (conn_ ? conn_->version() : 0);
@@ -1573,6 +1656,14 @@ echo "$(date '+%F %T') [VIPLE-VDISP] watchdog: kscreen-doctor rc=$?"
 
   bool can_attach_now(int width, int height, double hz, bool allow_create) {
     return manager().can_attach_now(width, height, hz, allow_create);
+  }
+
+  bool open_metadata_stream(meta_stream_t &out) {
+    return manager().open_metadata_stream(out);
+  }
+
+  void close_metadata_stream(std::uint64_t generation) {
+    manager().close_metadata_stream(generation);
   }
 
   pending_t::state_e pending_t::wait_for(std::chrono::milliseconds timeout) {

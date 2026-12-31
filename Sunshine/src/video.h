@@ -97,6 +97,9 @@ namespace video {
     /// §FRUC-SRV-FULL-RATE：協商了協力補幀的場次開場時的幀率（RTSP 設一次，中途改幀率不動它）。client 停補後要全幀，
     /// 估計器拿它跟目前的幀率比、決定要不要停算；NVENC 拿它算 level 的餘裕。0＝沒有協商或不知道
     int flatFrucOpenFps = 0;
+    /// §CLIENT-CURSOR：這場協商了「游標由觀看端顯示」（RTSP 在 /launch 後從 launch_session 帶進來，探測用設定恆 false）。
+    /// Linux KWin 虛擬螢幕擷取據此多開一條 metadata 串流（B）；Windows／KMS 不讀這個欄位，行為照舊。
+    bool clientCursor = false;
   };
 
   /**

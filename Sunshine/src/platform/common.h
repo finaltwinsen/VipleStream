@@ -993,6 +993,13 @@ namespace platf {
    *          那時取樣快照不會更新、回 unknown，不會誤抑制）。其餘平台沒有這個函式。
    */
   bool stream_capture_is_kms();
+
+  /**
+   * @brief §CLIENT-CURSOR（Linux）：協商當下這場有沒有可能拿到游標資料（KMS 確定用、或 KWin 虛擬螢幕會先被選）。
+   * @details KWin 虛擬螢幕建不起來退到別的擷取時沒有快照，取樣回 unknown，觀看端保持影像裡的游標，
+   *          所以「可能用」就先接受、實際用不到也不會誤抑制。其餘平台沒有這個函式。
+   */
+  bool stream_capture_can_supply_client_cursor();
 #endif
 
   /**

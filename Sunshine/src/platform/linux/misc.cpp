@@ -75,7 +75,8 @@
 #include "src/config.h"
 #include "src/cursor_visibility.h"
 #include "src/entry_handler.h"
-#include "src/linux_cursor.h"  // §CLIENT-CURSOR（Linux／KMS）
+#include "src/kwin_cursor_stream.h"  // §CLIENT-CURSOR（Linux／KWin 虛擬螢幕）
+#include "src/linux_cursor.h"        // §CLIENT-CURSOR（Linux／KMS）
 #include "src/logging.h"
 #include "src/platform/common.h"
 #include "src/send_deadline.h"
@@ -786,10 +787,34 @@ namespace platf {
     return store.snap;
   }
 
+  namespace {
+    // §CLIENT-CURSOR（Linux／KWin）：portalgrab 的 B 回呼發布的最新快照（PipeWire 執行緒寫、取樣執行緒讀）。
+    struct kwin_cursor_store_t {
+      std::mutex mtx;
+      std::optional<kwin_cursor_snapshot_t> snap;
+    };
+    kwin_cursor_store_t &kwin_cursor_store() {
+      static kwin_cursor_store_t store;
+      return store;
+    }
+  }  // namespace
+
+  void publish_kwin_cursor_snapshot(kwin_cursor_snapshot_t snapshot) {
+    auto &store = kwin_cursor_store();
+    std::lock_guard lk {store.mtx};
+    store.snap = std::move(snapshot);
+  }
+
+  std::optional<kwin_cursor_snapshot_t> read_kwin_cursor_snapshot() {
+    auto &store = kwin_cursor_store();
+    std::lock_guard lk {store.mtx};
+    return store.snap;
+  }
+
   /**
-   * @brief §CLIENT-CURSOR（Linux／KMS）：讀 kmsgrab 發布的最新快照，經 linux_cursor::measurer_t 判斷。
-   * @details 只有 KMS 擷取才有快照：KWin、portal、wlroots、X11 擷取不發布（或快照過期），一律 unknown，
-   *          協商在 nvhttp 也只在確定 KMS 時才成立（platf::stream_capture_is_kms）。
+   * @brief §CLIENT-CURSOR（Linux）：KWin 虛擬螢幕有 metadata 快照就用它，否則讀 kmsgrab 發布的最新快照經量測判斷。
+   * @details KWin 快照活著時直接回（熱點是 meta 給的，不走量測、不注入座標）；KMS 只有擷取才有快照
+   *          （portal、wlroots、X11 擷取不發布，一律 unknown），協商在 nvhttp 只在確定會用 KMS 或 KWin 虛擬螢幕時成立。
    *          座標換算：平面在所屬螢幕內的位移是 plane － img_offset（照 blend_cursor 的既有算法），
    *          再加這台螢幕在桌面裡的位移 screen_offset，就是「從整個桌面左上角算起的像素」，
    *          與 host_point_to_stream_position／abs_mouse 的主機座標同一系。
@@ -803,6 +828,74 @@ namespace platf {
    */
   client_cursor_sample_t client_cursor_sample() {
     client_cursor_sample_t out;
+
+    // §CLIENT-CURSOR（KWin 虛擬螢幕）：B 有 live 快照就直接用它（見上面的 @brief）。座標換算：
+    // meta 的 position 是熱點在這個輸出裡的像素位置，加上這台輸出在桌面裡的位移 screen_offset
+    // （portalgrab 發布快照時從 display 的 offset_x／offset_y、env_width／env_height 填）就是桌面像素，
+    // 與 host_point_to_stream_position／abs_mouse 用的是同一個 display 的 offset（portal 的 touch_port
+    // scalar_tpcoords 恆 1：logical 未設定），所以兩邊同一系、可以互相反算。
+    // 游標不動就沒有新 buffer、快照的時間不會更新，所以絕對不可以用「多久沒更新」判過期，只看 alive（B 還活著）。
+    // 持有上一份圖的 shared_ptr 比照 KMS：舊的那份還活著，新圖就不會拿到同一個位址，比對位址才可靠。
+    thread_local std::shared_ptr<const std::vector<std::uint8_t>> kwin_pixels;
+    thread_local kwin_cursor_stream::shape_result_t kwin_shape;
+    thread_local bool kwin_shape_ready = false;
+    thread_local bool kwin_had_pixels = false;
+    if (const auto snap = read_kwin_cursor_snapshot(); snap && snap->alive) {
+      out.pos_lag_ms = 60;  // 照 KMS：擷取一張才讀一次位置
+      out.screen_width = snap->display_width;
+      out.screen_height = snap->display_height;
+      if (!snap->has) {
+        // B 活著但第一個游標 buffer 還沒到：回 unknown，不落到下面的 KMS（上一場的 KMS 快照可能還在 500 ms 內新鮮）。
+        out.shape_unknown = true;
+        return out;
+      }
+      if (!snap->visible) {
+        // id==0：游標藏起來或不在這個輸出。只有這台是唯一啟用的輸出時才是真的藏起來，
+        // 還有別台在開就是不知道在不在場（觀看端按影像裡的游標走，不誤判 hidden 去鎖滑鼠）。
+        out.visibility = snap->sole_output ? cursor_visibility::sample_e::hidden : cursor_visibility::sample_e::unknown;
+        out.shape_unknown = true;  // watch 端清掉上一支形狀（再出現時沒有新圖也會沿用同一份像素、重新採用回來）
+        return out;
+      }
+      // 看得見：位置是輸出像素＋位移（上面座標換算的說明）；圖還沒來過就先回 unknown（不回 shown 沒形狀，
+      // 否則 tracker 會判 FREE，串流端可能拿上一支游標的形狀編號陪這個位置送出）。
+      out.ok = true;
+      out.x = snap->pos_x + snap->screen_offset_x;
+      out.y = snap->pos_y + snap->screen_offset_y;
+      if (!snap->pixels) {
+        out.ok = false;
+        out.shape_unknown = true;
+        return out;
+      }
+      bool shape_fresh = false;
+      if (kwin_pixels.get() != snap->pixels.get() || !kwin_shape_ready) {
+        shape_fresh = kwin_had_pixels;  // 第一份沒有「上一支」可比（watch 端沒有 shape 時會自己採用）
+        kwin_pixels = snap->pixels;
+        kwin_had_pixels = true;
+        kwin_shape_ready = true;
+        kwin_shape = {};
+        if (snap->src_w > 0 && snap->src_h > 0 &&
+            snap->pixels->size() == static_cast<std::size_t>(snap->src_w) * snap->src_h * 4) {
+          kwin_shape = kwin_cursor_stream::shape_from_premult_rgba(
+            snap->pixels->data(), snap->src_w, snap->src_h, snap->hot_x, snap->hot_y);
+        }
+      }
+      if (kwin_shape.status == kwin_cursor_stream::shape_status_e::ok) {
+        out.visibility = cursor_visibility::sample_e::shown;
+        out.has_shape = true;
+        out.shape_fresh = shape_fresh;
+        out.shape = kwin_shape.shape;
+      } else if (kwin_shape.status == kwin_cursor_stream::shape_status_e::blank) {
+        // 圖全透明就是藏起來（和 id==0 的 hidden 同一處理，只是這次游標在這個輸出）。
+        out.visibility = cursor_visibility::sample_e::hidden;
+        out.ok = false;
+        out.shape_unknown = true;
+      } else {
+        // 太大（裁完或含熱點展開超過 128）或熱點／圖不合法：回 unknown，不回 shown、不送形狀。
+        out.ok = false;
+        out.shape_unknown = true;
+      }
+      return out;
+    }
 
     // 每條取樣執行緒自己一份（與 Windows 取樣相同）：多場同時取樣互不干擾，熱點快取與退避都是這一場的。
     thread_local linux_cursor::measurer_t measurer;
@@ -1803,6 +1896,23 @@ namespace platf {
     const bool nvfbc_ahead = false;
   #endif
     return kms && !wayland_ahead && !nvfbc_ahead;
+  #else
+    return false;
+  #endif
+  }
+
+  /**
+   * @brief §CLIENT-CURSOR（Linux）：協商當下這場有沒有可能拿到游標資料。
+   * @details 確定用 KMS（stream_capture_is_kms）就成立；KWin 虛擬螢幕排在所有實體來源前面，
+   *          may_use_for_stream()（設定允許、KWin 支援 zkde_screencast）成立時這場會先試虛擬螢幕，
+   *          建不起來退到別的來源時沒有快照、樣本 unknown，觀看端維持影像裡的游標，不會誤抑制。
+   */
+  bool stream_capture_can_supply_client_cursor() {
+    if (stream_capture_is_kms()) {
+      return true;
+    }
+  #ifdef SUNSHINE_BUILD_KWIN_VDISPLAY
+    return kwin_vdisplay::may_use_for_stream();
   #else
     return false;
   #endif

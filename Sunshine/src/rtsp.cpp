@@ -1651,6 +1651,7 @@ namespace rtsp_stream {
     config.monitor.flatFrucOpenFps = session.flat_fruc_srv ? fruc_srv_auto::session_fps(config.monitor.framerate, config.monitor.framerateX100) : 0;
     // §LINUX-VDISP：這份設定是 client 的串流場次（不是編碼器探測），Linux 可為它建虛擬螢幕
     config.monitor.streamCapture = true;
+    config.monitor.clientCursor = session.client_cursor;  // §CLIENT-CURSOR：協商結果帶進擷取設定（Linux KWin 虛擬螢幕據此開 metadata 串流 B）
     // VipleStream 2.0 §VR：/launch 協商過 VR 的 session 在這裡套上 VR encode profile。
     // 放在 intraRefresh 等 SDP 參數解析之後、session::alloc 之前。recovery=intra 時強制
     // enableIntraRefresh=1，不依賴 client SDP 的 x-ss-video[0].intraRefresh
