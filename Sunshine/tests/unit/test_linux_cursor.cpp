@@ -241,12 +241,12 @@ TEST(LinuxCursor, MeasureSuccessRestoresAndShows) {
   r = feed_n(m, fake, sample_of(prep, 500, 400, now), 1, now);  // 第 3 次樣本（now 已推進到 1020）：開始量測
   EXPECT_EQ(r.vis, result_t::vis_e::unknown);
   ASSERT_EQ(fake.moves.size(), 1u);
-  EXPECT_EQ(fake.moves[0], (std::pair<int, int> {500, 400})) << "T 是目前平面左上角 P0";
+  EXPECT_EQ(fake.moves[0], (std::pair<int, int> {499, 400})) << "T 是目前平面左上角 P0";
   EXPECT_TRUE(m.probing());
 
   // 合成器把熱點搬到 T：平面左上 = T - H。
   auto [px, py] = fake.apply_last_move();
-  EXPECT_EQ(px, 495);
+  EXPECT_EQ(px, 494);
   EXPECT_EQ(py, 393);
   auto s = sample_of(prep, px, py, 1030 + 10);
   r = m.step(s, fake.sender());  // 第一次看到 P1
@@ -314,18 +314,16 @@ TEST(LinuxCursor, MeasureHotspotAtOrigin) {
 
   const auto start_ms = start_probe(m, fake, prep, 500, 400, 1000);
   ASSERT_EQ(fake.moves.size(), 1u);
-  EXPECT_EQ(fake.moves[0], (std::pair<int, int> {500, 400}));
+  EXPECT_EQ(fake.moves[0], (std::pair<int, int> {499, 400}));
 
-  // 平面位置一直沒變：逾時前不判定，滿 120 ms 判定 (0,0)（合成器套用 T 的效果就是熱點已在左上角）。
-  auto r = m.step(sample_of(prep, 500, 400, start_ms + 119), fake.sender());
-  EXPECT_FALSE(r.event.has_value());
-  EXPECT_EQ(r.vis, result_t::vis_e::unknown);
-  r = m.step(sample_of(prep, 500, 400, start_ms + 120), fake.sender());
+  // 目標在圖外一格，熱點 (0,0) 時平面也會動一格：不靠「沒動」猜。
+  EXPECT_EQ(fake.apply_last_move(), (std::pair<int, int> {499, 400}));
+  m.step(sample_of(prep, 499, 400, start_ms + 10), fake.sender());
+  auto r = m.step(sample_of(prep, 499, 400, start_ms + 20), fake.sender());
   ASSERT_TRUE(r.event.has_value());
   EXPECT_TRUE(r.event->measured);
   EXPECT_EQ(r.event->hot_x, 0);
   EXPECT_EQ(r.event->hot_y, 0);
-  EXPECT_EQ(r.event->elapsed_ms, 120u);
 
   // 下一步送回原位（P0 + (0,0)），再下一步平面還在 P0 就回 shown。
   m.step(sample_of(prep, 500, 400, start_ms + 130), fake.sender());
@@ -449,7 +447,21 @@ TEST(LinuxCursor, NoMeasureNearScreenEdge) {
   r = feed_n(m, fake, sample_of(prep, 500, 400, now), 3, now);
   EXPECT_TRUE(m.probing());
   EXPECT_EQ(fake.moves.size(), 1u);
-  EXPECT_EQ(fake.moves[0], (std::pair<int, int> {500, 400}));
+  EXPECT_EQ(fake.moves[0], (std::pair<int, int> {499, 400}));
+}
+
+TEST(LinuxCursor, UnmovedPlaneIsNotHotspotZero) {
+  measurer_t m;
+  fake_input_t fake;
+  const auto prep = shape_a();
+  const auto start_ms = start_probe(m, fake, prep, 500, 400, 1000);
+  auto r = m.step(sample_of(prep, 500, 400, start_ms + 119), fake.sender());
+  EXPECT_FALSE(r.event.has_value());
+  r = m.step(sample_of(prep, 500, 400, start_ms + 120), fake.sender());
+  ASSERT_TRUE(r.event.has_value());
+  EXPECT_FALSE(r.event->measured) << "座標沒生效，不可猜成 (0,0)";
+  EXPECT_EQ(r.event->reason, fail_e::timeout);
+  EXPECT_FALSE(r.has_shape);
 }
 
 TEST(LinuxCursor, MeasureTimeoutWhileStillMoving) {
@@ -490,7 +502,7 @@ TEST(LinuxCursor, MeasureOutOfRangeRestoresByUncroppedHotspot) {
   const auto start_ms = start_probe(m, fake, prep, 500, 400, 1000);
   ASSERT_EQ(fake.moves.size(), 1u);
   auto [mx, my] = fake.apply_last_move();
-  EXPECT_EQ(mx, 495);
+  EXPECT_EQ(mx, 494);
   EXPECT_EQ(my, 394);
   m.step(sample_of(prep, mx, my, start_ms + 10), fake.sender());
   auto r = m.step(sample_of(prep, mx, my, start_ms + 20), fake.sender());
@@ -580,8 +592,8 @@ TEST(LinuxCursor, PerMinuteProbeCap) {
   }();
 
   std::uint64_t now = 1000;
-  // 20 支不同形狀各量一次並失敗（途中平面不見），都在同一分鐘內。
-  for (int i = 0; i < 20; ++i) {
+  // 10 支不同形狀各量一次並失敗（途中平面不見），都在同一分鐘內。
+  for (int i = 0; i < 10; ++i) {
     const auto prep = shape_a(static_cast<std::uint8_t>(i + 1));
     feed_n(m, fake, sample_of(prep, 500, 400, now), 3, now);
     ASSERT_TRUE(m.probing()) << "第 " << i + 1 << " 次該開始";
@@ -590,15 +602,15 @@ TEST(LinuxCursor, PerMinuteProbeCap) {
     m.step(bad, fake.sender());
     now += 10;
   }
-  ASSERT_EQ(fake.moves.size(), 20u);
+  ASSERT_EQ(fake.moves.size(), 10u);
   const auto first_start = 1020;  // 第 1 支第 3 次樣本的時刻（1000 + 兩個 10 ms 步）
-  EXPECT_EQ(m.attempts_started(), 20u);
+  EXPECT_EQ(m.attempts_started(), 10u);
 
-  // 第 21 支：停穩也不開始（每分鐘上限），不送座標、樣本 unknown。
+  // 第 11 支：停穩也不開始（每分鐘上限），不送座標、樣本 unknown。
   const auto prep21 = shape_a(99);
   auto base = sample_of(prep21, 500, 400, now);
   auto r = feed_n(m, fake, base, 3, now);
-  EXPECT_EQ(fake.moves.size(), 20u);
+  EXPECT_EQ(fake.moves.size(), 10u);
   EXPECT_FALSE(m.probing());
   EXPECT_EQ(r.vis, result_t::vis_e::unknown);
   EXPECT_FALSE(r.has_shape);
@@ -607,8 +619,8 @@ TEST(LinuxCursor, PerMinuteProbeCap) {
   base.now_ms = first_start + 60000;
   r = m.step(base, fake.sender());
   EXPECT_TRUE(m.probing()) << "分鐘窗口過去後可以再量";
-  ASSERT_EQ(fake.moves.size(), 21u);
-  EXPECT_EQ(fake.moves.back(), (std::pair<int, int> {500, 400}));
+  ASSERT_EQ(fake.moves.size(), 11u);
+  EXPECT_EQ(fake.moves.back(), (std::pair<int, int> {499, 400}));
 }
 
 TEST(LinuxCursor, BlankAndTooBigSamples) {

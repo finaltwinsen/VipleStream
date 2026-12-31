@@ -937,3 +937,41 @@ TEST(ClientCursor, TrackerStaleAbsoluteAfterCapturedDoesNotInstantlyRetrigger) {
   EXPECT_EQ(t.pull_count_in_window(), 0u);
   EXPECT_FALSE(t.absolute_valid());
 }
+
+// 位置落後的平台（Linux 每張畫面才讀一次）：快速移動與剛停下時差很多是正常的，不算被拉回去；停很久還差才算。
+TEST(ClientCursor, LaggingPositionIsNotPull) {
+  using namespace client_cursor;
+  const auto run = [](std::uint64_t lag, bool real_pull) {
+    tracker_t t;
+    sample_t s;
+    s.visibility = cursor_visibility::sample_e::shown;
+    s.pos_valid = true;
+    s.screen_width = 1920;
+    s.screen_height = 1080;
+    s.pos_lag_ms = lag;
+    s.x = s.y = 500;
+    std::uint64_t now = 1000;
+    for (int i = 0; i < 80; ++i, now += 8) {
+      t.step(s, now);
+    }
+    bool captured = false;
+    int target = 500;
+    for (int swipe = 0; swipe < 8; ++swipe) {
+      const int dir = swipe % 2 ? -1 : 1;
+      std::vector<int> history(5, target);  // 取樣看到的是 40 ms 前的位置
+      for (int i = 0; i < 30; ++i, now += 8) {
+        if (i < 10) {
+          target += dir * 40;
+          t.note_absolute(target, 500, now);
+        }
+        history.push_back(target);
+        s.x = real_pull ? 500 : history[history.size() - 6];
+        captured |= t.step(s, now) == state_e::captured;
+      }
+    }
+    return captured;
+  };
+  EXPECT_FALSE(run(60, false));
+  EXPECT_TRUE(run(0, false)) << "不放寬時同樣的動作會誤判，這就是要放寬的原因";
+  EXPECT_TRUE(run(60, true)) << "游標真的一直被留在原地";
+}

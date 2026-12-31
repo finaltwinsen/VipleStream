@@ -805,6 +805,8 @@ namespace client_cursor {
     int clip_bottom = 0;
     int screen_width = 0;   ///< 游標所在螢幕的寬（像素，判剪裁範圍用），0＝不知道
     int screen_height = 0;
+    /// 位置大約落後真正的游標多久（毫秒）。Windows 直接問系統是 0；Linux 只有每張畫面讀一次平面位置。
+    std::uint64_t pos_lag_ms = 0;
   };
 
   // 「被拉回去」與 CAPTURED 的門檻（毫秒／像素，規則見 tracker_t）。
@@ -880,7 +882,7 @@ namespace client_cursor {
         }
         dist = std::hypot(static_cast<double>(sample.x - ex), static_cast<double>(sample.y - ey));
         have_dist = true;
-        const bool stale = now_ms >= abs_at_ && now_ms - abs_at_ >= kPullStaleMs;
+        const bool stale = now_ms >= abs_at_ && now_ms - abs_at_ >= kPullStaleMs + sample.pos_lag_ms;
         // 還在往目標移動（距離正在變小）＝絕對座標還在路上，不算被拉回去。
         const bool moved_toward = have_prev_dist_ && (sample.x != prev_x_ || sample.y != prev_y_) && dist < prev_dist_;
         if (dist <= kPullDistancePx) {
@@ -888,7 +890,7 @@ namespace client_cursor {
         }
         // 正在朝目標移動（快速甩動時落後一截）不算：跟上一次取樣的位置比，離目標沒有更近才算
         const bool approaching = std::hypot(static_cast<double>(prev_x_ - ex), static_cast<double>(prev_y_ - ey)) > dist;
-        if (dist >= kPullFarPx && abs_moving_ && !approaching) {
+        if (dist >= kPullFarPx && abs_moving_ && !approaching && sample.pos_lag_ms == 0) {  // 位置本來就落後時，快速移動一定差很多
           far_times_.push_back(now_ms);
           while (!far_times_.empty() && now_ms >= far_times_.front() && now_ms - far_times_.front() > kPullWindowMs) {
             far_times_.pop_front();

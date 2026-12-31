@@ -894,6 +894,7 @@ namespace platf {
                        : result.vis == linux_cursor::result_t::vis_e::hidden ? cursor_visibility::sample_e::hidden
                                                                              : cursor_visibility::sample_e::unknown;
     out.ok = result.pos_valid;
+    out.pos_lag_ms = 60;  // 擷取一張才讀一次平面位置，合成器也要到下一次更新才搬：60 張時約兩三張
     out.x = result.x;
     out.y = result.y;
     out.screen_width = in.screen_width;

@@ -47,7 +47,8 @@ namespace linux_cursor {
   /// 平面搬到新位置後，連續幾次樣本停在同一個 P1 才算數（含第一次看到 P1 的那次）。
   constexpr int kSettledSamples = 2;
   /// 每分鐘全部加起來最多量幾次。
-  constexpr std::size_t kMaxProbesPerMinute = 20;
+  constexpr std::size_t kMaxProbesPerMinute = 10;
+  constexpr int kProbeOffsetX = -1;  ///< 量測目標相對平面左上角的位移：在圖外，熱點不論在哪裡平面都一定會動
   /// 量失敗的形狀退避（毫秒）：第 1、2、3 次失敗之後隔這麼久才再試；第 4 次失敗之後這一場不再試。
   constexpr std::uint64_t kBackoffMs[3] = {2000, 10000, 60000};
   constexpr int kMaxProbeFailures = 4;
@@ -314,15 +315,15 @@ namespace linux_cursor {
    * @details 流程（座標都是桌面像素）：
    *          - 空閒且遇到快取裡沒有的形狀時，在「沒有按鍵按著、最近 kIdleInputQuietMs 沒有滑鼠輸入、
    *            平面位置連續 kStableSamplesToStart 次樣本沒變、平面離螢幕邊一個點陣寬以上」才開始：
-   *            記下 P0（目前平面左上角），送絕對座標 T＝P0（熱點會被送到圖的左上角）。
+   *            記下 P0（目前平面左上角），送絕對座標 T＝P0 往左一格（kProbeOffsetX）。
    *          - 等平面位置變成新的 P1（或逾時 kProbeTimeoutMs）：H（未裁座標）＝T－P1。
    *            P1 之後連續兩次樣本停在同一個位置、期間形狀沒換、沒有別的滑鼠輸入，才算量到；
    *            H 換算成裁完座標後必須落在點陣範圍內（含邊界，0..寬-1、0..高-1）。
-   *            逾時而且位置還停在 P0、期間確實送出了 T，就是合法的 (0,0)（裁完座標要再扣裁邊位移）。
+   *            T 往左偏一格，所以熱點 (0,0) 時平面也會動；逾時還停在 P0 就是沒生效，算失敗。
    *          - 量到立刻送絕對座標 P0＋H 把游標送回原位，並等平面回到 P0（或逾時）才回 shown；
    *            等不到就以目前樣本的位置回 shown（熱點本身已確定，不必等游標回原位）。
    *          - 不成立就放棄這次量測；還知道 H（反推在未裁點陣範圍內）時把游標送回 P0＋H，還不知道 H 時不動。
-   *          - 量失敗的形狀退避 2 秒、10 秒、60 秒，第 4 次失敗之後這一場不再試；每分鐘全部最多量 20 次，
+   *          - 量失敗的形狀退避 2 秒、10 秒、60 秒，第 4 次失敗之後這一場不再試；每分鐘全部最多量 10 次，
    *            超過就等下一分鐘（不算失敗、不退避）。
    *          靠邊是指平面座標被螢幕邊夾住、量到的 P1 不可信：P0 距左／上邊不到點陣寬，或 P0＋點陣大小
    *          距右／下邊不到點陣寬（x 用未裁寬、y 用未裁高）就先不量（不算失敗，人把游標移開之後再量）。
@@ -396,15 +397,12 @@ namespace linux_cursor {
         const bool timed_out = s.now_ms >= probe_start_ms_ && s.now_ms - probe_start_ms_ >= kProbeTimeoutMs;
 
         if (settled) {
-          const int hx = probe_p0_x_ - candidate_x_;  // 未裁座標的熱點
+          const int hx = probe_p0_x_ + kProbeOffsetX - candidate_x_;  // 未裁座標的熱點
           const int hy = probe_p0_y_ - candidate_y_;
           return settle(out, s, hx, hy);
         }
         if (timed_out) {
-          if (!moved) {
-            // 等滿逾時位置沒變、而且最近確實送出了 T：熱點就是 (0,0)。
-            return settle(out, s, 0, 0);
-          }
+          // 目標偏了一格，熱點不論在圖的哪裡平面都一定會動；沒動就是座標沒生效（例如程式鎖住指標），不可猜成 (0,0)
           return fail(out, s, fail_e::timeout);
         }
         out.shape_unknown = true;
@@ -475,7 +473,7 @@ namespace linux_cursor {
       if (attempt_starts_.size() >= kMaxProbesPerMinute) {
         return out;
       }
-      if (!send || !send(s.plane_x, s.plane_y)) {
+      if (!send || !send(s.plane_x + kProbeOffsetX, s.plane_y)) {
         return out;  // 送不出去不開始、不算次數
       }
 

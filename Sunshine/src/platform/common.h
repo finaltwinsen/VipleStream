@@ -1072,6 +1072,7 @@ namespace platf {
     int clip_bottom = 0;  ///< 不含
     int screen_width = 0;   ///< 游標所在螢幕的寬（像素），0＝不知道
     int screen_height = 0;
+    std::uint64_t pos_lag_ms = 0;  ///< 位置大約落後多久（見 client_cursor::sample_t::pos_lag_ms）
     bool has_shape = false;       ///< shape 是目前這一支游標的形狀（已轉成 BGRA）
     bool shape_fresh = false;     ///< shape 是這一格才變的（hCursor 改變、或 500 ms 重取後內容改變時為真）
     bool shape_unknown = false;   ///< 換了 hCursor 卻還沒取到點陣：這時候 visibility 是 unknown、shape 留空（取到就恢復）
