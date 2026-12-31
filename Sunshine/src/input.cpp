@@ -3181,7 +3181,7 @@ namespace platf {
     if (!tp || tp.env_width <= 0 || tp.env_height <= 0) {
       return false;
     }
-    task_pool.push([input, x, y]() {
+    task_pool.push([input, x, y]() mutable {
       const auto current = input::copy_touch_port(input);
       if (!current || current.env_width <= 0 || current.env_height <= 0) {
         return;
