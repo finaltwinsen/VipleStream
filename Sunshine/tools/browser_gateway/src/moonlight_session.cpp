@@ -361,6 +361,10 @@ namespace gw {
     // SLOW_OPUS_DECODER：server 才會用 10 ms 一包（5 ms 的話封包標頭比聲音還大）
     ar.capabilities = CAPABILITY_DIRECT_SUBMIT | CAPABILITY_SLOW_OPUS_DECODER;
 
+    {
+      std::lock_guard lock {input};
+      cursor_client_draws = false;  // 上一場（含沒連成的）留下的要求不可帶進來
+    }
     current = this;
     const int rc = LiStartConnection(&si, &sc, &cl, &dr, &ar, nullptr, 0, nullptr, 0);
     if (rc != 0) {
