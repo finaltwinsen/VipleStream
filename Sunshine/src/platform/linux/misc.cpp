@@ -840,10 +840,15 @@ namespace platf {
     thread_local kwin_cursor_stream::shape_result_t kwin_shape;
     thread_local bool kwin_shape_ready = false;
     thread_local bool kwin_had_pixels = false;
-    if (const auto snap = read_kwin_cursor_snapshot(); snap && snap->has && snap->alive) {
+    if (const auto snap = read_kwin_cursor_snapshot(); snap && snap->alive) {
       out.pos_lag_ms = 60;  // 照 KMS：擷取一張才讀一次位置
       out.screen_width = snap->display_width;
       out.screen_height = snap->display_height;
+      if (!snap->has) {
+        // B 活著但第一個游標 buffer 還沒到：回 unknown，不落到下面的 KMS（上一場的 KMS 快照可能還在 500 ms 內新鮮）。
+        out.shape_unknown = true;
+        return out;
+      }
       if (!snap->visible) {
         // id==0：游標藏起來或不在這個輸出。只有這台是唯一啟用的輸出時才是真的藏起來，
         // 還有別台在開就是不知道在不在場（觀看端按影像裡的游標走，不誤判 hidden 去鎖滑鼠）。

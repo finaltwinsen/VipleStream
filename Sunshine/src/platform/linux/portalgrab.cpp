@@ -292,7 +292,7 @@ namespace portal {
     std::atomic<std::uint32_t> st_drained {0};
     std::atomic<std::uint32_t> st_unconsumed {0};
     // §CLIENT-CURSOR（Linux／KWin）：B（metadata 串流）專用。is_meta 的那份 stream_data 才用下面幾項，
-    // A 永遠走原本的路徑（image_wanted 恆 true、stats/under 算法與以前相同）。
+    // A 永遠走原本的路徑（image_wanted 恆 true、張數統計算法與以前相同）。
     bool is_meta = false;
     /// 目前這一條的影像是不是「現在要用的」：擷取執行緒依 selector 每圈設定（目前來源或等待中的目標才 true）。
     /// false 時 on_process 只讀游標 meta 就把 buffer 還回去，不設定 frame_ready、不記到達時刻、不叫醒等畫面的那邊。
@@ -1613,6 +1613,9 @@ namespace portal {
       switch (state) {
         case PW_STREAM_STATE_STREAMING:
           d->alive.store(true, std::memory_order_relaxed);
+          if (d->is_meta) {
+            publish_meta_snapshot(d);  // 先發布 alive（has 可能還是 false）：取樣端在第一個游標 buffer 到之前回 unknown，不落到 KMS
+          }
           break;
         case PW_STREAM_STATE_PAUSED:
           if (d->is_meta) {
@@ -1928,6 +1931,7 @@ namespace portal {
       d->mem_path_logged = false;
       if (d->is_meta) {
         d->cursor_merger.reset();  // 格式重新協商：上一輪的圖不能配這一輪的位置（尺寸可能已變），下一張 buffer 才建立新狀態
+        publish_meta_snapshot(d);  // 先把舊狀態清成 has=false（alive 照目前），別讓取樣端拿舊圖配新格式
       }
 
       if (param == nullptr) {
