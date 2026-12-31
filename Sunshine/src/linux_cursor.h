@@ -308,6 +308,7 @@ namespace linux_cursor {
     client_cursor::shape_t shape;
     bool shape_unknown = false;  ///< 目前有形狀但還不能送（還沒量到熱點、裁完太大、藏起來）：呼叫端要清掉上一支已發布的形狀
     std::optional<event_t> event;  ///< 這一步剛量到或剛失敗才有值
+    const char *waiting = nullptr;  ///< 有形狀、還沒有熱點又沒開始量時的原因（寫 log 用）；nullptr＝沒在等
   };
 
   /**
@@ -450,12 +451,15 @@ namespace linux_cursor {
 
       // 開始量測的時機。
       if (!s.mouse_enabled || s.any_button_down) {
+        out.waiting = "button";
         return out;
       }
       if (s.have_last_mouse && (s.last_mouse_input_ms > s.now_ms || s.now_ms - s.last_mouse_input_ms < kIdleInputQuietMs)) {
+        out.waiting = "input";
         return out;
       }
       if (!stable_valid_ || stable_count_ < kStableSamplesToStart || !(stable_key_ == key)) {
+        out.waiting = "moving";
         return out;
       }
       if (s.screen_width <= 0 || s.screen_height <= 0) {
@@ -465,12 +469,15 @@ namespace linux_cursor {
       if (s.plane_x < static_cast<int>(s.src_w) || s.plane_y < static_cast<int>(s.src_h) ||
           s.plane_x + static_cast<int>(s.src_w) > s.screen_width - static_cast<int>(s.src_w) ||
           s.plane_y + static_cast<int>(s.src_h) > s.screen_height - static_cast<int>(s.src_h)) {
+        out.waiting = "edge";
         return out;
       }
       if (const auto it = backoff_.find(key); it != backoff_.end() && (it->second.exhausted || s.now_ms < it->second.next_try_ms)) {
+        out.waiting = "retry-later";
         return out;
       }
       if (attempt_starts_.size() >= kMaxProbesPerMinute) {
+        out.waiting = "minute-cap";
         return out;
       }
       if (!send || !send(s.plane_x + kProbeOffsetX, s.plane_y)) {

@@ -814,6 +814,7 @@ namespace platf {
     thread_local bool have_serial = false;
     thread_local std::uint64_t last_measured_log_ms = 0;
     thread_local std::uint64_t last_failed_log_ms = 0;
+    thread_local std::uint64_t last_waiting_log_ms = 0;
 
     const auto now_ms = cursor_visibility::clock_ms();
     linux_cursor::sample_in_t in;
@@ -821,6 +822,7 @@ namespace platf {
     in.mouse_enabled = config::input.mouse;
 
     bool shape_fresh = false;
+    const char *idle_reason = "no cursor data";
     int offset_x = 0;
     int offset_y = 0;
     if (const auto snap = read_kms_cursor_snapshot(); snap && snap->has) {
@@ -843,6 +845,8 @@ namespace platf {
                                   snap->src_w > 0 && snap->src_h > 0 &&
                                   snap->dst_w == snap->src_w && snap->dst_h == snap->src_h &&
                                   snap->pixels && snap->pixels->size() == static_cast<std::size_t>(snap->src_w) * snap->src_h * 4;
+      idle_reason = !fresh ? "capture stopped" : !snap->fb_present ? "no cursor on this screen" :
+                    !coords_supported ? "screen layout or scaling" : "cursor size or rotation";
       if (fresh && coords_supported && dims_supported) {
         // 點陣只在 serial 變時才換新一份（shared_ptr 換了），內容轉換跟著在這裡做，沒變就沿用上一格。
         if (prepared_pixels.get() != snap->pixels.get() || prepared.src_w != snap->src_w || prepared.src_h != snap->src_h) {
@@ -893,6 +897,14 @@ namespace platf {
       } else if (last_failed_log_ms == 0 || (now_ms >= last_failed_log_ms && now_ms - last_failed_log_ms >= 10000)) {
         last_failed_log_ms = now_ms == 0 ? 1 : now_ms;
         BOOST_LOG(info) << "[VIPLE-CLIENT-CURSOR] hotspot failed " << linux_cursor::fail_name(ev.reason) << ' ' << ev.width << 'x' << ev.height;
+      }
+    }
+
+    // 還沒能用觀看端的指標時，每 10 秒最多一行說明原因（沒有座標）。
+    if (const char *why = result.vis != linux_cursor::result_t::vis_e::unknown ? nullptr : !in.valid ? idle_reason : result.waiting) {
+      if (last_waiting_log_ms == 0 || (now_ms >= last_waiting_log_ms && now_ms - last_waiting_log_ms >= 10000)) {
+        last_waiting_log_ms = now_ms == 0 ? 1 : now_ms;
+        BOOST_LOG(info) << "[VIPLE-CLIENT-CURSOR] host draws the pointer: "sv << why;
       }
     }
 
