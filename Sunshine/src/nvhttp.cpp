@@ -727,10 +727,12 @@ namespace nvhttp {
                                  get_arg(args, "vr", "0") != "1";
     launch_session->view_phase_locked = launch_session->view_phase && get_arg(args, "viewPhaseLocked", "0") == "1";
     // §CLIENT-CURSOR：client 帶 clientCursor=1 代表它看得懂 <VipleStreamClientCursor>、且會用自己的指標顯示游標。
-    // Windows 取樣完整實作；Linux 只有 KMS 擷取有游標平面（熱點要量測，見 src/linux_cursor.h），
-    // KWin、portal、wlroots、X11 擷取取不到平面，樣本一律 unknown，所以 Linux 只在「這場確定會用 KMS」
-    // （platf::stream_capture_is_kms，跟 display() 同一套優先序：設定明確指定 kms，或自動探測只剩 KMS
-    // 且虛擬螢幕不會先被選）時才接受，其餘一律不回元素；macOS 沒有實作，整場行為跟以前相同。
+    // Windows 取樣完整實作；Linux 有兩條路：KMS 擷取有游標平面（熱點要量測，見 src/linux_cursor.h），
+    // KWin 虛擬螢幕擷取另外開一條 metadata 串流拿 SPA_META_Cursor（熱點是 KWin 給的，不用量測）。
+    // portal、wlroots、X11 擷取取不到游標資料，樣本一律 unknown，所以 Linux 只在確定會用 KMS（
+    // platf::stream_capture_is_kms，跟 display() 同一套優先序）或會用 KWin 虛擬螢幕（may_use_for_stream）
+    // 時才接受；虛擬螢幕建不起來退到別的擷取時樣本是 unknown、行為照舊，不會誤抑制游標。
+    // macOS 沒有實作，整場行為跟以前相同。
     // 滑鼠輸入關閉（config::input.mouse）時量測座標送不出去（Linux），也不協商；VR 場次不提（下面 VR 分支再清一次）。
     {
       const bool client_cursor_asked = get_arg(args, "clientCursor", "0") == "1" &&
@@ -738,7 +740,7 @@ namespace nvhttp {
 #ifdef _WIN32
       launch_session->client_cursor = client_cursor_asked;
 #elif defined(__linux__) && !defined(__FreeBSD__)
-      launch_session->client_cursor = client_cursor_asked && config::input.mouse && platf::stream_capture_is_kms();
+      launch_session->client_cursor = client_cursor_asked && config::input.mouse && platf::stream_capture_can_supply_client_cursor();
 #else
       (void) client_cursor_asked;
       launch_session->client_cursor = false;
