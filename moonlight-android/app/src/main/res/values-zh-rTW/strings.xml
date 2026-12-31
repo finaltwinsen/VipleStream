@@ -502,7 +502,7 @@
     <!-- 2026-10-23：補齊缺漏的翻譯 -->
     <string-array name="mpquic_scheduler_names">
         <item>一次走一條（斷了才切換）</item>
-        <item>每條路同時送（流量約兩倍）</item>
+        <item>每條路同時送（每條路各送一份）</item>
     </string-array>
     <string-array name="mpquic_cell_cap_names">
         <item>每場 200 MB</item>
@@ -529,7 +529,7 @@
     <string name="title_cellular_cap">行動網路每場最多用多少</string>
     <string name="summary_cellular_cap">只在同時連著 Wi-Fi 時計算。到上限後這一場不再使用行動網路；只剩行動網路時不會中斷。</string>
     <string name="title_mpquic_scheduler">有多條網路路徑時</string>
-    <string name="summary_mpquic_scheduler">每條路同時送時，一條路斷掉畫面幾乎不會停，但會用掉約兩倍的流量，按流量計費的網路要留意。主機版本太舊時，會自動照一次走一條。</string>
+    <string name="summary_mpquic_scheduler">每條路同時送時，一條路斷掉畫面幾乎不會停，但每條路都送一整份：兩條路就是兩倍流量，三條路是三倍，按流量計費的網路要留意。主機版本太舊時，會自動照一次走一條。</string>
     <string name="resolution_custom">自訂（於下方設定數值）</string>
     <string name="title_custom_resolution">自訂解析度</string>
     <string name="summary_custom_resolution">上方解析度選單設為「自訂」時使用。格式：寬 x 高（例如 1600x900）。</string>

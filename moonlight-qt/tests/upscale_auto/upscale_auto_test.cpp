@@ -36,7 +36,7 @@ static int run(const Candidate* cands, int count, int fps, int frames,
                const std::function<double(int, int)>& cost)
 {
     Selector s;
-    s.configure(2 /* 品質 */, fps, cands, count, "test", true, false);
+    s.configure(fps, cands, count, "test", true, false);
     s.notifyGeometry(1280, 720, 2560, 1440);
     for (int i = 0; i < frames; i++) {
         g_fakeTicksMs += (uint64_t)(1000 / fps);
@@ -73,7 +73,7 @@ int main()
     // 4) 改解析度重新量測時，複測機會重新給一次。
     {
         Selector s;
-        s.configure(2, 60, kD3D11, 3, "test", true, false);
+        s.configure(60, kD3D11, 3, "test", true, false);
         s.notifyGeometry(1280, 720, 2560, 1440);
         for (int round = 0; round < 2; round++) {
             if (round == 1) s.notifyGeometry(1920, 1080, 2560, 1440);

@@ -2773,11 +2773,7 @@ bool VkFrucRenderer::initialize(PDECODER_PARAMETERS params)
             { UpscaleAuto::TIER_CATMULL_ROM,     "Catmull-Rom" },
             { UpscaleAuto::TIER_BILINEAR,        "bilinear" },
         };
-        const int mode = []() {
-            auto* p = StreamingPreferences::get();
-            return p ? (int)p->upscalingMode : (int)StreamingPreferences::US_QUALITY;
-        }();
-        m_AutoUpscale.configure(mode, fps, kCands,
+        m_AutoUpscale.configure(fps, kCands,
                                 (int)(sizeof(kCands) / sizeof(kCands[0])),
                                 "VkFruc-present", m_UpsTimerReady, false);
         m_AutoConfigured = true;
@@ -3942,7 +3938,7 @@ bool VkFrucRenderer::createFastUpscale()
 bool VkFrucRenderer::fastUpscaleUsable(int srcW, int srcH) const
 {
     if (!m_FastUpscaleReady) return false;
-    // 1:1、縮小、雙線性檔、使用者關閉放大時 m_UpscaleMode<=0：fragment 的單次
+    // 1:1、縮小、雙線性檔時 m_UpscaleMode<=0：fragment 的單次
     // 雙線性就是正確結果，compute＋RGBA16F 讀寫＋blit 是白做（審查問題 2）。
     if (m_UpscaleMode <= 0) return false;
     const int dstW = (int)m_SwapchainExtent.width;

@@ -322,6 +322,7 @@ SOURCES += \
     gui/sdlgamepadkeynavigation.cpp \
     streaming/video/overlaymanager.cpp \
     streaming/transfer/filetransferclient.cpp \
+    streaming/netpathcount.cpp \
     streaming/vr/vrlaunchparams.cpp \
     streaming/vr/vrsynthetic.cpp \
     streaming/vr/vrtracking.cpp \
@@ -485,6 +486,7 @@ HEADERS += \
     streaming/launcherrorpolicy.h \
     streaming/frucfpspolicy.h \
     streaming/frucsession.h \
+    streaming/netpathcount.h \
     streaming/vr/vrlaunchparams.h \
     streaming/vr/vrdevsession.h \
     streaming/vr/vruplinkreplay.h \

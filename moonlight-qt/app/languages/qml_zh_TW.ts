@@ -2838,31 +2838,6 @@ EGL：維持原本順序，不主動偏好 Vulkan。</translation>
         <translation>網路掉封包時降低位元速率，網路恢復後再調回。上方設定的位元速率為最大值。</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2282"/>
-        <source>Upscaling quality</source>
-        <translation>放大品質</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2291"/>
-        <source>Quality — automatic, best upscaler that fits the GPU budget</source>
-        <translation>品質 — 自動量測，選出仍在 GPU 預算內的最高畫質放大器</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2295"/>
-        <source>Balanced — automatic, capped at Catmull-Rom</source>
-        <translation>平衡 — 自動量測，上限為 Catmull-Rom</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2299"/>
-        <source>Off — bilinear (old behaviour)</source>
-        <translation>關閉 — 雙線性（舊行為）</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2336"/>
-        <source>Used only when the stream resolution is lower than the window or display. The client measures the real GPU cost of each upscaler when a stream starts and whenever the resolution changes, then keeps the sharpest one that fits 6% of the frame time (about 1 ms at 60 fps, 0.5 ms at 120 fps). Quality allows every tier up to EWA Lanczos + CAS; Balanced caps the search at Catmull-Rom; Off always uses bilinear. If the GPU cannot report timestamps, the client falls back to a conservative fixed tier instead of guessing from the GPU model.</source>
-        <translation>只在串流解析度低於視窗或螢幕時使用。串流開始與解析度改變時，client 會實際量測每個放大器的 GPU 成本，選出仍在幀時間 6% 預算內（60 fps 約 1 ms、120 fps 約 0.5 ms）的最高畫質檔位。品質模式允許到 EWA Lanczos + CAS；平衡模式上限為 Catmull-Rom；關閉一律用雙線性。若 GPU 無法回報 timestamp，會退回保守的固定檔位，不會用顯卡型號猜測。</translation>
-    </message>
-    <message>
         <location filename="../gui/SettingsView.qml" line="2363"/>
         <location filename="../gui/SettingsView.qml" line="2914"/>
         <source>Windowed</source>
@@ -2975,16 +2950,6 @@ EGL：維持原本順序，不主動偏好 Vulkan。</translation>
         <location filename="../gui/SettingsView.qml" line="3027"/>
         <source>Input Settings</source>
         <translation>輸入設定</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="3048"/>
-        <source>This enables seamless mouse control without capturing the client&apos;s mouse cursor. It is ideal for remote desktop usage but will not work in most games.</source>
-        <translation>這可以實現無縫滑鼠控制，而無須捕捉用戶端的滑鼠指標。這是理想的遠端桌面選擇，但在大多數遊戲中不起作用。</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="3050"/>
-        <source>NOTE: Due to a bug in GeForce Experience, this option may not work properly if your host PC has multiple monitors.</source>
-        <translation>提醒：由於 GeForce Experience 的錯誤，如果您的主機電腦有多部顯示器，此選項可能無法正常運作。</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="2172"/>
@@ -3112,19 +3077,14 @@ EGL：維持原本順序，不主動偏好 Vulkan。</translation>
         <translation>僅在遊戲啟動後不支援手把連線時才啟用此選項。</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3038"/>
-        <source>Optimize mouse for remote desktop instead of games</source>
-        <translation>為遠端桌面而非遊戲最佳化滑鼠</translation>
-    </message>
-    <message>
         <location filename="../gui/SettingsView.qml" line="2837"/>
-        <source>Show the mouse cursor with this computer&apos;s own pointer</source>
-        <translation>用這台電腦的指標顯示滑鼠游標</translation>
+        <source>Use this computer&apos;s own mouse pointer</source>
+        <translation>用這台電腦的滑鼠指標操作</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="2847"/>
-        <source>Keeps the pointer smooth at any frame rate. Games that hide the pointer are not affected.</source>
-        <translation>不論幀率多少，指標都一樣順。會藏起游標的遊戲不受影響。</translation>
+        <source>On the desktop and in menus the pointer is this computer&apos;s own, so it stays smooth at any frame rate. When a game hides the pointer, the mouse switches to game movement by itself. Hosts that are too old for this always use game movement.</source>
+        <translation>在桌面與選單上直接用這台電腦的指標，不論幀率多少都一樣順。遊戲藏起游標時，滑鼠會自動換成遊戲的移動方式。主機版本太舊時，一律用遊戲的移動方式。</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="1409"/>
@@ -3382,8 +3342,8 @@ Direct3D 11：明確鎖死 D3D11VA。跟「自動」目前行為相同，但保�
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="1804"/>
-        <source>Lower latency (may show more artifacts)</source>
-        <translation>較低延遲（瑕疵可能較多）</translation>
+        <source>Reduce interpolation delay (may show more artifacts)</source>
+        <translation>降低補幀延遲（瑕疵可能較多）</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="2195"/>
@@ -3494,13 +3454,13 @@ Bold: magazine-cover energy, oversized display titles.</source>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="3056"/>
-        <source>Send on all paths at once (uses about twice the data)</source>
-        <translation>每條路同時送（流量約兩倍）</translation>
+        <source>Send on all paths at once (one full copy per path)</source>
+        <translation>每條路同時送（每條路各送一份）</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="3065"/>
-        <source>Sending on all paths at once means the picture barely pauses when a path drops, but it uses about twice the data — take care on metered connections. If the host is too old it automatically uses one path at a time.</source>
-        <translation>每條路同時送時，一條路斷掉畫面幾乎不會停，但會用掉約兩倍的流量，按流量計費的網路要留意。主機版本太舊時，會自動照一次走一條。</translation>
+        <source>Sending on all paths at once means the picture barely pauses when a path drops, but every path carries a full copy: two paths use twice the data, three paths three times. Take care on metered connections. If the host is too old it automatically uses one path at a time.</source>
+        <translation>每條路同時送時，一條路斷掉畫面幾乎不會停，但每條路都送一整份：兩條路就是兩倍流量，三條路是三倍，按流量計費的網路要留意。主機版本太舊時，會自動照一次走一條。</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="3325"/>

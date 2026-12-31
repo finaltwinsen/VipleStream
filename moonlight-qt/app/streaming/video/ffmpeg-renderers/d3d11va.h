@@ -276,7 +276,6 @@ private:
     Microsoft::WRL::ComPtr<ID3D11PixelShader> m_BicubicBlitPixelShader;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> m_BicubicBlitCasPixelShader;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> m_BicubicYuvCasPixelShader;
-    StreamingPreferences::UpscalingMode m_UpscalingMode = StreamingPreferences::US_QUALITY;
     bool m_LoggedUpscaler = false;
     bool m_LoggedBlitUpscaler = false;
 

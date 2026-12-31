@@ -797,7 +797,7 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
     // <VipleStreamMPQUIC>1</...>). Hard-coded congestion control (BBR);
     // expose --quic-cc only if observation reveals BBR underperforming.
     parser.addToggleOption("quic", "MP-QUIC multipath transport");
-    parser.addChoiceOption("quic-scheduler", "MP-QUIC path mode when there is more than one path: redundant sends on all paths at once (about twice the data); every other value is one path at a time",
+    parser.addChoiceOption("quic-scheduler", "MP-QUIC path mode when there is more than one path: redundant sends a full copy on every path; every other value is one path at a time",
                            m_QuicSchedulerMap.keys());
 
     // VipleStream 2.0 §VR（M1a）— PCVR 協定驗證。這些值只存在這次行程，

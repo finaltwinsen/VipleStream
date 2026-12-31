@@ -61,16 +61,14 @@ struct Candidate {
 
 class Selector {
 public:
-    // mode：StreamingPreferences::UpscalingMode 的數值（0=關閉、1=平衡、2=品質）。
     // frameRate：串流來源 fps，用來算預算。
     // cands/count：這個後端實際支援的檔位，必須由高品質排到低品質。
     // tag：log 前綴，例如 "libplacebo"、"VkFruc"、"D3D11"。
     // measurementAvailable：GPU timestamp 是否可用；false 時走保守預設。
     // needsBaseline：量測值含固定成本（tone map 等）時，先量雙線性當基線再相減。
-    void configure(int mode, int frameRate, const Candidate* cands, int count,
+    void configure(int frameRate, const Candidate* cands, int count,
                    const char* tag, bool measurementAvailable, bool needsBaseline)
     {
-        m_mode = mode;
         m_tag = tag ? tag : "?";
         m_measureAvailable = measurementAvailable;
         m_needsBaseline = needsBaseline;
@@ -81,19 +79,6 @@ public:
 
         m_numCands = 0;
         for (int i = 0; i < count && m_numCands < (int)(sizeof(m_cands) / sizeof(m_cands[0])); i++) {
-            // 關閉＝只留雙線性；平衡＝上限 Catmull-Rom（不掛 CAS）；
-            // 品質＝後端支援的全部檔位。
-            if (mode == 0) {
-                if (cands[i].tier != TIER_BILINEAR) {
-                    continue;
-                }
-            }
-            else if (mode == 1) {
-                // 平衡＝上限 Catmull-Rom，不掛 CAS。
-                if (cands[i].tier < TIER_CATMULL_ROM) {
-                    continue;
-                }
-            }
             m_cands[m_numCands++] = cands[i];
         }
         if (m_numCands == 0) {
@@ -102,13 +87,6 @@ public:
 
         m_geometryValid = false;
         m_active = true;
-
-        if (mode == 0) {
-            setSteady(TIER_BILINEAR);
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-UPSCALE] auto %s: off (bilinear)", m_tag);
-            return;
-        }
 
         if (!m_measureAvailable) {
             // 量不到 GPU 時間（沒有 timestamp query）時不能用猜的硬體類型，
@@ -154,7 +132,7 @@ public:
         }
         m_srcW = srcW; m_srcH = srcH; m_dstW = dstW; m_dstH = dstH;
         m_geometryValid = true;
-        if (m_mode != 0 && m_measureAvailable) {
+        if (m_measureAvailable) {
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-UPSCALE] auto %s: geometry %dx%d -> %dx%d, re-probe",
                         m_tag, srcW, srcH, dstW, dstH);
@@ -171,7 +149,7 @@ public:
     // 0 表示這一幀量不到（query 尚未就緒／不支援），直接忽略。
     void reportCost(uint64_t ns)
     {
-        if (m_mode == 0 || !m_measureAvailable || ns == 0) {
+        if (!m_measureAvailable || ns == 0) {
             return;
         }
         const double totalMs = (double)ns / 1e6;
@@ -328,7 +306,7 @@ public:
         static thread_local char buf[160];
         const int tier = m_displayTier.load();
         const double cost = m_costMs.load();
-        if (m_mode == 0 || !m_measureAvailable) {
+        if (!m_measureAvailable) {
             std::snprintf(buf, sizeof(buf), "%s", tierName(tier));
         }
         else {
@@ -438,7 +416,6 @@ private:
         return sorted[n / 2];
     }
 
-    int m_mode = 2;
     const char* m_tag = "?";
     bool m_measureAvailable = false;
     bool m_needsBaseline = false;

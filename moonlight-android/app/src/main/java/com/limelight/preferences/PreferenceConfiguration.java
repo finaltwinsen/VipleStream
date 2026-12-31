@@ -97,7 +97,8 @@ public class PreferenceConfiguration {
     private static final boolean DEFAULT_DEFAULT_DESKTOP_MODE = false;
     // §Q MP-QUIC multipath transport
     private static final String ENABLE_MPQUIC_PREF_STRING = "checkbox_enable_mpquic";
-    private static final boolean DEFAULT_ENABLE_MPQUIC = false;
+    private static final boolean DEFAULT_ENABLE_MPQUIC = true;
+    static final String MPQUIC_DEFAULT_MIGRATED_PREF_STRING = "mpquic_default_mig2309";
     private static final String MPQUIC_SCHEDULER_PREF_STRING = "list_mpquic_scheduler";
     private static final String DEFAULT_MPQUIC_SCHEDULER = "0";
     // §CELL-CAP：行動網路每場上限（MB 字串：200／500／1024，0＝不限），預設 500
@@ -627,6 +628,19 @@ public class PreferenceConfiguration {
                 .apply();
     }
 
+    /**
+     * MP-QUIC 改成預設開。開過設定頁的人，舊的預設值「關」已經存進去了，分不出是不是自己關的：只轉換一次，之後照存的值。
+     */
+    static void migrateMpQuicDefault(SharedPreferences prefs) {
+        if (prefs.getBoolean(MPQUIC_DEFAULT_MIGRATED_PREF_STRING, false)) {
+            return;
+        }
+        prefs.edit()
+                .putBoolean(ENABLE_MPQUIC_PREF_STRING, true)
+                .putBoolean(MPQUIC_DEFAULT_MIGRATED_PREF_STRING, true)
+                .apply();
+    }
+
     /** 沒選過的話，第一次串流會問（Game.showTouchModePanel）。猜錯螢幕種類也不會讓人卡在「不能觸控」。 */
     public static boolean isTouchModeChosen(Context context) {
         return PreferenceManager.getDefaultSharedPreferences(context).getBoolean(TOUCH_MODE_CHOSEN_PREF_STRING, false);
@@ -644,6 +658,7 @@ public class PreferenceConfiguration {
         PreferenceConfiguration config = new PreferenceConfiguration();
 
         migrateFrucPrefs(prefs);
+        migrateMpQuicDefault(prefs);
         if (!prefs.contains(TOUCH_MODE_PREF_STRING)) {
             migrateTouchMode(prefs, TouchScreenKind.detect(context).fixed());
         }

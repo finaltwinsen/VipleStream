@@ -42,7 +42,7 @@
 #define SER_FRUCBACKEND "frucBackend"
 #define SER_RENDERERSEL "rendererSelection"
 #define SER_LINUXVIDEOFRONTEND "linuxVideoFrontend"  // §F6
-#define SER_UPSCALINGMODE "upscalingMode"  // §UPSCALE-2D
+#define SER_UPSCALINGMODE "upscalingMode"  // 2.1.309 起不用了（一律自動選最好的），存檔時移除
 #define SER_VKFRUCTRIPLE "vkfrucEnableTriple"
 #define SER_VKFRUCPASSIVE "vkfrucPassiveMode"  // 設定版本 4 起不用了，只有搬移時讀
 #define SER_DESIGNVARIANT "designVariant"
@@ -52,7 +52,8 @@
 #define SER_FORCE_RELAY_STREAM "forceRelayStream"
 #define SER_QUITAPPAFTER "quitAppAfter"
 #define SER_DEFAULTDESKTOPMODE "defaultDesktopMode"
-#define SER_ABSMOUSEMODE "mouseacceleration"
+#define SER_ABSMOUSEMODE "mouseacceleration"  // 2.1.309 起不用了（併入 SER_CLIENTCURSOR），存檔時移除
+#define SER_DEFAULTSMIG2309 "defaultsmig2309"
 #define SER_CLIENTCURSOR "clientcursor"  // §CLIENT-CURSOR
 #define SER_ABSTOUCHMODE "abstouchmode"
 #define SER_STARTWINDOWED "startwindowed"
@@ -119,6 +120,8 @@ static const char* const k_RemovedKeys[] = {
     "vkfrucDetectedTier",
     "vkfrucDetectedGpuName",
     "vkfrucBenchmarkNs",
+    SER_UPSCALINGMODE,
+    SER_ABSMOUSEMODE,
 };
 
 static StreamingPreferences* s_GlobalPrefs;
@@ -265,14 +268,6 @@ void StreamingPreferences::reload()
         }
         linuxVideoFrontend = static_cast<LinuxVideoFrontend>(lvf);
     }
-    // §UPSCALE-2D — 超出已知範圍（舊版／損毀設定）一律退回預設「品質」。
-    {
-        int um = settings.value(SER_UPSCALINGMODE, static_cast<int>(US_QUALITY)).toInt();
-        if (um < static_cast<int>(US_OFF) || um > static_cast<int>(US_QUALITY)) {
-            um = static_cast<int>(US_QUALITY);
-        }
-        upscalingMode = static_cast<UpscalingMode>(um);
-    }
     designVariant = static_cast<DesignVariant>(settings.value(SER_DESIGNVARIANT, static_cast<int>(DV_SAFE)).toInt());
     // VipleStream H Phase 2.2: default to ASM_RECENT so users see their
     // recently-played Steam games at the top — which is what they
@@ -287,18 +282,18 @@ void StreamingPreferences::reload()
     // §SF-ABSMOUSE（2026-09-29）：Steam Frame 的平面 app 在 SteamVR dashboard 裡以雷射操作，雷射給的是
     // 絕對位置；相對滑鼠只送位移量，host 游標會和雷射點漂開（使用者回報、實測絕對模式逐像素一致）。
     // 只改 Frame 上的預設值，使用者存過的設定照舊；Steam Deck 等其他 gamescope 環境不受影響。
-    absoluteMouseMode = settings.value(SER_ABSMOUSEMODE, SfEnv::isSteamFrame()).toBool();
-    // §CLIENT-CURSOR：預設開（主機沒協商到時下面那段路徑不會用，本來就跟以前一樣）
+    // 2.1.309 起設定頁只剩一個「用這台電腦的滑鼠指標操作」（clientCursor）：主機看得到游標時用本機指標，遊戲藏起游標就換回
+    // 相對移動。固定用絕對座標的那個模式大多數遊戲不能玩，不再是設定，只剩快捷鍵、命令列與 Steam Frame 的雷射會用。
     clientCursor = settings.value(SER_CLIENTCURSOR, true).toBool();
     absoluteTouchMode = settings.value(SER_ABSTOUCHMODE, true).toBool();
-    framePacing = settings.value(SER_FRAMEPACING, false).toBool();
+    framePacing = settings.value(SER_FRAMEPACING, true).toBool();
     connectionWarnings = settings.value(SER_CONNWARNINGS, true).toBool();
     configurationWarnings = settings.value(SER_CONFWARNINGS, true).toBool();
     richPresence = settings.value(SER_RICHPRESENCE, true).toBool();
     updateMode = qBound(0, settings.value(SER_UPDATEMODE, 2).toInt(), 2);
     gamepadMouse = settings.value(SER_GAMEPADMOUSE, true).toBool();
     detectNetworkBlocking = settings.value(SER_DETECTNETBLOCKING, true).toBool();
-    enableMpQuic = settings.value(SER_ENABLEMPQUIC, false).toBool();
+    enableMpQuic = settings.value(SER_ENABLEMPQUIC, true).toBool();
     // §Q-DUP：排程只剩兩個真的有作用的值：0＝一次走一條（預設）、3＝每條路同時送。
     // 舊設定的 1／2／4（從未生效的選路字樣）讀進來一律當 0。
     mpQuicScheduler = settings.value(SER_MPQUICSCHEDULER, 0).toInt() == 3 ? 3 : 0;
@@ -310,6 +305,24 @@ void StreamingPreferences::reload()
     reverseScrollDirection = settings.value(SER_REVERSESCROLL, false).toBool();
     swapFaceButtons = settings.value(SER_SWAPFACEBUTTONS, false).toBool();
     keepAwake = settings.value(SER_KEEPAWAKE, true).toBool();
+    // 2026-12-31：這幾項一律預設開。save() 每次都寫入全部設定（早期命令列帶的「關」也存進去過），分不出是不是自己關的：
+    // 只轉換一次，之後自己關掉就照存的值。自動更新不在內：選「不檢查」的人不應該被改成自動安裝
+    if (!settings.value(SER_DEFAULTSMIG2309, false).toBool()) {
+        const struct { const char* key; bool* value; } items[] = {
+            { SER_VSYNC, &enableVsync }, { SER_FRAMEPACING, &framePacing }, { SER_GAMEOPTS, &gameOptimizations },
+            { SER_KEEPAWAKE, &keepAwake }, { SER_CLIENTCURSOR, &clientCursor }, { SER_ENABLEMPQUIC, &enableMpQuic },
+        };
+        for (const auto& item : items) {
+            if (!*item.value) {
+                *item.value = true;
+                settings.setValue(item.key, true);
+                qInfo() << "[VIPLE-PREFS]" << item.key << "turned on (one-time default change)";
+            }
+        }
+        settings.setValue(SER_DEFAULTSMIG2309, true);
+    }
+    // §SF-ABSMOUSE：見上面；關掉「用這台電腦的滑鼠指標操作」時，Steam Frame 也回到相對移動
+    absoluteMouseMode = clientCursor && SfEnv::isSteamFrame();
     showAdvancedSettings = settings.value(SER_SHOWADVANCEDSETTINGS, false).toBool();
     vrOverscanDeg = qBound(0.0, settings.value(SER_VROVERSCANDEG, 3.0).toDouble(), 10.0);
     vrBufferFrames = qBound(0, settings.value(SER_VRBUFFERFRAMES, 1).toInt(), 2);
@@ -649,7 +662,6 @@ QVariantMap StreamingPreferences::settingsMap() const
     kv.insert(SER_FRUCBACKEND, static_cast<int>(frucBackend));
     kv.insert(SER_RENDERERSEL, static_cast<int>(rendererSelection));
     kv.insert(SER_LINUXVIDEOFRONTEND, static_cast<int>(linuxVideoFrontend));
-    kv.insert(SER_UPSCALINGMODE, static_cast<int>(upscalingMode));
     kv.insert(SER_VKFRUCTRIPLE, vkfrucEnableTriple);
     kv.insert(SER_DESIGNVARIANT, static_cast<int>(designVariant));
     kv.insert(SER_APPSORTMODE, static_cast<int>(appSortMode));
@@ -658,7 +670,6 @@ QVariantMap StreamingPreferences::settingsMap() const
     kv.insert(SER_FORCE_RELAY_STREAM, forceRelayStream);
     kv.insert(SER_QUITAPPAFTER, quitAppAfter);
     kv.insert(SER_DEFAULTDESKTOPMODE, defaultDesktopMode);
-    kv.insert(SER_ABSMOUSEMODE, absoluteMouseMode);
     kv.insert(SER_CLIENTCURSOR, clientCursor);  // §CLIENT-CURSOR
     kv.insert(SER_ABSTOUCHMODE, absoluteTouchMode);
     kv.insert(SER_FRAMEPACING, framePacing);

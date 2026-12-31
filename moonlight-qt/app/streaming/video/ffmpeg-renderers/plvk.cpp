@@ -588,9 +588,6 @@ bool PlVkRenderer::initialize(PDECODER_PARAMETERS params)
     // §UPSCALE-AUTO：建立 GPU timestamp 量測資源並啟動選擇器。
     createUpscaleTimer();
     {
-        auto prefs = StreamingPreferences::get();
-        const int mode = prefs ? (int)prefs->upscalingMode : (int)StreamingPreferences::US_QUALITY;
-        m_UpscalingMode = mode;
         static const UpscaleAuto::Candidate kCands[] = {
             { UpscaleAuto::TIER_EWA_LANCZOS_CAS, "EWA Lanczos + CAS" },
             { UpscaleAuto::TIER_SPLINE36_CAS,    "Spline36 + CAS" },
@@ -600,7 +597,7 @@ bool PlVkRenderer::initialize(PDECODER_PARAMETERS params)
         };
         // libplacebo 的 render pass 含 tone mapping／dither 等固定成本，
         // 先用雙線性量一次基線，候選成本＝總時間－基線。
-        m_AutoUpscale.configure(mode, m_StreamFps, kCands,
+        m_AutoUpscale.configure(m_StreamFps, kCands,
                                 (int)(sizeof(kCands) / sizeof(kCands[0])),
                                 "libplacebo", m_UsReady, true);
         m_AutoConfigured = true;
@@ -1626,8 +1623,7 @@ void PlVkRenderer::renderFrame(AVFrame *frame)
     // 與目標裁切框為準，視窗拉大／縮小或黑邊比例改變時也能即時切換。
     bool useQualityUpscaler = false;
     int usSrcW = 0, usSrcH = 0, usDstW = 0, usDstH = 0;
-    if (m_UpscalingMode != StreamingPreferences::US_OFF &&
-        renderSrc->num_planes > 0 && renderSrc->planes[0].texture != nullptr) {
+    if (renderSrc->num_planes > 0 && renderSrc->planes[0].texture != nullptr) {
         usSrcW = (int)renderSrc->planes[0].texture->params.w;
         usSrcH = (int)renderSrc->planes[0].texture->params.h;
         usDstW = (int)(targetFrame.crop.x1 - targetFrame.crop.x0);
@@ -1647,9 +1643,9 @@ void PlVkRenderer::renderFrame(AVFrame *frame)
         if (!m_LoggedUpscaler) {
             m_LoggedUpscaler = true;
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-UPSCALE] Vulkan/libplacebo: mode=%d auto tier=%s "
+                        "[VIPLE-UPSCALE] Vulkan/libplacebo: auto tier=%s "
                         "(only when stream < display)",
-                        m_UpscalingMode, UpscaleAuto::tierName(tier));
+                        UpscaleAuto::tierName(tier));
         }
     }
 

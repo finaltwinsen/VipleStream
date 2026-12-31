@@ -106,7 +106,6 @@ private:
     UpscaleAuto::Selector m_AutoUpscale;
     bool m_AutoConfigured = false;
     int m_StreamFps = 60;
-    int m_UpscalingMode = 2;  // StreamingPreferences::UpscalingMode 的數值（0/1/2）
     bool m_LoggedUpscaler = false;
     std::atomic<bool> m_UpscaleActive { false };
     // §UPSCALE-2D：CAS（mpv hook 格式，由 libplacebo 解析）。所有含 CAS 的

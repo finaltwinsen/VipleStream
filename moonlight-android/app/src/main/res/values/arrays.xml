@@ -139,7 +139,7 @@
     <!-- VipleStream §Q-DUP: path mode picker (0=one at a time, 3=all paths at once) -->
     <string-array name="mpquic_scheduler_names">
         <item>One path at a time (switch when it fails)</item>
-        <item>Send on all paths at once (uses about twice the data)</item>
+        <item>Send on all paths at once (one full copy per path)</item>
     </string-array>
     <string-array name="mpquic_scheduler_values" translatable="false">
         <item>0</item>

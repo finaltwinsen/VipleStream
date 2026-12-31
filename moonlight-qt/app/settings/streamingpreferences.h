@@ -167,21 +167,6 @@ public:
     };
     Q_ENUM(RendererSelection);
 
-    // §UPSCALE-2D（2026-12-02）— 串流解析度低於視窗／螢幕時的空間放大方式。
-    // 只有真的在放大（來源 < 目標）才會有額外成本；等比或縮小一律走原本的
-    // 雙線性快路徑，不受這個設定影響。
-    //   US_OFF      — 雙線性（舊行為，最省 GPU）
-    //   US_BALANCED — Catmull-Rom／Lanczos（無銳化，文字較不易振鈴）
-    //   US_QUALITY  — EWA Lanczos（sharp）＋抗振鈴（預設；Windows 為
-    //                 Catmull-Rom YUV + CAS 銳化）
-    enum UpscalingMode
-    {
-        US_OFF = 0,
-        US_BALANCED = 1,
-        US_QUALITY = 2,
-    };
-    Q_ENUM(UpscalingMode);
-
     // VipleStream editorial design variant selector.
     // DV_SAFE — quiet editorial grid (thin rules, monospace meta, 8pt-row layouts)
     // DV_BOLD — magazine-cover energy (oversized display type, wider mastheads)
@@ -256,8 +241,6 @@ public:
     Q_PROPERTY(RendererSelection rendererSelection MEMBER rendererSelection NOTIFY rendererSelectionChanged)
     // §F6 — Linux 視訊 frontend（只決定 frontend，不影響 decoder cascade）
     Q_PROPERTY(LinuxVideoFrontend linuxVideoFrontend MEMBER linuxVideoFrontend NOTIFY linuxVideoFrontendChanged)
-    // §UPSCALE-2D — 串流解析度低於顯示時的空間放大品質（見 UpscalingMode）
-    Q_PROPERTY(UpscalingMode upscalingMode MEMBER upscalingMode NOTIFY upscalingModeChanged)
     // vkfrucEnableTriple＝補幀三倍（鍵名沿用舊的）
     Q_PROPERTY(bool vkfrucEnableTriple MEMBER vkfrucEnableTriple NOTIFY vkfrucEnableTripleChanged)
     Q_PROPERTY(DesignVariant designVariant MEMBER designVariant NOTIFY designVariantChanged)
@@ -353,7 +336,6 @@ public:
     FrucBackend frucBackend;
     RendererSelection rendererSelection;  // §J.3.e.2.i — D3D11 vs Vulkan renderer
     LinuxVideoFrontend linuxVideoFrontend; // §F6 — Linux frontend（auto/vulkan/egl）
-    UpscalingMode upscalingMode; // §UPSCALE-2D — 低於顯示解析度時的空間放大品質
     bool vkfrucEnableTriple;   // 補幀三倍（一張真實畫面補兩張）；關＝兩倍
     DesignVariant designVariant;
     AppSortMode appSortMode;
@@ -553,7 +535,6 @@ signals:
     void frucBackendChanged();
     void rendererSelectionChanged();
     void linuxVideoFrontendChanged();
-    void upscalingModeChanged();
     void vkfrucEnableTripleChanged();
     void designVariantChanged();
     void appSortModeChanged();

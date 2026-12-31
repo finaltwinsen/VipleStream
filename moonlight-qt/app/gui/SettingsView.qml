@@ -1804,7 +1804,7 @@ Flickable {
                     id: frucLowLatencyCheck
                     visible: !VrLauncher.available && frameInterpolationCheck.checked
                     width: parent.width
-                    text: qsTr("Lower latency (may show more artifacts)")
+                    text: qsTr("Reduce interpolation delay (may show more artifacts)")
                     font.pointSize: 12
                     checked: StreamingPreferences.frucBackend === StreamingPreferences.FB_SERVER_ASSIST_LL
                     onCheckedChanged: {
@@ -2034,67 +2034,6 @@ Flickable {
                     ToolTip.timeout: 5000
                     ToolTip.visible: hovered
                     ToolTip.text: qsTr("Lowers the bitrate when the network drops packets and raises it back when the network recovers. The bitrate above is the maximum.")
-                }
-
-                // §UPSCALE-2D（2026-12-02）：串流解析度低於顯示時的放大方式。
-                // 只在真的放大時才有效果；等比或縮小仍走原本的雙線性快路徑。
-                Label {
-                    width: parent.width
-                    text: qsTr("Upscaling quality")
-                    font.pointSize: 12
-                    wrapMode: Text.Wrap
-                }
-
-                AutoResizingComboBox {
-                    function createModel() {
-                        var model = Qt.createQmlObject('import QtQuick 2.0; ListModel {}', parent, '')
-                        model.append({
-                                         text: qsTr("Quality — automatic, best upscaler that fits the GPU budget"),
-                                         val: StreamingPreferences.US_QUALITY
-                                     })
-                        model.append({
-                                         text: qsTr("Balanced — automatic, capped at Catmull-Rom"),
-                                         val: StreamingPreferences.US_BALANCED
-                                     })
-                        model.append({
-                                         text: qsTr("Off — bilinear (old behaviour)"),
-                                         val: StreamingPreferences.US_OFF
-                                     })
-                        return model
-                    }
-
-                    function reinitialize() {
-                        if (!visible) {
-                            return
-                        }
-                        model = createModel()
-                        currentIndex = 0
-                        var saved = StreamingPreferences.upscalingMode
-                        for (var i = 0; i < model.count; i++) {
-                            if (model.get(i).val === saved) {
-                                currentIndex = i
-                                break
-                            }
-                        }
-                        activated(currentIndex)
-                    }
-
-                    Component.onCompleted: {
-                        reinitialize()
-                        languageChanged.connect(reinitialize)
-                    }
-
-                    id: upscalingModeComboBox
-                    hoverEnabled: true
-                    textRole: "text"
-                    onActivated: {
-                        StreamingPreferences.upscalingMode = model.get(currentIndex).val
-                    }
-
-                    ToolTip.delay: 1000
-                    ToolTip.timeout: 5000
-                    ToolTip.visible: hovered
-                    ToolTip.text: qsTr("Used only when the stream resolution is lower than the window or display. The client measures the real GPU cost of each upscaler when a stream starts and whenever the resolution changes, then keeps the sharpest one that fits 6% of the frame time (about 1 ms at 60 fps, 0.5 ms at 120 fps). Quality allows every tier up to EWA Lanczos + CAS; Balanced caps the search at Catmull-Rom; Off always uses bilinear. If the GPU cannot report timestamps, the client falls back to a conservative fixed tier instead of guessing from the GPU model.")
                 }
 
                 Label {
@@ -2810,31 +2749,12 @@ Flickable {
                 anchors.fill: parent
                 spacing: 5
 
-                CheckBox {
-                    id: absoluteMouseCheck
-                    hoverEnabled: true
-                    width: parent.width
-                    text: qsTr("Optimize mouse for remote desktop instead of games")
-                    font.pointSize:  12
-                    checked: StreamingPreferences.absoluteMouseMode
-                    onCheckedChanged: {
-                        StreamingPreferences.absoluteMouseMode = checked
-                    }
-
-                    ToolTip.delay: 1000
-                    ToolTip.timeout: 10000
-                    ToolTip.visible: hovered
-                    ToolTip.text: qsTr("This enables seamless mouse control without capturing the client's mouse cursor. It is ideal for remote desktop usage but will not work in most games.") + " " +
-                                  qsTr("You can toggle this while streaming using Ctrl+Alt+Shift+M.") + "\n\n" +
-                                  qsTr("NOTE: Due to a bug in GeForce Experience, this option may not work properly if your host PC has multiple monitors.")
-                }
-
-                // §CLIENT-CURSOR：游標由本機系統指標顯示（滑鼠那一節的第二個勾選）
+                // §CLIENT-CURSOR：主機看得到游標時用這台電腦的指標（絕對座標），遊戲藏起游標就換回相對移動
                 CheckBox {
                     id: clientCursorCheck
                     hoverEnabled: true
                     width: parent.width
-                    text: qsTr("Show the mouse cursor with this computer's own pointer")
+                    text: qsTr("Use this computer's own mouse pointer")
                     font.pointSize:  12
                     checked: StreamingPreferences.clientCursor
                     onCheckedChanged: {
@@ -2844,7 +2764,8 @@ Flickable {
                     ToolTip.delay: 1000
                     ToolTip.timeout: 10000
                     ToolTip.visible: hovered
-                    ToolTip.text: qsTr("Keeps the pointer smooth at any frame rate. Games that hide the pointer are not affected.")
+                    ToolTip.text: qsTr("On the desktop and in menus the pointer is this computer's own, so it stays smooth at any frame rate. When a game hides the pointer, the mouse switches to game movement by itself. Hosts that are too old for this always use game movement.") + " " +
+                                  qsTr("You can toggle this while streaming using Ctrl+Alt+Shift+M.")
                 }
 
                 Row {
@@ -3089,7 +3010,7 @@ Flickable {
                     }
                     model: [
                         qsTr("One path at a time (switch when it fails)"),
-                        qsTr("Send on all paths at once (uses about twice the data)")
+                        qsTr("Send on all paths at once (one full copy per path)")
                     ]
                     onActivated: {
                         StreamingPreferences.mpQuicScheduler = currentIndex === 1 ? 3 : 0
@@ -3098,7 +3019,7 @@ Flickable {
                     ToolTip.delay: 1000
                     ToolTip.timeout: 5000
                     ToolTip.visible: hovered
-                    ToolTip.text: qsTr("Sending on all paths at once means the picture barely pauses when a path drops, but it uses about twice the data — take care on metered connections. If the host is too old it automatically uses one path at a time.")
+                    ToolTip.text: qsTr("Sending on all paths at once means the picture barely pauses when a path drops, but every path carries a full copy: two paths use twice the data, three paths three times. Take care on metered connections. If the host is too old it automatically uses one path at a time.")
                 }
             }
         }

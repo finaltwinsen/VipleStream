@@ -6,6 +6,10 @@
 #include "PlatformNetIf.h"
 #endif
 
+// 等 QUIC 握手的上限。MP-QUIC 預設開之後，主機的 QUIC 埠被防火牆擋住的人每次開場都會等滿這段再退回 UDP，所以不能太長；
+// 握手封包沒回應時約在 0.25、0.75、1.75 秒重送，2.5 秒夠四次來回（往返 300 ms 也夠）。
+#define QUIC_HANDSHAKE_WAIT_MS 2500
+
 static int stage = STAGE_NONE;
 static ConnListenerConnectionTerminated originalTerminationCallback;
 static bool alreadyTerminated;
@@ -802,8 +806,8 @@ int LiStartConnection(PSERVER_INFORMATION serverInfo, PSTREAM_CONFIGURATION stre
                     Limelog("[VIPLE-MPQUIC] No usable local interface, falling back to UDP\n");
                     StreamConfig.useQuicTransport = 0;
                     quicDisconnect(); // §Q-FALLBACK-CLEANUP-FIX (review)
-                } else if (quicWaitReady(5000) != 0) {
-                    Limelog("[VIPLE-MPQUIC] QUIC handshake didn't complete in 5000ms, falling back to UDP\n");
+                } else if (quicWaitReady(QUIC_HANDSHAKE_WAIT_MS) != 0) {
+                    Limelog("[VIPLE-MPQUIC] QUIC handshake didn't complete in %d ms, falling back to UDP\n", QUIC_HANDSHAKE_WAIT_MS);
                     StreamConfig.useQuicTransport = 0;
                     // §Q-FALLBACK-CLEANUP-FIX (review)：必須關閉背景 QUIC 連線。
                     // 否則 IO thread 續跑、handshake 可能 5-30s 後才完成 →

@@ -9,6 +9,7 @@
 #include "frucpresentpace.h"  // §REVIEW-1224 P6-1
 #include "video/flatmvstore.h"  // §FLAT-FRUC-SRV
 #include "settings/defaultbitrate.h"  // §FLAT-SYNTH：頭盔一律兩倍，不讀存的三倍
+#include "netpathcount.h"
 #include "flatmlpolicy.h"        // §FLAT-ML／§FLAT-REPAIR-TS
 #include "displaymodepolicy.h"   // §STALL-MODESET
 #include "inputstallpolicy.h"    // §LOGFIX-1215 LD-040
@@ -7888,7 +7889,15 @@ bool Session::startConnectionAsync()
                     // （舊 host、往返時間超過門檻）RFI／IDR 最多晚一個幀週期。那要在 common-c 的 VideoStream.c 修（只在真的有
                     // 東西可等時才關掉推測式回報），這裡能做的只有不在連線建不起來的情況要求 hub（下面的 !activeOnLink）。
                     const bool singlePath = paired < 2 && !frameHotspot;
-                    const bool quicWanted = m_Preferences->enableMpQuic && launchMpQuic;
+                    // §QUIC-DEFAULT：MP-QUIC 預設開之後，只有一張可用網卡的裝置沒有第二條路可以切換，而單一路徑的 QUIC 不補包，
+                    // 所以這時當成沒有要 QUIC，照舊走有補包的單一連線（host 不給 hub 時仍然走 QUIC）。
+                    // 兩張以上（Wi-Fi＋Tailscale、有線＋Wi-Fi…）才走 QUIC，斷線時能換路
+                    const int netPaths = countUsableNetPaths();
+                    const bool quicWanted = m_Preferences->enableMpQuic && launchMpQuic && netPaths >= 2;
+                    if (m_Preferences->enableMpQuic && launchMpQuic) {
+                        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-MPQUIC] %d usable network path(s) on this device%s", netPaths,
+                                    quicWanted ? "" : " - prefer the single connection that resends lost packets");
+                    }
                     // 判斷本身在 flatmlpolicy.h（有單元測試）；各分支的理由：
                     //  - NotOnLink：這一場連的位址不在任何一張網卡的網段裡：中間隔著路由器，有 NAT 時 hub 的連線永遠不會確認
                     //    （host 退回原本的單一路徑送），要求了只會少掉 QUIC 與推測式丟幀回報。分不出有沒有 NAT，一律不要求（原本

@@ -46,6 +46,18 @@ public class FrucPrefsMigrationTest {
     }
 
     @Test
+    public void multipathIsTurnedOnOnlyOnce() {
+        stored.put("checkbox_enable_mpquic", false);
+        PreferenceConfiguration.migrateMpQuicDefault(new MapPreferences());
+        assertEquals(true, stored.get("checkbox_enable_mpquic"));
+
+        // 轉換之後自己關掉的，照存的值
+        stored.put("checkbox_enable_mpquic", false);
+        PreferenceConfiguration.migrateMpQuicDefault(new MapPreferences());
+        assertEquals(false, stored.get("checkbox_enable_mpquic"));
+    }
+
+    @Test
     public void removedSettingsAreCleared() {
         stored.put(ENABLE, true);
         stored.put(ASSIST, false);

@@ -369,7 +369,7 @@
             android:key="checkbox_enable_mpquic"
             android:title="@string/title_enable_mpquic"
             android:summary="@string/summary_enable_mpquic"
-            android:defaultValue="false" />
+            android:defaultValue="true" />
         <ListPreference
             android:key="list_mpquic_scheduler"
             android:title="@string/title_mpquic_scheduler"

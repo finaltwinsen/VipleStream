@@ -123,7 +123,7 @@ Do not expose port 47990 (the web settings) to the internet; browser streaming d
 **Using several networks at once:** when the device has more than one way to reach the host (Wi-Fi and Ethernet, two VPNs, or Wi-Fi and mobile data on Android), turn on **Enable MP-QUIC multipath transport** (hosts allow it by default from 2.1.308; on older ones add the line `mpquic_enabled = enabled` to `sunshine.conf`). **When there is more than one network path** then chooses how they are used:
 
 - **One path at a time** (the default) switches when the path in use fails.
-- **Send on all paths at once** keeps the picture and sound going when one path stalls or drops, and uses about twice the data. If the connection is too slow for two copies, only key frames and sound are sent twice until there is room again. Needs 2.1.308 on both the client and the host.
+- **Send on all paths at once** keeps the picture and sound going when one path stalls or drops, and sends a full copy on every path: two paths use twice the data, three paths three times. If the connection is too slow for that, only key frames and sound are sent twice until there is room again. Needs 2.1.308 on both the client and the host.
 - On Android, mobile data carries only key frames and sound while Wi-Fi works. **Mobile network data cap per session** sets how much one stream may use.
 - On Android, while a VPN such as Tailscale is on, mobile data cannot be added as a second path: the VPN does not let other apps go around it. The stream then uses the VPN only.
 - An adapter that cannot reach the host directly tries hole punching. Some mobile networks block it; then the path only works if the host's QUIC port (UDP 48010 by default) is reachable from the internet.

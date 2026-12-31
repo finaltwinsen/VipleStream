@@ -2100,7 +2100,7 @@ void D3D11VARenderer::bindColorConversion(bool frameChanged, AVFrame* frame)
         const int srcH = frame->height > 0 ? frame->height : m_DecoderParams.height;
         const int dstW = m_ViewportWidth  > 0 ? m_ViewportWidth  : m_DisplayWidth;
         const int dstH = m_ViewportHeight > 0 ? m_ViewportHeight : m_DisplayHeight;
-        const bool upscaling = m_UpscalingMode != StreamingPreferences::US_OFF &&
+        const bool upscaling =
                                dstW > 0 && dstH > 0 &&
                                (srcW < dstW || srcH < dstH);
         m_UpscaleActive.store(upscaling, std::memory_order_relaxed);
@@ -2129,8 +2129,8 @@ void D3D11VARenderer::bindColorConversion(bool frameChanged, AVFrame* frame)
         if (!m_LoggedUpscaler) {
             m_LoggedUpscaler = true;
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-UPSCALE] D3D11 direct blit: mode=%d auto tier=%s (only when stream < display)",
-                        (int)m_UpscalingMode, UpscaleAuto::tierName(m_AutoUpscale.currentTier()));
+                        "[VIPLE-UPSCALE] D3D11 direct blit: auto tier=%s (only when stream < display)",
+                        UpscaleAuto::tierName(m_AutoUpscale.currentTier()));
         }
     }
 
@@ -2367,7 +2367,7 @@ void D3D11VARenderer::blitFRUCTexture(ID3D11ShaderResourceView* srv)
             texture->GetDesc(&desc);
             srcW = (int)desc.Width;
             srcH = (int)desc.Height;
-            upscaling = m_UpscalingMode != StreamingPreferences::US_OFF &&
+            upscaling =
                         dstW > 0 && dstH > 0 &&
                         (srcW < dstW || srcH < dstH);
         }
@@ -2388,8 +2388,8 @@ void D3D11VARenderer::blitFRUCTexture(ID3D11ShaderResourceView* srv)
     if (!m_LoggedBlitUpscaler) {
         m_LoggedBlitUpscaler = true;
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-UPSCALE] D3D11 FRUC blit: mode=%d auto tier=%s (only when stream < display)",
-                    (int)m_UpscalingMode, UpscaleAuto::tierName(m_AutoUpscale.currentTier()));
+                    "[VIPLE-UPSCALE] D3D11 FRUC blit: auto tier=%s (only when stream < display)",
+                    UpscaleAuto::tierName(m_AutoUpscale.currentTier()));
     }
 
     m_RenderDeviceContext->PSSetShader(pixelShader, nullptr, 0);
@@ -3332,12 +3332,6 @@ bool D3D11VARenderer::setupRenderingResources()
 {
     HRESULT hr;
 
-    // §UPSCALE-2D：放大方式在使用者設定頁選擇，預設品質模式。
-    {
-        auto prefs = StreamingPreferences::get();
-        m_UpscalingMode = prefs ? prefs->upscalingMode : StreamingPreferences::US_QUALITY;
-    }
-
     m_RenderDeviceContext->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
     // We use a common vertex shader for all pixel shaders
@@ -3421,11 +3415,9 @@ bool D3D11VARenderer::setupRenderingResources()
     }
 
     // §UPSCALE-AUTO：量測資源與選擇器。frameRate 已在 initialize() 存進
-    // m_DecoderParams；設定頁決定上限（品質／平衡／關閉）。
+    // m_DecoderParams。
     createUpscaleTimer();
     {
-        auto prefs = StreamingPreferences::get();
-        const int mode = prefs ? (int)prefs->upscalingMode : (int)StreamingPreferences::US_QUALITY;
         m_StreamFps = m_DecoderParams.frameRate > 0 ? m_DecoderParams.frameRate : 60;
         static const UpscaleAuto::Candidate kCands[] = {
             { UpscaleAuto::TIER_CATMULL_ROM_CAS, "Catmull-Rom + CAS" },
@@ -3433,7 +3425,7 @@ bool D3D11VARenderer::setupRenderingResources()
             { UpscaleAuto::TIER_BILINEAR,        "bilinear" },
         };
         // D3D11 只量放大 draw 本身，不含其他固定成本，因此不需要基線。
-        m_AutoUpscale.configure(mode, m_StreamFps, kCands,
+        m_AutoUpscale.configure(m_StreamFps, kCands,
                                 (int)(sizeof(kCands) / sizeof(kCands[0])),
                                 "D3D11", m_UsReady, false);
         m_AutoConfigured = true;
