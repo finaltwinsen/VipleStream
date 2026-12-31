@@ -12394,7 +12394,10 @@ namespace stream {
         // 舊 client 不提那個位元，拿到的功能和以前一樣（只有 hotadd）。往返時間的補包規則（repair_rtt／repair_far）不用：
         // 平面多連線只在區網啟用，原本的規則就夠。沒有設定項——跟著 vr_multilink 的開關走（disabled 時根本不會有這個 hub）。
         ::vr::multilink::options_t opt;
-        opt.video = config::vr.multilink == config::vr_t::multilink_e::primary ? ::vr::multilink::options_t::video_e::primary :
+        // §FLAT-ML-ONE：使用者選「一次走一條」時不在每條線各送一份（以前這個選項在區網沒有作用，流量跟著網卡數變成好幾倍）
+        const bool one_link = config::vr.multilink == config::vr_t::multilink_e::primary || launch_session.flat_ml_one;
+        BOOST_LOG(info) << "[VIPLE-VR-LINK] flat session: "sv << (one_link ? "one link at a time, the others stand by"sv : "every usable link carries the video"sv);
+        opt.video = one_link                                                   ? ::vr::multilink::options_t::video_e::primary :
                     config::vr.multilink == config::vr_t::multilink_e::always  ? ::vr::multilink::options_t::video_e::always :
                     config::vr.multilink == config::vr_t::multilink_e::all     ? ::vr::multilink::options_t::video_e::all :
                                                                                  ::vr::multilink::options_t::video_e::automatic;

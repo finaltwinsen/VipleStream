@@ -42,7 +42,7 @@
    而且和這台裝置的某張網卡同網段（2026-11-20 起不再看位址是不是私有網段）、不是經 VPN、而且這台有第二條路
    （兩張以上的網卡和 host 同網段，或是有串流轉接器熱點的頭盔）或這一場不會走 MP-QUIC（§FLAT-REPAIR：單一連線也要求，
    補包掛在 hub 上）」時在 `/launch`／`/resume` 帶 `&flatMl=1`；server 接受
-   （`vr_multilink` 沒關、請求沒有 `vr=1`）就在回應加根元素 `<VipleStreamFlatMl>1</VipleStreamFlatMl>`。client 看到才設
+   （`vr_multilink` 沒關、請求沒有 `vr=1`；同時帶 `&flatMlOne=1` 時影像一次只走一條，2.1.309 起，舊 server 忽略）就在回應加根元素 `<VipleStreamFlatMl>1</VipleStreamFlatMl>`。client 看到才設
    `StreamConfig.flatMultilink`：這一場不走 QUIC，影像與音訊走 RTP/UDP，多連線 hub 與 VR 相同（`LINK_HELLO`／`LINK_READY`／
    `LINK_ADDRS`、PING/PONG、熱加入、`auto` 探測），但 VR 的補包（`F_REPAIR`）不協商（§FLAT-REPAIR 2026-11-20 起
    平面場次的補包另由 `VIPLE_VR_LINK_F_REPAIR_FLAT` 協商，連線上的控制訊息只載 NACK／REPAIR_GONE，定義見 `VipleVr.h`）。

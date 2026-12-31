@@ -703,6 +703,7 @@ namespace nvhttp {
       get_arg(args, "flatMl", "0") == "1",
       get_arg(args, "vr", "0") == "1"
     );
+    launch_session->flat_ml_one = launch_session->flat_ml && get_arg(args, "flatMlOne", "0") == "1";  // §FLAT-ML-ONE
     // §Q-DUP：client 要求 MPQUIC 內複製（quicDup=1）。接受條件：這場有 MPQUIC、不是 VR、不是平面多連線
     // （平面多連線走 RTP、不用 QUIC）；成立才在回應放 <VipleStreamQuicDup>1</...>，舊 client 不送這個參數、行為不變。
     // VR 協商成功後在 launch／resume 的 VR 分支再清一次（flat_ml 在那裡也是這樣清的）。

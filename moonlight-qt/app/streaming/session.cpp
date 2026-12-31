@@ -7818,6 +7818,7 @@ bool Session::startConnectionAsync()
             //   - 單一路徑而且這一場會走 MP-QUIC 時不要求（使用者選的傳輸）；
             //   - 經 VPN 的場次不要求（保留，理由見下面）。
             bool flatMlAsked = false;
+            bool flatMlOne = false;  // §FLAT-ML-ONE：多連線時影像只走主線，其他待命
             m_StreamConfig.flatMultilink = 0;
             if (!m_VrRequested && (launchVrCaps & VIPLE_VR_SERVER_CAP_FLAT_ML)) {
                 // §REVIEW-1119：activeAddress 的字串同樣會被輪詢執行緒整份換掉。先複製再解析。
@@ -7916,6 +7917,8 @@ bool Session::startConnectionAsync()
                         return m_ViaVpn || m_Computer->getActiveAddressReachability() == NvComputer::RI_VPN;
                     });
                     flatMlAsked = flatml::requested(policy);
+                    // 頭盔的家用 Wi-Fi 與熱點共用一顆無線電，要兩條同送才互補，不套用這個選項
+                    flatMlOne = flatMlAsked && m_Preferences->mpQuicScheduler != 3 && !frameHotspot && !SfEnv::isSteamFrame();
                     switch (policy) {
                     case flatml::Decision::NotOnLink:
                         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
@@ -7978,7 +7981,7 @@ bool Session::startConnectionAsync()
             const bool clientCursorAsked = m_Preferences->clientCursor && !m_VrRequested &&
                 !SfEnv::isSteamFrame() && m_Preferences->displayTarget != StreamingPreferences::DT_XR_DESKTOP;
             QString directExtraQuery =
-                (m_VrRequested ? m_VrLaunch.toQuery() : (flatMlAsked ? QStringLiteral("&flatMl=1") : QString()))
+                (m_VrRequested ? m_VrLaunch.toQuery() : (flatMlAsked ? (flatMlOne ? QStringLiteral("&flatMl=1&flatMlOne=1") : QStringLiteral("&flatMl=1")) : QString()))
                     + interpolationLaunchQuery()  // §FLAT-FRUC-SRV
                     + QStringLiteral("&vipleStreamId=") + m_VipleStreamId  // §STREAM-ID
                     + (quicDupAsked ? QStringLiteral("&quicDup=1&quicDupInput=1") : QString())  // §Q-DUP-INPUT
@@ -8014,8 +8017,9 @@ bool Session::startConnectionAsync()
             if (flatMlAsked && NvHTTP::getXmlString(launchResponse, "VipleStreamFlatMl") == QLatin1String("1")) {
                 m_StreamConfig.flatMultilink = 1;
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                            "[VIPLE-VR-LINK] flat (2D) session: the server accepted multi-link - video and audio go over every "
-                            "usable network interface (MP-QUIC stays off for this session)");
+                            "[VIPLE-VR-LINK] flat (2D) session: the server accepted multi-link - %s (MP-QUIC stays off for this session)",
+                            flatMlOne ? "asked for one network at a time, the others stand by"
+                                      : "video and audio go over every usable network interface");
             }
             // §Q-DUP：提了 quicDup=1 而且 server 回 <VipleStreamQuicDup>1 才啟用；
             // 沒元素（舊 host）就維持 0＝現在的備援切換。每個嘗試都先清回 0。

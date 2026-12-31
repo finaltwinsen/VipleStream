@@ -1451,4 +1451,64 @@ namespace vr::multilink {
     std::memcpy(out.data() + sizeof(pong), &body, sizeof(body));
     return kPongMaxLen;
   }
+
+  /**
+   * @brief §ONE-LINK（2026-12-31）：「一次走一條」時影像走哪一條。
+   *        原本主線斷了要等 2 秒才算不通，接手時又是剩下的每條都送。現在：正在走的那條 400 ms 沒有回音（PING 每 250 ms 一個）、
+   *        而且別條最近還有回音才換，換到往返時間最短的那「一條」；主線連續 2 秒正常才換回去。
+   *        大家一起沒聲音（client 自己卡住）時不換。只在影像執行緒呼叫。
+   */
+  struct one_link_t {
+    static constexpr int64_t kSilentNs = 400'000'000;
+    static constexpr int64_t kHeardNs = 300'000'000;
+    static constexpr int64_t kBackNs = 2'000'000'000;
+
+    struct cand_t {
+      uint8_t id = 0;
+      bool primary = false;
+      bool alive = false;
+      bool muted = false;
+      int64_t ping_age_ns = 0;  ///< 距離上一個 PING；從來沒收過時 alive 就是 false
+      uint32_t rtt_ms10 = 0xFFFF;
+    };
+
+    uint8_t cur = 0;
+    int64_t primary_ok_since = 0;
+
+    /// @return 影像該走的連線編號；0＝還沒有任何一條能用
+    uint8_t update(const cand_t *c, int n, int64_t now_ns) {
+      const cand_t *mine = nullptr;
+      const cand_t *prim = nullptr;
+      const cand_t *best = nullptr;
+      for (int i = 0; i < n; ++i) {
+        if (c[i].id == cur && cur != 0) {
+          mine = &c[i];
+        }
+        if (c[i].primary) {
+          prim = &c[i];
+        }
+        if (c[i].alive && !c[i].muted && c[i].ping_age_ns < kHeardNs && (!best || c[i].rtt_ms10 < best->rtt_ms10)) {
+          best = &c[i];
+        }
+      }
+      const bool prim_ok = prim && prim->alive && !prim->muted && prim->ping_age_ns < kSilentNs;
+      if (!prim_ok) {
+        primary_ok_since = 0;
+      } else if (primary_ok_since == 0) {
+        primary_ok_since = now_ns;
+      }
+      if (!mine || !mine->alive) {
+        // 起點，或正在走的那條已經不在：主線能用就用主線
+        const auto *pick = prim_ok ? prim : best;
+        cur = pick ? pick->id : 0;
+      } else if (mine->muted || mine->ping_age_ns >= kSilentNs) {
+        if (best && best->id != cur) {
+          cur = best->id;
+        }
+      } else if (prim_ok && prim->id != cur && now_ns - primary_ok_since >= kBackNs) {
+        cur = prim->id;
+      }
+      return cur;
+    }
+  };
 }  // namespace vr::multilink

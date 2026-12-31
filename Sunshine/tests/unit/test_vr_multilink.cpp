@@ -1503,6 +1503,44 @@ TEST(VrMultilinkPhantomLoss, PacketsTheHostNeverSentCountAgainstTheLink) {
   EXPECT_EQ(d.pct(2, 100, 10, 0, 3700 * ms), -1) << "計數器歸零";
 }
 
+TEST(VrMultilinkOneLink, MovesToOneOtherLinkAndComesBack) {
+  const int64_t ms = 1'000'000;
+  using L = ml::one_link_t;
+  L p;
+  L::cand_t c[3] = {{1, true, true, false, 100 * ms, 10}, {2, false, true, false, 100 * ms, 30}, {3, false, true, false, 100 * ms, 20}};
+  EXPECT_EQ(p.update(c, 0, 900 * ms), 0) << "還沒有連線";
+  EXPECT_EQ(p.update(c, 3, 1000 * ms), 1);
+  c[0].ping_age_ns = 390 * ms;
+  EXPECT_EQ(p.update(c, 3, 1300 * ms), 1);
+  c[0].ping_age_ns = 410 * ms;
+  EXPECT_EQ(p.update(c, 3, 1320 * ms), 3) << "換到往返最短的那一條";
+  c[1].rtt_ms10 = 5;
+  EXPECT_EQ(p.update(c, 3, 1400 * ms), 3) << "選定後不因為別條快一點就跳";
+  c[0].ping_age_ns = 10 * ms;
+  EXPECT_EQ(p.update(c, 3, 3000 * ms), 3);
+  EXPECT_EQ(p.update(c, 3, 4990 * ms), 3) << "主線要連續正常 2 秒";
+  EXPECT_EQ(p.update(c, 3, 5000 * ms), 1);
+}
+
+TEST(VrMultilinkOneLink, StaysWhenNothingBetterExists) {
+  const int64_t ms = 1'000'000;
+  using L = ml::one_link_t;
+  L p;
+  L::cand_t c[2] = {{1, true, true, false, 0, 10}, {2, false, true, false, 0, 30}};
+  EXPECT_EQ(p.update(c, 2, 1000 * ms), 1);
+  c[0].ping_age_ns = c[1].ping_age_ns = 600 * ms;
+  EXPECT_EQ(p.update(c, 2, 1600 * ms), 1) << "client 卡住、兩條一起沒聲音";
+  c[1].ping_age_ns = 50 * ms;
+  c[1].muted = true;
+  EXPECT_EQ(p.update(c, 2, 1700 * ms), 1);
+  c[1].muted = false;
+  c[0].ping_age_ns = 0;
+  c[0].muted = true;
+  EXPECT_EQ(p.update(c, 2, 1800 * ms), 2) << "主線送不動也換";
+  c[0].alive = c[1].alive = false;
+  EXPECT_EQ(p.update(c, 2, 5000 * ms), 0);
+}
+
 TEST(VrMultilinkPhantomLoss, SingleLinkKeepsOldRule) {
   const int64_t ms = 1'000'000;
   ml::phantom_loss_t one;

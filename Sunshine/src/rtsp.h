@@ -66,6 +66,8 @@ namespace rtsp_stream {
 
     // §FLAT-ML：平面場次協商了多連線（/launch 或 /resume 帶 flatMl=1、不是 VR、vr_multilink 沒關）
     bool flat_ml = false;
+    // §FLAT-ML-ONE：client 選了「一次走一條」（flatMlOne=1）：影像只走 session 本身那條，其餘待命，斷了才換
+    bool flat_ml_one = false;
 
     // §Q-DUP：這場協商了 MPQUIC 內複製（/launch 或 /resume 帶 quicDup=1、這場有 MPQUIC、不是 VR、不是平面多連線）。
     // host 回 <VipleStreamQuicDup>1</...> 才算成立；沒協商時行為跟以前逐項相同。

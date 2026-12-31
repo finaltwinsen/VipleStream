@@ -308,6 +308,9 @@ namespace vr::multilink {
     std::atomic<uint8_t> radio_group {0};  ///< 共用的那顆無線電的編號
     /// §VR-LINK-RADIO-PICK：現在送影像的那一條（on_hello 開始共用時設成主連線；之後由 io 執行緒依實測狀態換）
     std::atomic<uint8_t> radio_pick_id {0};
+    // §ONE-LINK：設定 primary（或 client 選「一次走一條」）時影像走的那條；0＝還沒選，照主連線。只有影像執行緒寫
+    std::atomic<uint8_t> one_pick_id {0};
+    one_link_t one_link;  // 只在影像執行緒存取
     radio_pick_t radio_pick;  ///< 只在 io 執行緒存取
     int64_t radio_eval_ns = 0;  ///< 只在 io 執行緒存取
     /// §VR-ML-ADAPTER-1214：同一顆無線電上有一條是頭盔串流轉接器的熱點 → 影像預設兩條都送（on_hello 寫、任何執行緒讀）
@@ -423,7 +426,7 @@ namespace vr::multilink {
 
     /// 影像（與補包）現在走不走這條連線。primary_ok＝primary_usable() 的結果（呼叫端每一批只算一次）
     bool video_carrier(const link_t &L, int64_t now_ns, bool primary_ok) const {
-      if (primary_ok && radio_mode()) {
+      if (primary_ok && (radio_mode() || opt.video == options_t::video_e::primary)) {
         // §VR-LINK-RADIO-PICK：選到的那條不看探測狀態（換過去時已經轉成送影像，見 maybe_pick_radio）
         return chosen(L) && fresh(L, now_ns) && now_ns >= L.muted_until_ns.load(std::memory_order_relaxed);
       }
@@ -464,7 +467,29 @@ namespace vr::multilink {
 
     /// primary 規則下「送影像的那一條」：設定 primary 時是主連線；同一顆無線電時是依實測選的那條
     bool chosen(const link_t &L) const {
+      if (opt.video == options_t::video_e::primary) {
+        const uint8_t one = one_pick_id.load(std::memory_order_relaxed);
+        return one != 0 ? L.id.load(std::memory_order_relaxed) == one : L.primary.load(std::memory_order_relaxed);
+      }
       return radio_mode() ? L.id.load(std::memory_order_relaxed) == radio_pick_id.load(std::memory_order_relaxed) : L.primary.load(std::memory_order_relaxed);
+    }
+
+    /// §ONE-LINK（影像執行緒，每批一次）：決定影像走哪一條，規則在 one_link_t
+    void pick_one_link(int64_t now_ns) {
+      std::array<one_link_t::cand_t, kMaxLinks> c;
+      const int n = std::min<int>(count.load(std::memory_order_acquire), kMaxLinks);
+      for (int i = 0; i < n; ++i) {
+        const auto &L = *links[i];
+        c[(size_t) i] = {L.id.load(std::memory_order_relaxed), L.primary.load(std::memory_order_relaxed), alive(L, now_ns),
+                         now_ns < L.muted_until_ns.load(std::memory_order_relaxed), now_ns - L.last_ping_ns.load(std::memory_order_relaxed),
+                         L.cl_rtt_ms10.load(std::memory_order_relaxed)};
+      }
+      const uint8_t from = one_pick_id.load(std::memory_order_relaxed);
+      const uint8_t to = one_link.update(c.data(), n, now_ns);
+      if (to != from) {
+        one_pick_id.store(to, std::memory_order_relaxed);
+        BOOST_LOG(info) << "[VIPLE-VR-LINK] one link at a time: video moves from link " << (int) from << " to link " << (int) to;
+      }
     }
 
     /**
@@ -2288,6 +2313,9 @@ namespace vr::multilink {
       m.store.put(*meta, pkts, pkt_size, count, now_ns);
     }
 
+    if (m.opt.video == options_t::video_e::primary) {
+      m.pick_one_link(now_ns);
+    }
     const bool primary_alive = m.primary_usable(now_ns);
 
     const size_t bytes = pkt_size * count;
