@@ -1514,12 +1514,14 @@ TEST(VrMultilinkOneLink, MovesToOneOtherLinkAndComesBack) {
   EXPECT_EQ(p.update(c, 3, 1300 * ms), 1);
   c[0].ping_age_ns = 410 * ms;
   EXPECT_EQ(p.update(c, 3, 1320 * ms), 3) << "換到往返最短的那一條";
+  EXPECT_TRUE(p.lost);
   c[1].rtt_ms10 = 5;
   EXPECT_EQ(p.update(c, 3, 1400 * ms), 3) << "選定後不因為別條快一點就跳";
   c[0].ping_age_ns = 10 * ms;
   EXPECT_EQ(p.update(c, 3, 3000 * ms), 3);
   EXPECT_EQ(p.update(c, 3, 4990 * ms), 3) << "主線要連續正常 2 秒";
   EXPECT_EQ(p.update(c, 3, 5000 * ms), 1);
+  EXPECT_FALSE(p.lost) << "換回主線沒有掉東西，不必補關鍵幀";
 }
 
 TEST(VrMultilinkOneLink, StaysWhenNothingBetterExists) {

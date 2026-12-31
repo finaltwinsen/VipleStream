@@ -1474,6 +1474,7 @@ namespace vr::multilink {
 
     uint8_t cur = 0;
     int64_t primary_ok_since = 0;
+    bool lost = false;  ///< 這次換線是因為原本那條斷了或送不動（中間的封包沒到），不是主線恢復後換回
 
     /// @return 影像該走的連線編號；0＝還沒有任何一條能用
     uint8_t update(const cand_t *c, int n, int64_t now_ns) {
@@ -1491,6 +1492,7 @@ namespace vr::multilink {
           best = &c[i];
         }
       }
+      lost = false;
       const bool prim_ok = prim && prim->alive && !prim->muted && prim->ping_age_ns < kSilentNs;
       if (!prim_ok) {
         primary_ok_since = 0;
@@ -1500,10 +1502,12 @@ namespace vr::multilink {
       if (!mine || !mine->alive) {
         // 起點，或正在走的那條已經不在：主線能用就用主線
         const auto *pick = prim_ok ? prim : best;
+        lost = cur != 0 && pick && pick->id != cur;
         cur = pick ? pick->id : 0;
       } else if (mine->muted || mine->ping_age_ns >= kSilentNs) {
         if (best && best->id != cur) {
           cur = best->id;
+          lost = true;
         }
       } else if (prim_ok && prim->id != cur && now_ns - primary_ok_since >= kBackNs) {
         cur = prim->id;

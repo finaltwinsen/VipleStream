@@ -10090,6 +10090,9 @@ namespace stream {
                 // §VR-PACE：整幀大約幾個封包（各 block 的 shard 數相同，最後一個 block 可能較少 → 略為高估，間隔略短，安全）
                 const auto frame_pkts = (uint32_t) std::min<size_t>((size_t) fec_blocks_needed * shards.size(), UINT32_MAX);
                 vr_links->send_video((const uint8_t *) scratch.data(), pre + dat, current_batch_size, &meta, frame_end, frame_pkts);
+                if (session->flatMl && vr_links->take_link_lost()) {
+                  session->bcastKey.mark();  // §ONE-LINK：斷線換線，中間的幀沒到；不等 client 的請求（它走的多半是斷掉的那條）
+                }
               } else {
                 // §BCAST-GUARD：單一路徑送出緩衝滿時要等。記下開始時刻（控制迴圈看得到「正在卡」），送完量耗時
                 const auto sendT0 = std::chrono::steady_clock::now();

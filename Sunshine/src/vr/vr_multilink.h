@@ -178,6 +178,10 @@ namespace vr::multilink {
     /// 開發用故障注入的 c: 規則現在是不是在「丟掉 ENet 上的 VR 即時訊息」的期間。任何執行緒。
     bool fault_ctrl_blocked() const;
 
+    /// §ONE-LINK：影像剛因為原本那條斷掉而換線（讀了就清）。中間的封包沒到，client 要關鍵幀的請求多半也走斷掉的那條，
+    /// 所以呼叫端要自己補一張關鍵幀。只在影像執行緒呼叫（和 send_video 同一條）
+    bool take_link_lost();
+
     /**
      * @brief 影像執行緒：一批大小相同、連續存放的封包。複製進每條可用連線的佇列後立刻返回。
      * @param meta 這一批屬於哪一幀、哪個 FEC block 的哪幾個 shard（§VR-LINK-REPAIR 的封包倉用；nullptr＝不存）

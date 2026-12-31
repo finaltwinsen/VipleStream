@@ -311,6 +311,7 @@ namespace vr::multilink {
     // §ONE-LINK：設定 primary（或 client 選「一次走一條」）時影像走的那條；0＝還沒選，照主連線。只有影像執行緒寫
     std::atomic<uint8_t> one_pick_id {0};
     one_link_t one_link;  // 只在影像執行緒存取
+    bool one_link_lost = false;  // 因斷線而換線、還沒告訴呼叫端（只在影像執行緒存取）
     radio_pick_t radio_pick;  ///< 只在 io 執行緒存取
     int64_t radio_eval_ns = 0;  ///< 只在 io 執行緒存取
     /// §VR-ML-ADAPTER-1214：同一顆無線電上有一條是頭盔串流轉接器的熱點 → 影像預設兩條都送（on_hello 寫、任何執行緒讀）
@@ -488,6 +489,7 @@ namespace vr::multilink {
       const uint8_t to = one_link.update(c.data(), n, now_ns);
       if (to != from) {
         one_pick_id.store(to, std::memory_order_relaxed);
+        one_link_lost = one_link_lost || one_link.lost;
         BOOST_LOG(info) << "[VIPLE-VR-LINK] one link at a time: video moves from link " << (int) from << " to link " << (int) to;
       }
     }
@@ -2295,6 +2297,10 @@ namespace vr::multilink {
       }
     }
     return best;
+  }
+
+  bool hub_t::take_link_lost() {
+    return std::exchange(impl_->one_link_lost, false);
   }
 
   void hub_t::send_video(const uint8_t *pkts, size_t pkt_size, size_t count, const video_meta_t *meta, bool frame_end, uint32_t frame_pkts) {
