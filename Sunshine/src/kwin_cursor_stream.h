@@ -51,7 +51,7 @@ namespace kwin_cursor_stream {
 
   struct selector_input_t {
     bool suppressed = false;     ///< 影像裡不要畫游標（全域 client_cursor_suppressed）
-    bool cursor_hidden = false;  ///< 游標藏起來（或全透明圖）：維持目前來源、不切
+    bool cursor_hidden = false;  ///< 游標藏起來或不在這個輸出：兩條的影像一樣，用 B 就能把 A 停掉
     bool b_available = false;    ///< B 已開起來且還活著；沒有 B 整場只有 A
     bool frame_from_pending_arrived = false;  ///< 呼叫端觀察到目標串流的第一張有效影像
     std::uint64_t now_ms = 0;
@@ -71,7 +71,7 @@ namespace kwin_cursor_stream {
    * @brief 影像來源選擇器（呼叫端在擷取執行緒每圈餵一次）。
    * @details 規則：
    *          - suppressed → 要 B；看得見游標但不 suppressed（unknown／captured／剛開始）→ 要 A；
-   *          - 游標藏起來 → 維持目前的，不開始新的等待（已在等的那一次也取消）；
+   *          - 游標藏起來 → 也要 B：影像一樣，A 停掉後合成器每張只要畫一次（遊戲多半是這種）；
    *          - B 不可用 → 一律要 A（整場照舊，樣本走 unknown 的路）；
    *          - 要換的時候先回 activate_target（呼叫端 set_active(true)），收到第一張有效影像才換，
    *            在那之前繼續用舊的；滿 kSwitchTimeoutMs 還沒到就回 switch_timed_out 並放棄這一次
@@ -84,14 +84,7 @@ namespace kwin_cursor_stream {
     selector_result_t step(const selector_input_t &in) {
       selector_result_t out;
 
-      // 游標藏起來：不切（已在等的那一次也取消，沒有逾時）。
-      if (in.cursor_hidden) {
-        pending_.reset();
-        out.current = current_;
-        return finish(in.now_ms, out);
-      }
-
-      const source_e wanted = (in.suppressed && in.b_available) ? source_e::metadata : source_e::embedded;
+      const source_e wanted = ((in.suppressed || in.cursor_hidden) && in.b_available) ? source_e::metadata : source_e::embedded;
       bool timed_out_now = false;
 
       if (pending_) {
@@ -118,6 +111,11 @@ namespace kwin_cursor_stream {
       if (!pending_ && !timed_out_now && wanted != current_) {
         pending_ = pending_t {wanted, in.now_ms};
         out.activate_target = true;
+        if (wanted == source_e::embedded) {
+          // A 重新開著：這次等待若中途取消（又要 B），也要記得 2 秒後再停它
+          embedded_active_ = true;
+          deactivate_at_ = in.now_ms + kDeactivateEmbeddedMs;
+        }
       }
 
       out.current = current_;
@@ -157,7 +155,7 @@ namespace kwin_cursor_stream {
 
     /// 2 秒到期檢查放在出口：只有目前在 B、且還沒停過 A 才回。
     selector_result_t finish(std::uint64_t now_ms, selector_result_t &out) {
-      if (current_ == source_e::metadata && embedded_active_ && deactivate_at_ &&
+      if (current_ == source_e::metadata && !pending_ && embedded_active_ && deactivate_at_ &&
           now_ms >= *deactivate_at_) {
         out.deactivate_embedded = true;
         embedded_active_ = false;

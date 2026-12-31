@@ -134,27 +134,30 @@ TEST(KwinCursorSelector, SwitchBackToEmbeddedAndPingPong) {
   EXPECT_EQ(r.current, source_e::embedded);
 }
 
-TEST(KwinCursorSelector, HiddenKeepsCurrentSource) {
+// 游標藏起來：兩條影像一樣，也換到 B，好把 A 停掉。
+TEST(KwinCursorSelector, HiddenUsesMetadataSoEmbeddedCanStop) {
   selector_t s;
-  // 在 A：藏起來不切（也不會被 suppressed 以外的原因推去 B）。
-  auto r = s.step(input_at(0, false, true));
-  EXPECT_FALSE(r.pending);
-  EXPECT_EQ(r.current, source_e::embedded);
+  EXPECT_TRUE(s.step(input_at(0, false, true)).activate_target);
+  EXPECT_TRUE(s.step(input_at(10, false, true, true, true)).switched);
+  EXPECT_FALSE(s.step(input_at(2009, false, true)).deactivate_embedded);
+  EXPECT_TRUE(s.step(input_at(2010, false, true)).deactivate_embedded);
+  // 又看得見、觀看端沒在畫：回 A
+  const auto r = s.step(input_at(2500));
+  EXPECT_TRUE(r.activate_target);
+  EXPECT_EQ(r.pending_target, source_e::embedded);
+}
 
-  // suppressed 還在 → 等 B；藏起來了就取消等待、留在 A。
-  s.step(input_at(100, true));
-  ASSERT_TRUE(s.pending());
-  r = s.step(input_at(150, false, true));
-  EXPECT_FALSE(r.pending);
-  EXPECT_FALSE(r.switch_timed_out) << "藏起來取消等待不算逾時";
-  EXPECT_EQ(r.current, source_e::embedded);
-
-  // 換到 B 之後藏起來：suppressed 解除也不能切回 A（影像本來就沒有游標）。
-  s.step(input_at(200, true));
-  ASSERT_TRUE(s.step(input_at(250, true, false, true, true)).switched);
-  r = s.step(input_at(300, false, true));
-  EXPECT_EQ(r.current, source_e::metadata);
-  EXPECT_FALSE(r.pending);
+// 等 A 的期間不可以把 A 停掉；等待取消後（又要 B）仍要在 2 秒後停。
+TEST(KwinCursorSelector, WaitingForEmbeddedNeverStopsIt) {
+  selector_t s;
+  s.step(input_at(0, true));
+  ASSERT_TRUE(s.step(input_at(100, true, false, true, true)).switched);  // 本來 2100 要停 A
+  EXPECT_TRUE(s.step(input_at(2050)).activate_target);
+  EXPECT_FALSE(s.step(input_at(2150)).deactivate_embedded);
+  EXPECT_FALSE(s.step(input_at(2200, true)).deactivate_embedded);  // 取消等待，留在 B
+  EXPECT_EQ(s.current(), source_e::metadata);
+  EXPECT_FALSE(s.step(input_at(4049, true)).deactivate_embedded);
+  EXPECT_TRUE(s.step(input_at(4050, true)).deactivate_embedded);
 }
 
 TEST(KwinCursorSelector, SwitchTimeoutKeepsOldSourceAndRetries) {
