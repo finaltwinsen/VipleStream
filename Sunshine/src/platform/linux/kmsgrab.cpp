@@ -488,7 +488,10 @@ namespace platf {
             }
           }
 
-          auto index = ++conn_type_count[conn->connector_type];
+          // 合成器給的名稱（HDMI-A-3）用的是核心的 connector_type_id，所有顯示卡一起編號。自己從 1 數，兩張卡時會對不上，
+          // 那台螢幕就沒有位置，整體桌面算得太小，絕對座標的滑鼠會偏。
+          const auto counted = ++conn_type_count[conn->connector_type];
+          const auto index = conn->connector_type_id ? conn->connector_type_id : counted;
 
           monitors.emplace_back(connector_t {
             conn->connector_type,

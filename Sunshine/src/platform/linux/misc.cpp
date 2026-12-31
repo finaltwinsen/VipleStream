@@ -793,9 +793,9 @@ namespace platf {
    *          座標換算：平面在所屬螢幕內的位移是 plane － img_offset（照 blend_cursor 的既有算法），
    *          再加這台螢幕在桌面裡的位移 screen_offset，就是「從整個桌面左上角算起的像素」，
    *          與 host_point_to_stream_position／abs_mouse 的主機座標同一系。
-   *          多螢幕與縮放（env_logical_*／logical_* 與物理尺寸不同）時，物理 CRTC 像素與邏輯座標的
-   *          比例 scalar_tpcoords 不是平面像素能直接推出來的，這一版只在「單一螢幕（整個桌面就是這一台）、
-   *          位移 0、無縮放」時成立，其餘回 unknown（影像照畫、觀看端送相對移動）；旋轉過的螢幕也回 unknown。
+   *          縮放（env_logical_*／logical_* 與物理尺寸不同）時，物理 CRTC 像素與邏輯座標的比例不是平面像素
+   *          能直接推出來的，回 unknown（影像照畫、觀看端送相對移動）；旋轉過的螢幕也回 unknown。
+   *          多螢幕可以：位移由合成器的螢幕配置而來。配置不對時量測會落在範圍外，自然不成立。
    *          游標被縮放顯示（dst≠src）時熱點像素也跟著縮，同樣回 unknown。
    *          快照超過 500 ms 沒更新視為擷取已停，回 unknown（measurer 在量測中收到 invalid 樣本會放棄這次）。
    *          是否在畫面靜止時仍被更新：kmsgrab 的擷取迴圈是節拍輪詢，每一圈都走 refresh() → update_cursor()，
@@ -821,6 +821,8 @@ namespace platf {
     in.mouse_enabled = config::input.mouse;
 
     bool shape_fresh = false;
+    int offset_x = 0;
+    int offset_y = 0;
     if (const auto snap = read_kms_cursor_snapshot(); snap && snap->has) {
       if (!have_serial || snap->serial != last_serial) {
         shape_fresh = have_serial;  // 第一份沒有「上一支」可比，不算新鮮（快照端沒有 shape 時 watch 會自己採用）
@@ -828,10 +830,11 @@ namespace platf {
         have_serial = true;
       }
       const bool fresh = now_ms >= snap->at_ms && now_ms - snap->at_ms <= 500;
-      const bool coords_supported = snap->screen_offset_x == 0 && snap->screen_offset_y == 0 &&
+      const bool coords_supported = snap->screen_offset_x >= 0 && snap->screen_offset_y >= 0 &&
                                     snap->img_offset_x == 0 && snap->img_offset_y == 0 &&
-                                    snap->env_width > 0 && snap->env_height > 0 &&
-                                    snap->env_width == snap->display_width && snap->env_height == snap->display_height &&
+                                    snap->display_width > 0 && snap->display_height > 0 &&
+                                    snap->screen_offset_x + snap->display_width <= snap->env_width &&
+                                    snap->screen_offset_y + snap->display_height <= snap->env_height &&
                                     (snap->env_logical_width == 0 || snap->env_logical_width == snap->env_width) &&
                                     (snap->env_logical_height == 0 || snap->env_logical_height == snap->env_height) &&
                                     (snap->logical_width == 0 || snap->logical_width == snap->display_width) &&
@@ -851,10 +854,13 @@ namespace platf {
           in.fb_present = true;
           in.blank = prepared.blank;
           in.too_big = prepared.too_big;
-          in.plane_x = snap->screen_offset_x + (snap->plane_x - snap->img_offset_x);
-          in.plane_y = snap->screen_offset_y + (snap->plane_y - snap->img_offset_y);
-          in.screen_width = snap->env_width;
-          in.screen_height = snap->env_height;
+          // 量測在這台螢幕自己的座標裡做（靠邊判斷看的是這台的邊），進出再加減它在桌面裡的位移
+          in.plane_x = snap->plane_x;
+          in.plane_y = snap->plane_y;
+          in.screen_width = snap->display_width;
+          in.screen_height = snap->display_height;
+          offset_x = snap->screen_offset_x;
+          offset_y = snap->screen_offset_y;
           in.src_w = prepared.src_w;
           in.src_h = prepared.src_h;
           in.crop_x = prepared.crop_x;
@@ -872,8 +878,8 @@ namespace platf {
     in.have_last_mouse = linux_cursor_probe_last_mouse_ms(last_mouse_ms);
     in.last_mouse_input_ms = last_mouse_ms;
 
-    const auto result = measurer.step(in, [](int x, int y) {
-      return linux_cursor_probe_send_abs(x, y);
+    const auto result = measurer.step(in, [offset_x, offset_y](int x, int y) {
+      return linux_cursor_probe_send_abs(x + offset_x, y + offset_y);
     });
 
     if (result.event) {
@@ -895,8 +901,8 @@ namespace platf {
                                                                              : cursor_visibility::sample_e::unknown;
     out.ok = result.pos_valid;
     out.pos_lag_ms = 60;  // 擷取一張才讀一次平面位置，合成器也要到下一次更新才搬：60 張時約兩三張
-    out.x = result.x;
-    out.y = result.y;
+    out.x = result.x + offset_x;
+    out.y = result.y + offset_y;
     out.screen_width = in.screen_width;
     out.screen_height = in.screen_height;
     out.has_shape = result.has_shape;
