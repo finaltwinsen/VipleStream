@@ -1631,7 +1631,9 @@ namespace portal {
           break;
         case PW_STREAM_STATE_PAUSED:
           if (d->is_meta) {
-            meta_died();
+            if (old == PW_STREAM_STATE_STREAMING) {  // 剛接上時本來就會先經過 PAUSED 才到 STREAMING
+              meta_died();
+            }
             break;
           }
           if (d->shared && old == PW_STREAM_STATE_STREAMING) {
