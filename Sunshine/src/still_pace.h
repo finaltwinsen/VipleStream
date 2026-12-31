@@ -23,6 +23,9 @@ namespace still_pace {
   constexpr auto k_quiet = 1000ms;
   /// 間隔超過這個才分段等。VR 沒有新影像時是 100 ms 一次，不受影響
   constexpr auto k_long_wait = 100ms;
+  /// 事件驅動的擷取（重複幀 1 秒一張）：最後一張新影像或關鍵幀之後的 k_quiet 內改用這個間隔，把畫質補完。
+  /// 不補的話，剛停下來的畫面或靜止時重送的關鍵幀會糊好幾秒（實測 QP 42 停了 4.5 秒）。24 fps 以上的內容碰不到它
+  constexpr auto k_refine = 50ms;
   /// 分段等的時候每隔這麼久看一次。比 60 fps 的迴圈還疏，不是忙等
   constexpr auto k_look_every = 20ms;
   /// log 最多隔這麼久才再印一組：打字、偶爾動一下滑鼠時幾秒就進出一次
@@ -69,7 +72,9 @@ namespace still_pace {
   class pace_t {
   public:
     /// still_fps＝畫面不動時每秒送幾張；0＝不放慢
-    pace_t(int still_fps, clock::time_point now):
+    /// refine＝間隔本來就很長的擷取，靜止後先補清楚（2D 桌面才開）
+    pace_t(int still_fps, clock::time_point now, bool refine = false):
+        refining {refine},
         slow_period {still_fps > 0 ? clock::duration {1000ms} / still_fps : clock::duration::zero()},
         active_at {now} {
     }
@@ -80,6 +85,9 @@ namespace still_pace {
         slow = true;
         slow_at = now;
         dups = 0;
+      }
+      if (refining && is_long(normal) && now - active_at < k_quiet) {
+        return k_refine;
       }
       return slow ? std::max(slow_period, normal) : normal;
     }
@@ -108,6 +116,7 @@ namespace still_pace {
     }
 
   private:
+    bool refining;
     clock::duration slow_period;
     clock::time_point active_at;
     clock::time_point slow_at {};

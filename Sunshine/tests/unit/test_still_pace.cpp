@@ -91,6 +91,25 @@ TEST(StillPace, KeyFrameGetsAFullSecondToSharpen) {
   EXPECT_EQ(p.period(frame_30, t0 + 2701ms), clock::duration {200ms});
 }
 
+// 事件驅動的擷取：停下來之後先補一秒，再回到 1 秒一張；中途的關鍵幀同樣再補一秒。
+TEST(StillPace, EventDrivenCaptureSharpensForOneSecond) {
+  pace_t p {0, t0, true};
+  const auto sent = run(p, 1000ms, {500, 3000}, 6000);
+  EXPECT_GE(count_in(sent, 501, 1500), 18);
+  EXPECT_LE(count_in(sent, 1551, 2999), 2);
+  EXPECT_GE(count_in(sent, 3001, 4000), 18);
+  EXPECT_LE(count_in(sent, 4051, 6000), 3);
+}
+
+// 沒開（VR）或間隔本來就短：不變。
+TEST(StillPace, SharpeningNeedsLongIntervalAndDesktop) {
+  pace_t off {0, t0};
+  EXPECT_EQ(off.period(1000ms, t0 + 100ms), clock::duration {1000ms});
+  pace_t on {0, t0, true};
+  EXPECT_EQ(on.period(frame_30, t0 + 100ms), frame_30);
+  EXPECT_EQ(on.period(100ms, t0 + 100ms), clock::duration {100ms});
+}
+
 TEST(StillPace, LogsAtMostOnePairPerWindow) {
   log_gate_t g;
   EXPECT_TRUE(g.on(t0));

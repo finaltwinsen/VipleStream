@@ -7442,10 +7442,13 @@ namespace stream {
 
       // §FPS-CHANGE：用場次持有的 event，編碼執行緒還沒起來也留得住（最後一個值為準）
       session->video.fps_events->raise(static_cast<int>(newFps));
-      session->video.flatPaceTx.fps.store(static_cast<int>(newFps), std::memory_order_relaxed);  // §PACE-2D
+      const int fps_before = session->video.flatPaceTx.fps.exchange(static_cast<int>(newFps), std::memory_order_relaxed);  // §PACE-2D
 
       // Request IDR frame for clean transition at new framerate
-      session->video.idr_events->raise(true);
+      // 張數沒變就不送：桌面靜止時 client 收到的張數少，會重複要求同一個張數，每次都換來一張糊的完整畫面
+      if (fps_before != static_cast<int>(newFps)) {
+        session->video.idr_events->raise(true);
+      }
     });
 
     // §VIEW-PHASE：client 每約 1 秒回報 pacer 等垂直同步的 p05／p50（0x5515，格式在

@@ -4487,7 +4487,7 @@ namespace video {
     const bool pop_cap = config.captureSource == 0;
     // §ENC-STILL：畫面不動時重複幀放慢（只有 stillFps＞0 的場次）。使用者自己設了最低張數就照他的
     const bool pop_desktop = pop_cap && !vr_state;
-    still_pace::pace_t still {pop_desktop && config::video.minimum_fps_target <= 0.0 ? config.stillFps : 0, std::chrono::steady_clock::now()};
+    still_pace::pace_t still {pop_desktop && config::video.minimum_fps_target <= 0.0 ? config.stillFps : 0, std::chrono::steady_clock::now(), pop_desktop};
     still_pace::log_gate_t still_log;
     const auto still_activity = [&](const char *why) {
       const auto now = std::chrono::steady_clock::now();
