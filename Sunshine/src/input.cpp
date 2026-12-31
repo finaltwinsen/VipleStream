@@ -329,6 +329,12 @@ namespace input {
     // §CLIENT-CURSOR：觀看端絕對座標的觀察者（場次開始時設定，輸入執行緒呼叫）；沒協商到就不設。
     std::function<void(int, int)> client_cursor_abs_observer;
 
+    // §CLIENT-CURSOR（Linux／KMS 熱點量測）：取樣執行緒經 platf::linux_cursor_probe_* 查詢，只在輸入執行緒寫這兩個 atomic（查詢端只讀）：
+    // mouse_down_mask 是 mouse_press 的同步複本（bit i = 第 i 顆按著），last_mouse_input_ms 只記非量測的滑鼠輸入
+    // （量測自己送的絕對座標不經這裡，避免把自己判定成外部輸入而中斷量測）。
+    std::atomic<std::uint32_t> mouse_down_mask {0};
+    std::atomic<std::uint64_t> last_mouse_input_ms {0};
+
     int32_t accumulated_vscroll_delta;
     int32_t accumulated_hscroll_delta;
 
@@ -466,6 +472,23 @@ namespace input {
     }
 #endif
   };
+
+  // §CLIENT-CURSOR（Linux／KMS 熱點量測）：只在輸入執行緒呼叫，記一筆滑鼠輸入時間給取樣執行緒查。
+  // 量測自己排進輸入執行緒的絕對座標（platf::linux_cursor_probe_send_abs）不走這裡，不算外部輸入。
+  void note_mouse_input(std::shared_ptr<input_t> &input) {
+    input->last_mouse_input_ms.store(cursor_visibility::clock_ms(), std::memory_order_relaxed);
+  }
+
+  // §CLIENT-CURSOR（Linux／KMS）：mouse_press 每次變化之後把複本同步到 atomic（查詢端在取樣執行緒，不可直接讀 mouse_press）。
+  void sync_mouse_down_mask(input_t &input) {
+    std::uint32_t mask = 0;
+    for (std::size_t i = 1; i < mouse_press.size(); ++i) {
+      if (mouse_press[i]) {
+        mask |= (1u << i);
+      }
+    }
+    input.mouse_down_mask.store(mask, std::memory_order_relaxed);
+  }
 
   /**
    * @brief Apply shortcut based on VKEY
@@ -725,6 +748,7 @@ namespace input {
       return;
     }
 
+    note_mouse_input(input);  // §CLIENT-CURSOR（Linux／KMS 量測）：記最近滑鼠輸入
     input->mouse_left_button_timeout = DISABLE_LEFT_BUTTON_DELAY;
     platf::move_mouse(platf_input, util::endian::big(packet->deltaX), util::endian::big(packet->deltaY));
   }
@@ -795,9 +819,15 @@ namespace input {
     return std::pair {final_x, final_y};
   }
 
+  // §CLIENT-CURSOR（Linux／KMS 熱點量測）：登記中的那一場（弱參照，場次結束就失效）。
+  // platf::linux_cursor_probe_* 在取樣執行緒經它查狀態、把量測座標排進輸入執行緒；不持有強參照，
+  // 場次不結束就不會讓 input_t 多活一場。
+  static std::weak_ptr<input_t> linux_cursor_probe_input;
+
   void set_client_cursor_absolute_observer(std::shared_ptr<input_t> &input, std::function<void(int, int)> observer) {
     if (input) {
       input->client_cursor_abs_observer = std::move(observer);
+      linux_cursor_probe_input = input;  // §CLIENT-CURSOR（Linux／KMS）：同場登記量測寄送與查詢的目標
     }
   }
 
@@ -884,6 +914,7 @@ namespace input {
     if (!config::input.mouse) {
       return;
     }
+    note_mouse_input(input);  // §CLIENT-CURSOR（Linux／KMS 量測）：記最近滑鼠輸入
     // §REVIEW-1111：一筆封包的位移上限。累計值相減可以到 ±2^31，下面的迴圈一步最多 32767，
     // 一筆封包就能打出約六萬次 SendInput，把唯一的輸入執行緒佔住。真實的滑鼠一筆不會超過幾千；
     // 超過 ±65534（兩步）的部分直接捨棄——那不是滑鼠移動，是序號亂掉或刻意的值。
@@ -903,6 +934,7 @@ namespace input {
     if (!config::input.mouse) {
       return;
     }
+    note_mouse_input(input);  // §CLIENT-CURSOR（Linux／KMS 量測）：記最近滑鼠輸入（量測自己的座標不走這條路）
 
     if (input->mouse_left_button_timeout == DISABLE_LEFT_BUTTON_DELAY) {
       input->mouse_left_button_timeout = ENABLE_LEFT_BUTTON_DELAY;
@@ -969,6 +1001,7 @@ namespace input {
       return;
     }
 
+    note_mouse_input(input);  // §CLIENT-CURSOR（Linux／KMS 量測）：記最近滑鼠輸入
     auto release = util::endian::little(packet->header.magic) == MOUSE_BUTTON_UP_EVENT_MAGIC_GEN5;
     auto button = util::endian::big(packet->button);
     if (button > 0 && button < mouse_press.size()) {
@@ -983,6 +1016,7 @@ namespace input {
       }
 
       mouse_press[button] = !release;
+      sync_mouse_down_mask(*input);  // §CLIENT-CURSOR（Linux／KMS 量測）
       input->held.button(button, !release, input->current_via);
     }
     /**
@@ -1014,6 +1048,7 @@ namespace input {
         platf::button_mouse(platf_input, BUTTON_LEFT, release);
 
         mouse_press[BUTTON_LEFT] = false;
+        sync_mouse_down_mask(*input);  // §CLIENT-CURSOR（Linux／KMS 量測）
         input->mouse_left_button_timeout = nullptr;
       };
 
@@ -1029,6 +1064,7 @@ namespace input {
       platf::button_mouse(platf_input, BUTTON_RIGHT, true);
 
       mouse_press[BUTTON_RIGHT] = false;
+      sync_mouse_down_mask(*input);  // §CLIENT-CURSOR（Linux／KMS 量測）
       input->held.button(BUTTON_RIGHT, false, input->current_via);
 
       return;
@@ -1242,6 +1278,7 @@ namespace input {
     if (!config::input.mouse) {
       return;
     }
+    note_mouse_input(input);  // §CLIENT-CURSOR（Linux／KMS 量測）：記最近滑鼠輸入
 
     if (config::input.high_resolution_scrolling) {
       platf::scroll(platf_input, util::endian::big(packet->scrollAmt1));
@@ -1265,6 +1302,7 @@ namespace input {
     if (!config::input.mouse) {
       return;
     }
+    note_mouse_input(input);  // §CLIENT-CURSOR（Linux／KMS 量測）：記最近滑鼠輸入
 
     if (config::input.high_resolution_scrolling) {
       platf::hscroll(platf_input, util::endian::big(packet->scrollAmount));
@@ -2296,6 +2334,7 @@ namespace input {
       platf::button_mouse(platf_input, button, true);
       ++buttons;
     }
+    sync_mouse_down_mask(*input);  // §CLIENT-CURSOR（Linux／KMS 量測）：重連放開之後複本跟著更新
 
     std::size_t pads = 0;
     for (const int slot : lost.pads) {
@@ -2900,6 +2939,7 @@ namespace input {
       for (auto &pressed : mouse_press) {
         pressed = 0;
       }
+      sync_mouse_down_mask(*input);  // §CLIENT-CURSOR（Linux／KMS 量測）
       for (auto &kp : key_press) {
         kp.second = false;
       }
@@ -3126,3 +3166,56 @@ namespace input {
     return input;
   }
 }  // namespace input
+
+namespace platf {
+  // §CLIENT-CURSOR（Linux／KMS 熱點量測）：實作在 input.cpp，因為只有這裡知道輸入佇列、touch_port 與「被拉回去」觀察者。
+  // 登記在 set_client_cursor_absolute_observer（協商成功的場次才會被呼叫）。
+  bool linux_cursor_probe_send_abs(int x, int y) {
+    auto input = input::linux_cursor_probe_input.lock();
+    if (!input) {
+      return false;
+    }
+    // 先同步確認 touch_port 已到位（同 host_point_to_stream_position 從控制執行緒讀的作法），送不出去就回 false，
+    // 量測端據此不開始、不判定熱點 (0,0)。實際注入排進輸入執行緒（task_pool），與一般輸入同一順序、不碰觀察者。
+    const auto tp = input::refreshed_touch_port(input);
+    if (!tp || tp.env_width <= 0 || tp.env_height <= 0) {
+      return false;
+    }
+    task_pool.push([input, x, y]() {
+      const auto current = input::copy_touch_port(input);
+      if (!current || current.env_width <= 0 || current.env_height <= 0) {
+        return;
+      }
+      // 與 passthrough 的絕對座標同一組 abs_port：座標是桌面像素，寬高用環境邏輯尺寸（有縮放時）否則物理尺寸。
+      const touch_port_t abs_port {
+        current.offset_x,
+        current.offset_y,
+        (current.env_logical_width != 0 && current.env_logical_height != 0) ? current.env_logical_width : current.env_width,
+        (current.env_logical_width != 0 && current.env_logical_height != 0) ? current.env_logical_height : current.env_height
+      };
+      abs_mouse(input::platf_input, abs_port, static_cast<float>(x), static_cast<float>(y));
+    });
+    return true;
+  }
+
+  bool linux_cursor_probe_any_button_down() {
+    const auto input = input::linux_cursor_probe_input.lock();
+    if (!input) {
+      return true;  // 沒有登記：保守當成有按鍵，不量測
+    }
+    return input->mouse_down_mask.load(std::memory_order_relaxed) != 0;
+  }
+
+  bool linux_cursor_probe_last_mouse_ms(std::uint64_t &out_ms) {
+    const auto input = input::linux_cursor_probe_input.lock();
+    if (!input) {
+      return false;
+    }
+    const auto v = input->last_mouse_input_ms.load(std::memory_order_relaxed);
+    if (v == 0) {
+      return false;
+    }
+    out_ms = v;
+    return true;
+  }
+}  // namespace platf

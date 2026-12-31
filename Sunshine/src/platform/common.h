@@ -985,6 +985,14 @@ namespace platf {
    * @brief §FRUC-SRV-OFFER：真的串流時，這種編碼器會不會用 NvFBC 擷取（影像只在 CUDA 裡，別的 API 讀不到）。跟 display() 的挑法同一套條件。
    */
   bool stream_capture_is_nvfbc(mem_type_e hwdevice_type);
+
+  /**
+   * @brief §CLIENT-CURSOR（Linux／KMS）：協商當下能不能確定這場會用 KMS 擷取（跟 display() 的優先序同一套，只回「確定」）。
+   * @details 協商在編碼器探測之前，選哪種編碼器還不知道，所以自動挑選時只要 NvFBC／Wayland／KWin 虛擬螢幕還可能
+   *          排在 KMS 前面就不算確定；明確指定 capture=kms 時設定本身就是決定（小行程死亡才會退回別的來源，
+   *          那時取樣快照不會更新、回 unknown，不會誤抑制）。其餘平台沒有這個函式。
+   */
+  bool stream_capture_is_kms();
 #endif
 
   /**
@@ -1075,9 +1083,23 @@ namespace platf {
    * @details 只由 client_cursor_watch.h 的專用執行緒呼叫（Windows 要掛到收輸入的桌面）；每一呼叫都取位置與剪裁，
    *          點陣只在 hCursor 改變或每 500 ms 才重新取（500 ms 重取時內容跟目前不同——同一個值被系統重用的情形、
    *          或動畫游標換格——也回 shape_fresh 當新形狀送）。換了 hCursor 卻取不到點陣時回 unknown 且不帶上一支的形狀。
-   *          Linux／macOS 還沒有實作，回整份 unknown（協商也不成立，整場照舊）。
+   *          Linux 只有 KMS 擷取有實作（platform/linux/misc.cpp，熱點由 src/linux_cursor.h 量測）：KWin、portal、
+   *          wlroots、X11 擷取不發布快照，一律整份 unknown；macOS 還沒有實作（協商也不成立，整場照舊）。
    */
   client_cursor_sample_t client_cursor_sample();
+
+  /**
+   * @brief §CLIENT-CURSOR（Linux／KMS 熱點量測）：取樣執行緒要送絕對座標、查「有沒有按鍵按著」與「最近一次滑鼠輸入」時用的窄介面。
+   * @details 實作在 src/input.cpp，登記（寫入弱參照）發生在 input::set_client_cursor_absolute_observer 被呼叫時。
+   *          send 只把工作排進輸入執行緒（task_pool，與一般輸入同一個佇列順序），在那邊直接呼叫 platf::abs_mouse，
+   *          不可從取樣執行緒碰 input_t 的成員，也不可走 client_cursor_abs_observer（量測座標不進「被拉回去」判斷）；
+   *          同時不更新「最近滑鼠輸入」的記錄（量測自己不算外部輸入）。送不出去（沒有登記、touch_port 未到位）回 false。
+   *          any_button_down 沒有登記時回 true（保守：不量測）；last_mouse 沒有任何輸入記錄回 false。
+   *          Windows 的取樣從不呼叫這三個函式，行為不變。
+   */
+  bool linux_cursor_probe_send_abs(int x, int y);
+  bool linux_cursor_probe_any_button_down();
+  bool linux_cursor_probe_last_mouse_ms(std::uint64_t &out_ms);
 
   // Allow OS-specific actions to be taken to prepare for streaming
   void streaming_will_start();

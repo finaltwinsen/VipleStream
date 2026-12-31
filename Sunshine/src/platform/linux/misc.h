@@ -5,6 +5,9 @@
 #pragma once
 
 // standard includes
+#include <cstdint>
+#include <memory>
+#include <optional>
 #include <string>
 #include <unistd.h>
 #include <vector>
@@ -26,6 +29,53 @@ enum class window_system_e {
 };
 
 extern window_system_e window_system;
+
+namespace platf {
+  /**
+   * @brief §CLIENT-CURSOR（Linux／KMS）：kmsgrab 的 update_cursor() 每抓一張畫面就發布的最新快照，
+   *        platf::client_cursor_sample() 在取樣執行緒讀它（行程層級、mutex 保護）。
+   * @details 座標全部是像素。plane_x／plane_y 是游標平面目前的 CRTC_X／CRTC_Y（點陣左上角）；
+   *          照 kmsgrab blend_cursor 的既有算法，平面在它所屬螢幕內的位移是「plane － img_offset」
+   *          （img_offset 是這台螢幕在 framebuffer 裡的 crtc->x／y），桌面的位置再加 screen_offset
+   *          （這台螢幕在桌面裡的位移，display 的 offset_x／offset_y）。
+   *          env_width／env_height 是整個桌面的物理尺寸，env_logical_*／logical_* 是邏輯（縮放後）尺寸；
+   *          縮放時物理與邏輯差一截（scalar_tpcoords），取樣端在那種情況下回 unknown，不在這裡換算。
+   *          pixels 只在游標 serial 變化時才跟著換新的一份（shared_ptr，讀端不用複製整張）；
+   *          at_ms 是發布時刻，太久沒更新代表擷取停了，讀端視為 unknown。
+   */
+  struct kms_cursor_snapshot_t {
+    bool has = false;         ///< 發布過至少一次
+    bool fb_present = false;  ///< 游標平面目前有 FB 且點陣已下載（visible）；沒有 FB 一律 unknown，不可回 hidden
+    int plane_x = 0;
+    int plane_y = 0;
+    int screen_offset_x = 0;  ///< 這台在擷取的螢幕在桌面裡的位移（display offset_x）
+    int screen_offset_y = 0;
+    int img_offset_x = 0;  ///< 這台 CRTC 在 framebuffer 裡的位移（crtc->x）
+    int img_offset_y = 0;
+    int display_width = 0;   ///< 這台螢幕的寬／高（viewport）
+    int display_height = 0;
+    int env_width = 0;       ///< 整個桌面物理寬／高，0＝不知道
+    int env_height = 0;
+    int env_logical_width = 0;   ///< 整個桌面邏輯寬／高（未設縮放時是 0）
+    int env_logical_height = 0;
+    int logical_width = 0;   ///< 這台螢幕邏輯寬／高（未設縮放時是 0）
+    int logical_height = 0;
+    bool rotated = false;       ///< 面板旋轉過（90／180／270）：座標方向不同，讀端回 unknown
+    std::uint32_t src_w = 0;    ///< 未裁點陣尺寸（SRC 取得的來源矩形）
+    std::uint32_t src_h = 0;
+    std::uint32_t dst_w = 0;  ///< 平面顯示尺寸（CRTC_W／H）；與 src 不同代表被縮放，讀端回 unknown
+    std::uint32_t dst_h = 0;
+    unsigned long serial = 0;  ///< 點陣下載次數（serial 變了 pixels 才換）
+    std::shared_ptr<const std::vector<std::uint8_t>> pixels;  ///< 預乘 ARGB8888 位元組，src_w×src_h×4
+    std::uint64_t at_ms = 0;  ///< 發布時刻（steady_clock 毫秒，與 cursor_visibility::clock_ms 同一顆）
+  };
+
+  /// §CLIENT-CURSOR（Linux／KMS）：擷取執行緒發布最新快照（見 kms_cursor_snapshot_t）。
+  void publish_kms_cursor_snapshot(kms_cursor_snapshot_t snapshot);
+
+  /// §CLIENT-CURSOR（Linux／KMS）：取樣執行緒讀最新快照；從沒發布過回空。
+  std::optional<kms_cursor_snapshot_t> read_kms_cursor_snapshot();
+}  // namespace platf
 
 namespace platf::probe_identity {
   struct result_t;

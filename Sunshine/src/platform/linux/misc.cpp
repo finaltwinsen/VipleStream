@@ -75,6 +75,7 @@
 #include "src/config.h"
 #include "src/cursor_visibility.h"
 #include "src/entry_handler.h"
+#include "src/linux_cursor.h"  // §CLIENT-CURSOR（Linux／KMS）
 #include "src/logging.h"
 #include "src/platform/common.h"
 #include "src/send_deadline.h"
@@ -761,9 +762,149 @@ namespace platf {
     return cursor_visibility::g_captured.load(cursor_visibility::clock_ms());
   }
 
-  // §CLIENT-CURSOR：Linux 還沒有取樣（協商在 nvhttp 就只回 Windows），整份 unknown = 照舊畫游標。
+  namespace {
+    // §CLIENT-CURSOR（Linux／KMS）：kmsgrab 發布的最新游標快照（擷取執行緒寫、取樣執行緒讀）。
+    struct kms_cursor_store_t {
+      std::mutex mtx;
+      std::optional<kms_cursor_snapshot_t> snap;
+    };
+    kms_cursor_store_t &kms_cursor_store() {
+      static kms_cursor_store_t store;
+      return store;
+    }
+  }  // namespace
+
+  void publish_kms_cursor_snapshot(kms_cursor_snapshot_t snapshot) {
+    auto &store = kms_cursor_store();
+    std::lock_guard lk {store.mtx};
+    store.snap = std::move(snapshot);
+  }
+
+  std::optional<kms_cursor_snapshot_t> read_kms_cursor_snapshot() {
+    auto &store = kms_cursor_store();
+    std::lock_guard lk {store.mtx};
+    return store.snap;
+  }
+
+  /**
+   * @brief §CLIENT-CURSOR（Linux／KMS）：讀 kmsgrab 發布的最新快照，經 linux_cursor::measurer_t 判斷。
+   * @details 只有 KMS 擷取才有快照：KWin、portal、wlroots、X11 擷取不發布（或快照過期），一律 unknown，
+   *          協商在 nvhttp 也只在確定 KMS 時才成立（platf::stream_capture_is_kms）。
+   *          座標換算：平面在所屬螢幕內的位移是 plane － img_offset（照 blend_cursor 的既有算法），
+   *          再加這台螢幕在桌面裡的位移 screen_offset，就是「從整個桌面左上角算起的像素」，
+   *          與 host_point_to_stream_position／abs_mouse 的主機座標同一系。
+   *          多螢幕與縮放（env_logical_*／logical_* 與物理尺寸不同）時，物理 CRTC 像素與邏輯座標的
+   *          比例 scalar_tpcoords 不是平面像素能直接推出來的，這一版只在「單一螢幕（整個桌面就是這一台）、
+   *          位移 0、無縮放」時成立，其餘回 unknown（影像照畫、觀看端送相對移動）；旋轉過的螢幕也回 unknown。
+   *          游標被縮放顯示（dst≠src）時熱點像素也跟著縮，同樣回 unknown。
+   *          快照超過 500 ms 沒更新視為擷取已停，回 unknown（measurer 在量測中收到 invalid 樣本會放棄這次）。
+   *          是否在畫面靜止時仍被更新：kmsgrab 的擷取迴圈是節拍輪詢，每一圈都走 refresh() → update_cursor()，
+   *          與畫面內容無關，所以靜止時 snapshot 的 at_ms 也會一直新（見 kmsgrab.cpp）。
+   */
   client_cursor_sample_t client_cursor_sample() {
-    return {};
+    client_cursor_sample_t out;
+
+    // 每條取樣執行緒自己一份（與 Windows 取樣相同）：多場同時取樣互不干擾，熱點快取與退避都是這一場的。
+    thread_local linux_cursor::measurer_t measurer;
+    thread_local linux_cursor::prepared_t prepared;
+    // 持有上一份點陣的 shared_ptr（不只是比指標）：舊的那份還活著，新的一份就不會拿到同一個位址，
+    // 比對位址才不會把「剛好重用同一個位址的新點陣」誤判成沒變。
+    thread_local std::shared_ptr<const std::vector<std::uint8_t>> prepared_pixels;
+    thread_local unsigned long last_serial = 0;
+    thread_local bool have_serial = false;
+    thread_local std::uint64_t last_measured_log_ms = 0;
+    thread_local std::uint64_t last_failed_log_ms = 0;
+
+    const auto now_ms = cursor_visibility::clock_ms();
+    linux_cursor::sample_in_t in;
+    in.now_ms = now_ms;
+    in.mouse_enabled = config::input.mouse;
+
+    bool shape_fresh = false;
+    if (const auto snap = read_kms_cursor_snapshot(); snap && snap->has) {
+      if (!have_serial || snap->serial != last_serial) {
+        shape_fresh = have_serial;  // 第一份沒有「上一支」可比，不算新鮮（快照端沒有 shape 時 watch 會自己採用）
+        last_serial = snap->serial;
+        have_serial = true;
+      }
+      const bool fresh = now_ms >= snap->at_ms && now_ms - snap->at_ms <= 500;
+      const bool coords_supported = snap->screen_offset_x == 0 && snap->screen_offset_y == 0 &&
+                                    snap->img_offset_x == 0 && snap->img_offset_y == 0 &&
+                                    snap->env_width > 0 && snap->env_height > 0 &&
+                                    snap->env_width == snap->display_width && snap->env_height == snap->display_height &&
+                                    (snap->env_logical_width == 0 || snap->env_logical_width == snap->env_width) &&
+                                    (snap->env_logical_height == 0 || snap->env_logical_height == snap->env_height) &&
+                                    (snap->logical_width == 0 || snap->logical_width == snap->display_width) &&
+                                    (snap->logical_height == 0 || snap->logical_height == snap->display_height);
+      const bool dims_supported = snap->fb_present && !snap->rotated &&
+                                  snap->src_w > 0 && snap->src_h > 0 &&
+                                  snap->dst_w == snap->src_w && snap->dst_h == snap->src_h &&
+                                  snap->pixels && snap->pixels->size() == static_cast<std::size_t>(snap->src_w) * snap->src_h * 4;
+      if (fresh && coords_supported && dims_supported) {
+        // 點陣只在 serial 變時才換新一份（shared_ptr 換了），內容轉換跟著在這裡做，沒變就沿用上一格。
+        if (prepared_pixels.get() != snap->pixels.get() || prepared.src_w != snap->src_w || prepared.src_h != snap->src_h) {
+          prepared = linux_cursor::prepare(snap->pixels->data(), snap->src_w, snap->src_h);
+          prepared_pixels = snap->pixels;
+        }
+        if (prepared.valid) {
+          in.valid = true;
+          in.fb_present = true;
+          in.blank = prepared.blank;
+          in.too_big = prepared.too_big;
+          in.plane_x = snap->screen_offset_x + (snap->plane_x - snap->img_offset_x);
+          in.plane_y = snap->screen_offset_y + (snap->plane_y - snap->img_offset_y);
+          in.screen_width = snap->env_width;
+          in.screen_height = snap->env_height;
+          in.src_w = prepared.src_w;
+          in.src_h = prepared.src_h;
+          in.crop_x = prepared.crop_x;
+          in.crop_y = prepared.crop_y;
+          in.crop_w = prepared.crop_w;
+          in.crop_h = prepared.crop_h;
+          in.hash = prepared.hash;
+          in.cropped_shape = prepared.blank ? nullptr : &prepared.shape;
+        }
+      }
+    }
+
+    in.any_button_down = linux_cursor_probe_any_button_down();
+    std::uint64_t last_mouse_ms = 0;
+    in.have_last_mouse = linux_cursor_probe_last_mouse_ms(last_mouse_ms);
+    in.last_mouse_input_ms = last_mouse_ms;
+
+    const auto result = measurer.step(in, [](int x, int y) {
+      return linux_cursor_probe_send_abs(x, y);
+    });
+
+    if (result.event) {
+      const auto &ev = *result.event;
+      if (ev.measured) {
+        if (last_measured_log_ms == 0 || (now_ms >= last_measured_log_ms && now_ms - last_measured_log_ms >= 10000)) {
+          last_measured_log_ms = now_ms == 0 ? 1 : now_ms;
+          BOOST_LOG(info) << "[VIPLE-CLIENT-CURSOR] hotspot measured " << ev.width << 'x' << ev.height
+                          << " hot=(" << ev.hot_x << ',' << ev.hot_y << ") in " << ev.elapsed_ms << " ms";
+        }
+      } else if (last_failed_log_ms == 0 || (now_ms >= last_failed_log_ms && now_ms - last_failed_log_ms >= 10000)) {
+        last_failed_log_ms = now_ms == 0 ? 1 : now_ms;
+        BOOST_LOG(info) << "[VIPLE-CLIENT-CURSOR] hotspot failed " << linux_cursor::fail_name(ev.reason) << ' ' << ev.width << 'x' << ev.height;
+      }
+    }
+
+    out.visibility = result.vis == linux_cursor::result_t::vis_e::shown ? cursor_visibility::sample_e::shown
+                       : result.vis == linux_cursor::result_t::vis_e::hidden ? cursor_visibility::sample_e::hidden
+                                                                             : cursor_visibility::sample_e::unknown;
+    out.ok = result.pos_valid;
+    out.x = result.x;
+    out.y = result.y;
+    out.screen_width = in.screen_width;
+    out.screen_height = in.screen_height;
+    out.has_shape = result.has_shape;
+    out.shape_fresh = shape_fresh && result.has_shape;
+    out.shape_unknown = result.shape_unknown;
+    if (result.has_shape) {
+      out.shape = result.shape;
+    }
+    return out;
   }
 
   void streaming_will_start() {
@@ -1606,6 +1747,44 @@ namespace platf {
     #endif
   #else
     (void) hwdevice_type;
+    return false;
+  #endif
+  }
+
+  /**
+   * @brief §CLIENT-CURSOR（Linux／KMS）：協商當下能不能確定這場會用 KMS 擷取（與 display() 同一套優先序，只回「確定」）。
+   * @details display() 的順序是 KWin 虛擬螢幕（若可用）→ NvFBC（限 CUDA）→ Wayland → KMS → X11 → portal，
+   *          sources_snapshot() 是 detect_capture_sources() 在啟動時探測到的來源（自動挑選時依序只留第一個成立的）。
+   *          - 明確指定 capture=kms：設定本身就是決定，之後的實際擷取也只試 KMS（小行程死亡才退回別的來源，
+   *            那時快照不會再更新，取樣回 unknown，觀看端保持相對模式，不會誤抑制）。
+   *          - 自動（沒設或 kwin_virtual）：KMS 已被探測到、且排在它前面的 NvFBC／Wayland 都沒被探測到、
+   *            KWin 虛擬螢幕這場（串流時）也不會用，才算確定。X11／portal 排在 KMS 之後，不影響。
+   *          協商時（nvhttp 解析參數）編碼器還沒探測，NvFBC 存在與否會影響 CUDA 那場的選擇，所以一律保守當不確定。
+   */
+  bool stream_capture_is_kms() {
+  #ifdef SUNSHINE_BUILD_DRM
+    #ifdef SUNSHINE_BUILD_KWIN_VDISPLAY
+    if (kwin_vdisplay::may_use_for_stream()) {
+      return false;  // 虛擬螢幕排在所有實體來源前面
+    }
+    #endif
+    if (config::video.capture == "kms") {
+      return true;
+    }
+    const auto src = sources_snapshot();
+    bool kms = src[source::KMS];
+  #ifdef SUNSHINE_BUILD_WAYLAND
+    const bool wayland_ahead = src[source::WAYLAND];
+  #else
+    const bool wayland_ahead = false;
+  #endif
+  #ifdef SUNSHINE_BUILD_CUDA
+    const bool nvfbc_ahead = src[source::NVFBC];
+  #else
+    const bool nvfbc_ahead = false;
+  #endif
+    return kms && !wayland_ahead && !nvfbc_ahead;
+  #else
     return false;
   #endif
   }
