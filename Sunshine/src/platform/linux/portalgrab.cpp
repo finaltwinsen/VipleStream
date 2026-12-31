@@ -27,6 +27,7 @@
 #include <gio/gunixfdlist.h>
 #include <libdrm/drm_fourcc.h>
 #include <pipewire/pipewire.h>
+#include <spa/buffer/meta.h>
 #include <spa/param/video/format-utils.h>
 #include <spa/param/video/type-info.h>
 #include <spa/pod/builder.h>
@@ -46,6 +47,9 @@
   #include "kwin_vdisplay.h"
   #include "src/fruc_display_learn.h"
 #endif
+#include "src/cursor_visibility.h"  // §CLIENT-CURSOR：clock_ms（selector 與快照時間同一顆鐘）
+#include "src/globals.h"            // §CLIENT-CURSOR：client_cursor_suppressed
+#include "src/kwin_cursor_stream.h"  // §CLIENT-CURSOR（Linux／KWin 虛擬螢幕）
 #include "src/main.h"
 #include "src/platform/common.h"
 #include "src/video.h"
@@ -287,6 +291,24 @@ namespace portal {
     std::atomic<std::uint32_t> st_buffers {0};
     std::atomic<std::uint32_t> st_drained {0};
     std::atomic<std::uint32_t> st_unconsumed {0};
+    // §CLIENT-CURSOR（Linux／KWin）：B（metadata 串流）專用。is_meta 的那份 stream_data 才用下面幾項，
+    // A 永遠走原本的路徑（image_wanted 恆 true、stats/under 算法與以前相同）。
+    bool is_meta = false;
+    /// 目前這一條的影像是不是「現在要用的」：擷取執行緒依 selector 每圈設定（目前來源或等待中的目標才 true）。
+    /// false 時 on_process 只讀游標 meta 就把 buffer 還回去，不設定 frame_ready、不記到達時刻、不叫醒等畫面的那邊。
+    std::atomic<bool> image_wanted {true};
+    std::atomic<bool> alive {false};        ///< PipeWire 狀態到過 STREAMING（B 快照的 alive 判準，見 misc.h）
+    std::atomic<bool> paused_by_us {false};  ///< 自己 set_active(false) 停的（§CLIENT-CURSOR 換到 B 後停 A）：PAUSED 不算斷線，不寫 stream_dead
+    std::atomic<bool> meta_failed {false};  ///< B 到過 ERROR／UNCONNECTED（開 B 時等它活過來的時候判失敗用）
+    kwin_cursor_stream::merger_t cursor_merger;  ///< 只在 PipeWire 執行緒碰（on_process 合併、發布快照同一條執行緒）
+    // 發布快照時的座標（set_meta_geometry 寫，開 B 後到 destroy_meta_stream 為止不變；只在 meta 那份有意義）
+    int snap_offset_x = 0;
+    int snap_offset_y = 0;
+    int snap_display_w = 0;
+    int snap_display_h = 0;
+    int snap_env_w = 0;
+    int snap_env_h = 0;
+    bool snap_sole_output = false;
 
     stream_data_t():
         front_buffer(&buffer_a),
@@ -1015,6 +1037,7 @@ namespace portal {
   public:
     pipewire_t():
         loop(pw_thread_loop_new("Pipewire thread", nullptr)) {
+      meta_data.is_meta = true;  // §CLIENT-CURSOR：第二條是 metadata 串流 B
       pw_thread_loop_start(loop);
     }
 
@@ -1059,21 +1082,157 @@ namespace portal {
       stream_data.frame_ready = ready;
     }
 
-    /// §PORTAL-PACE：重新估合成器的更新週期。hz＝已知的更新率（KWin 虛擬螢幕），不知道給 0
+    // §CLIENT-CURSOR：A/B 兩條各看各的（meta=true 看 B）。原本上面四個是 A 的別名，行為不變。
+    std::mutex &frame_mutex_for(bool meta) {
+      return meta ? meta_data.frame_mutex : stream_data.frame_mutex;
+    }
+
+    std::condition_variable &frame_cv_for(bool meta) {
+      return meta ? meta_data.frame_cv : stream_data.frame_cv;
+    }
+
+    bool is_frame_ready_for(bool meta) const {
+      return meta ? meta_data.frame_ready : stream_data.frame_ready;
+    }
+
+    void set_frame_ready_for(bool meta, bool ready) {
+      if (meta) {
+        meta_data.frame_ready = ready;
+      } else {
+        stream_data.frame_ready = ready;
+      }
+    }
+
+    stream_data_t &meta_data_ref() {
+      return meta_data;
+    }
+
+    stream_data_t &stream_data_ref() {
+      return stream_data;
+    }
+
+    /// §PORTAL-PACE：重新估合成器的更新週期。hz＝已知的更新率（KWin 虛擬螢幕），不知道給 0。A、B 都重估（換來源時 pacer 不拿舊估計）。
     void reset_arrivals(double hz) {
-      std::scoped_lock lock(stream_data.frame_mutex);
-      stream_data.arrivals.reset(hz);
+      {
+        std::scoped_lock lock(stream_data.frame_mutex);
+        stream_data.arrivals.reset(hz);
+      }
+      {
+        std::scoped_lock lock(meta_data.frame_mutex);
+        meta_data.arrivals.reset(hz);
+      }
     }
 
-    /// §PORTAL-PACE：合成器的更新週期；0＝不知道或到達時刻不規律
+    /// §PORTAL-PACE：合成器的更新週期；0＝不知道或到達時刻不規律。meta＝看 B 那一條（只在 B 是目前來源時用，見任務「張數統計只看目前用的那一條」）。
+    std::chrono::nanoseconds refresh_period_for(bool meta) {
+      auto &d = meta ? meta_data : stream_data;
+      std::scoped_lock lock(d.frame_mutex);
+      return d.arrivals.period();
+    }
+
     std::chrono::nanoseconds refresh_period() {
-      std::scoped_lock lock(stream_data.frame_mutex);
-      return stream_data.arrivals.period();
+      return refresh_period_for(false);
     }
 
-    /// §SRV-CAP-PORTAL：取走 PipeWire 執行緒的計數並歸零（process, buffers, drained, unconsumed）
+    /// §SRV-CAP-PORTAL：取走 PipeWire 執行緒的計數並歸零（process, buffers, drained, unconsumed）。
+    /// §CLIENT-CURSOR：A＋B 加起來取——B 的 buffer 只有被當成目前影像時才計數（on_process 的門檻），
+    /// 所以加總剛好是「目前用的那一條」的張數，不會被 B 的背景 buffer 沖淡。
     std::array<std::uint32_t, 4> take_pw_stats() {
-      return {stream_data.st_process.exchange(0, std::memory_order_relaxed), stream_data.st_buffers.exchange(0, std::memory_order_relaxed), stream_data.st_drained.exchange(0, std::memory_order_relaxed), stream_data.st_unconsumed.exchange(0, std::memory_order_relaxed)};
+      return {stream_data.st_process.exchange(0, std::memory_order_relaxed) + meta_data.st_process.exchange(0, std::memory_order_relaxed),
+              stream_data.st_buffers.exchange(0, std::memory_order_relaxed) + meta_data.st_buffers.exchange(0, std::memory_order_relaxed),
+              stream_data.st_drained.exchange(0, std::memory_order_relaxed) + meta_data.st_drained.exchange(0, std::memory_order_relaxed),
+              stream_data.st_unconsumed.exchange(0, std::memory_order_relaxed) + meta_data.st_unconsumed.exchange(0, std::memory_order_relaxed)};
+    }
+
+    // ---------------- §CLIENT-CURSOR（KWin 虛擬螢幕雙串流 A/B） ----------------
+
+    /// B 的快照座標（發布時填進 kwin_cursor_snapshot_t）：由擷取執行緒在開 B 之前寫好，之後到收尾為止不變，
+    /// PipeWire 執行緒讀到的就是這一組。offset/env 從 display 拿（見 misc.cpp 的座標換算說明）。
+    void set_meta_geometry(int offset_x, int offset_y, int display_w, int display_h, int env_w, int env_h, bool sole_output) {
+      meta_data.snap_offset_x = offset_x;
+      meta_data.snap_offset_y = offset_y;
+      meta_data.snap_display_w = display_w;
+      meta_data.snap_display_h = display_h;
+      meta_data.snap_env_w = env_w;
+      meta_data.snap_env_h = env_h;
+      meta_data.snap_sole_output = sole_output;
+    }
+
+    /// B 的 zkde 世代（close 時對照）：存在這一層，收尾在 pw_stream 還給 PipeWire 之後才關 zkde stream（順序：先消費者、後生產者）。
+    void set_meta_zkde_generation(std::uint64_t generation) {
+      meta_zkde_generation_ = generation;
+    }
+
+    bool meta_alive() const {
+      return meta_data.alive.load(std::memory_order_relaxed);
+    }
+
+    bool meta_failed() const {
+      return meta_data.meta_failed.load(std::memory_order_relaxed);
+    }
+
+    /// pw_stream_set_active 必須在 thread loop 鎖裡呼叫（PipeWire 回呼自己那條執行緒也在這把鎖裡）。
+    void set_stream_active(bool meta, bool active) {
+      if (!loop) {
+        return;
+      }
+      pw_thread_loop_lock(loop);
+      auto *s = meta ? meta_data.stream : stream_data.stream;
+      if (s) {
+        (meta ? meta_data : stream_data).paused_by_us.store(!active, std::memory_order_relaxed);
+        pw_stream_set_active(s, active);
+      }
+      pw_thread_loop_unlock(loop);
+    }
+
+    /// 擷取執行緒每圈把 selector 的結果同步過來（目前來源或等待中的目標才要影像）。false→true 那一刻清掉舊的 frame_ready，
+    ///免得上一段期間留下的旗標被當成新來源的第一張。A 在沒有 B 的場次永遠 true，不會走到清旗標。
+    void set_image_wanted(bool meta, bool wanted) {
+      auto &d = meta ? meta_data : stream_data;
+      if (d.image_wanted.exchange(wanted, std::memory_order_relaxed) == wanted || !wanted) {
+        return;
+      }
+      std::scoped_lock lock(d.frame_mutex);
+      d.frame_ready = false;
+    }
+
+    /// 只看這一條有沒有影像在等（pending 換來源時觀察目標串流用；frame_mutex 保護，任何執行緒可呼叫）。
+    bool frame_ready_for(bool meta) {
+      auto &d = meta ? meta_data : stream_data;
+      std::scoped_lock lock(d.frame_mutex);
+      return d.frame_ready;
+    }
+
+    /// 拆掉 B 的 pw_stream 並發布空快照（alive＝false）；zkde 那一條由呼叫端在這裡之後用世代關（見 set_meta_zkde_generation 的說明）。
+    void destroy_meta_stream() {
+      const std::uint64_t generation = meta_zkde_generation_;
+      meta_zkde_generation_ = 0;
+      const bool had_meta = meta_data.stream != nullptr;
+      if (loop) {
+        pw_thread_loop_lock(loop);
+        {
+          std::scoped_lock lock(meta_data.frame_mutex);
+          meta_data.frame_ready = false;
+          meta_data.current_buffer = nullptr;
+          meta_data.mem_frame = false;
+        }
+        if (meta_data.stream) {
+          pw_stream_destroy(meta_data.stream);
+          meta_data.stream = nullptr;
+        }
+        meta_data.alive.store(false, std::memory_order_relaxed);
+        pw_thread_loop_unlock(loop);
+      }
+      if (had_meta || generation != 0) {
+        platf::publish_kwin_cursor_snapshot({});  // B 不在快照就是死的：取樣端走 KMS／unknown，不判過期
+      }
+#ifdef SUNSHINE_BUILD_KWIN_VDISPLAY
+      if (generation != 0) {
+        kwin_vdisplay::close_metadata_stream(generation);
+      }
+#else
+      (void) generation;
+#endif
     }
 
     /// §LINUX-VDISP：KWin 虛擬螢幕的串流不送 maxFramerate（KWin 給的是虛擬螢幕的更新率範圍，和 0/1 的範圍交集是空的，
@@ -1110,6 +1269,10 @@ namespace portal {
     }
 
     void cleanup_stream() {
+      // §CLIENT-CURSOR：B 先收（先發布空快照、關 zkde 在 destroy_meta_stream 裡做鎖外的那段），
+      // 再收 A——順序照 A 原本「frame_mutex 停 fill_img → thread loop 鎖裡 pw_stream_destroy」，
+      // 兩條串流的收尾不交錯（PipeWire 回呼只在 thread loop 鎖裡跑，銷毀期間不會再進 on_process）。
+      destroy_meta_stream();
       if (loop && stream_data.stream) {
         pw_thread_loop_lock(loop);
 
@@ -1131,17 +1294,30 @@ namespace portal {
       session_cache_t::instance().invalidate();
     }
 
+    /// A（原本那條 embedded）：行為與以前逐字相同，只是改呼叫共用的 ensure_stream_for。
     void ensure_stream(const platf::mem_type_e mem_type, const uint32_t width, const uint32_t height, const uint32_t refresh_rate, const struct dmabuf_format_info_t *dmabuf_infos, const int n_dmabuf_infos, const bool display_is_nvidia) {
+      (void) ensure_stream_for(stream_data, node, mem_type, width, height, refresh_rate, dmabuf_infos, n_dmabuf_infos, display_is_nvidia);
+    }
+
+    /// B（metadata）：跟 A 同一套格式協商（同一台輸出、同一批格式），只是 target 是 B 的 node、
+    /// listener 綁在 meta_data 上（SPA_META_Cursor 的宣告在 on_param_changed 的 ack 裡，只加在 B）。
+    bool ensure_meta_stream(const int target_node, const platf::mem_type_e mem_type, const uint32_t width, const uint32_t height, const uint32_t refresh_rate, const struct dmabuf_format_info_t *dmabuf_infos, const int n_dmabuf_infos, const bool display_is_nvidia) {
+      return ensure_stream_for(meta_data, target_node, mem_type, width, height, refresh_rate, dmabuf_infos, n_dmabuf_infos, display_is_nvidia);
+    }
+
+    bool ensure_stream_for(stream_data_t &d, const int target_node, const platf::mem_type_e mem_type, const uint32_t width, const uint32_t height, const uint32_t refresh_rate, const struct dmabuf_format_info_t *dmabuf_infos, const int n_dmabuf_infos, const bool display_is_nvidia) {
+      int connect_rc = -1;
       pw_thread_loop_lock(loop);
+      const bool existed = d.stream != nullptr;  // 之前建過：這次沒 connect 但串流在，回 true（呼叫端在 capture() 重 ensure 時靠這個）
       // §REVIEW-1103：PipeWire 連不上時 core 是 NULL，pw_stream_new(NULL) 會崩潰；不建串流，capture 會等到逾時
-      if (!stream_data.stream && !core) {
+      if (!d.stream && !core) {
         BOOST_LOG(error) << "PipeWire core is not connected; cannot create capture stream"sv;
-      } else if (!stream_data.stream) {
+      } else if (!d.stream) {
         struct pw_properties *props = pw_properties_new(PW_KEY_MEDIA_TYPE, "Video", PW_KEY_MEDIA_CATEGORY, "Capture", PW_KEY_MEDIA_ROLE, "Screen", nullptr);
 
-        stream_data.pool_buffers = 0;
-        stream_data.stream = pw_stream_new(core, "Sunshine Video Capture", props);
-        pw_stream_add_listener(stream_data.stream, &stream_data.stream_listener, &stream_events, &stream_data);
+        d.pool_buffers = 0;
+        d.stream = pw_stream_new(core, "Sunshine Video Capture", props);
+        pw_stream_add_listener(d.stream, &d.stream_listener, &stream_events, &d);
 
         std::array<uint8_t, SPA_POD_BUFFER_SIZE> buffer;
         struct spa_pod_builder pod_builder = SPA_POD_BUILDER_INIT(buffer.data(), buffer.size());
@@ -1180,9 +1356,10 @@ namespace portal {
           n_params++;
         }
 
-        pw_stream_connect(stream_data.stream, PW_DIRECTION_INPUT, node, (enum pw_stream_flags)(PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS), params.data(), n_params);
+        connect_rc = pw_stream_connect(d.stream, PW_DIRECTION_INPUT, target_node, (enum pw_stream_flags)(PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS), params.data(), n_params);
       }
       pw_thread_loop_unlock(loop);
+      return (existed || connect_rc == 0) && d.stream != nullptr;
     }
 
     static void close_img_fds(egl::img_descriptor_t *img_descriptor) {
@@ -1230,11 +1407,17 @@ namespace portal {
       }
     }
 
+    /// A（原本）：fill_img_for(stream_data)；B 是目前來源時呼叫端改用 fill_img_for(meta_data)，
+    /// 兩條的格式／緩衝欄位都在各自 stream_data 裡，複製邏輯共用一份。
     void fill_img(platf::img_t *img) {
-      pw_thread_loop_lock(loop);
-      std::scoped_lock lock(stream_data.frame_mutex);
+      fill_img_for(img, stream_data);
+    }
 
-      if (stream_data.shared && stream_data.shared->stream_dead.load()) {
+    void fill_img_for(platf::img_t *img, stream_data_t &d) {
+      pw_thread_loop_lock(loop);
+      std::scoped_lock lock(d.frame_mutex);
+
+      if (d.shared && d.shared->stream_dead.load()) {
         img->data = nullptr;
         close_img_fds(static_cast<egl::img_descriptor_t *>(img));
         pw_thread_loop_unlock(loop);
@@ -1246,38 +1429,38 @@ namespace portal {
       // 複製在 frame_mutex 內做，on_process 只在拿鎖時交換前後緩衝，所以 front_buffer 此時不會被寫。
       // §REVIEW-1224 P2-1：影像的時間是「到達的時刻」，不是拿到的時刻，等計時器的那段才算得進主機延遲與 RTP 時間戳。
       // 等到畫面與進來這裡之間可能又到了一張：拿走的就是最新那張，frame_ready 在這裡再清一次，同一張才不會下一輪又拿一次。
-      if (stream_data.mem_frame) {
-        if (stream_data.mem_size != 0) {
+      if (d.mem_frame) {
+        if (d.mem_size != 0) {
           auto *img_descriptor = static_cast<egl::img_descriptor_t *>(img);
-          img_descriptor->frame_timestamp = stream_data.arrived_at;
-          stream_data.frame_ready = false;
-          if (stream_data.mem_seq) {
-            img_descriptor->seq = stream_data.mem_seq;
+          img_descriptor->frame_timestamp = d.arrived_at;
+          d.frame_ready = false;
+          if (d.mem_seq) {
+            img_descriptor->seq = d.mem_seq;
           }
-          if (stream_data.mem_pts) {
-            img_descriptor->pts = stream_data.mem_pts;
+          if (d.mem_pts) {
+            img_descriptor->pts = d.mem_pts;
           }
-          img_descriptor->pw_flags = stream_data.mem_flags;
-          img_descriptor->pw_damage = stream_data.mem_damage;
+          img_descriptor->pw_flags = d.mem_flags;
+          img_descriptor->pw_damage = d.mem_damage;
 
           auto &storage = img_storage[img];
-          const size_t n = std::min(stream_data.mem_size, stream_data.front_buffer->size());
+          const size_t n = std::min(d.mem_size, d.front_buffer->size());
           if (storage.size() < n) {
             storage.resize(n);
           }
-          std::memcpy(storage.data(), stream_data.front_buffer->data(), n);
+          std::memcpy(storage.data(), d.front_buffer->data(), n);
           img->data = storage.data();
-          img->row_pitch = stream_data.local_stride;
-          if (stream_data.format.info.raw.size.width > 0 && stream_data.format.info.raw.size.height > 0) {
-            img->width = stream_data.format.info.raw.size.width;
-            img->height = stream_data.format.info.raw.size.height;
+          img->row_pitch = d.local_stride;
+          if (d.format.info.raw.size.width > 0 && d.format.info.raw.size.height > 0) {
+            img->width = d.format.info.raw.size.width;
+            img->height = d.format.info.raw.size.height;
           }
         }
         pw_thread_loop_unlock(loop);
         return;
       }
 
-      if (!stream_data.current_buffer) {
+      if (!d.current_buffer) {
         img->data = nullptr;
         pw_thread_loop_unlock(loop);
         return;
@@ -1285,26 +1468,26 @@ namespace portal {
 
       // DMA-BUF，或留在手上的記憶體緩衝：下一張到之前是我們的，合成器不會寫它；PipeWire 要收回時 on_remove_buffer 會先清掉指標，
       // 而那個回呼跟這裡都拿著 loop 的鎖，所以複製到一半時對映不會消失
-      struct spa_buffer *buf = stream_data.current_buffer->buffer;
+      struct spa_buffer *buf = d.current_buffer->buffer;
       if (buf->datas[0].chunk->size != 0) {
         auto *img_descriptor = static_cast<egl::img_descriptor_t *>(img);
-        img_descriptor->frame_timestamp = stream_data.arrived_at;
-        stream_data.frame_ready = false;
+        img_descriptor->frame_timestamp = d.arrived_at;
+        d.frame_ready = false;
         fill_img_metadata(img_descriptor, buf);
         if (buf->datas[0].type == SPA_DATA_DmaBuf) {
-          fill_img_dmabuf(img_descriptor, buf, stream_data);
+          fill_img_dmabuf(img_descriptor, buf, d);
           // §REVIEW-1203 F1：DMA-BUF 只在 VAAPI／Vulkan／可匯入的 CUDA 時協商，這些編碼端都直接用 fd，不讀 data。
           // 原本 MAP_BUFFERS 對到可讀位址時每一幀都整張複製（從 GPU 映射記憶體讀，很慢）；改成只有平面協力補幀
           // 匯入失敗、要過 CPU 像素（want_cpu_pixels）時才複製。複製要從 chunk->offset 開始。
           img_descriptor->cpu_pixels = img_descriptor->want_cpu_pixels && copy_pixels(img, buf->datas[0]);
-          if (stream_data.format.info.raw.size.width > 0 && stream_data.format.info.raw.size.height > 0) {
-            img->width = stream_data.format.info.raw.size.width;
-            img->height = stream_data.format.info.raw.size.height;
+          if (d.format.info.raw.size.width > 0 && d.format.info.raw.size.height > 0) {
+            img->width = d.format.info.raw.size.width;
+            img->height = d.format.info.raw.size.height;
           }
         } else if (copy_pixels(img, buf->datas[0])) {
-          if (stream_data.format.info.raw.size.width > 0 && stream_data.format.info.raw.size.height > 0) {
-            img->width = stream_data.format.info.raw.size.width;
-            img->height = stream_data.format.info.raw.size.height;
+          if (d.format.info.raw.size.width > 0 && d.format.info.raw.size.height > 0) {
+            img->width = d.format.info.raw.size.width;
+            img->height = d.format.info.raw.size.height;
           }
         }
       }
@@ -1340,6 +1523,9 @@ namespace portal {
     struct pw_core *core = nullptr;
     struct spa_hook core_listener;
     struct stream_data_t stream_data;
+    /// §CLIENT-CURSOR：B（metadata 串流）的 stream_data 與發布快照用的座標（set_meta_geometry 寫入，開 B 後不變）。
+    struct stream_data_t meta_data;
+    std::uint64_t meta_zkde_generation_ = 0;  ///< B 的 zkde 世代（destroy_meta_stream 用它關 zkde 那一條，0＝沒有）
     // §REVIEW-1103：每張 img 自己的 MemPtr 畫面緩衝（img 來自固定的池，數量有限）
     std::unordered_map<const platf::img_t *, std::vector<uint8_t>> img_storage;
     // §PW-FD-INIT（2026-12-13）：原本沒有初始值。KWin 虛擬螢幕還在背景建立時（vpending）display 初始化提早 return，
@@ -1409,26 +1595,60 @@ namespace portal {
 
       auto *d = static_cast<stream_data_t *>(user_data);
 
+      // §CLIENT-CURSOR：B 的狀態只管 B 自己（alive／meta_failed＋清快照），不可以寫 A 的 shared->stream_dead
+      // （那會讓 capture() 以為整場斷線、reinit 重建——B 死了整場照舊用 A 到就好）；
+      // 也不可以因為 B 協商失敗就把 maxFramerate 全域記為失敗（那是 A 協商的退路，跟 B 無關）。
+      const auto meta_died = [d]() {
+        d->alive.store(false, std::memory_order_relaxed);
+        d->meta_failed.store(true, std::memory_order_relaxed);
+        {
+          std::scoped_lock lock(d->frame_mutex);
+          d->frame_ready = false;
+          d->current_buffer = nullptr;
+        }
+        d->frame_cv.notify_all();
+        platf::publish_kwin_cursor_snapshot({});
+      };
+
       switch (state) {
+        case PW_STREAM_STATE_STREAMING:
+          d->alive.store(true, std::memory_order_relaxed);
+          break;
         case PW_STREAM_STATE_PAUSED:
+          if (d->is_meta) {
+            meta_died();
+            break;
+          }
           if (d->shared && old == PW_STREAM_STATE_STREAMING) {
+            const bool by_us = d->paused_by_us.load(std::memory_order_relaxed);
             {
               std::scoped_lock lock(d->frame_mutex);
               d->frame_ready = false;
-              d->current_buffer = nullptr;
-              d->shared->stream_dead.store(true, std::memory_order_relaxed);
+              if (!by_us) {
+                d->current_buffer = nullptr;
+                d->shared->stream_dead.store(true, std::memory_order_relaxed);
+              }
+              // 自己停的（換到 B 後停 A）：current_buffer 留著，重新 active 時新幀來了照原本流程還回去，不算斷線。
             }
             d->frame_cv.notify_all();
           }
           break;
         case PW_STREAM_STATE_ERROR:
+          if (d->is_meta) {
+            meta_died();
+            break;
+          }
           if (old != PW_STREAM_STATE_STREAMING && !session_cache_t::instance().is_maxframerate_failed()) {
             BOOST_LOG(warning) << "Negotiation failed, will retry without maxFramerate"sv;
             session_cache_t::instance().set_maxframerate_failed();
           }
           [[fallthrough]];
         case PW_STREAM_STATE_UNCONNECTED:
-          if (d->shared) {
+          if (d->is_meta) {
+            meta_died();
+            break;
+          }
+          if (d->shared && !d->paused_by_us.load(std::memory_order_relaxed)) {
             d->shared->stream_dead.store(true, std::memory_order_relaxed);
             d->frame_cv.notify_all();
           }
@@ -1438,28 +1658,161 @@ namespace portal {
       }
     }
 
+    /// §CLIENT-CURSOR（B）：一個 buffer 是不是「只有游標、沒有可用影像」。
+    /// KWin 在游標變、畫面沒變時送了一個空的 buffer（chunk flags 有 SPA_CHUNK_FLAG_CORRUPTED、size 為 0）：
+    /// 影像不可用，只可以借它的游標 meta。這種 buffer 不可以設定 frame_ready、不記到達時刻、不叫醒等畫面的那邊
+    /// （否則靜止畫面會被游標晃動喚醒、白送重複幀）。A 沒有這種 buffer（游標畫在影像裡，影像永遠是真的），不套用。
+    static bool buffer_is_cursor_only(struct pw_buffer *b) {
+      if (b == nullptr || b->buffer == nullptr || b->buffer->n_datas == 0) {
+        return true;
+      }
+      const struct spa_data &data0 = b->buffer->datas[0];
+      if (data0.chunk == nullptr) {
+        return true;
+      }
+      return data0.chunk->size == 0 || (data0.chunk->flags & SPA_CHUNK_FLAG_CORRUPTED) != 0;
+    }
+
+    /// §CLIENT-CURSOR（B）：讀一個 buffer 的 SPA_META_Cursor、複製圖（如果有）、交 merger 合併（只在 PipeWire 執行緒碰 merger）。
+    /// 回 true＝這個 buffer 有 meta（呼叫端在 on_process 結束前發布快照）。
+    /// 每個 dequeue 出來的 buffer 都要先叫它一次才可以還回去——圖只在變的那一個 buffer 給一次，
+    /// 較舊的直接還回去的話圖就永遠少一張（任務明示）。bitmap 的範圍照 meta 本身的大小驗證，超出去就當作沒給圖
+    /// （位置還是更新，圖沿用上一張）；格式不是 RGBA 就不認（KWin 送的就是 RGBA，多了別的也沒地方轉）。
+    static bool apply_cursor_meta(struct stream_data_t *d, struct pw_buffer *b) {
+      if (!d->is_meta || b == nullptr || b->buffer == nullptr) {
+        return false;
+      }
+      struct spa_buffer *buf = b->buffer;
+      auto *meta = static_cast<struct spa_meta_cursor *>(spa_buffer_find_meta_data(buf, SPA_META_Cursor, sizeof(struct spa_meta_cursor)));
+      if (meta == nullptr) {
+        return false;
+      }
+      kwin_cursor_stream::cursor_buffer_t in;
+      in.has_meta = true;
+      in.id = meta->id;
+      if (in.id != 0) {
+        in.pos_x = meta->position.x;
+        in.pos_y = meta->position.y;
+        in.hot_x = meta->hotspot.x;
+        in.hot_y = meta->hotspot.y;
+        if (meta->bitmap_offset != 0) {
+          // meta 本身的大小：spa_buffer_find_meta_data 只給起始指標，大小要自己從 metas 裡找。
+          std::uint32_t meta_size = 0;
+          for (std::uint32_t i = 0; i < buf->n_metas; ++i) {
+            if (buf->metas[i].type == SPA_META_Cursor) {
+              meta_size = buf->metas[i].size;
+              break;
+            }
+          }
+          const std::uint32_t bitmap_at = meta->bitmap_offset;
+          if (meta_size > 0 && bitmap_at >= sizeof(struct spa_meta_cursor) &&
+              static_cast<std::uint64_t>(bitmap_at) + sizeof(struct spa_meta_bitmap) <= meta_size) {
+            const auto *bmp = reinterpret_cast<const struct spa_meta_bitmap *>(reinterpret_cast<const std::uint8_t *>(meta) + bitmap_at);
+            const std::uint32_t w = bmp->size.width;
+            const std::uint32_t h = bmp->size.height;
+            const std::uint32_t stride = bmp->stride;
+            const std::uint64_t pixels_at = static_cast<std::uint64_t>(bitmap_at) + bmp->offset;
+            if (bmp->format == SPA_VIDEO_FORMAT_RGBA && w > 0 && h > 0 &&
+                w <= kwin_cursor_stream::kMaxBitmapDim && h <= kwin_cursor_stream::kMaxBitmapDim &&
+                stride >= w * 4 && pixels_at + static_cast<std::uint64_t>(stride) * h <= meta_size) {
+              const auto *pixels = reinterpret_cast<const std::uint8_t *>(meta) + pixels_at;
+              auto copy = std::make_shared<std::vector<std::uint8_t>>(static_cast<std::size_t>(w) * h * 4);
+              for (std::uint32_t y = 0; y < h; ++y) {
+                std::memcpy(copy->data() + static_cast<std::size_t>(y) * w * 4, pixels + static_cast<std::size_t>(y) * stride,
+                            static_cast<std::size_t>(w) * 4);
+              }
+              in.has_bitmap = true;
+              in.bitmap_w = w;
+              in.bitmap_h = h;
+              in.bitmap = std::move(copy);
+            }
+          }
+        }
+      }
+      d->cursor_merger.apply(in);
+      return true;
+    }
+
+    /// §CLIENT-CURSOR（B）：把 merger 的最新狀態發布成行程層級快照（位置只在有 buffer 時才變，見 misc.h）。
+    static void publish_meta_snapshot(struct stream_data_t *d) {
+      const auto &m = d->cursor_merger.state();
+      platf::kwin_cursor_snapshot_t snap;
+      snap.has = m.has;
+      snap.alive = d->alive.load(std::memory_order_relaxed);
+      snap.visible = m.visible;
+      snap.sole_output = d->snap_sole_output;
+      snap.pos_x = m.pos_x;
+      snap.pos_y = m.pos_y;
+      snap.hot_x = m.hot_x;
+      snap.hot_y = m.hot_y;
+      snap.src_w = m.bitmap_w;
+      snap.src_h = m.bitmap_h;
+      snap.pixels = m.bitmap;
+      snap.screen_offset_x = d->snap_offset_x;
+      snap.screen_offset_y = d->snap_offset_y;
+      snap.display_width = d->snap_display_w;
+      snap.display_height = d->snap_display_h;
+      snap.env_width = d->snap_env_w;
+      snap.env_height = d->snap_env_h;
+      snap.at_ms = cursor_visibility::clock_ms();
+      platf::publish_kwin_cursor_snapshot(std::move(snap));
+    }
+
     static void on_process(void *user_data) {
       const auto arrived = std::chrono::steady_clock::now();
       const auto d = static_cast<struct stream_data_t *>(user_data);
       struct pw_buffer *b = nullptr;
 
-      d->st_process.fetch_add(1, std::memory_order_relaxed);  // §SRV-CAP-PORTAL
+      // §CLIENT-CURSOR：這一輪要不要把影像留下來（擷取執行緒依 selector 設定；目前來源或等待中的目標才 true）。
+      // 回呼開始時的快照就夠用：切換中途到的那一張按舊值處理（丟掉或留下），下一張就跟上，不會壞。
+      // 沒有 B 的場次 A 恆 true，下面所有 wanted 的判斷都不改變原本路徑。
+      const bool wanted = d->image_wanted.load(std::memory_order_relaxed);
+      bool cursor_touched = false;
+      bool b_counted = false;  // 手上這一個（被更新的一張取代之前）是不是有計入 §SRV-CAP-PORTAL 統計
+
+      if (wanted) {
+        d->st_process.fetch_add(1, std::memory_order_relaxed);  // §SRV-CAP-PORTAL（只算目前用的那一條，見下面）
+      }
 
       // 1. Drain the queue: Always grab the most recent buffer
       while (struct pw_buffer *aux = pw_stream_dequeue_buffer(d->stream)) {
-        d->st_buffers.fetch_add(1, std::memory_order_relaxed);  // §SRV-CAP-PORTAL
+        // §CLIENT-CURSOR：B 的每個 buffer 先讀游標 meta 才可以還（apply_cursor_meta 在還之前）；
+        // A 的 buffer 沒有 meta 可讀，這一步回 false、不影響原本流程。
+        cursor_touched |= apply_cursor_meta(d, aux);
+        // §SRV-CAP-PORTAL：只計目前用的那一條的影像張數——B 的游標 buffer（空影像）不計、
+        // 不是目前來源的那一條整批不計（A 照舊全計：沒有 B 的場次 wanted 恆 true）。
+        const bool counted = wanted && (!d->is_meta || !buffer_is_cursor_only(aux));
+        if (counted) {
+          d->st_buffers.fetch_add(1, std::memory_order_relaxed);
+        }
         if (b) {
           pw_stream_queue_buffer(d->stream, b);  // Return the older, unused buffer
-          d->st_drained.fetch_add(1, std::memory_order_relaxed);  // §SRV-CAP-PORTAL
+          if (b_counted) {
+            d->st_drained.fetch_add(1, std::memory_order_relaxed);  // §SRV-CAP-PORTAL
+          }
         }
         b = aux;
+        b_counted = counted;
       }
 
       if (!b) {
         return;
       }
 
-      if (b->buffer->datas[0].type != SPA_DATA_DmaBuf && !d->mem_path_logged) {
+      // §CLIENT-CURSOR：這一輪看過游標就發布（只有位置變的那種 buffer 也要讓取樣端讀到新位置）。
+      if (cursor_touched) {
+        publish_meta_snapshot(d);
+      }
+
+      // §CLIENT-CURSOR：游標-only 的 buffer、或這一條現在不是要用的來源——影像不留、直接還回去，
+      // 不設定 frame_ready、不記 arrivals（pacer 的到達統計）、不叫醒 frame_cv（不喚醒影像等待）。
+      // A 在沒有 B 的場次 wanted 恆 true、也不會有 cursor-only，走不到這裡。
+      if (!wanted || (d->is_meta && buffer_is_cursor_only(b))) {
+        pw_stream_queue_buffer(d->stream, b);
+        return;
+      }
+
+      if (!d->is_meta && b->buffer->datas[0].type != SPA_DATA_DmaBuf && !d->mem_path_logged) {
         d->mem_path_logged = true;
         BOOST_LOG(info) << "[VIPLE-PORTAL] system memory capture with "sv << d->pool_buffers << " buffers: "sv
                         << (portal_buffer::may_hold(d->pool_buffers) ? "each picture is copied once"sv : "too few to keep one, each picture is copied on arrival and again when taken"sv);
@@ -1573,6 +1926,9 @@ namespace portal {
       d->current_buffer = nullptr;
       d->mem_frame = false;  // §REVIEW-1103
       d->mem_path_logged = false;
+      if (d->is_meta) {
+        d->cursor_merger.reset();  // 格式重新協商：上一輪的圖不能配這一輪的位置（尺寸可能已變），下一張 buffer 才建立新狀態
+      }
 
       if (param == nullptr) {
         return;
@@ -1599,7 +1955,7 @@ namespace portal {
       int physical_w = d->format.info.raw.size.width;
       int physical_h = d->format.info.raw.size.height;
 
-      if (d->shared) {
+      if (d->shared && !d->is_meta) {  // B 的協商結果不寫 A 的 shared（B 是同一台輸出，但尺寸判定、stream_dead 都是 A 的事）
         int old_w = d->shared->negotiated_width.load(std::memory_order_relaxed);
         int old_h = d->shared->negotiated_height.load(std::memory_order_relaxed);
 
@@ -1631,7 +1987,7 @@ namespace portal {
 
       // Ack the buffer type and metadata
       std::array<uint8_t, SPA_POD_BUFFER_SIZE> buffer;
-      std::array<const struct spa_pod *, 3> params;
+      std::array<const struct spa_pod *, 4> params;
       int n_params = 0;
       struct spa_pod_builder pod_builder = SPA_POD_BUILDER_INIT(buffer.data(), buffer.size());
       auto buffer_param = static_cast<const struct spa_pod *>(spa_pod_builder_add_object(&pod_builder, SPA_TYPE_OBJECT_ParamBuffers, SPA_PARAM_Buffers, SPA_PARAM_BUFFERS_dataType, SPA_POD_Int(buffer_types)));
@@ -1644,6 +2000,16 @@ namespace portal {
       auto damage_param = static_cast<const struct spa_pod *>(spa_pod_builder_add_object(&pod_builder, SPA_TYPE_OBJECT_ParamMeta, SPA_PARAM_Meta, SPA_PARAM_META_type, SPA_POD_Id(SPA_META_VideoDamage), SPA_PARAM_META_size, SPA_POD_CHOICE_RANGE_Int(sizeof(struct spa_meta_region) * videoDamageRegionCount, sizeof(struct spa_meta_region) * 1, sizeof(struct spa_meta_region) * videoDamageRegionCount)));
       params[n_params] = damage_param;
       n_params++;
+
+      // §CLIENT-CURSOR：只有 B 在 ack 裡宣告 SPA_META_Cursor（消費端不宣告，KWin 的 spa_buffer_find_meta_data
+      // 在生產端就找不到、meta 不會跟著 buffer 來）。大小用 range：下限只夠標頭（只有位置的那種），上限
+      // 256×256×4 加標頭（spa_meta_cursor + spa_meta_bitmap）。A 不宣告（embedded 不需要，宣告了也是白佔緩衝）。
+      if (d->is_meta) {
+        constexpr int cursor_meta_max = static_cast<int>(sizeof(struct spa_meta_cursor) + sizeof(struct spa_meta_bitmap) + 256 * 256 * 4);
+        auto cursor_param = static_cast<const struct spa_pod *>(spa_pod_builder_add_object(&pod_builder, SPA_TYPE_OBJECT_ParamMeta, SPA_PARAM_Meta, SPA_PARAM_META_type, SPA_POD_Id(SPA_META_Cursor), SPA_PARAM_META_size, SPA_POD_CHOICE_RANGE_Int(cursor_meta_max, static_cast<int>(sizeof(struct spa_meta_cursor)), cursor_meta_max)));
+        params[n_params] = cursor_param;
+        n_params++;
+      }
 
       pw_stream_update_params(d->stream, params.data(), n_params);
     }
@@ -1719,6 +2085,7 @@ namespace portal {
         BOOST_LOG(info) << "Requested frame rate [" << framerate << "fps]";
       }
       mem_type = hwdevice_type;
+      kwin_cursor_requested = config.clientCursor;  // §CLIENT-CURSOR：只有協商成功的場次才會要 B（探測用設定恆 false，只開 A）
 
       if (get_dmabuf_modifiers() < 0) {
         return -1;
@@ -1807,6 +2174,10 @@ namespace portal {
         env_height = vinfo->geo.env_height > 0 ? vinfo->geo.env_height : height;
         BOOST_LOG(info) << "[VIPLE-VDISP] capturing virtual output "sv << width << 'x' << height << " node="sv << pipewire_node << " input offset="sv << offset_x << ',' << offset_y
                         << " desktop="sv << env_width << 'x' << env_height;
+        // §CLIENT-CURSOR：協商成功的場次多開 B（metadata）。開不起來只印一行、整場照舊 A（樣本 unknown）。
+        if (kwin_cursor_requested) {
+          kwin_meta_enabled = open_kwin_meta_stream();
+        }
         return 0;
       }
 #endif
@@ -1845,6 +2216,75 @@ namespace portal {
 
     platf::capture_e snapshot(const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, std::chrono::milliseconds timeout, bool show_cursor) {
       // FIXME: show_cursor is ignored
+      // §CLIENT-CURSOR：雙串流場次（B 開起來了）走這條：selector 決定影像來源，
+      // 只等目前來源（或等待中目標）的影像；B 的游標-only buffer 不喚醒這裡（on_process 不設定 frame_ready）。
+      // 沒有 B 的場次（沒協商、portal、探測、或 B 開不起來）完全走下面原本的路，一行都不變。
+      if (kwin_meta_enabled) {
+        auto dual_deadline = std::chrono::steady_clock::now() + timeout;
+        int retries = 0;
+        bool pending_frame_seen = false;
+        while (std::chrono::steady_clock::now() < dual_deadline) {
+          // 目標串流的 frame_ready 在 selector step（apply 裡 set_image_wanted 切換時清旗標）之前先看一眼。
+          if (const auto pending = kwin_selector.pending_target();
+              pending && pipewire.frame_ready_for(*pending == kwin_cursor_stream::source_e::metadata)) {
+            pending_frame_seen = true;
+          }
+          const auto sel = apply_kwin_selector(pending_frame_seen);
+          pending_frame_seen = false;
+
+          const bool wait_meta = sel.pending ? sel.pending_target == kwin_cursor_stream::source_e::metadata
+                                             : sel.current == kwin_cursor_stream::source_e::metadata;
+          // 等待中每 5 ms 回來重看（換來源要快、300 ms 逾時也要準時判）；不在等待中每 25 ms 重看 selector
+          // （suppressed 變化在靜止畫面時也要及時切，不必等到下一張）。
+          const auto slice = std::min(dual_deadline, std::chrono::steady_clock::now() + (sel.pending ? 5ms : 25ms));
+          if (!wait_for_frame_for(wait_meta, slice)) {
+            if (stream_stopped.load()) {
+              return platf::capture_e::interrupted;
+            }
+            if (shared_state->stream_dead.load()) {
+              return platf::capture_e::timeout;  // 同原本：不清旗標，讓 capture() 迴圈頂端回 reinit
+            }
+            continue;
+          }
+          if (shared_state->stream_dead.load()) {
+            return platf::capture_e::timeout;
+          }
+          if (sel.pending) {
+            pending_frame_seen = true;  // 目標到了：回圈頂端交給 selector 換過去，第一張在下一圈推出（force，不被當重複）
+            continue;
+          }
+
+          if (!pull_free_image_cb(img_out)) {
+            return platf::capture_e::interrupted;
+          }
+          auto *img_egl = static_cast<egl::img_descriptor_t *>(img_out.get());
+          img_egl->reset();
+          img_egl->data = nullptr;
+          img_egl->pts.reset();
+          img_egl->seq.reset();
+          img_egl->pw_damage.reset();
+          img_egl->pw_flags.reset();
+          img_egl->cpu_pixels = false;
+          pipewire.fill_img_for(img_egl, wait_meta ? pipewire.meta_data_ref() : pipewire.stream_data_ref());
+          const bool have_frame = img_egl->sd.fds[0] >= 0 || img_egl->data != nullptr;
+          const bool corrupted = img_egl->pw_flags.has_value() && ((*img_egl->pw_flags) & SPA_CHUNK_FLAG_CORRUPTED) != 0;
+          bool redundant = is_buffer_redundant(img_egl);
+          if (kwin_force_first_frame && have_frame && !corrupted) {
+            redundant = false;  // 換來源後第一張一定要送出（兩條串流的 pts/damage 不可比，當重複丟了就是黑一下）
+          }
+          if (have_frame && !redundant) {
+            if (kwin_force_first_frame) {
+              img_egl->pw_damage = true;  // damage 視為整張
+              kwin_force_first_frame = false;
+            }
+            update_metadata(img_egl, retries);
+            return platf::capture_e::ok;
+          }
+          retries++;
+          ++st_redundant;  // §SRV-CAP-PORTAL
+        }
+        return platf::capture_e::timeout;
+      }
       auto deadline = std::chrono::steady_clock::now() + timeout;
       int retries = 0;
 
@@ -1922,6 +2362,17 @@ namespace portal {
       pacer.reset(std::chrono::steady_clock::now());
 
       pipewire.ensure_stream(mem_type, width, height, framerate, dmabuf_infos.data(), n_dmabuf_infos, display_is_nvidia);
+      // §CLIENT-CURSOR：雙串流場次在擷取開始時把狀態歸零（上一段 capture 可能停在 B／A 已停用）：
+      // A、B 都 active、B 不作影像來源（selector 第一次 snapshot 時才依 suppressed 決定要不要等 B）。
+      if (kwin_meta_enabled) {
+        (void) pipewire.ensure_meta_stream(kwin_meta_node, mem_type, width, height, framerate, dmabuf_infos.data(), n_dmabuf_infos, display_is_nvidia);
+        kwin_selector.reset();
+        kwin_force_first_frame = false;
+        pipewire.set_stream_active(false, true);
+        pipewire.set_stream_active(true, true);
+        pipewire.set_image_wanted(false, true);
+        pipewire.set_image_wanted(true, false);
+      }
       sleep_overshoot_logger.reset();
       reset_portal_stats();  // §SRV-CAP-PORTAL
       capture_running.store(true);
@@ -1986,7 +2437,8 @@ namespace portal {
         // 持久原點可直接移；把每張 delta 累成偏移、對齊進一個更新週期（估不出週期就一個
         // 串流間隔）再加到這次目標上，相位效果與直接移原點相同，但偏移不會隨時間長大到把
         // 目標推遠。pacer 的對齊與長期上限不動。
-        const auto refresh_period = pipewire.refresh_period();
+        // §CLIENT-CURSOR：pacer 只看目前用的那一條（B 的游標 buffer 不記到達時刻，見 on_process）。
+        const auto refresh_period = pipewire.refresh_period_for(kwin_meta_enabled && kwin_selector.current() == kwin_cursor_stream::source_e::metadata);
         vp_offset_us += view_phase_step();
         const auto vp_wrap_us = std::chrono::duration_cast<std::chrono::microseconds>(refresh_period.count() > 0 ? refresh_period : delay.get()).count();
         if (vp_wrap_us > 0) {
@@ -2135,7 +2587,89 @@ namespace portal {
     }
 
   private:
+    /// §CLIENT-CURSOR（KWin 雙串流）：selector 餵一次並把結果套到 PipeWire（set_active 在 thread loop 鎖裡，見 pipewire_t）。
+    /// suppressed 與游標藏起來都由場次層的狀態同步過來（前者是全域旗標、後者讀 kwin 快照），這個函式只在擷取執行緒跑，
+    /// snapshot() 的等待切片每 5/25 ms 呼叫一次。沒開 B 的場次 snapshot() 不會走到這裡，行為照舊。
+    kwin_cursor_stream::selector_result_t apply_kwin_selector(bool frame_from_pending_arrived) {
+      kwin_cursor_stream::selector_input_t in;
+      in.suppressed = client_cursor_suppressed.load(std::memory_order_relaxed);
+      if (const auto snap = platf::read_kwin_cursor_snapshot(); snap && snap->has && snap->alive) {
+        in.cursor_hidden = !snap->visible;
+      }
+      in.b_available = pipewire.meta_alive();
+      in.frame_from_pending_arrived = frame_from_pending_arrived;
+      in.now_ms = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+
+      const auto result = kwin_selector.step(in);
+      if (result.activate_target) {
+        pipewire.set_stream_active(result.pending_target == kwin_cursor_stream::source_e::metadata, true);
+      }
+      if (result.deactivate_embedded) {
+        pipewire.set_stream_active(false, false);  // 換到 B 已滿 2 秒：停 A 省 GPU（B 整場保持 active，要靠它拿游標資料）
+      }
+      pipewire.set_image_wanted(false, result.current == kwin_cursor_stream::source_e::embedded ||
+                                           (result.pending && result.pending_target == kwin_cursor_stream::source_e::embedded));
+      pipewire.set_image_wanted(true, result.current == kwin_cursor_stream::source_e::metadata ||
+                                          (result.pending && result.pending_target == kwin_cursor_stream::source_e::metadata));
+      if (result.switched) {
+        kwin_force_first_frame = true;  // 第一張在 snapshot() 推出時不被 is_buffer_redundant 當重複（見那邊）
+        log_kwin_image_switch(result.current, false);
+      }
+      if (result.switch_timed_out) {
+        log_kwin_image_switch(result.current, true);
+      }
+      return result;
+    }
+
+    /// §CLIENT-CURSOR：換影像來源的 log（每 10 秒最多一行、附累計次數；不記任何座標）。
+    void log_kwin_image_switch(kwin_cursor_stream::source_e current, bool timed_out) {
+      ++kwin_switch_log_count;
+      const auto now = std::chrono::steady_clock::now();
+      if (kwin_switch_log_count == 1 || now - kwin_switch_log_at >= 10s) {
+        kwin_switch_log_at = now;
+        BOOST_LOG(info) << "[VIPLE-CLIENT-CURSOR] kwin image source "sv
+                        << (timed_out ? "switch timed out, staying on "sv : "switched to "sv)
+                        << kwin_cursor_stream::source_name(current) << " (switch "sv << kwin_switch_log_count << ')';
+      }
+    }
+
 #ifdef SUNSHINE_BUILD_KWIN_VDISPLAY
+    /// §CLIENT-CURSOR：協商成功的場次對同一個虛擬輸出開 B（metadata），並等它真的到 STREAMING。
+    /// 開不起來（KWin 沒回 created、PipeWire 連不上、協商沒完成）只印一行 kwin metadata stream failed，
+    /// 整場照舊只有 A——樣本走 unknown，觀看端維持影像裡的游標。
+    /// 座標（offset／display 尺寸／env／sole_output）從 display 已定好的成員拿，發布在 set_meta_geometry。
+    bool open_kwin_meta_stream() {
+      if (!vinfo) {
+        BOOST_LOG(info) << "[VIPLE-CLIENT-CURSOR] kwin metadata stream failed (no virtual output)"sv;
+        return false;
+      }
+      kwin_vdisplay::meta_stream_t meta;
+      if (!kwin_vdisplay::open_metadata_stream(meta)) {
+        BOOST_LOG(info) << "[VIPLE-CLIENT-CURSOR] kwin metadata stream failed (compositor did not create it)"sv;
+        return false;
+      }
+      kwin_meta_node = static_cast<int>(meta.node);
+      pipewire.set_meta_zkde_generation(meta.generation);
+      pipewire.set_meta_geometry(offset_x, offset_y, width, height, env_width, env_height, vinfo->sole_output);
+      pipewire.set_image_wanted(true, false);  // 先只收游標；影像來源 selector 說了算（第一圈 snapshot 就會決定）
+      if (!pipewire.ensure_meta_stream(kwin_meta_node, mem_type, width, height, framerate, dmabuf_infos.data(), n_dmabuf_infos, display_is_nvidia)) {
+        BOOST_LOG(info) << "[VIPLE-CLIENT-CURSOR] kwin metadata stream failed (PipeWire connect failed)"sv;
+        pipewire.destroy_meta_stream();  // 連 zkde 一起關（generation 已存），不留半條
+        return false;
+      }
+      // 等它活過來（state_changed 到 STREAMING 才算數；ERROR／UNCONNECTED 就是開不起來，不必等滿）。
+      for (int t = 0; t < 150 && !pipewire.meta_alive() && !pipewire.meta_failed(); ++t) {
+        std::this_thread::sleep_for(10ms);
+      }
+      if (!pipewire.meta_alive()) {
+        BOOST_LOG(info) << "[VIPLE-CLIENT-CURSOR] kwin metadata stream failed (did not start streaming)"sv;
+        pipewire.destroy_meta_stream();
+        return false;
+      }
+      BOOST_LOG(info) << "[VIPLE-CLIENT-CURSOR] kwin metadata stream on (node="sv << meta.node << ')';
+      return true;
+    }
+
     /// §LINUX-VDISP-ASYNC：等背景建立的虛擬螢幕；等待期間每個幀間隔推一次「沒有新畫面」，編碼器就照最低幀率重送黑畫面
     platf::capture_e wait_virtual_display(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb) {
       const auto t0 = std::chrono::steady_clock::now();
@@ -2213,6 +2747,10 @@ namespace portal {
       }
       BOOST_LOG(info) << "[VIPLE-VDISP] capturing virtual output "sv << width << 'x' << height << " node="sv << vi.node << " after "sv << waited
                       << " ms of black frames; input offset="sv << offset_x << ',' << offset_y << " desktop="sv << env_width << 'x' << env_height;
+      // §CLIENT-CURSOR：協商成功的場次多開 B（metadata）。開不起來只印一行、整場照舊 A（樣本 unknown）。
+      if (kwin_cursor_requested) {
+        kwin_meta_enabled = open_kwin_meta_stream();
+      }
       kwin_vdisplay::note_success();  // §LINUX-VDISP-FALLBACK：接上了，連續失敗次數歸零
       vlog_first_frame = true;
       return platf::capture_e::ok;
@@ -2310,18 +2848,24 @@ namespace portal {
       }
     }
 
-    bool wait_for_frame(std::chrono::steady_clock::time_point deadline) {
-      std::unique_lock<std::mutex> lock(pipewire.frame_mutex());
+    /// §CLIENT-CURSOR：等 meta 那一條（B）或不等的（A，原本）；兩條各等各的 cv，互不喚醒。
+    /// B 的游標-only buffer 在 on_process 就不設定 frame_ready、也不 notify，所以等 B 時不會被游標晃動喚醒。
+    bool wait_for_frame_for(bool meta, std::chrono::steady_clock::time_point deadline) {
+      std::unique_lock<std::mutex> lock(pipewire.frame_mutex_for(meta));
 
-      bool success = pipewire.frame_cv().wait_until(lock, deadline, [&] {
-        return pipewire.is_frame_ready() || stream_stopped.load() || shared_state->stream_dead.load();
+      const bool success = pipewire.frame_cv_for(meta).wait_until(lock, deadline, [&] {
+        return pipewire.is_frame_ready_for(meta) || stream_stopped.load() || shared_state->stream_dead.load();
       });
 
       if (success && !stream_stopped.load()) {
-        pipewire.set_frame_ready(false);
+        pipewire.set_frame_ready_for(meta, false);
         return true;
       }
       return false;
+    }
+
+    bool wait_for_frame(std::chrono::steady_clock::time_point deadline) {
+      return wait_for_frame_for(false, deadline);
     }
 
     static uint32_t lookup_pw_format(uint64_t fourcc) {
@@ -2512,6 +3056,15 @@ namespace portal {
     std::optional<std::uint64_t> last_pts {};
     std::optional<std::uint64_t> last_seq {};
     std::uint64_t sequence {};
+    // §CLIENT-CURSOR（KWin 雙串流，只有擷取執行緒碰）：selector 狀態與切換 log 節流。
+    // kwin_meta_enabled 只在協商場次＋B 開起來時是 true；其他場次這幾項從不動，snapshot() 走原本路徑。
+    bool kwin_cursor_requested = false;  ///< config.clientCursor（init 時存；探測恆 false）
+    bool kwin_meta_enabled = false;      ///< B 開起來了（open_kwin_meta_stream 成功）
+    int kwin_meta_node = 0;              ///< B 的 PipeWire node（capture() 重 ensure 時用）
+    kwin_cursor_stream::selector_t kwin_selector;
+    bool kwin_force_first_frame = false;  ///< 換來源後的第一張不被 is_buffer_redundant 當重複、damage 視為整張
+    std::uint64_t kwin_switch_log_count = 0;
+    std::chrono::steady_clock::time_point kwin_switch_log_at {};
     uint32_t framerate;
     static inline std::atomic<uint32_t> previous_height {0};
     static inline std::atomic<uint32_t> previous_width {0};
